@@ -242,3 +242,43 @@ byId("wsl-apply").addEventListener("click", async () => {
         report(error);
     }
 });
+
+let prerequisiteCode = null;
+function clearPrerequisitePlan() {
+    prerequisiteCode = null;
+    byId("prerequisite-preview").hidden = true;
+}
+byId("prerequisite-cancel").addEventListener("click", clearPrerequisitePlan);
+byId("prerequisite-kind").addEventListener("change", clearPrerequisitePlan);
+byId("prerequisite-plan").addEventListener("click", async () => {
+    clearPrerequisitePlan();
+    try {
+        const kind = byId("prerequisite-kind").value;
+        const plan = await api("/api/prerequisite/plan", {kind});
+        if (byId("prerequisite-kind").value !== kind) return;
+        prerequisiteCode = plan.code;
+        byId("prerequisite-effect").textContent = plan.effect;
+        byId("prerequisite-commands").textContent = [...plan.diagnostics, ...plan.argv]
+            .map((argv) => argv.join(" ")).join("\n") + "\nPlan " + plan.code.slice(0, 12);
+        byId("prerequisite-preview").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+byId("prerequisite-apply").addEventListener("click", async () => {
+    if (!prerequisiteCode) return;
+    const code = prerequisiteCode;
+    clearPrerequisitePlan();
+    try {
+        await api("/api/prerequisite/apply", {code});
+        status.textContent = "Complete authentication in the terminal.";
+        let result;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            result = await api("/api/prerequisite/result");
+        } while (result.status === "pending");
+        status.textContent = result.message;
+    } catch (error) {
+        report(error);
+    }
+});

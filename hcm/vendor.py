@@ -1,6 +1,7 @@
 """Reviewed Hermes installation in an unprivileged process."""
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -83,9 +84,15 @@ def install(home, approved, record):
             status, version = run_bounded(["/usr/bin/setpriv", "--no-new-privs", launcher, "--version"], home=home, env=env, timeout=30, capture=True)
             if status or not version:
                 raise ValueError("Hermes version check failed after installation.")
-            status, _ = run_bounded(["/usr/bin/setpriv", "--no-new-privs", launcher, "doctor"], home=home, env=env, timeout=90)
+            status, diagnostics = run_bounded(["/usr/bin/setpriv", "--no-new-privs", launcher, "doctor"], home=home, env=env, timeout=90, capture=True)
+            if status == 1:
+                findings = re.search(rb"Found ([0-9]+) issue\(s\) to address:", diagnostics or b"")
+                if findings is not None:
+                    result.update(status="installed with findings",
+                                  message=f"Hermes installed. Doctor reported {int(findings.group(1))} issues. Run the vendor diagnostic in your terminal for details.")
+                    return
             if status:
-                raise ValueError("Hermes is installed, but its doctor check failed.")
+                raise ValueError("Hermes is installed, but its doctor command failed before reporting a result.")
         message = "Hermes installation, version and doctor checks completed."
         if b"v1." not in version:
             message += " Hermes did not report a 1.x version."

@@ -1,6 +1,7 @@
 """Closed privileged action list and terminal-only execution."""
 import argparse
 import hashlib
+import grp
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,41 @@ def docker_plan():
     return {**result, "kind": "docker"}
 
 
+def prerequisite_plan(kind):
+    names = {"libatomic": "libatomic1", "compiler": "build-essential"}
+    if kind in names:
+        name = names[kind]
+        result = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
+        if result.returncode == 0 and result.stdout == "installed":
+            raise ValueError(f"{name} is already installed.")
+        return {**with_sudo([[APT, "install", "-y", name]], f"Install the {name} package."), "kind": kind}
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    if not re.fullmatch("[a-z_][a-z0-9_-]{0,31}", owner):
+        raise ValueError("The current Linux account name is unsupported for this operation.")
+    if kind == "group":
+        if not Path("/usr/bin/docker").is_file() or not Path("/usr/sbin/dockerd").is_file():
+            raise ValueError("A Linux Docker Engine installation is required.")
+        try:
+            group = grp.getgrnam("docker")
+        except KeyError:
+            raise ValueError("The Docker group does not exist.") from None
+        if owner in group.gr_mem or group.gr_gid in (*os.getgroups(), os.getgid()):
+            raise ValueError("Docker group membership already exists. Sign out and sign in again if needed.")
+        return {**with_sudo([["/usr/sbin/usermod", "-aG", "docker", owner]],
+                            "The Docker group grants root-equivalent access. Sign out and back in after this change."),
+                "kind": kind, "owner": owner, "gid": group.gr_gid}
+    if kind == "linger":
+        status = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner], capture=True)
+        if status.returncode or status.stdout.strip() not in {"yes", "no"}:
+            raise ValueError("The running systemd session and current linger state must be verified.")
+        if status.stdout.strip() == "yes":
+            raise ValueError("User service linger is already enabled.")
+        return {**with_sudo([["/usr/bin/loginctl", "enable-linger", owner]],
+                            "Allow systemd user services for this account to continue after logout."),
+                "kind": kind, "owner": owner}
+    raise ValueError("Unknown prerequisite.")
+
+
 def wsl_plan(state, nonce):
     if "wsl2" not in os.uname().release.lower():
         raise ValueError("WSL hardening applies only when running in WSL2.")
@@ -122,6 +158,9 @@ def current_plan(state, plan):
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
         return wsl_plan(state, plan.get("nonce"))
+    if plan.get("kind") in {"group", "linger", "libatomic", "compiler"}:
+        return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
+
     raise ValueError("Unknown privileged operation.")
 
 
@@ -212,11 +251,27 @@ def run(state, code):
             if verification.returncode or verification.stdout != "installed":
                 raise ValueError("Docker package installation could not be verified.")
             result.update(status="verified", message="Docker package installation verified.")
-        else:
+        elif plan["kind"] == "wsl":
             observed = observed_wsl_config()
             if hashlib.sha256(observed.encode()).hexdigest() != plan["result_hash"]:
                 raise ValueError("The resulting WSL configuration could not be verified.")
             result.update(status="restart required", message="WSL configuration written. Restart WSL from Windows and verify the settings.", backup=plan["backup"])
+        elif plan["kind"] == "group":
+            group = grp.getgrnam("docker")
+            if group.gr_gid != plan["gid"] or plan["owner"] not in group.gr_mem:
+                raise ValueError("Docker group membership could not be verified.")
+            result.update(status="restart required", message="Membership saved. Re-login and verify the active Docker group.")
+        elif plan["kind"] == "linger":
+            response = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", plan["owner"]], capture=True)
+            if response.returncode or response.stdout.strip() != "yes":
+                raise ValueError("Linger could not be verified.")
+            result.update(status="verified", message="Systemd user linger is enabled.")
+        else:
+            name = {"libatomic": "libatomic1", "compiler": "build-essential"}[plan["kind"]]
+            response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
+            if response.returncode or response.stdout.strip() != "installed":
+                raise ValueError("The prerequisite package could not be verified.")
+            result.update(status="verified", message=f"{name} installation verified.")
     except ValueError as error:
         result["message"] = str(error)
     except (OSError, subprocess.SubprocessError):

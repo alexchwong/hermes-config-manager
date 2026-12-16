@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from hcm import vendor
 from hcm.discovery import asset, discover, windows_status
-from hcm.privilege import code_for, current_plan, docker_plan, write_record, wsl_plan
+from hcm.privilege import code_for, current_plan, docker_plan, prerequisite_plan, write_record, wsl_plan
 from hcm.workspace import Workspace, private_directory
 
 
@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in assets:
             filename, mime = assets[self.path]
             self.reply(200, Path(__file__).with_name(filename).read_bytes(), mime + "; charset=utf-8")
-        elif self.path in ("/api/docker/result", "/api/wsl/result"):
+        elif self.path in ("/api/docker/result", "/api/wsl/result", "/api/prerequisite/result"):
             job = self.server.popup
             if job is None:
                 self.reply(404, {"error": "No installation started in this session."})
@@ -158,20 +158,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.vendor_job = (worker, record)
                 worker.start()
                 self.reply(202, {"status": "pending"})
-            elif self.path in ("/api/docker/plan", "/api/wsl/plan"):
+            elif self.path in ("/api/docker/plan", "/api/wsl/plan", "/api/prerequisite/plan"):
                 if not shutil.which("xterm"):
                     raise ValueError("A working xterm popup is required for sudo.")
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
-                else:
+                elif kind == "docker":
                     plan = {**docker_plan(), "nonce": nonce}
+                else:
+                    requested = request.get("kind")
+                    if not isinstance(requested, str):
+                        raise ValueError("Choose a prerequisite.")
+                    plan = {**prerequisite_plan(requested), "nonce": nonce}
                 code = code_for(plan)
                 self.server.plans.clear()
                 self.server.plans[kind] = (code, plan)
                 self.reply(200, {"code": code, **plan})
-            elif self.path in ("/api/docker/apply", "/api/wsl/apply"):
+            elif self.path in ("/api/docker/apply", "/api/wsl/apply", "/api/prerequisite/apply"):
                 kind = self.path.split("/")[2]
                 approved = self.server.plans.get(kind)
                 if approved is None or request.get("code") != approved[0]:

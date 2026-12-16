@@ -61,6 +61,23 @@
 <button id="wsl-cancel" class="secondary" type="button">Cancel</button>
 </div>
 </section>
+<section aria-labelledby="prerequisites">
+<h2 id="prerequisites">System prerequisites</h2>
+<label for="prerequisite-kind">Action</label>
+<select id="prerequisite-kind">
+<option value="libatomic">Install libatomic1</option>
+<option value="compiler">Install build-essential</option>
+<option value="group">Add my account to the Docker group</option>
+<option value="linger">Enable user service linger</option>
+</select>
+<button id="prerequisite-plan" type="button">Preview action</button>
+<div id="prerequisite-preview" hidden>
+<p id="prerequisite-effect"></p>
+<pre id="prerequisite-commands"></pre>
+<button id="prerequisite-apply" type="button">Confirm and open terminal</button>
+<button id="prerequisite-cancel" class="secondary" type="button">Cancel</button>
+</div>
+</section>
 <p id="status" role="status"></p>
 </main>
 </body>

@@ -31,8 +31,9 @@ def main():
             while time.monotonic() < deadline:
                 result = call("/api/hermes/result")
                 if result["status"] != "pending":
-                    assert result["status"] == "verified", result["message"]
-                    print("PASS: actual GUI plan, official Hermes install, version and doctor checks")
+                    assert result["status"] in {"verified", "installed with findings"}, result["message"]
+                    print("PASS: actual GUI plan, official Hermes install and version check")
+                    print(result["message"])
                     return
                 time.sleep(3)
             raise AssertionError("Hermes installation did not finish within the fixture timeout.")
