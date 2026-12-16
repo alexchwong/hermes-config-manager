@@ -8,8 +8,16 @@ sudo install -d -o hcmvendor -g hcmvendor /home/hcmvendor/fixture
 sudo cp -R hcm tests hermes-config-manager /home/hcmvendor/fixture/
 sudo chown -R hcmvendor:hcmvendor /home/hcmvendor/fixture
 cd /home/hcmvendor/fixture
+sudo loginctl enable-linger hcmvendor
+runtime="/run/user/$(id -u hcmvendor)"
+attempt=0
+while [ ! -S "$runtime/bus" ] && [ "$attempt" -lt 20 ]; do
+    sleep 1
+    attempt=$((attempt + 1))
+done
+test -S "$runtime/bus"
 status=0
-sudo -u hcmvendor xvfb-run -a strace -qq -f -e trace=execve,execveat   -o /home/hcmvendor/exec.trace python3 tests/vendor_gui.py || status=$?
+sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" xvfb-run -a strace -qq -f -e trace=execve,execveat   -o /home/hcmvendor/exec.trace python3 tests/vendor_gui.py || status=$?
 if sudo grep -Eq 'execve(at)?\([^)]*/sudo(-rs|edit)?"' /home/hcmvendor/exec.trace; then
     echo "Refused: product installer path attempted to execute sudo."
     exit 1

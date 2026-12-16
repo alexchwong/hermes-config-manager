@@ -1,6 +1,8 @@
 """Run the actual GUI installer through a disposable non-root session."""
 import http.client
 import json
+import secrets
+from pathlib import Path
 import subprocess
 import time
 from urllib.parse import urlsplit
@@ -34,9 +36,26 @@ def main():
                     assert result["status"] in {"verified", "installed with findings"}, result["message"]
                     print("PASS: actual GUI plan, official Hermes install and version check")
                     print(result["message"])
-                    return
+                    break
                 time.sleep(3)
-            raise AssertionError("Hermes installation did not finish within the fixture timeout.")
+            else:
+                raise AssertionError("Hermes installation did not finish within the fixture timeout.")
+
+            # The disposable account needs only a synthetic, loopback-only API adapter.
+            envfile = Path.home() / ".hermes/.env"
+            envfile.write_text("API_SERVER_KEY=" + secrets.token_hex(32) + "\nAPI_SERVER_PORT=18642\n")
+            envfile.chmod(0o600)
+            gateway = call("/api/service/plan", {"kind": "gateway"})
+            assert call("/api/service/apply", {"code": gateway["code"]})["status"] == "pending"
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                result = call("/api/service/result")
+                if result["status"] != "pending":
+                    assert result["status"] == "verified", result["message"]
+                    print("PASS: real Hermes user gateway installed and running under systemd")
+                    return
+                time.sleep(2)
+            raise AssertionError("User gateway operation did not finish.")
         finally:
             app.terminate()
 

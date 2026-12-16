@@ -1,0 +1,172 @@
+"""User-scope operations for the qualified host tools."""
+from pathlib import Path
+import grp
+import hashlib
+import ipaddress
+import re
+import os
+import shutil
+import subprocess
+
+from hcm.privilege import write_record
+from hcm.vendor import run_bounded
+
+HOST_TOOLS = "/usr/bin:/usr/sbin:/bin:/sbin"
+GATEWAY_UNIT = "hermes-gateway.service"
+ENGINE = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
+
+
+def read_state(arguments):
+    result = subprocess.run(arguments, capture_output=True, timeout=8, check=False,
+                            text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def trusted_hermes(home):
+    launcher = home / ".local/bin/hermes"
+    if not launcher.is_file() or launcher.resolve().owner() != home.owner():
+        raise ValueError("The standard Hermes launcher is unavailable or belongs to another user.")
+    return str(launcher)
+
+
+def gateway_config(home):
+    profiles = home / ".hermes/profiles"
+    if profiles.exists() and any(profiles.iterdir()):
+        raise ValueError("Existing named profiles need a qualified gateway migration plan.")
+    result = {}
+    for name in ("config.yaml", ".env"):
+        path = home / ".hermes" / name
+        if path.is_symlink():
+            raise ValueError("Gateway configuration uses a symlink.")
+        if path.is_file():
+            raw = path.read_bytes()
+            if len(raw) > 262144:
+                raise ValueError("Gateway configuration exceeds the supported inspection size.")
+            if name == ".env" and re.search(rb"(?m)^\s*(?:export\s+)?(?:API_SERVER_HOST|WEBHOOK_HOST)\s*=", raw):
+                raise ValueError("Custom gateway listener overrides require inspection.")
+            if name == "config.yaml" and re.search(rb"""(?mi)(?:^|[,{])\s*['"]?(?:host|bind|listen_address|bind_address)['"]?\s*:""", raw):
+                raise ValueError("Custom host configuration requires inspection before gateway startup.")
+            result[name] = hashlib.sha256(raw).hexdigest()
+    return result
+
+
+def verify_gateway_listener():
+    pid = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "MainPID", "--value", GATEWAY_UNIT])
+    sockets = read_state(["/usr/bin/ss", "-H", "-ltnp"])
+    if not pid or not pid.isdigit() or pid == "0" or sockets is None:
+        raise ValueError("Gateway listener state could not be inspected.")
+    for line in sockets.splitlines():
+        if f"pid={pid}," not in line:
+            continue
+        address = line.split()[3].rsplit(":", 1)[0].strip("[]")
+        try:
+            loopback = ipaddress.ip_address(address.split("%", 1)[0]).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            raise ValueError("Gateway exposes a non-loopback TCP listener.")
+
+
+def preview(home, kind):
+    if kind == "engine":
+        socket_path = Path("/var/run/docker.sock")
+        if not Path(ENGINE[0]).is_file() or not socket_path.is_socket():
+            raise ValueError("A running in-distro Docker Engine is required.")
+        try:
+            docker_group = grp.getgrnam("docker")
+        except KeyError:
+            raise ValueError("The Docker group is unavailable.") from None
+        socket_stat = socket_path.stat()
+        if socket_stat.st_uid != 0 or socket_stat.st_gid != docker_group.gr_gid:
+            raise ValueError("Docker socket ownership is inconsistent with the Linux engine.")
+        if docker_group.gr_gid not in (*os.getgroups(), os.getgid()):
+            raise ValueError("Your current session lacks the Docker group. Re-login before verifying the engine.")
+        vendor = read_state(ENGINE + ["info", "--format", "{{.OperatingSystem}}"])
+        if vendor is None or not vendor.startswith("Ubuntu"):
+            raise ValueError("Docker did not identify a compatible Ubuntu Linux engine on the local socket.")
+        return {"kind": kind, "actions": [ENGINE + ["run", "--rm", "hello-world"],
+                                         ENGINE + ["pull", "nousresearch/hermes-sandbox:desktop"]],
+                "effect": "Run the vendor smoke container and pull the standard Hermes sandbox image."}
+    if kind == "desktop":
+        if "wsl2" in os.uname().release.lower():
+            raise ValueError("Install native Windows Hermes Desktop for use with WSL2.")
+        launcher = trusted_hermes(home)
+        if shutil.which("gcc", path=HOST_TOOLS) is None:
+            raise ValueError("Install the compiler prerequisite before building Desktop.")
+        return {"kind": kind, "actions": [[launcher, "desktop"]],
+                "effect": "Build and launch Hermes Desktop in your graphical session."}
+    if kind == "gateway":
+        launcher = trusted_hermes(home)
+        linger = read_state(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", home.owner()])
+        if linger != "yes":
+            raise ValueError("Verify systemd and enable user linger before installing the user gateway.")
+        if read_state(["/usr/bin/systemctl", "--user", "show-environment"]) is None:
+            raise ValueError("The user systemd manager is unreachable.")
+        unit = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
+        if unit != "not-found":
+            raise ValueError("An installed or unknown gateway needs discovery before replacement.")
+        # Refuse existing unit variants before the vendor install can offer to remove them.
+        locations = [home / ".config/systemd/user", Path("/etc/systemd/system"),
+                     Path("/usr/lib/systemd/user"), Path("/etc/systemd/user")]
+        if any(any(root.glob("*hermes*")) for root in locations if root.is_dir()):
+            raise ValueError("Existing Hermes systemd assets require a separate replacement plan.")
+        return {"kind": kind, "settings": gateway_config(home),
+                "actions": [[launcher, "gateway", "install"], [launcher, "gateway", "start"],
+                            ["/usr/bin/systemctl", "--user", "is-active", GATEWAY_UNIT]],
+                "recovery": ["/usr/bin/systemctl", "--user", "stop", GATEWAY_UNIT],
+                "effect": "Install and start the default gateway as a persistent user service. Stop it if startup or listener verification fails."}
+    raise ValueError("Unknown user-scope operation.")
+
+
+def run(home, plan, record):
+    result = {"status": "failed", "message": "Operation interrupted or failed.", "completed": []}
+    started = False
+    try:
+        kind = plan["kind"]
+        if preview(home, kind) != plan:
+            raise ValueError("The target changed after preview.")
+        env = {"HOME": str(home), "USER": home.owner(), "LOGNAME": home.owner(),
+               "PATH": f"{home}/.local/bin:{HOST_TOOLS}", "LC_ALL": "C.UTF-8"}
+        for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"):
+            if os.environ.get(name):
+                env[name] = os.environ[name]
+        for arguments in plan["actions"]:
+            argv = ["/usr/bin/setpriv", "--no-new-privs", *arguments]
+            if kind == "desktop":
+                process = subprocess.Popen(argv, cwd=home, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           start_new_session=True)
+                try:
+                    status = process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    result.update(status="running", message="Desktop process started. Verify the opened window.")
+                    return
+                if status:
+                    raise ValueError(f"Desktop launcher exited with status {status}.")
+                result.update(status="launched", message="Desktop launcher exited successfully. Verify the opened window.")
+                return
+            if kind == "gateway" and arguments[1:] == ["gateway", "start"]:
+                if gateway_config(home) != plan["settings"]:
+                    raise ValueError("Gateway configuration changed during installation.")
+                started = True
+            status, _ = run_bounded(argv, home=home, env=env, timeout=480)
+            if status:
+                raise ValueError(f"{Path(arguments[0]).name} exited with status {status}. Check detected state before retrying.")
+            result["completed"].append(arguments)
+            write_record(record, {**result, "status": "pending"})
+        if kind == "gateway":
+            verify_gateway_listener()
+        result.update(status="verified", message="The selected operation and its checks completed.")
+    except ValueError as error:
+        result["message"] = str(error)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if started and result["status"] == "failed":
+            try:
+                status, _ = run_bounded(plan["recovery"], home=home, env=env, timeout=30)
+                if status:
+                    result["message"] += " Gateway stop did not verify."
+            except (OSError, subprocess.SubprocessError):
+                result["message"] += " Gateway stop did not complete."
+        write_record(record, result)

@@ -78,6 +78,22 @@
 <button id="prerequisite-cancel" class="secondary" type="button">Cancel</button>
 </div>
 </section>
+<section aria-labelledby="user-services">
+<h2 id="user-services">Engine and user services</h2>
+<label for="service-kind">Action</label>
+<select id="service-kind">
+<option value="engine">Verify Docker and pull the Hermes sandbox</option>
+<option value="desktop">Launch Hermes Desktop</option>
+<option value="gateway">Install and start the Hermes user gateway</option>
+</select>
+<button id="service-plan" type="button">Preview user operation</button>
+<div id="service-preview" hidden>
+<p id="service-effect"></p>
+<pre id="service-commands"></pre>
+<button id="service-apply" type="button">Confirm and run</button>
+<button id="service-cancel" class="secondary" type="button">Cancel</button>
+</div>
+</section>
 <p id="status" role="status"></p>
 </main>
 </body>

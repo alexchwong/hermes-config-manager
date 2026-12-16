@@ -282,3 +282,45 @@ byId("prerequisite-apply").addEventListener("click", async () => {
         report(error);
     }
 });
+
+let serviceCode = null;
+function clearServicePlan() {
+    serviceCode = null;
+    byId("service-preview").hidden = true;
+}
+byId("service-cancel").addEventListener("click", clearServicePlan);
+byId("service-kind").addEventListener("change", clearServicePlan);
+byId("service-plan").addEventListener("click", async () => {
+    clearServicePlan();
+    try {
+        const kind = byId("service-kind").value;
+        const plan = await api("/api/service/plan", {kind});
+        if (byId("service-kind").value !== kind) return;
+        serviceCode = plan.code;
+        byId("service-effect").textContent = plan.effect;
+        byId("service-commands").textContent = [
+            ...plan.argv.map((argv) => argv.join(" ")),
+            ...(plan.recovery ? ["If verification fails: " + plan.recovery.join(" ")] : []),
+        ].join("\n");
+        byId("service-preview").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+byId("service-apply").addEventListener("click", async () => {
+    if (!serviceCode) return;
+    const code = serviceCode;
+    clearServicePlan();
+    try {
+        await api("/api/service/apply", {code});
+        status.textContent = "Running confirmed operation.";
+        let result;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            result = await api("/api/service/result");
+        } while (result.status === "pending");
+        status.textContent = result.message;
+    } catch (error) {
+        report(error);
+    }
+});

@@ -13,7 +13,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from hcm import vendor
+from hcm import services, vendor
 from hcm.discovery import asset, discover, windows_status
 from hcm.privilege import code_for, current_plan, docker_plan, prerequisite_plan, write_record, wsl_plan
 from hcm.workspace import Workspace, private_directory
@@ -82,13 +82,13 @@ class Handler(BaseHTTPRequestHandler):
             if process.poll() is not None and result["status"] == "pending":
                 result = {"status": "interrupted", "message": "Terminal closed before the result was verified."}
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running.")})
-        elif self.path == "/api/hermes/result":
+        elif self.path in ("/api/hermes/result", "/api/service/result"):
             job = self.server.vendor_job
             if job is None:
-                self.reply(404, {"error": "No Hermes installation started in this session."})
+                self.reply(404, {"error": "No user operation started in this session."})
                 return
             result = json.loads(job[1].read_text())
-            self.reply(200, {"status": result["status"], "message": result.get("message", "Installer is running.")})
+            self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running.")})
         elif self.path == "/api/discovery":
             entries = discover(self.server.workspace.home, self.server.platform)
             if "WSL2" in self.server.platform:
@@ -140,6 +140,25 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Preview this change again before confirming.")
                 del self.server.plans[plan_id]
                 self.reply(200, self.server.workspace.apply(approved[1], code))
+            elif self.path == "/api/service/plan":
+                plan = services.preview(self.server.workspace.home, request.get("kind"))
+                planned = {**plan, "argv": [["/usr/bin/setpriv", "--no-new-privs", *argv] for argv in plan["actions"]]}
+                code = code_for(planned)
+                self.server.plans.clear()
+                self.server.plans["service"] = (code, plan)
+                self.reply(200, {"code": code, **planned})
+            elif self.path == "/api/service/apply":
+                approved = self.server.plans.get("service")
+                if approved is None or request.get("code") != approved[0]:
+                    raise ValueError("Preview the user operation again before confirming.")
+                code, plan = approved
+                del self.server.plans["service"]
+                record = self.server.workspace.state / f"service-{code}.json"
+                write_record(record, {"status": "pending", "plan": plan})
+                worker = threading.Thread(target=services.run, args=(self.server.workspace.home, plan, record))
+                self.server.vendor_job = (worker, record)
+                worker.start()
+                self.reply(202, {"status": "pending"})
             elif self.path == "/api/hermes/plan":
                 plan = vendor.plan(self.server.workspace.home)
                 code = code_for(plan)
