@@ -12,9 +12,10 @@ fi
 sudo useradd -m -s /bin/bash hcmvendor
 if [ "$agents" = 1 ] || [ "$removal" = 1 ]; then
     sudo apt-get install -y -qq python3-yaml >/dev/null
+    sudo usermod -aG docker hcmvendor
+    sudo -u hcmvendor /usr/bin/docker --host unix:///var/run/docker.sock ps --quiet >/dev/null
 fi
 if [ "$agents" = 1 ]; then
-    sudo usermod -aG docker hcmvendor
     sudo -u hcmvendor /usr/bin/docker --host unix:///var/run/docker.sock pull nousresearch/hermes-sandbox:desktop
 fi
 sudo install -d -o hcmvendor -g hcmvendor /home/hcmvendor/fixture
