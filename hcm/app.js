@@ -154,3 +154,47 @@ byId("discover").addEventListener("click", async () => {
         button.disabled = false;
     }
 });
+
+let hermesCode = null;
+function clearHermesPlan() {
+    hermesCode = null;
+    byId("hermes-preview").hidden = true;
+}
+
+byId("hermes-cancel").addEventListener("click", clearHermesPlan);
+byId("hermes-plan").addEventListener("click", async () => {
+    clearPlan();
+    clearDockerPlan();
+    clearHermesPlan();
+    try {
+        const plan = await api("/api/hermes/plan", {});
+        hermesCode = plan.code;
+        byId("hermes-effect").textContent = plan.effect;
+        byId("hermes-commands").textContent = [
+            plan.url, "SHA-256 " + plan.sha256, plan.argv.join(" "), ...plan.paths,
+        ].join("\n");
+        byId("hermes-preview").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+
+byId("hermes-apply").addEventListener("click", async () => {
+    if (!hermesCode) {
+        return;
+    }
+    const code = hermesCode;
+    clearHermesPlan();
+    try {
+        await api("/api/hermes/apply", {code});
+        status.textContent = "Hermes installation is running.";
+        let result;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            result = await api("/api/hermes/result");
+        } while (result.status === "pending");
+        status.textContent = result.message;
+    } catch (error) {
+        report(error);
+    }
+});

@@ -13,6 +13,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from hcm import vendor
 from hcm.discovery import discover
 from hcm.privilege import code_for, docker_plan, write_record
 from hcm.workspace import Workspace, private_directory
@@ -26,6 +27,7 @@ class LocalServer(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.plans = {}
         self.popup = None
+        self.vendor_job = None
         super().__init__(("127.0.0.1", 0), Handler)
         self.authority = f"127.0.0.1:{self.server_port}"
 
@@ -80,6 +82,13 @@ class Handler(BaseHTTPRequestHandler):
             if process.poll() is not None and result["status"] == "pending":
                 result = {"status": "interrupted", "message": "Terminal closed before the result was verified."}
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running.")})
+        elif self.path == "/api/hermes/result":
+            job = self.server.vendor_job
+            if job is None:
+                self.reply(404, {"error": "No Hermes installation started in this session."})
+                return
+            result = json.loads(job[1].read_text())
+            self.reply(200, {"status": result["status"], "message": result.get("message", "Installer is running.")})
         elif self.path == "/api/discovery":
             self.reply(200, {"assets": discover(self.server.workspace.home, self.server.platform)})
         elif self.path == "/api/overview":
@@ -103,6 +112,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.popup and self.server.popup[0].poll() is None:
                 self.reply(409, {"error": "A privileged terminal is running."})
                 return
+            if self.server.vendor_job and self.server.vendor_job[0].is_alive():
+                self.reply(409, {"error": "Hermes installation is in progress."})
+                return
             length = int(self.headers.get("Content-Length", "0"))
             if not (0 < length <= 8192) or self.headers.get("Content-Type") != "application/json":
                 raise ValueError("Expected a small JSON request.")
@@ -125,6 +137,24 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Preview this change again before confirming.")
                 del self.server.plans[plan_id]
                 self.reply(200, self.server.workspace.apply(approved[1], code))
+            elif self.path == "/api/hermes/plan":
+                plan = vendor.plan(self.server.workspace.home)
+                code = code_for(plan)
+                self.server.plans.clear()
+                self.server.plans["hermes"] = (code, plan)
+                self.reply(200, {"code": code, **plan})
+            elif self.path == "/api/hermes/apply":
+                approved = self.server.plans.get("hermes")
+                if approved is None or request.get("code") != approved[0]:
+                    raise ValueError("Preview the installer again before confirming.")
+                code, plan = approved
+                del self.server.plans["hermes"]
+                record = self.server.workspace.state / f"vendor-{code}.json"
+                write_record(record, {"status": "pending", "plan": plan})
+                worker = threading.Thread(target=vendor.install, args=(self.server.workspace.home, plan, record))
+                self.server.vendor_job = (worker, record)
+                worker.start()
+                self.reply(202, {"status": "pending"})
             elif self.path == "/api/docker/plan":
                 if not shutil.which("xterm"):
                     raise ValueError("A working xterm popup is required for sudo.")

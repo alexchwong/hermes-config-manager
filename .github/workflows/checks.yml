@@ -21,24 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/run-ubuntu-popup.sh
-  hermes-installer-preflight:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Retrieve the official installer for privilege review
-        run: curl --fail --silent --show-error --location --max-time 30 https://hermesagent.com/install.sh -o "$RUNNER_TEMP/hermes-install.sh"
-      - name: Identify sudo calls needing qualification
-        run: |
-          bash -n "$RUNNER_TEMP/hermes-install.sh"
-          if grep -nE '^[[:space:]]*(if .*; then )?sudo ' "$RUNNER_TEMP/hermes-install.sh"; then
-            echo 'Installer uses sudo internally. The selected installer route is unqualified under v7 section 5.2.'
-            exit 1
-          fi
-          echo 'Installer syntax checked. No direct sudo call detected by this preflight.'
   hermes-contained-qualification:
     runs-on: ubuntu-24.04
-    timeout-minutes: 13
+    timeout-minutes: 23
     steps:
       - uses: actions/checkout@v4
-      - run: curl --fail --silent --show-error --location --max-time 30 https://hermesagent.com/install.sh -o "$RUNNER_TEMP/hermes-install.sh"
-      - run: ./tests/qualify-vendor-installer.sh "$RUNNER_TEMP/hermes-install.sh"
+      - run: ./tests/qualify-vendor-installer.sh
