@@ -46,6 +46,8 @@ Installing the Docker package and joining the Docker group are separate actions.
 
 The Hermes installer verifies the vendor script's digest first. If Hermes Doctor reports findings after install, the page shows the count. Run `hermes doctor` in your terminal for the details.
 
+To set up the gateway, enable linger with the terminal prompt, then preview and install the user gateway. Preview **Start the installed Hermes user gateway** separately. The app checks its listeners before enabling the service for future sessions.
+
 ## Windows 11 and WSL2
 
 Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking and registers startup for that distro. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.

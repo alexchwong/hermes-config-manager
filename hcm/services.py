@@ -7,12 +7,14 @@ import re
 import os
 import shutil
 import subprocess
+import threading
 
 from hcm.privilege import write_record
-from hcm.vendor import run_bounded
+from hcm.vendor import run_bounded, tool_path
 
 HOST_TOOLS = "/usr/bin:/usr/sbin:/bin:/sbin"
 GATEWAY_UNIT = "hermes-gateway.service"
+USER_SYSTEMCTL = ["/usr/bin/systemctl", "--user"]
 ENGINE = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 
 
@@ -93,8 +95,10 @@ def preview(home, kind):
         launcher = trusted_hermes(home)
         if shutil.which("gcc", path=HOST_TOOLS) is None:
             raise ValueError("Install the compiler prerequisite before building Desktop.")
+        if not any(os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY")):
+            raise ValueError("Open Hermes Config Manager from a graphical Ubuntu session to launch Desktop.")
         return {"kind": kind, "actions": [[launcher, "desktop"]],
-                "effect": "Build and launch Hermes Desktop in your graphical session."}
+                "effect": "Build and launch Hermes Desktop in your graphical session. On systems that restrict user namespaces, Hermes may launch Electron without its Chromium sandbox."}
     if kind in {"gateway-install", "gateway-start"}:
         launcher = trusted_hermes(home)
         linger = read_state(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", home.owner()])
@@ -112,11 +116,14 @@ def preview(home, kind):
             active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])
             if active not in {"inactive", "failed"}:
                 raise ValueError("The gateway is already running or in an uncertain state.")
+            if read_state(USER_SYSTEMCTL + ["show", "-p", "UnitFileState", "--value", GATEWAY_UNIT]) != "disabled":
+                raise ValueError("Expected a disabled gateway unit before first startup.")
             return {"kind": kind, "settings": settings,
                     "actions": [[launcher, "gateway", "start"],
-                                ["/usr/bin/systemctl", "--user", "is-active", GATEWAY_UNIT]],
-                    "recovery": ["/usr/bin/systemctl", "--user", "stop", GATEWAY_UNIT],
-                    "effect": "Start the installed user gateway with the current configuration. Stop it if startup or listener verification fails."}
+                                USER_SYSTEMCTL + ["is-active", GATEWAY_UNIT],
+                                USER_SYSTEMCTL + ["enable", GATEWAY_UNIT]],
+                    "recovery": USER_SYSTEMCTL + ["disable", "--now", GATEWAY_UNIT],
+                    "effect": "Start the installed user gateway and verify its listeners before enabling it on sign-in. Stop and disable it if verification or enablement fails."}
         if unit != "not-found":
             raise ValueError("An installed or unknown gateway needs discovery before replacement.")
         locations = [home / ".config/systemd/user", Path("/etc/systemd/system"),
@@ -124,8 +131,8 @@ def preview(home, kind):
         if any(any(root.glob("*hermes*")) for root in locations if root.is_dir()):
             raise ValueError("Existing Hermes systemd assets require a separate replacement plan.")
         return {"kind": kind, "settings": settings,
-                "actions": [[launcher, "gateway", "install"]],
-                "effect": "Install the default user gateway unit. Hermes may initialise its configuration; private backups are saved before it runs."}
+                "actions": [[launcher, "gateway", "install", "--no-start-now", "--no-start-on-login"]],
+                "effect": "Install the default gateway unit in a disabled state. Hermes may initialise its configuration; private backups are saved before it runs."}
     raise ValueError("Unknown user-scope operation.")
 
 
@@ -146,6 +153,33 @@ def save_gateway_backup(home, record, settings):
             copy.write(content)
 
 
+def cleanup_desktop_tools(process, tools):
+    process.wait()
+    shutil.rmtree(tools, ignore_errors=True)
+
+
+def launch_desktop(argv, home, env, record):
+    tools = record.parent / (record.stem + "-desktop-tools")
+    tool_path(tools)
+    cleanup_deferred = False
+    try:
+        process = subprocess.Popen(argv, cwd=home, env={**env, "PATH": str(tools)},
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            status = process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=cleanup_desktop_tools, args=(process, tools), daemon=True).start()
+            cleanup_deferred = True
+            return {"status": "running", "message": "Desktop process started. Verify the opened window."}
+        if status:
+            raise ValueError(f"Desktop launcher exited with status {status}.")
+        return {"status": "launched", "message": "Desktop launcher exited successfully. Verify the opened window."}
+    finally:
+        if not cleanup_deferred:
+            shutil.rmtree(tools, ignore_errors=True)
+
+
 def run(home, plan, record):
     result = {"status": "failed", "message": "Operation interrupted or failed.", "completed": []}
     started = False
@@ -163,34 +197,28 @@ def run(home, plan, record):
         for arguments in plan["actions"]:
             argv = ["/usr/bin/setpriv", "--no-new-privs", *arguments]
             if kind == "desktop":
-                process = subprocess.Popen(argv, cwd=home, env=env, stdin=subprocess.DEVNULL,
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                           start_new_session=True)
-                try:
-                    status = process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    result.update(status="running", message="Desktop process started. Verify the opened window.")
-                    return
-                if status:
-                    raise ValueError(f"Desktop launcher exited with status {status}.")
-                result.update(status="launched", message="Desktop launcher exited successfully. Verify the opened window.")
+                result.update(launch_desktop(argv, home, env, record))
                 return
             if kind == "gateway-start" and arguments[1:] == ["gateway", "start"]:
                 if gateway_config(home) != plan["settings"]:
                     raise ValueError("Gateway configuration changed during installation.")
                 started = True
+            if kind == "gateway-start" and arguments == USER_SYSTEMCTL + ["enable", GATEWAY_UNIT]:
+                verify_gateway_listener()
             status, _ = run_bounded(argv, home=home, env=env, timeout=480)
             if status:
                 raise ValueError(f"{Path(arguments[0]).name} exited with status {status}. Check detected state before retrying.")
             result["completed"].append(arguments)
             write_record(record, {**result, "status": "pending"})
         if kind == "gateway-start":
-            verify_gateway_listener()
+            if read_state(USER_SYSTEMCTL + ["is-enabled", GATEWAY_UNIT]) != "enabled":
+                raise ValueError("Gateway startup succeeded but enablement could not be verified.")
         elif kind == "gateway-install":
             loaded = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
             active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])
-            if loaded != "loaded" or active != "inactive":
-                raise ValueError("Could not verify the inactive installed gateway unit.")
+            enabled = read_state(USER_SYSTEMCTL + ["show", "-p", "UnitFileState", "--value", GATEWAY_UNIT])
+            if (loaded, active, enabled) != ("loaded", "inactive", "disabled"):
+                raise ValueError("Could not verify the gateway unit as installed, inactive and disabled.")
             result.update(status="verified", message="Gateway unit installed. Preview gateway start to verify the current configuration.")
             return
         result.update(status="verified", message="The selected operation and its checks completed.")

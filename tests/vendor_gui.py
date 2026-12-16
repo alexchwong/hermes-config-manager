@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import secrets
+import signal
 from pathlib import Path
 import subprocess
 import time
@@ -58,7 +59,21 @@ def main():
                     time.sleep(2)
                 else:
                     raise AssertionError(f"{kind} did not finish.")
-            print("PASS: real Hermes user gateway installed and running under systemd")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                connection = http.client.HTTPConnection("127.0.0.1", 18642, timeout=2)
+                try:
+                    connection.request("GET", "/health")
+                    if connection.getresponse().status == 200:
+                        break
+                except OSError:
+                    pass
+                finally:
+                    connection.close()
+                time.sleep(1)
+            else:
+                raise AssertionError("The gateway did not serve its loopback health endpoint.")
+            print("PASS: real Hermes user gateway installed, enabled and serving on loopback under systemd")
 
             if os.environ.get("HCM_QUALIFY_DESKTOP") == "1":
                 desktop = call("/api/service/plan", {"kind": "desktop"})
@@ -70,6 +85,10 @@ def main():
                     windows = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Hermes"],
                                              capture_output=True, text=True, timeout=10)
                     if windows.returncode == 0 and windows.stdout.strip():
+                        window = windows.stdout.splitlines()[0]
+                        pid = subprocess.check_output(["xdotool", "getwindowpid", window],
+                                                      text=True, timeout=10).strip()
+                        os.kill(int(pid), signal.SIGTERM)
                         print("PASS: visible Hermes Desktop window in Xvfb")
                         return
                     time.sleep(3)

@@ -2,11 +2,22 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from hcm.services import save_gateway_backup
+from hcm.services import preview, save_gateway_backup
 
 
 class GatewayBackupTest(unittest.TestCase):
+    def test_gateway_install_refuses_implicit_start_and_enable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            with patch("hcm.services.trusted_hermes", return_value="/test/hermes"), \
+                 patch("hcm.services.read_state", side_effect=["yes", "", "not-found"]):
+                plan = preview(home, "gateway-install")
+            self.assertEqual(plan["actions"], [
+                ["/test/hermes", "gateway", "install", "--no-start-now", "--no-start-on-login"]
+            ])
+
     def test_writes_private_exact_backup_and_checks_preview_hash(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)

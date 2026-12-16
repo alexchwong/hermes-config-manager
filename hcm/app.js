@@ -44,7 +44,7 @@ api("/api/overview").then((overview) => {
         byId("commands").append(term, definition);
     }
     if (overview.pending.length) {
-        status.textContent = "Incomplete workspace changes: " + overview.pending.join(", ");
+        status.textContent = "Incomplete operations or workspace changes: " + overview.pending.join(", ");
     }
 }).catch(report);
 

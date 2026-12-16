@@ -14,7 +14,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from hcm import services, ssh_setup, vendor
-from hcm.discovery import asset, discover, windows_status, wsl_hardening
+from hcm.discovery import asset, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import code_for, current_plan, docker_plan, prerequisite_plan, ssh_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
 
@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
             result = json.loads(job[1].read_text())
             self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running.")})
         elif self.path == "/api/discovery":
-            entries = discover(self.server.workspace.home, self.server.platform)
+            entries = discover(self.server.workspace.home, self.server.platform, self.server.workspace.state)
             if "WSL2" in self.server.platform:
                 entries.append(asset("Windows helper", "WSL status", windows_status(self.server.workspace.state)))
                 entries.extend(wsl_hardening())
@@ -100,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
                 "platform": self.server.platform,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
                 "defaultPath": str(self.server.workspace.home / "hermes-work"),
-                "pending": self.server.workspace.pending(),
+                "pending": self.server.workspace.pending() + pending_operations(self.server.workspace.state),
             })
         else:
             self.reply(404, {"error": "Unknown route."})
