@@ -75,7 +75,7 @@ class Workspace:
         if self.preview(plan["path"]) != plan:
             raise ValueError("Workspace state changed. Review a new plan.")
         target = Path(plan["path"])
-        entry = {"path": str(target), "status": "pending", "completed": []}
+        entry = {"path": str(target), "status": "pending", "before": plan["entries"], "completed": []}
         self.write_journal(code, entry)
         flags = os.O_NOFOLLOW | os.O_DIRECTORY | os.O_RDONLY
         with ExitStack() as stack:

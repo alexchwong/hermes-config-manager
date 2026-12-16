@@ -14,7 +14,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from hcm import services, ssh_setup, vendor
-from hcm.discovery import asset, discover, windows_status
+from hcm.discovery import asset, discover, windows_status, wsl_hardening
 from hcm.privilege import code_for, current_plan, docker_plan, prerequisite_plan, ssh_plan, write_record, wsl_plan
 from hcm.workspace import Workspace, private_directory
 
@@ -93,6 +93,7 @@ class Handler(BaseHTTPRequestHandler):
             entries = discover(self.server.workspace.home, self.server.platform)
             if "WSL2" in self.server.platform:
                 entries.append(asset("Windows helper", "WSL status", windows_status(self.server.workspace.state)))
+                entries.extend(wsl_hardening())
             self.reply(200, {"assets": entries})
         elif self.path == "/api/overview":
             self.reply(200, {

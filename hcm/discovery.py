@@ -114,3 +114,42 @@ def windows_status(state):
         return f"Configured mode: {mode}. Effective networking mode remains unverified."
     except (OSError, ValueError, KeyError, TypeError):
         return "Unknown. No valid Windows helper status."
+
+
+def wsl_hardening():
+    if "wsl2" not in os.uname().release.lower():
+        return []
+    results = []
+    try:
+        if Path("/proc/1/comm").read_text().strip() == "systemd":
+            results.append(asset("Systemd", "Pass", "Running as PID 1."))
+        else:
+            results.append(asset("Systemd", "Fail", "PID 1 is not systemd."))
+    except OSError:
+        results.append(asset("Systemd", "Unknown", "PID 1 could not be inspected."))
+    try:
+        records = Path("/proc/self/mountinfo").read_text().splitlines()
+        windows_mounts = []
+        binfmt = False
+        for record in records:
+            fields, _, filesystem = record.partition(" - ")
+            path = fields.split()[4]
+            if filesystem.startswith("binfmt_misc "):
+                binfmt = True
+            if path == "/mnt/c" or filesystem.startswith("drvfs ") or (
+                    filesystem.startswith("9p ") and "aname=drvfs" in filesystem):
+                windows_mounts.append(path)
+        results.append(asset("Windows drives", "Fail" if windows_mounts else "Pass",
+                             ", ".join(windows_mounts) or "No standard Windows drive mounts detected."))
+        interop = Path("/proc/sys/fs/binfmt_misc/WSLInterop")
+        if interop.is_file():
+            enabled = interop.read_text().splitlines()[0] == "enabled"
+            results.append(asset("Windows interop", "Fail" if enabled else "Pass",
+                                 "WSLInterop handler is " + ("enabled." if enabled else "disabled.")))
+        else:
+            results.append(asset("Windows interop", "Unknown",
+                                 "No usable WSLInterop handler was reported." if binfmt
+                                 else "The binfmt handler table could not be inspected."))
+    except (OSError, IndexError):
+        results.append(asset("WSL mount and interop state", "Unknown", "Could not inspect the running distro."))
+    return results
