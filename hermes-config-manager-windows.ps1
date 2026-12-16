@@ -54,13 +54,18 @@ function Get-Digest([string]$file) {
     return $null
 }
 
+function Invoke-WslPython([string]$source, [string[]]$arguments = @()) {
+    $program = [Convert]::ToBase64String($utf8.GetBytes($source))
+    & $wsl -d $Distro --exec python3 -c 'import base64,sys;sys.argv.pop(0);exec(base64.b64decode(sys.argv[0]))' $program @arguments
+}
+
 function Send-Status([string]$configured) {
     $status = @{ schema = 1; distro = $Distro; configuredMode = $configured
                  recordedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                  observedMode = $null }
     $encoded = [Convert]::ToBase64String($utf8.GetBytes(($status | ConvertTo-Json -Compress)))
     $writer = 'import base64,os,pathlib,stat,sys,tempfile; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; p.mkdir(mode=0o700,parents=True,exist_ok=True); s=p.lstat(); assert stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o700; f=tempfile.NamedTemporaryFile(dir=p,delete=False); f.write(base64.b64decode(sys.argv[1])); f.close(); os.replace(f.name,p/"windows-status.json")'
-    & $wsl -d $Distro --exec python3 -c $writer $encoded
+    Invoke-WslPython $writer @($encoded)
     if ($LASTEXITCODE -ne 0) { throw 'The distro refused the private status file.' }
 }
 
@@ -94,8 +99,18 @@ if ($Setup) {
     $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
     $mode = if ((Get-Digest $config) -eq $saved.installedHash) { 'mirrored' } else { 'unknown' }
     Send-Status $mode
-    $keep = 'import fcntl,os,pathlib,time; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; f=(p/"windows-lifetime.lock").open("a"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); exec("while (p/"windows-status.json").is_file():\n time.sleep(3)")'
-    & $wsl -d $Distro --exec python3 -c $keep
+    $keep = @'
+import fcntl
+import os
+import pathlib
+import time
+path = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "hermes-config-manager"
+with (path / "windows-lifetime.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    while (path / "windows-status.json").is_file():
+        time.sleep(3)
+'@
+    Invoke-WslPython $keep
     if ($LASTEXITCODE -ne 0) { throw 'The WSL keep-running process could not start.' }
 } elseif ($Uninstall) {
     if (-not (Test-Path -LiteralPath $record)) { return }
@@ -103,7 +118,7 @@ if ($Setup) {
     if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Selectively restore it before removing this record.' }
     if (-not $PSCmdlet.ShouldProcess("$config and $link", 'Restore the original WSL configuration and remove the managed Startup shortcut')) { return }
     $clear = 'import os,pathlib; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; (p/"windows-status.json").unlink(missing_ok=True)'
-    & $wsl -d $Distro --exec python3 -c $clear
+    Invoke-WslPython $clear
     if ($LASTEXITCODE -ne 0) { throw 'The distro refused cleanup. The setup record was preserved.' }
     if ($saved.original) {
         Copy-Item -LiteralPath $backup -Destination $config -Force
