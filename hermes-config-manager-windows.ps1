@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
 $config = Join-Path $env:USERPROFILE '.wslconfig'
-$state = Join-Path $env:LOCALAPPDATA 'HermesConfigManager'
+$state = Join-Path $env:LOCALAPPDATA 'hermes-config-manager'
 $record = Join-Path $state "wsl-$Distro.json"
 $backup = Join-Path $state "wsl-$Distro.original"
 $startup = [Environment]::GetFolderPath('Startup')
@@ -76,7 +76,10 @@ function Ensure-DesktopKey {
         throw 'The Desktop key pair is incomplete. Resolve it before setup.'
     }
     if (-not (Test-Path -LiteralPath $desktopKey)) {
-        if (-not $PSCmdlet.ShouldProcess($desktopKey, 'Generate the local Windows Desktop Ed25519 key pair')) { return }
+        if (-not $PSCmdlet.ShouldProcess($desktopKey, 'Generate the local Windows Desktop Ed25519 key pair')) {
+            if ($WhatIfPreference) { [void]$PSCmdlet.ShouldProcess('Windows clipboard', 'Copy the Desktop public key') }
+            return
+        }
         $keygen = Get-Command ssh-keygen.exe -ErrorAction Stop
         New-Item -ItemType Directory -Path (Split-Path -Parent $desktopKey) -Force | Out-Null
         & $keygen.Source -q -t ed25519 -f $desktopKey
@@ -93,6 +96,13 @@ function Ensure-DesktopKey {
 }
 
 if ($Setup) {
+    $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    if ($windows.InstallationType -ne 'Client' -or [int]$windows.CurrentBuildNumber -lt 22621) {
+        throw 'Mirrored networking requires Windows 11 version 22H2 or later.'
+    }
+    if (-not (Test-Path -LiteralPath $wsl -PathType Leaf)) {
+        throw 'WSL is unavailable. Install WSL and an Ubuntu 24.04 or later distro before setup.'
+    }
     if (Test-Path -LiteralPath $record) {
         $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
         if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Review it before continuing.' }
@@ -104,7 +114,11 @@ if ($Setup) {
     if (Test-Path -LiteralPath $link) { throw 'The Startup shortcut already exists outside this installation record.' }
     $original = if (Test-Path -LiteralPath $config) { [IO.File]::ReadAllText($config, $utf8) } else { '' }
     $replacement = Merge-Mirrored $original
-    if (-not $PSCmdlet.ShouldProcess("$config, $link and the local setup record", 'Back up configuration, set mirrored networking and register WSL startup')) { return }
+    if (-not $PSCmdlet.ShouldProcess("$config, $link, $record and the status file in $Distro",
+                                    'Back up configuration, set mirrored networking, register WSL startup and record status')) {
+        if ($WhatIfPreference) { Ensure-DesktopKey }
+        return
+    }
     New-Item -ItemType Directory -Path $state -Force | Out-Null
     $hadOriginal = Test-Path -LiteralPath $config
     if ($hadOriginal) { Copy-Item -LiteralPath $config -Destination $backup }

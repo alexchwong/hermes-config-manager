@@ -3,34 +3,48 @@
 set -eu
 docker run --rm --volume "$PWD:/source:ro" ubuntu:24.04 sh -ec '
     export DEBIAN_FRONTEND=noninteractive
-    apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=25 update -qq
-    apt-get install -y -qq sudo sudo-rs python3 >/dev/null
+    printf "%s\n" "deb http://archive.ubuntu.com/ubuntu noble main universe" >/tmp/hcm-noble.list
+    apt() {
+        apt-get -o Dir::Etc::sourcelist=/tmp/hcm-noble.list -o Dir::Etc::sourceparts=- \
+            -o Acquire::Retries=1 -o Acquire::http::Timeout=25 "$@"
+    }
+    apt update -qq
+    apt install -y -qq sudo sudo-rs python3 >/dev/null
     useradd -m -G sudo hcmpolicy
     mkdir /home/hcmpolicy/fixture
     cp -R /source/hcm /home/hcmpolicy/fixture/
+    cp /source/tests/sudo_policy_pty.py /home/hcmpolicy/fixture/
     chown -R hcmpolicy:hcmpolicy /home/hcmpolicy/fixture
     cd /home/hcmpolicy/fixture
-    printf "%s\n" "hcmpolicy ALL=(root) NOPASSWD: /usr/bin/apt-get install -y docker.io" >/etc/sudoers.d/99-hcm-fixture
-    chmod 0440 /etc/sudoers.d/99-hcm-fixture
-    runuser -u hcmpolicy -- python3 -c "
-from hcm.privilege import verify_policy
-try:
-    verify_policy({\"actions\": [[\"/usr/bin/apt-get\", \"install\", \"-y\", \"docker.io\"]]})
-except ValueError as error:
-    assert \"planned command\" in str(error), error
-else:
-    raise AssertionError(\"Mixed policy was accepted.\")
-print(\"PASS: classic sudo refused mixed passwordless policy before authentication\")
-"
-    runuser -u hcmpolicy -- python3 -c "
-from hcm import privilege
-privilege.SUDO = \"/usr/bin/sudo-rs\"
-try:
-    privilege.verify_policy({\"actions\": [[\"/usr/bin/apt-get\", \"install\", \"-y\", \"docker.io\"]]})
-except ValueError as error:
-    assert \"no verified policy adapter\" in str(error), error
-else:
-    raise AssertionError(\"Unqualified sudo-rs policy was accepted.\")
-print(\"PASS: unqualified sudo-rs refused before any privileged action\")
-"
+    export HCM_FIXTURE_PASSWORD=$(python3 -c "import secrets; print(secrets.token_hex(16))")
+    printf "%s:%s\n" hcmpolicy "$HCM_FIXTURE_PASSWORD" | chpasswd
+    configure_classic() {
+        printf "%s\n" "$@" >/etc/sudoers.d/99-hcm-fixture
+        chmod 0440 /etc/sudoers.d/99-hcm-fixture
+    }
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo password
+    configure_classic "hcmpolicy ALL=(ALL:ALL) NOPASSWD: ALL"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo passwordless
+    configure_classic "hcmpolicy ALL=(root) NOPASSWD: /usr/bin/id -u"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo mixed
+    configure_classic "hcmpolicy ALL=(ALL:ALL) !/usr/bin/id"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo denied
+    configure_classic "Defaults:hcmpolicy timestamp_type=ppid"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo unknown
+    rm /etc/sudoers.d/99-hcm-fixture
+    configure_rust() {
+        printf "%s\n" "root ALL=(ALL:ALL) ALL" "$@" >/etc/sudoers-rs
+        chmod 0440 /etc/sudoers-rs
+    }
+    configure_rust "%sudo ALL=(ALL:ALL) ALL"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo-rs password
+    configure_rust "%sudo ALL=(ALL:ALL) NOPASSWD: ALL"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo-rs passwordless
+    configure_rust "%sudo ALL=(ALL:ALL) ALL" "hcmpolicy ALL=(root) NOPASSWD: /usr/bin/id -u"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo-rs mixed
+    configure_rust "%sudo ALL=(ALL:ALL) /usr/bin/true"
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo-rs denied
+    rm /etc/sudoers-rs
+    mkdir /etc/sudoers-rs
+    runuser -u hcmpolicy -- python3 sudo_policy_pty.py sudo-rs unknown
 '

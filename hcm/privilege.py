@@ -25,6 +25,8 @@ DEFAULTS = (
     "\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty"
 )
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+CLASSIC_PASSWORD_REQUIRED = "sudo: a password is required"
+RUST_PASSWORD_REQUIRED = "sudo-rs: authentication failed: interaction required"
 
 
 def write_record(path, value):
@@ -40,7 +42,7 @@ def code_for(plan):
 
 
 def with_sudo(actions, effect):
-    policy = [[SUDO, "-k"], [SUDO, "-n", "true"]]
+    policy = [[SUDO, "--version"], [SUDO, "-k"], [SUDO, "-n", "true"]]
     policy.extend([[SUDO, "-n", "-l", "--", *action] for action in actions])
     policy.extend([[SUDO, "-v"], [SUDO, "-n", "-ll"]])
     return {"actions": actions, "diagnostics": policy,
@@ -244,13 +246,19 @@ def invoke(args, capture=False, timeout=15):
     return subprocess.run(args, env=ENV, text=True, capture_output=capture, timeout=timeout)
 
 
-def supported_listing(stdout, owner):
-    """Allow only the qualified Ubuntu classic sudo default. Refuse extra rules."""
+def supported_listing(stdout, owner, rust=False):
+    """Allow one password-required rule with the qualified ticket scope."""
+    header = rf"User {re.escape(owner)} may run the following commands on [^:\n]+:\n\n"
+    if rust:
+        # sudo-rs 0.2.2 scopes timestamps to the controlling terminal or parent
+        # process in RecordScope::for_process. It has no configurable global scope.
+        source = r"Sudoers entry:\n"
+    else:
+        header = (rf"Matching Defaults entries for {re.escape(owner)} on [^:\n]+:\n"
+                  rf"    {re.escape(DEFAULTS)}\n\n") + header
+        source = r"Sudoers entry: /etc/sudoers\n"
     expression = (
-        rf"Matching Defaults entries for {re.escape(owner)} on [^:\n]+:\n"
-        rf"    {re.escape(DEFAULTS)}\n\n"
-        rf"User {re.escape(owner)} may run the following commands on [^:\n]+:\n\n"
-        r"Sudoers entry: /etc/sudoers\n"
+        header + source +
         r"    RunAsUsers: ALL\n    RunAsGroups: ALL\n    Commands:\n\tALL\n"
     )
     return re.fullmatch(expression, stdout) is not None
@@ -258,22 +266,24 @@ def supported_listing(stdout, owner):
 
 def verify_policy(plan):
     version = invoke([SUDO, "--version"], capture=True)
-    if version.returncode != 0 or not re.match(r"^Sudo version 1\.9\.", version.stdout):
+    rust = version.stderr.strip() == "sudo-rs 0.2.2" and not version.stdout.strip()
+    if version.returncode != 0 or not (rust or re.match(r"^Sudo version 1\.9\.", version.stdout)):
         raise ValueError("This sudo implementation has no verified policy adapter.")
+    password_required = RUST_PASSWORD_REQUIRED if rust else CLASSIC_PASSWORD_REQUIRED
     if invoke([SUDO, "-k"], capture=True).returncode:
         raise ValueError("Could not invalidate sudo authentication.")
     probe = invoke([SUDO, "-n", "true"], capture=True)
-    if probe.returncode == 0 or probe.stderr.strip() != "sudo: a password is required":
+    if probe.returncode == 0 or probe.stderr.strip() != password_required:
         raise ValueError("Passwordless or unknown sudo policy.")
     for action in plan["actions"]:
         listing = invoke([SUDO, "-n", "-l", "--", *action], capture=True)
-        if listing.returncode == 0 or listing.stderr.strip() != "sudo: a password is required":
+        if listing.returncode == 0 or listing.stderr.strip() != password_required:
             raise ValueError("Passwordless, denied or unknown sudo policy for a planned command.")
     if invoke([SUDO, "-v"], timeout=120).returncode:
         raise ValueError("Sudo authentication failed.")
     listing = invoke([SUDO, "-n", "-ll"], capture=True)
     owner = pwd.getpwuid(os.getuid()).pw_name
-    if listing.returncode or not supported_listing(listing.stdout, owner):
+    if listing.returncode or not supported_listing(listing.stdout, owner, rust):
         raise ValueError("Effective sudo policy is outside the supported password-required policy.")
 
 

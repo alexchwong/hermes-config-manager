@@ -36,10 +36,19 @@ class PrivilegeTest(unittest.TestCase):
             self.assertNotIn([SUDO, "-v"], [call.args[0] for call in invoke.call_args_list])
 
     def test_unqualified_sudo_rs_refuses_even_if_present(self):
-        with patch("hcm.privilege.invoke", return_value=result(stdout="sudo-rs 0.2.5")) as invoke:
+        with patch("hcm.privilege.invoke", return_value=result(stderr="sudo-rs 0.2.5")) as invoke:
             with self.assertRaises(ValueError):
                 verify_policy({"actions": []})
             self.assertEqual(invoke.call_count, 1)
+
+    def test_sudo_rs_listing_requires_single_password_required_rule(self):
+        default = ("User operator may run the following commands on host:\n\n"
+                   "Sudoers entry:\n    RunAsUsers: ALL\n    RunAsGroups: ALL\n"
+                   "    Commands:\n\tALL\n")
+        self.assertTrue(supported_listing(default, "operator", rust=True))
+        tagged = default.replace("    Commands:", "    Options: !authenticate\n    Commands:")
+        self.assertFalse(supported_listing(tagged, "operator", rust=True))
+        self.assertFalse(supported_listing(default + tagged, "operator", rust=True))
 
 
 class WslRestoreTest(unittest.TestCase):
