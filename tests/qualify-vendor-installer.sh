@@ -12,21 +12,18 @@ sudo loginctl enable-linger hcmvendor
 uid=$(id -u hcmvendor)
 sudo systemctl start "user@$uid.service"
 runtime="/run/user/$uid"
-if [ ! -S "$runtime/bus" ]; then
-    sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime"         DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/systemd/private"         systemctl --user start dbus.socket
-fi
-attempt=0
-while [ ! -S "$runtime/bus" ] && [ "$attempt" -lt 20 ]; do
-    sleep 1
-    attempt=$((attempt + 1))
-done
-if [ ! -S "$runtime/bus" ]; then
+if [ -S "$runtime/bus" ]; then
+    manager_socket="$runtime/bus"
+elif [ -S "$runtime/systemd/private" ]; then
+    manager_socket="$runtime/systemd/private"
+else
     sudo systemctl show "user@$uid.service" -p ActiveState -p SubState -p Result
-    echo 'The disposable CI user bus is unavailable.'
+    echo 'The disposable systemd user manager has no control socket.'
     exit 1
 fi
+sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$manager_socket"     systemctl --user show-environment >/dev/null
 status=0
-sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" xvfb-run -a strace -qq -f -e trace=execve,execveat   -o /home/hcmvendor/exec.trace python3 tests/vendor_gui.py || status=$?
+sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$manager_socket"     xvfb-run -a strace -qq -f -e trace=execve,execveat -o /home/hcmvendor/exec.trace     python3 tests/vendor_gui.py || status=$?
 if sudo grep -Eq 'execve(at)?\([^)]*/sudo(-rs|edit)?"' /home/hcmvendor/exec.trace; then
     echo "Refused: product installer path attempted to execute sudo."
     exit 1
