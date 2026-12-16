@@ -4,9 +4,10 @@ on:
   push:
     branches: [devel]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
-  group: foundation-${{ github.ref }}
+  group: foundation-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))) && 'qualification' || 'offline' }}
   cancel-in-progress: true
 
 permissions:
@@ -20,12 +21,14 @@ jobs:
       - run: python3 -m unittest discover -s tests -v
       - run: node --check hcm/app.js
   ubuntu-popup:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/run-ubuntu-popup.sh
   hermes-contained-qualification:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     steps:
@@ -36,19 +39,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - shell: powershell
-        run: |
-          $tokens = $null
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'hermes-config-manager-windows.ps1'), [ref]$tokens, [ref]$errors)
-          if ($errors.Count) { throw ($errors | Out-String) }
+        run: ./tests/windows-offline.ps1
   ssh-activation:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/ssh-ubuntu.sh
   engine-sandbox:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     steps:

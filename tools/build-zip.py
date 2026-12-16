@@ -1,0 +1,36 @@
+"""Build a local candidate ZIP from the explicit approved source manifest."""
+import argparse
+from pathlib import Path
+import stat
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = (
+    "README.md", "NEWS.md", "VERSION",
+    "hermes-config-manager", "hermes-config-manager-windows.ps1",
+    "hcm/app.js", "hcm/discovery.py", "hcm/index.html", "hcm/ini.py",
+    "hcm/privilege.py", "hcm/server.py", "hcm/services.py", "hcm/ssh_setup.py",
+    "hcm/style.css", "hcm/vendor.py", "hcm/workspace.py",
+)
+
+
+def build(output):
+    with ZipFile(output, mode="x", compression=ZIP_DEFLATED) as archive:
+        for relative in MANIFEST:
+            item = ROOT / relative
+            info = item.lstat()
+            if not stat.S_ISREG(info.st_mode) or ROOT not in item.resolve().parents:
+                raise ValueError(f"Unexpected manifest entry {relative}")
+            member = ZipInfo(relative)
+            member.create_system = 3
+            member.compress_type = ZIP_DEFLATED
+            mode = 0o755 if relative == "hermes-config-manager" else 0o644
+            member.external_attr = (stat.S_IFREG | mode) << 16
+            archive.writestr(member, item.read_bytes())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    arguments = parser.parse_args()
+    build(arguments.output)
