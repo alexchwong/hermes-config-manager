@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 
+from hcm.ini import HARDENING, merge, observed_wsl_config
 from hcm.workspace import private_directory
 
 SUDO = "/usr/bin/sudo"
@@ -36,6 +37,15 @@ def code_for(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
 
 
+def with_sudo(actions, effect):
+    policy = [[SUDO, "-k"], [SUDO, "-n", "true"]]
+    policy.extend([[SUDO, "-n", "-l", "--", *action] for action in actions])
+    policy.extend([[SUDO, "-v"], [SUDO, "-n", "-ll"]])
+    return {"actions": actions, "diagnostics": policy,
+            "argv": [[SUDO, "-n", "--", *action] for action in actions] + [[SUDO, "-k"]],
+            "effect": effect}
+
+
 def docker_plan():
     command = [DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=5, env=ENV)
@@ -50,13 +60,69 @@ def docker_plan():
             raise ValueError("A different Docker package is present. Review it before proceeding.")
     if any(Path(path).exists() for path in ("/snap/docker", "/var/run/docker.sock", "/usr/local/bin/docker")):
         raise ValueError("An existing Docker engine or integration requires inspection.")
-    policy_commands = [[SUDO, "-k"], [SUDO, "-n", "true"],
-                       [SUDO, "-n", "-l", "--", APT, "install", "-y", "docker.io"],
-                       [SUDO, "-v"], [SUDO, "-n", "-ll"]]
-    actions = [[APT, "install", "-y", "docker.io"]]
-    return {"actions": actions, "diagnostics": policy_commands,
-            "argv": [[SUDO, "-n", "--", *actions[0]], [SUDO, "-k"]],
-            "effect": "Install Ubuntu’s docker.io package. Group membership, sandbox image and engine checks are separate."}
+    result = with_sudo([[APT, "install", "-y", "docker.io"]],
+                       "Install Ubuntu’s docker.io package. Group membership and engine checks are separate.")
+    return {**result, "kind": "docker"}
+
+
+def wsl_plan(state, nonce):
+    if "wsl2" not in os.uname().release.lower():
+        raise ValueError("WSL hardening applies only when running in WSL2.")
+    if not re.fullmatch("[a-f0-9]{32}", nonce):
+        raise ValueError("Invalid WSL plan identifier.")
+    config = Path("/etc/wsl.conf")
+    original = observed_wsl_config(config)
+    replacement = merge(original)
+    if original == replacement:
+        raise ValueError("The file already requests these settings. Verify effective state after a restart.")
+    pending = Path(f"/etc/wsl.conf.hcm-pending-{nonce}")
+    backup = Path(f"/etc/wsl.conf.hcm-backup-{nonce}")
+    payload = state / f"wsl-input-{nonce}"
+    if os.path.lexists(pending) or os.path.lexists(backup):
+        raise ValueError("WSL configuration staging files already exist.")
+    actions = []
+    mode = "0644"
+    if config.exists():
+        info = config.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                or stat.S_IMODE(info.st_mode) not in (0o600, 0o640, 0o644)):
+            raise ValueError("The existing WSL config has unsupported ownership or permissions.")
+        mode = f"{stat.S_IMODE(info.st_mode):04o}"
+        actions.append(["/usr/bin/install", "-m", "0600", "--", str(config), str(backup)])
+    actions.extend([["/usr/bin/install", "-m", mode, "--", str(payload), str(pending)],
+                    ["/usr/bin/mv", "-T", "--", str(pending), str(config)]])
+    return {**with_sudo(actions, "Enable systemd and disable drive automount and interop. Restart WSL from Windows afterward."),
+            "kind": "wsl", "nonce": nonce,
+            "target": str(config), "backup": str(backup) if config.exists() else None,
+            "settings": [f"[{section}] {key}={value}" for section, key, value in HARDENING],
+            "original_hash": hashlib.sha256(original.encode()).hexdigest(),
+            "result_hash": hashlib.sha256(replacement.encode()).hexdigest()}
+
+
+def materialize_wsl(state, plan):
+    if wsl_plan(state, plan["nonce"]) != plan:
+        raise ValueError("WSL configuration changed. Review a new plan.")
+    path = state / f"wsl-input-{plan['nonce']}"
+    original = observed_wsl_config()
+    if hashlib.sha256(original.encode()).hexdigest() != plan["original_hash"]:
+        raise ValueError("WSL configuration changed while staging.")
+    replacement = merge(original)
+    if hashlib.sha256(replacement.encode()).hexdigest() != plan["result_hash"]:
+        raise ValueError("WSL output changed while staging.")
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(replacement.encode())
+        output.flush()
+        os.fsync(output.fileno())
+    return path
+
+
+def current_plan(state, plan):
+    if plan.get("kind") == "docker":
+        return {**docker_plan(), "nonce": plan.get("nonce")}
+    if plan.get("kind") == "wsl":
+        return wsl_plan(state, plan.get("nonce"))
+    raise ValueError("Unknown privileged operation.")
 
 
 def invoke(args, capture=False, timeout=15):
@@ -110,12 +176,8 @@ def run(state, code):
     info = record.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
         return 1
-    plan = docker_plan()
     saved = json.loads(record.read_text())
-    nonce = saved.get("plan", {}).get("nonce")
-    if not isinstance(nonce, str):
-        return 1
-    plan["nonce"] = nonce
+    plan = current_plan(state, saved.get("plan", {}))
     if saved != {"status": "pending", "plan": plan} or code_for(plan) != code:
         return 1
     result = {"status": "failed", "completed": [], "remaining": plan["actions"],
@@ -128,24 +190,33 @@ def run(state, code):
     except FileExistsError:
         return 1
     os.close(descriptor)
+    payload = None
     try:
         print(f"Plan {code[:12]}", flush=True)
         print(plan["effect"], flush=True)
         for args in plan["diagnostics"] + plan["argv"]:
             print(" ".join(args), flush=True)
         verify_policy(plan)
-        if docker_plan() != {key: value for key, value in plan.items() if key != "nonce"}:
-            raise ValueError("Package state changed during authentication.")
+        if current_plan(state, plan) != plan:
+            raise ValueError("Target state changed during authentication.")
+        if plan["kind"] == "wsl":
+            payload = materialize_wsl(state, plan)
         for action in plan["actions"]:
             process = invoke([SUDO, "-n", "--", *action], capture=True, timeout=900)
             if process.returncode:
-                raise ValueError("Package installation failed. Inspect Docker package state.")
+                raise ValueError("Privileged operation failed. Inspect completed steps before retrying.")
             result["completed"].append(action)
             result["remaining"].pop(0)
-        verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
-        if verification.returncode or verification.stdout != "installed":
-            raise ValueError("Docker package installation could not be verified.")
-        result.update(status="verified", message="Docker package installation verified.")
+        if plan["kind"] == "docker":
+            verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
+            if verification.returncode or verification.stdout != "installed":
+                raise ValueError("Docker package installation could not be verified.")
+            result.update(status="verified", message="Docker package installation verified.")
+        else:
+            observed = observed_wsl_config()
+            if hashlib.sha256(observed.encode()).hexdigest() != plan["result_hash"]:
+                raise ValueError("The resulting WSL configuration could not be verified.")
+            result.update(status="restart required", message="WSL configuration written. Restart WSL from Windows and verify the settings.", backup=plan["backup"])
     except ValueError as error:
         result["message"] = str(error)
     except (OSError, subprocess.SubprocessError):
@@ -157,9 +228,11 @@ def run(state, code):
         except (OSError, subprocess.SubprocessError):
             result.update(status="failed", message="Could not invalidate the sudo ticket.")
         finally:
+            if payload is not None:
+                payload.unlink(missing_ok=True)
             write_record(record, result)
     print(result["message"], flush=True)
-    return 0 if result["status"] == "verified" else 1
+    return 0 if result["status"] in ("verified", "restart required") else 1
 
 
 def main():

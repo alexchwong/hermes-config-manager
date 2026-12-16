@@ -33,6 +33,7 @@ function report(error) {
 
 api("/api/overview").then((overview) => {
     byId("platform").textContent = overview.platform;
+    byId("wsl-controls").hidden = !overview.platform.includes("WSL2");
     byId("path").value = overview.defaultPath;
     for (const [name, path] of Object.entries(overview.commands)) {
         const term = document.createElement("dt");
@@ -192,6 +193,49 @@ byId("hermes-apply").addEventListener("click", async () => {
         do {
             await new Promise((resolve) => setTimeout(resolve, 2000));
             result = await api("/api/hermes/result");
+        } while (result.status === "pending");
+        status.textContent = result.message;
+    } catch (error) {
+        report(error);
+    }
+});
+
+let wslCode = null;
+function clearWslPlan() {
+    wslCode = null;
+    byId("wsl-preview").hidden = true;
+}
+byId("wsl-cancel").addEventListener("click", clearWslPlan);
+byId("wsl-plan").addEventListener("click", async () => {
+    clearPlan();
+    clearDockerPlan();
+    clearHermesPlan();
+    clearWslPlan();
+    try {
+        const plan = await api("/api/wsl/plan", {});
+        wslCode = plan.code;
+        byId("wsl-effect").textContent = plan.effect;
+        byId("wsl-commands").textContent = [
+            plan.target, ...plan.settings, "SHA-256 " + plan.result_hash,
+            ...[...plan.diagnostics, ...plan.argv].map((argv) => argv.join(" ")),
+            "Plan " + plan.code.slice(0, 12),
+        ].join("\n");
+        byId("wsl-preview").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+byId("wsl-apply").addEventListener("click", async () => {
+    if (!wslCode) return;
+    const code = wslCode;
+    clearWslPlan();
+    try {
+        await api("/api/wsl/apply", {code});
+        status.textContent = "Complete authentication in the terminal.";
+        let result;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            result = await api("/api/wsl/result");
         } while (result.status === "pending");
         status.textContent = result.message;
     } catch (error) {

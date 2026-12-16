@@ -14,8 +14,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from hcm import vendor
-from hcm.discovery import discover
-from hcm.privilege import code_for, docker_plan, write_record
+from hcm.discovery import asset, discover, windows_status
+from hcm.privilege import code_for, current_plan, docker_plan, write_record, wsl_plan
 from hcm.workspace import Workspace, private_directory
 
 
@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in assets:
             filename, mime = assets[self.path]
             self.reply(200, Path(__file__).with_name(filename).read_bytes(), mime + "; charset=utf-8")
-        elif self.path == "/api/docker/result":
+        elif self.path in ("/api/docker/result", "/api/wsl/result"):
             job = self.server.popup
             if job is None:
                 self.reply(404, {"error": "No installation started in this session."})
@@ -90,7 +90,10 @@ class Handler(BaseHTTPRequestHandler):
             result = json.loads(job[1].read_text())
             self.reply(200, {"status": result["status"], "message": result.get("message", "Installer is running.")})
         elif self.path == "/api/discovery":
-            self.reply(200, {"assets": discover(self.server.workspace.home, self.server.platform)})
+            entries = discover(self.server.workspace.home, self.server.platform)
+            if "WSL2" in self.server.platform:
+                entries.append(asset("Windows helper", "WSL status", windows_status(self.server.workspace.state)))
+            self.reply(200, {"assets": entries})
         elif self.path == "/api/overview":
             self.reply(200, {
                 "platform": self.server.platform,
@@ -155,23 +158,28 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.vendor_job = (worker, record)
                 worker.start()
                 self.reply(202, {"status": "pending"})
-            elif self.path == "/api/docker/plan":
+            elif self.path in ("/api/docker/plan", "/api/wsl/plan"):
                 if not shutil.which("xterm"):
                     raise ValueError("A working xterm popup is required for sudo.")
-                plan = docker_plan()
-                plan["nonce"] = secrets.token_hex(16)
+                kind = self.path.split("/")[2]
+                nonce = secrets.token_hex(16)
+                if kind == "wsl":
+                    plan = wsl_plan(self.server.workspace.state, nonce)
+                else:
+                    plan = {**docker_plan(), "nonce": nonce}
                 code = code_for(plan)
                 self.server.plans.clear()
-                self.server.plans["docker"] = (code, plan)
+                self.server.plans[kind] = (code, plan)
                 self.reply(200, {"code": code, **plan})
-            elif self.path == "/api/docker/apply":
-                approved = self.server.plans.get("docker")
+            elif self.path in ("/api/docker/apply", "/api/wsl/apply"):
+                kind = self.path.split("/")[2]
+                approved = self.server.plans.get(kind)
                 if approved is None or request.get("code") != approved[0]:
-                    raise ValueError("Preview this package installation again before confirming.")
+                    raise ValueError("Review this plan before confirming.")
                 code, plan = approved
-                del self.server.plans["docker"]
-                if docker_plan() != {key: value for key, value in plan.items() if key != "nonce"}:
-                    raise ValueError("Docker package state changed. Review a new plan.")
+                del self.server.plans[kind]
+                if current_plan(self.server.workspace.state, plan) != plan:
+                    raise ValueError("Target state changed. Review a new plan.")
                 terminal = shutil.which("xterm")
                 if not terminal:
                     raise ValueError("The terminal popup is unavailable.")

@@ -27,3 +27,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/qualify-vendor-installer.sh
+  windows-helper:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'hermes-config-manager-windows.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -95,3 +96,21 @@ def discover(home, platform):
         asset("Models", "Standard directory", str(linux_models) if linux_models.is_dir() else "No standard directory found."),
         asset("Inference endpoint", "Loopback", model_endpoint()),
     ]
+
+
+def windows_status(state):
+    path = state / "windows-status.json"
+    try:
+        info = path.lstat()
+        if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 8192:
+            return "Unknown. Status file is outside the expected permissions or size."
+        payload = json.loads(path.read_text())
+        if payload["schema"] != 1 or payload["distro"] != os.environ.get("WSL_DISTRO_NAME"):
+            return "Unknown. Status belongs to another distro or schema."
+        age = time.time() - payload["recordedAt"]
+        if not 0 <= age <= 3600:
+            return "Unknown. Windows helper status is stale."
+        mode = "mirrored" if payload["configuredMode"] == "mirrored" else "unknown"
+        return f"Configured mode: {mode}. Effective networking mode remains unverified."
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Unknown. No valid Windows helper status."
