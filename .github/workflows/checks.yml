@@ -42,3 +42,9 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile(
             (Join-Path $PWD 'hermes-config-manager-windows.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count) { throw ($errors | Out-String) }
+  ssh-activation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/ssh-ubuntu.sh
