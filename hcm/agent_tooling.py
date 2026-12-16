@@ -158,7 +158,7 @@ def run(home, state, plan, record):
         data = json.loads(snapshot(usage))
         if data.get("spawn-agent", {}).get("locked") is not True:
             raise ValueError("The installed skill's lock was not recorded.")
-        checkout, interpreter = vendor_python(home, home / ".hermes")
+        checkout, interpreter = vendor_python(home)
         guard = subprocess.run(
             [str(interpreter), "-c",
              "from tools.skill_lock import path_refusal; import sys; sys.exit(not path_refusal([sys.argv[1]]))",

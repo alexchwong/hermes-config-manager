@@ -18,7 +18,7 @@ This is a development build of foundation v7. The available workflows are listed
 | Requirement | Details |
 | --- | --- |
 | Linux | Ubuntu 24.04 or later |
-| Windows | Windows 11 with Ubuntu in WSL2 and WSLg |
+| Windows | Windows 11 22H2 or later with Ubuntu 24.04 or later in WSL2 and WSLg |
 | Python | Python 3.12 or later |
 | Browser | A browser on the same machine |
 | Privileged changes | An xterm popup and a supported, password-required sudo policy |

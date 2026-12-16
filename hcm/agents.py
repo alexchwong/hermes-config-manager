@@ -167,11 +167,11 @@ def publish(source, target):
         raise OSError(error, os.strerror(error))
 
 
-def vendor_python(home, hermes_home):
+def vendor_python(home):
     checkout = home / ".hermes/hermes-agent"
     runtime = subprocess.run(
         [sys.executable, "-c", "from pm.environments import project_python; from pathlib import Path;"
-        "print(project_python(Path.cwd()))"], cwd=checkout, env=vendor_environment(home, hermes_home),
+        "print(project_python(Path.cwd()))"], cwd=checkout, env=vendor_environment(home, home / ".hermes"),
         capture_output=True, text=True, timeout=15,
     )
     interpreter = Path(runtime.stdout.strip())
@@ -181,7 +181,7 @@ def vendor_python(home, hermes_home):
 
 
 def verify_staging_root(home, stage):
-    checkout, interpreter = vendor_python(home, stage)
+    checkout, interpreter = vendor_python(home)
     check = subprocess.run(
         [str(interpreter), "-c", "from hermes_constants import get_default_hermes_root;"
          " print(get_default_hermes_root().resolve())"],
@@ -192,7 +192,7 @@ def verify_staging_root(home, stage):
 
 
 def check_docker_probe(home, stage, plan):
-    checkout, interpreter = vendor_python(home, stage)
+    checkout, interpreter = vendor_python(home)
     profile = stage / "profiles" / plan["name"]
     confinement.verify_bind_sources(plan["terminal"])
     args = ["/usr/bin/setpriv", "--no-new-privs", str(interpreter), "-c",

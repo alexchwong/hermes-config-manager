@@ -179,7 +179,7 @@ def service_action(verb, unit):
 
 
 def verify_effective(home, directory, names):
-    checkout, python = vendor_python(home, directory)
+    checkout, python = vendor_python(home)
     code = ("import json; from hermes_cli.kanban_db_dispatch import _dispatch_profile_allowlist;"
             "from hermes_cli.profiles import normalize_profile_name;"
             "result=_dispatch_profile_allowlist(normalize_profile_name);"

@@ -4,11 +4,12 @@ import json
 import os
 import tempfile
 import unittest
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from hcm import confinement
 from hcm.agent_tooling import edit_default_cwd
-from hcm.agents import profile_plan, provision, publish
+from hcm.agents import profile_plan, provision, publish, verify_staging_root
 from hcm.workspace import Workspace
 
 
@@ -83,6 +84,19 @@ class ConfinementTest(unittest.TestCase):
                 publish(new, live)
             self.assertEqual(os.stat(live).st_ino, owner)
             self.assertTrue(new.is_dir())
+
+    def test_staging_resolves_runtime_from_native_install_before_switching_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            native = home / ".hermes"
+            stage = home / ".hcm-profile-fixture"
+            with patch("hcm.agents.subprocess.run", side_effect=[
+                CompletedProcess([], 0, "/usr/bin/python3\n", ""),
+                CompletedProcess([], 0, str(stage) + "\n", ""),
+            ]) as run:
+                verify_staging_root(home, stage)
+            self.assertEqual(run.call_args_list[0].kwargs["env"]["HERMES_HOME"], str(native))
+            self.assertEqual(run.call_args_list[1].kwargs["env"]["HERMES_HOME"], str(stage))
 
     def test_staged_profile_is_hidden_until_verification(self):
         with tempfile.TemporaryDirectory() as directory:
