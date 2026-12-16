@@ -129,6 +129,23 @@ def preview(home, kind):
     raise ValueError("Unknown user-scope operation.")
 
 
+def save_gateway_backup(home, record, settings):
+    backup = record.parent / (record.stem + "-backup")
+    backup.mkdir(mode=0o700, exist_ok=True)
+    for name, expected in settings.items():
+        if name not in {"config.yaml", ".env"}:
+            raise ValueError("Unexpected file in gateway backup plan.")
+        source = home / ".hermes" / name
+        if source.is_symlink():
+            raise ValueError("Gateway configuration uses a symlink.")
+        content = source.read_bytes()
+        if hashlib.sha256(content).hexdigest() != expected:
+            raise ValueError("Gateway configuration changed before backup.")
+        descriptor = os.open(backup / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as copy:
+            copy.write(content)
+
+
 def run(home, plan, record):
     result = {"status": "failed", "message": "Operation interrupted or failed.", "completed": []}
     started = False
@@ -142,15 +159,7 @@ def run(home, plan, record):
             if os.environ.get(name):
                 env[name] = os.environ[name]
         if kind in {"gateway-install", "gateway-start"}:
-            backup = record.parent / (record.stem + "-backup")
-            backup.mkdir(mode=0o700, exist_ok=True)
-            for name, expected in plan["settings"].items():
-                source = home / ".hermes" / name
-                content = source.read_bytes()
-                if hashlib.sha256(content).hexdigest() != expected:
-                    raise ValueError("Gateway configuration changed before backup.")
-                with (backup / name).open("xb", opener=lambda body, flags: os.open(body, flags, 0o600)) as copy:
-                    copy.write(content)
+            save_gateway_backup(home, record, plan["settings"])
         for arguments in plan["actions"]:
             argv = ["/usr/bin/setpriv", "--no-new-privs", *arguments]
             if kind == "desktop":
