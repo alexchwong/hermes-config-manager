@@ -9,5 +9,9 @@ docker run --rm --volume "$PWD:/source:ro" --workdir /source ubuntu:24.04 sh -ec
   fixture_password=$(python3 -c "import secrets; print(secrets.token_hex(16))")
   printf "%s:%s\n" hcmfixture "$fixture_password" | chpasswd
   export HCM_FIXTURE_PASSWORD="$fixture_password"
+  mkdir /home/hcmfixture/fixture
+  cp -R /source/hcm /source/tests /source/hermes-config-manager /home/hcmfixture/fixture/
+  chown -R hcmfixture:hcmfixture /home/hcmfixture/fixture
+  cd /home/hcmfixture/fixture
   exec runuser -u hcmfixture -- xvfb-run -a python3 tests/ubuntu_popup.py
 '
