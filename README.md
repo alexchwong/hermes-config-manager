@@ -54,7 +54,7 @@ Use **Check confinement** to compare a managed profile's configuration and runni
 
 Under **Model source**, select cloud only or a local source. Enter the model key reported by `lms ls`, choose the context length, and preview the settings. On Linux, install the official llmster runtime yourself before using the app’s start and stop previews. Those previews manage the local service and watchdog. On WSL2, the Windows source preview gives you a PowerShell command to run on Windows. The separate generation check sends a fixed prompt and reports the loaded context when the server provides it.
 
-Under **Maintenance and backups**, preview Hermes and sandbox image updates, repair the default tooling, or select private backups to remove. To repair the recorded Docker mounts for an existing confined profile, use **Agents → Modify or delete a named profile**. Use discovery before replacing or removing an existing component.
+Under **Maintenance and backups**, preview Hermes and sandbox image updates, repair the default tooling, or select private backups to remove. To repair the recorded Docker mounts for an existing confined profile, use **Agents → Modify or delete a named profile**. Use discovery before replacing or removing an existing component. A recognized owner-installed Hermes checkout can be moved to private recovery storage and replaced in the standard layout. Preview system gateway removal by service name. To replace Docker Desktop integration with the in-distro engine, turn off integration for this distro in Docker Desktop first, then rerun discovery. The in-distro engine uses a separate data directory.
 
 ## Windows 11 and WSL2
 

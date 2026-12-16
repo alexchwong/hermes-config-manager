@@ -119,7 +119,7 @@ def preview(home, state, action, data):
         if home not in workspace.parents or workspace.resolve(strict=True) != workspace:
             raise ValueError("The recorded workspace path is outside the supported boundary.")
         mode = entry["mode"]
-        expected = confinement.settings(name, mode, workspace)
+        expected = confinement.settings(name, mode, workspace, image=entry.get("image", confinement.IMAGE))
         own = workspace / ("cloud-agents" if mode == "cloud" else "local-agents") / name
     containers = container_targets(name, expected, profile, entry.get("imageId") if entry else None)
     config_file = profile / "config.yaml"
@@ -145,7 +145,8 @@ def preview(home, state, action, data):
                        for text in (role, rules))):
             raise ValueError("Keep the profile kind and choose a supported execution mode, role and rules.")
         safe_tree(home, own)
-        terminal = confinement.settings(name, new_mode, workspace)
+        selected_image = entry.get("image", confinement.IMAGE) if new_mode == mode else confinement.IMAGE
+        terminal = confinement.settings(name, new_mode, workspace, image=selected_image)
         image = entry.get("imageId")
         if repair or new_mode != mode:
             rewrite_terminal(raw, terminal, config.get("terminal"))
@@ -360,6 +361,10 @@ def run(home, state, plan, operation):
                     check_docker_probe(home, profile.parent.parent, plan)
                 entry["mode"] = plan["mode"]
                 entry["imageId"] = plan["imageId"]
+                if "docker_image" in plan["terminal"]:
+                    entry["image"] = plan["terminal"]["docker_image"]
+                else:
+                    entry.pop("image", None)
                 write_record(record, entry)
                 message = ("The recorded Docker policy and mounts were verified."
                            if plan["repair"] else "The profile settings and workspace rules were updated.")
@@ -382,7 +387,8 @@ def sandbox_identity(home, state, name):
         pid = info.get("pid") if isinstance(info, dict) else info
         if type(pid) is not int or pid <= 0 or Path(f"/proc/{pid}").exists():
             raise ValueError("The parked profile still has a running or unverified gateway.")
-    expected = confinement.settings(name, entry["mode"], Path(entry["workspace"])) if entry else None
+    expected = confinement.settings(name, entry["mode"], Path(entry["workspace"]),
+                                    image=entry.get("image", confinement.IMAGE)) if entry else None
     if container_targets(name, expected, profile, entry.get("imageId") if entry else None):
         raise ValueError("The profile still has a Docker container.")
     lock = profile / "gateway.lock"

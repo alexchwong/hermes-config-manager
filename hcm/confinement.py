@@ -41,20 +41,29 @@ def verify_bind_sources(expected):
         raise ValueError("An expected bind source contains an unqualified host mount.")
 
 
-def settings(name, mode, workspace):
+def supported_image(image):
+    return isinstance(image, str) and re.fullmatch(
+        r"(?:ghcr\.io/|docker\.io/)?nousresearch/hermes-sandbox(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})",
+        image
+    ) is not None
+
+
+def settings(name, mode, workspace, image=IMAGE):
     group = workspace / ("cloud-agents" if mode == "cloud" else "local-agents")
     own = group / name
     if mode == "host":
         return {"backend": "local", "cwd": str(own)}
     if mode not in {"cloud", "docker"}:
         raise ValueError("Unknown agent execution mode.")
+    if not supported_image(image):
+        raise ValueError("The sandbox image is outside the reviewed Hermes image repositories.")
     shared = group if mode == "cloud" else workspace
     if any(":" in str(path) or "\n" in str(path) for path in (own, shared)):
         raise ValueError("The workspace path cannot be represented as a Docker bind mount.")
     return {
         "backend": "docker",
         "cwd": WORK,
-        "docker_image": IMAGE,
+        "docker_image": image,
         "docker_volumes": [f"{own}:{WORK}:rw", f"{shared}:{SHARED}:ro"],
         "container_persistent": False,
         "docker_mount_cwd_to_workspace": False,
@@ -178,11 +187,11 @@ def inspect_runtime(record, expected, name, uid, gid, expected_image=None, profi
         raise ValueError("The Docker bind mounts do not match the recorded sources, destinations and modes.")
 
 
-def check_profile(home, profile, name, mode, workspace, docker=ENGINE, expected_image=None):
+def check_profile(home, profile, name, mode, workspace, docker=ENGINE, expected_image=None, image=IMAGE):
     if not valid_name(name) or home not in workspace.parents or workspace.resolve() != workspace:
         raise ValueError("The recorded agent identity or workspace is invalid.")
     verify_global_policy(home)
-    expected = settings(name, mode, workspace)
+    expected = settings(name, mode, workspace, image=image)
     configured = load_config(profile / "config.yaml")
     try:
         environment = private_text(profile / ".env", 262144)
@@ -234,7 +243,7 @@ def inventory(home, state):
                 findings.append({"name": name, "result": "WARN", "detail": "Provisioning is incomplete."})
                 continue
             result, detail = check_profile(home, profile, name, record["mode"], Path(record["workspace"]),
-                                           expected_image=record.get("imageId"))
+                                           expected_image=record.get("imageId"), image=record.get("image", IMAGE))
         except FileNotFoundError:
             if (state / f"agent-{name}.json").exists():
                 result, detail = "FAIL", "A managed profile file is missing."

@@ -144,14 +144,33 @@
 <button id="backups-load" type="button">List private backups</button>
 <fieldset id="backup-list"><legend>Backups to remove</legend></fieldset>
 <button name="backups" type="submit">Preview backup removal</button>
+<button name="hermes-replace" type="submit">Preview replacement with the standard Hermes installation</button>
+<fieldset><legend>Hermes assets to remove</legend>
+<label><input id="remove-hermes-launcher" type="checkbox"> Identified Hermes launcher</label>
+<label><input id="remove-hermes-checkout" type="checkbox"> Its source checkout</label>
+<button name="hermes-remove" type="submit">Preview selected Hermes removal</button>
+</fieldset>
 <button name="hermes-update" type="submit">Preview Hermes update</button>
 <button name="image" type="submit">Preview sandbox image update</button>
 <button name="tooling" type="submit">Preview tooling repair or update</button>
 <button name="remove-model-units" type="submit">Preview removing inactive model services</button>
 <label for="docker-remove-package">Docker package to remove</label>
-<select id="docker-remove-package"><option value="docker.io">docker.io</option><option value="docker-ce">docker-ce</option></select>
+<select id="docker-remove-package"><option value="docker.io">docker.io</option><option value="docker-ce">docker-ce</option><option value="snap-docker">Docker snap</option></select>
+<label for="maintenance-dependent">Support component to remove</label>
+<select id="maintenance-dependent">
+<option value="remove-group">My Docker group membership</option>
+<option value="remove-linger">User service linger</option>
+<option value="remove-libatomic">libatomic1 package</option>
+<option value="remove-compiler">build-essential package</option>
+</select>
+<button name="remove-support" type="submit">Preview support component removal</button>
 <button name="docker-remove" type="submit">Preview Docker package removal</button>
-<button name="docker-replace" type="submit">Preview replacing docker-ce with docker.io</button>
+<button name="docker-replace" type="submit">Preview replacing the selected engine with docker.io</button>
+<label for="legacy-gateway-name">Discovered Hermes system service name</label>
+<input id="legacy-gateway-name" value="hermes-gateway.service" maxlength="60" autocomplete="off">
+<button name="gateway-repair" type="submit">Preview restoring a missing user gateway</button>
+<button name="gateway-remove" type="submit">Preview removing the stopped user gateway</button>
+<button name="legacy-gateway-remove" type="submit">Preview system gateway removal</button>
 <button name="legacy-gateway-migrate" type="submit">Preview system gateway migration</button>
 <button name="legacy-model-migrate" type="submit">Preview legacy model service migration</button>
 <label id="maintenance-key-label" for="maintenance-key" hidden>Desktop public key to remove</label>

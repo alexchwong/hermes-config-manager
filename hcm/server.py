@@ -311,7 +311,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif kind == "docker":
                     plan = {**docker_plan(), "nonce": nonce}
                 elif kind == "legacy-gateway-migrate":
-                    plan = legacy_gateway_plan(self.server.workspace.state, nonce)
+                    plan = legacy_gateway_plan(self.server.workspace.state, nonce,
+                                               request.get("unit"), request.get("remove", False))
                 elif kind == "legacy-model-migrate":
                     plan = legacy_model_plan(self.server.workspace.state, nonce)
                 elif kind == "ssh-remove":

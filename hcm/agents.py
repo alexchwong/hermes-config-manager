@@ -223,7 +223,7 @@ def check_docker_probe(home, stage, plan):
                 raise ValueError("The controlled Hermes container did not become ready.")
             outcome, reason = confinement.check_profile(
                 home, profile, plan["name"], plan["mode"], Path(plan["workspace"]),
-                expected_image=plan.get("imageId"))
+                expected_image=plan.get("imageId"), image=plan["terminal"]["docker_image"])
             if outcome != "PASS":
                 raise ValueError(reason)
         finally:

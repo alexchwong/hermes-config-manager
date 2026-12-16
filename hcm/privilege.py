@@ -8,6 +8,7 @@ from pathlib import Path
 import pwd
 import re
 import signal
+import shutil
 import stat
 import subprocess
 import sys
@@ -74,6 +75,23 @@ def docker_plan():
 
 
 def prerequisite_plan(kind):
+    removal = {
+        "remove-libatomic": "libatomic1",
+        "remove-compiler": "build-essential",
+    }
+    if kind in removal:
+        package = removal[kind]
+        owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        if kind == "remove-libatomic" and ((owner_home / ".local/bin/hermes").exists() or shutil.which("hermes")):
+            raise ValueError("Remove the Hermes runtime before its libatomic prerequisite.")
+        args = ["remove", "-y", package]
+        simulation = invoke([APT, "-s", *args], capture=True)
+        changes = [line.split()[:2] for line in simulation.stdout.splitlines()
+                   if line.startswith(("Remv ", "Purg ", "Inst "))]
+        if simulation.returncode or changes != [["Remv", package]]:
+            raise ValueError("The package solver did not find an isolated removal of the selected prerequisite.")
+        return {**with_sudo([[APT, *args]], f"Remove only the selected {package} package."),
+                "kind": kind, "target": package}
     names = {"libatomic": "libatomic1", "compiler": "build-essential"}
     if kind in names:
         name = names[kind]
@@ -84,6 +102,33 @@ def prerequisite_plan(kind):
     owner = pwd.getpwuid(os.getuid()).pw_name
     if not re.fullmatch("[a-z_][a-z0-9_-]{0,31}", owner):
         raise ValueError("The current Linux account name is unsupported for this operation.")
+    if kind == "remove-group":
+        try:
+            membership = grp.getgrnam("docker")
+        except KeyError:
+            raise ValueError("No Docker group was discovered.") from None
+        if owner not in membership.gr_mem:
+            raise ValueError("The current owner is not a supplemental Docker group member.")
+        return {**with_sudo([["/usr/bin/gpasswd", "-d", owner, "docker"]],
+                            "Remove this owner’s supplemental Docker membership. Running sessions keep their current groups until sign-out."),
+                "kind": kind, "owner": owner, "gid": membership.gr_gid}
+    if kind == "remove-linger":
+        command = ["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner]
+        linger = invoke(command, capture=True)
+        if linger.returncode or linger.stdout.strip() != "yes":
+            raise ValueError("Linger could not be verified as enabled.")
+        user_units = invoke(["/usr/bin/systemctl", "--user", "list-unit-files", "--state=enabled",
+                            "--type=service,timer,socket", "--no-legend", "--no-pager"], capture=True)
+        if user_units.returncode or len(user_units.stdout) > 8192:
+            raise ValueError("The enabled user service dependencies could not be inventoried.")
+        units = [line.split()[0] for line in user_units.stdout.splitlines() if line.strip()]
+        if not all(re.fullmatch(r"[A-Za-z0-9_.@:-]+\.(?:service|timer|socket)", name) for name in units):
+            raise ValueError("An enabled user service could not be identified.")
+        message = "Disable user linger. Services relying on the user manager may stop at sign-out."
+        if units:
+            message += " Enabled user units: " + ", ".join(units) + "."
+        return {**with_sudo([["/usr/bin/loginctl", "disable-linger", owner]], message),
+                "kind": kind, "owner": owner}
     if kind == "group":
         if not Path("/usr/bin/docker").is_file() or not Path("/usr/sbin/dockerd").is_file():
             raise ValueError("A Linux Docker Engine installation is required.")
@@ -240,10 +285,11 @@ def current_plan(state, plan):
         return wsl_restore_plan(state, plan.get("nonce"), plan.get("source_code"))
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"))
-    if plan.get("kind") in {"group", "linger", "libatomic", "compiler"}:
+    if plan.get("kind") in {"group", "linger", "libatomic", "compiler",
+                              "remove-group", "remove-linger", "remove-libatomic", "remove-compiler"}:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
     if plan.get("kind") == "legacy-gateway-migrate":
-        return legacy_gateway_plan(state, plan.get("nonce"))
+        return legacy_gateway_plan(state, plan.get("nonce"), plan.get("sourceUnit"), plan.get("removeOnly", False))
     if plan.get("kind") == "legacy-model-migrate":
         return legacy_model_plan(state, plan.get("nonce"))
     if plan.get("kind") == "ssh-remove":
@@ -256,22 +302,27 @@ def current_plan(state, plan):
     raise ValueError("Unknown privileged operation.")
 
 
-def legacy_gateway_plan(state, nonce):
+def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
     from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, gateway_config, trusted_hermes
 
     if not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
         raise ValueError("Invalid legacy gateway migration identifier.")
     home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
     launcher = trusted_hermes(home)
-    configuration = gateway_config(home)
+    if unit_name is None:
+        unit_name = GATEWAY_UNIT
+    if (not isinstance(unit_name, str) or not re.fullmatch(r"hermes[-a-z0-9]{0,46}\.service", unit_name)
+            or type(remove_only) is not bool):
+        raise ValueError("Select a discovered Hermes system service name.")
+    configuration = gateway_config(home, allow_profiles=True) if not remove_only else {}
     owner = pwd.getpwuid(os.getuid()).pw_name
     linger = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner], capture=True)
-    if linger.returncode or linger.stdout.strip() != "yes":
+    if not remove_only and (linger.returncode or linger.stdout.strip() != "yes"):
         raise ValueError("Enable user linger before migrating the gateway.")
     systemctl = "/usr/bin/systemctl"
-    target = Path("/etc/systemd/system") / GATEWAY_UNIT
+    target = Path("/etc/systemd/system") / unit_name
     local = home / ".config/systemd/user" / GATEWAY_UNIT
-    if local.resolve() != local or os.path.lexists(local) or target.resolve() != target:
+    if target.resolve() != target or (not remove_only and (local.resolve() != local or os.path.lexists(local))):
         raise ValueError("An existing user gateway or symlink needs separate inspection.")
     info = target.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 8192:
@@ -292,29 +343,31 @@ def legacy_gateway_plan(state, nonce):
     values = {}
     for prop, accepted in (("FragmentPath", {str(target)}), ("DropInPaths", {""}), ("User", {owner}),
                            ("ActiveState", {"active", "inactive"}), ("UnitFileState", {"enabled", "disabled"})):
-        result = invoke([systemctl, "show", "-p", prop, "--value", GATEWAY_UNIT], capture=True)
+        result = invoke([systemctl, "show", "-p", prop, "--value", unit_name], capture=True)
         value = result.stdout.strip()
         if result.returncode or value not in accepted:
             raise ValueError("The legacy gateway unit state is unsupported.")
         values[prop] = value
     backup = state / f"legacy-gateway-unit-{nonce}.service"
-    actions = [[systemctl, "disable", "--now", GATEWAY_UNIT], ["/usr/bin/rm", "--", str(target)],
+    actions = [[systemctl, "disable", "--now", unit_name], ["/usr/bin/rm", "--", str(target)],
                [systemctl, "daemon-reload"]]
     recover = []
     if values["UnitFileState"] == "enabled":
-        recover.append([systemctl, "enable", GATEWAY_UNIT])
+        recover.append([systemctl, "enable", unit_name])
     if values["ActiveState"] == "active":
-        recover.append([systemctl, "start", GATEWAY_UNIT])
+        recover.append([systemctl, "start", unit_name])
     user_actions = [
         ["/usr/bin/setpriv", "--no-new-privs", launcher, "gateway", "install", "--no-start-now", "--no-start-on-login"],
         USER_SYSTEMCTL + ["start", GATEWAY_UNIT],
         USER_SYSTEMCTL + ["enable", GATEWAY_UNIT],
     ]
-    plan = with_sudo(actions, "Replace the recognized system gateway with an owner-scoped user service. Keep the old unit on disk until the replacement verifies.")
+    effect = (f"Remove the recognized system gateway {unit_name}. Preserve the Hermes data and current linger setting."
+              if remove_only else f"Replace {unit_name} with an owner-scoped user service. Keep its previous unit file until the replacement verifies.")
+    plan = with_sudo(actions, effect)
     return {**plan, "kind": "legacy-gateway-migrate", "nonce": nonce, "unit": str(target),
             "unitHash": hashlib.sha256(raw).hexdigest(), "backup": str(backup),
-            "userUnit": str(local), "configuration": configuration,
-            "userActions": user_actions, "rollback": recover,
+            "userUnit": str(local), "configuration": configuration, "sourceUnit": unit_name, "removeOnly": remove_only,
+            "userActions": [] if remove_only else user_actions, "rollback": recover,
             "userRollback": USER_SYSTEMCTL + ["disable", "--now", GATEWAY_UNIT]}
 
 
@@ -411,9 +464,60 @@ def ssh_remove_plan(remove_package, nonce):
             "identity": [metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns]}
 
 
+def docker_snapshots():
+    saved = invoke(["/usr/bin/snap", "saved"], capture=True)
+    if saved.returncode and "no snapshots" not in (saved.stdout + saved.stderr).lower():
+        raise ValueError("Could not inspect existing snap recovery snapshots.")
+    return sorted({fields[0] for line in saved.stdout.splitlines() if len(fields := line.split()) >= 2
+                   and fields[0].isdecimal() and fields[1] == "docker"})
+
+
+def snap_docker_plan(nonce, replace):
+    snap = "/usr/bin/snap"
+    engine = ["/snap/bin/docker", "--host", "unix:///var/run/docker.sock"]
+    installed = invoke([snap, "list", "docker"], capture=True)
+    if installed.returncode or not any(line.split()[:1] == ["docker"] for line in installed.stdout.splitlines()):
+        raise ValueError("An installed Docker snap could not be verified.")
+    data = invoke(engine + ["info", "--format", "{{.DockerRootDir}}"], capture=True)
+    if data.returncode or data.stdout.strip() != "/var/snap/docker/common/var-lib-docker":
+        raise ValueError("The local engine did not identify the standard Docker snap data directory.")
+    paused = invoke(engine + ["ps", "--no-trunc", "--format", "{{.ID}}"], capture=True)
+    if paused.returncode or paused.stdout.strip():
+        raise ValueError("Confirm that all Docker snap containers are stopped.")
+    snapshots = invoke([snap, "get", "system", "snapshots.automatic.retention"], capture=True)
+    if snapshots.returncode and "has no" not in snapshots.stderr:
+        raise ValueError("Could not verify automatic snap snapshots.")
+    if snapshots.stdout.strip() == "no":
+        raise ValueError("Enable automatic snap snapshots or remove the Docker snap outside the app after backing up its data.")
+    counts = []
+    for subject in (["ps", "-a"], ["image", "ls"]):
+        response = invoke(engine + subject + ["--no-trunc", "--format", "{{.ID}}"], capture=True)
+        if response.returncode:
+            raise ValueError("Could not inspect the Docker snap containers and images.")
+        counts.append(len(set(response.stdout.splitlines())))
+    actions = [[snap, "remove", "docker"]]
+    transaction = []
+    if replace:
+        args = ["install", "-y", "docker.io"]
+        simulation = invoke([APT, "-s", *args], capture=True)
+        transaction = [line for line in simulation.stdout.splitlines() if line.startswith(("Remv ", "Purg ", "Inst "))]
+        if (simulation.returncode or not any(line.startswith("Inst docker.io ") for line in transaction)
+                or any(line.startswith(("Remv ", "Purg ")) for line in transaction)):
+            raise ValueError("The replacement requires a package transaction outside the supported scope.")
+        actions.append([APT, *args])
+    effect = (f"Remove the Docker snap with an automatic recovery snapshot. The snap data contains "
+              f"{counts[0]} containers and {counts[1]} images."
+              + (" Install Ubuntu docker.io with a separate data directory. The old containers and images will not be migrated."
+                 if replace else ""))
+    return {**with_sudo(actions, effect), "kind": "docker-remove", "package": "snap-docker", "nonce": nonce,
+            "replace": replace, "transaction": transaction, "counts": counts, "snapshots": docker_snapshots()}
+
+
 def docker_remove_plan(package, nonce, replace=False):
-    if package not in ("docker.io", "docker-ce") or type(replace) is not bool or (replace and package != "docker-ce"):
-        raise ValueError("Choose an installed Docker engine package or the supported docker-ce replacement.")
+    if package not in ("docker.io", "docker-ce", "snap-docker") or type(replace) is not bool or (replace and package == "docker.io"):
+        raise ValueError("Choose an installed Docker engine package or replacement.")
+    if package == "snap-docker":
+        return snap_docker_plan(nonce, replace)
     status = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
     if status.returncode or status.stdout != "installed":
         raise ValueError("That Docker engine package is not installed.")
@@ -563,27 +667,32 @@ def run(state, code):
             descriptor = os.open(plan["backup"], os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
             with os.fdopen(descriptor, "wb") as file:
                 file.write(unit)
-        if plan["kind"] == "legacy-gateway-migrate":
+        if plan["kind"] == "legacy-gateway-migrate" and not plan["removeOnly"]:
             from hcm.services import save_gateway_backup
 
             home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
             save_gateway_backup(home, record, plan["configuration"])
         for index, action in enumerate(plan["actions"]):
             if plan["kind"] == "legacy-gateway-migrate":
-                if index == 1:
+                if index == 1 and not plan["removeOnly"]:
+                    from hcm.confinement import inventory
                     from hcm.models import call
+                    from hcm.privacy import checks
                     from hcm.services import gateway_config, verify_gateway_listener
 
-                    if gateway_config(home) != plan["configuration"]:
+                    if gateway_config(home, allow_profiles=True) != plan["configuration"]:
                         raise ValueError("The gateway configuration changed during migration.")
+                    findings = inventory(home, state) + checks(home, state, 0, False)
+                    if any(item["result"] == "FAIL" for item in findings):
+                        raise ValueError("Resolve failed confinement or privacy checks before starting the replacement gateway.")
                     for user_index, user_action in enumerate(plan["userActions"]):
                         if user_index == 2:
                             verify_gateway_listener()
                         call(user_action, timeout=90)
-                    if gateway_config(home) != plan["configuration"]:
+                    if gateway_config(home, allow_profiles=True) != plan["configuration"]:
                         raise ValueError("The replacement changed the preserved gateway configuration.")
-                    if hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
-                        raise ValueError("The system gateway unit changed before removal.")
+                if index == 1 and hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
+                    raise ValueError("The system gateway unit changed before removal.")
                 migration_started = True
             if plan["kind"] == "legacy-model-migrate":
                 if index == 1:
@@ -634,6 +743,22 @@ def run(state, code):
                 raise ValueError("SSH listener inspection was unavailable.")
             ssh_setup.verify_listeners(listeners.stdout)
             result.update(status="verified", message="Key-only WSL SSH listens on 127.0.0.1:2222.")
+        elif plan["kind"] == "remove-group":
+            group = grp.getgrnam("docker")
+            if group.gr_gid != plan["gid"] or plan["owner"] in group.gr_mem:
+                raise ValueError("Removal of Docker group membership could not be verified.")
+            result.update(status="restart required", message="Docker membership removed. Sign out and back in to refresh session groups.")
+        elif plan["kind"] == "remove-linger":
+            response = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", plan["owner"]], capture=True)
+            if response.returncode or response.stdout.strip() != "no":
+                raise ValueError("Could not verify that linger is disabled.")
+            result.update(status="verified", message="User linger is disabled.")
+        elif plan["kind"] in {"remove-libatomic", "remove-compiler"}:
+            package = plan["target"]
+            response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
+            if response.returncode not in (0, 1) or response.stdout.strip() == "installed":
+                raise ValueError("Could not verify the selected prerequisite removal.")
+            result.update(status="verified", message=f"{package} was removed.")
         elif plan["kind"] == "group":
             group = grp.getgrnam("docker")
             if group.gr_gid != plan["gid"] or plan["owner"] not in group.gr_mem:
@@ -647,7 +772,9 @@ def run(state, code):
         elif plan["kind"] == "legacy-gateway-migrate":
             if os.path.lexists(plan["unit"]):
                 raise ValueError("The system gateway definition is still present.")
-            result.update(status="verified", message="The loopback user gateway replaced the system gateway.")
+            message = ("The selected system gateway unit was removed."
+                       if plan["removeOnly"] else "The loopback user gateway replaced the system gateway.")
+            result.update(status="verified", message=message)
         elif plan["kind"] == "legacy-model-migrate":
             if Path(plan["unit"]).exists():
                 raise ValueError("The legacy unit was not removed.")
@@ -661,16 +788,25 @@ def run(state, code):
                     raise ValueError("SSH activation was not verified as inactive.")
             result.update(status="verified", message="Managed SSH activation and configuration were removed.")
         elif plan["kind"] == "docker-remove":
-            verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", plan["package"]], capture=True)
-            if verification.returncode not in (0, 1) or verification.stdout.startswith("installed"):
-                raise ValueError("Removal of the selected Docker package could not be verified.")
+            package = plan["package"]
+            if package == "snap-docker":
+                verification = invoke(["/usr/bin/snap", "list", "docker"], capture=True)
+                if verification.returncode != 1 or "no matching snaps" not in verification.stderr:
+                    raise ValueError("Removal of the Docker snap could not be verified.")
+                if not set(docker_snapshots()).difference(plan["snapshots"]):
+                    raise ValueError("The Docker snap was removed but its automatic data snapshot could not be verified.")
+                message = "Docker snap removed. A Docker recovery snapshot is available."
+            else:
+                verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
+                if verification.returncode not in (0, 1) or verification.stdout.startswith("installed"):
+                    raise ValueError("Removal of the selected Docker package could not be verified.")
+                message = "The Docker engine package was removed. Docker data was retained."
             if plan["replace"]:
                 replacement = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
                 if replacement.returncode or replacement.stdout != "installed":
                     raise ValueError("The replacement Docker package could not be verified.")
-                result.update(status="verified", message="Ubuntu docker.io replaced docker-ce. The data directory was retained.")
-            else:
-                result.update(status="verified", message="The Docker engine package was removed. Docker data was retained.")
+                message += " Ubuntu docker.io installed. Use the engine check to verify its sandbox image."
+            result.update(status="verified", message=message)
         elif plan["kind"] == "agent-sandbox":
             if os.path.lexists(plan["target"]):
                 raise ValueError("The profile sandbox still exists.")
@@ -694,7 +830,7 @@ def run(state, code):
 
                 if plan["kind"] == "legacy-gateway-migrate":
                     local = Path(plan["userUnit"])
-                    if local.is_file() and not local.is_symlink():
+                    if not plan["removeOnly"] and local.is_file() and not local.is_symlink():
                         models.call(plan["userRollback"], timeout=90)
                         local.unlink()
                         models.call(["/usr/bin/systemctl", "--user", "daemon-reload"])

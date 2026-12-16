@@ -31,9 +31,9 @@ def trusted_hermes(home):
     return str(launcher)
 
 
-def gateway_config(home):
+def gateway_config(home, allow_profiles=False):
     profiles = home / ".hermes/profiles"
-    if profiles.exists() and any(profiles.iterdir()):
+    if not allow_profiles and profiles.exists() and any(profiles.iterdir()):
         raise ValueError("Existing named profiles need a qualified gateway migration plan.")
     result = {}
     for name in ("config.yaml", ".env"):
@@ -106,7 +106,7 @@ def preview(home, kind):
             raise ValueError("Open Hermes Config Manager from a graphical Ubuntu session to launch Desktop.")
         return {"kind": kind, "actions": [[launcher, "desktop"]],
                 "effect": "Build and launch Hermes Desktop in your graphical session. On systems that restrict user namespaces, Hermes may launch Electron without its Chromium sandbox."}
-    if kind in {"gateway-install", "gateway-start"}:
+    if kind in {"gateway-install", "gateway-start", "gateway-repair"}:
         launcher = trusted_hermes(home)
         linger = read_state(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", home.owner()])
         if linger != "yes":
@@ -114,7 +114,7 @@ def preview(home, kind):
         if read_state(["/usr/bin/systemctl", "--user", "show-environment"]) is None:
             raise ValueError("The user systemd manager is unreachable.")
         unit = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
-        settings = gateway_config(home)
+        settings = gateway_config(home, allow_profiles=kind == "gateway-repair")
         if kind == "gateway-start":
             installed = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "FragmentPath", "--value", GATEWAY_UNIT])
             expected = home / ".config/systemd/user" / GATEWAY_UNIT
@@ -135,7 +135,8 @@ def preview(home, kind):
             raise ValueError("An installed or unknown gateway needs discovery before replacement.")
         locations = [home / ".config/systemd/user", Path("/etc/systemd/system"),
                      Path("/usr/lib/systemd/user"), Path("/etc/systemd/user")]
-        if any(any(root.glob("*hermes*")) for root in locations if root.is_dir()):
+        pattern = GATEWAY_UNIT if kind == "gateway-repair" else "*hermes*"
+        if any(any(root.glob(pattern)) for root in locations if root.is_dir()):
             raise ValueError("Existing Hermes systemd assets require a separate replacement plan.")
         return {"kind": kind, "settings": settings,
                 "actions": [[launcher, "gateway", "install", "--no-start-now", "--no-start-on-login"]],
@@ -199,7 +200,7 @@ def run(home, plan, record):
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"):
             if os.environ.get(name):
                 env[name] = os.environ[name]
-        if kind in {"gateway-install", "gateway-start"}:
+        if kind in {"gateway-install", "gateway-start", "gateway-repair"}:
             save_gateway_backup(home, record, plan["settings"])
         for arguments in plan["actions"]:
             argv = ["/usr/bin/setpriv", "--no-new-privs", *arguments]
@@ -223,7 +224,7 @@ def run(home, plan, record):
         elif kind == "gateway-stop":
             if read_state(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", GATEWAY_UNIT]) != "inactive":
                 raise ValueError("The gateway did not verify as stopped.")
-        elif kind == "gateway-install":
+        elif kind in {"gateway-install", "gateway-repair"}:
             loaded = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
             active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])
             enabled = read_state(USER_SYSTEMCTL + ["show", "-p", "UnitFileState", "--value", GATEWAY_UNIT])

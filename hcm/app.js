@@ -708,11 +708,19 @@ byId("maintenance-form").addEventListener("submit", async (event) => {
     try {
         const action = event.submitter.name;
         const plan = action === "docker-remove" || action === "docker-replace"
-            ? await api("/api/docker-remove/plan", {package: action === "docker-replace" ? "docker-ce" : byId("docker-remove-package").value, replace: action === "docker-replace"})
-            : ["legacy-model-migrate", "legacy-gateway-migrate"].includes(action) ? await api("/api/" + action + "/plan", {})
+            ? await api("/api/docker-remove/plan", {package: byId("docker-remove-package").value, replace: action === "docker-replace"})
+            : ["legacy-gateway-remove", "legacy-gateway-migrate"].includes(action)
+                ? await api("/api/legacy-gateway-migrate/plan", {
+                    unit: byId("legacy-gateway-name").value.trim(), remove: action === "legacy-gateway-remove"
+                })
+            : action === "legacy-model-migrate" ? await api("/api/legacy-model-migrate/plan", {})
+            : action === "remove-support" ? await api("/api/prerequisite/plan", {kind: byId("maintenance-dependent").value})
             : action === "ssh-remove" ? await api("/api/ssh-remove/plan", {package: byId("ssh-remove-package").checked})
-            : await api("/api/maintenance/plan", {action, ids: selectedValues("backup-list"), key: byId("maintenance-key").value});
-        const details = plan.ids || plan.files || plan.tooling?.files || plan.images || [];
+            : await api("/api/maintenance/plan", {action, ids: action === "hermes-remove"
+                ? [["launcher", "remove-hermes-launcher"], ["checkout", "remove-hermes-checkout"]]
+                    .filter(([, id]) => byId(id).checked).map(([name]) => name)
+                : selectedValues("backup-list"), key: byId("maintenance-key").value});
+        const details = plan.files || plan.ids || plan.tooling?.files || plan.images || [];
         byId("maintenance-details").textContent = [plan.effect, ...details, ...(plan.transaction || []),
             ...(plan.argv || []).map((line) => line.join(" ")), ...(plan.userActions || []).map((line) => line.join(" ")),
             ...(plan.rollback || []).map((line) => "Manual reactivation " + line.join(" ")), "Plan " + plan.code.slice(0, 12)].join("\n");
@@ -725,7 +733,10 @@ byId("maintenance-form").addEventListener("submit", async (event) => {
 byId("maintenance-apply").addEventListener("click", async () => {
     if (!maintenancePlan) return;
     const {code, kind, package: packageName} = maintenancePlan;
-    const endpoint = ["ssh-remove", "legacy-model-migrate", "legacy-gateway-migrate"].includes(kind) ? "/api/" + kind : packageName ? "/api/docker-remove" : "/api/maintenance";
+    const endpoint = ["ssh-remove", "legacy-model-migrate", "legacy-gateway-migrate"].includes(kind)
+        ? "/api/" + kind
+        : kind?.startsWith("remove-") ? "/api/prerequisite"
+        : packageName ? "/api/docker-remove" : "/api/maintenance";
     const packageToConfirm = typeof packageName === "string" ? packageName
         : kind === "ssh-remove" && packageName ? "openssh-server" : null;
     const confirmation = packageToConfirm ? window.prompt("Type " + packageToConfirm + " to confirm removal.") : undefined;
