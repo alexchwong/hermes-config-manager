@@ -90,7 +90,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def pending_operations(state):
-    labels = {"privilege": "Privileged operation", "vendor": "Hermes installation", "service": "User service operation"}
+    labels = {"privilege": "Privileged operation", "vendor": "Hermes installation",
+              "service": "User service operation", "agent-operation": "Agent operation"}
     pending = []
     for prefix, label in labels.items():
         for record in sorted(state.glob(f"{prefix}-*.json"))[-64:]:

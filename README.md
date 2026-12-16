@@ -48,6 +48,10 @@ The Hermes installer verifies the vendor script's digest first. If Hermes Doctor
 
 To set up the gateway, enable linger with the terminal prompt, then preview and install the user gateway. Preview **Start the installed Hermes user gateway** separately. The app checks its listeners before enabling the service for future sessions.
 
+Under **Agents**, install the default agent tooling after you have created a workspace. Choose local Docker, local host or ChatGPT in Docker when previewing a new profile. Local profiles need a working loopback model configured in Hermes. Cloud profiles use an `openai-codex` model template from the `cloud` profile and leave sign-in to you.
+
+Use **Check confinement** to compare a managed profile's configuration and running container with its recorded policy. Use **Kanban** to review which profiles can receive tasks. **Privacy** shows credential key names and lets you preview removal of copied keys from a cloud profile.
+
 ## Windows 11 and WSL2
 
 Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking and registers startup for that distro. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.

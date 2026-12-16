@@ -75,6 +75,10 @@ def main():
                 raise AssertionError("The gateway did not serve its loopback health endpoint.")
             print("PASS: real Hermes user gateway installed, enabled and serving on loopback under systemd")
 
+            if os.environ.get("HCM_QUALIFY_AGENTS") == "1":
+                from slice2_gui import qualify_agents
+                qualify_agents(call)
+
             if os.environ.get("HCM_QUALIFY_DESKTOP") == "1":
                 desktop = call("/api/service/plan", {"kind": "desktop"})
                 assert call("/api/service/apply", {"code": desktop["code"]})["status"] == "pending"

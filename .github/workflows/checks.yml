@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: foundation-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]')))) && 'qualification' || 'offline' }}
+  group: foundation-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]') || contains(github.event.head_commit.message, '[qualify slice 2]')))) && 'qualification' || 'offline' }}
   cancel-in-progress: true
 
 permissions:
@@ -63,3 +63,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/sudo-policies-ubuntu.sh
+  agent-confinement:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 2]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HCM_QUALIFY_AGENTS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/qualify-vendor-installer.sh

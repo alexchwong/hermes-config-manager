@@ -31,6 +31,70 @@
 <button id="cancel" class="secondary" type="button">Cancel</button>
 </div>
 </section>
+<section aria-labelledby="agents">
+<h2 id="agents">Agents</h2>
+<button id="agent-tooling" type="button">Preview installing default agent tooling</button>
+<form id="agent-create">
+<label for="agent-name">Profile name</label>
+<input id="agent-name" type="text" maxlength="32" autocomplete="off" required>
+<label for="agent-mode">Execution</label>
+<select id="agent-mode">
+<option value="docker">Local model in Docker</option>
+<option value="host">Local model on the host</option>
+<option value="cloud">ChatGPT in Docker</option>
+</select>
+<label for="agent-role">Role</label>
+<textarea id="agent-role" maxlength="1024" rows="3"></textarea>
+<button type="submit">Preview profile</button>
+</form>
+<div id="agent-plan" hidden>
+<h3>Agent plan</h3>
+<pre id="agent-plan-details"></pre>
+<button id="agent-confirm" type="button">Confirm and apply</button>
+<button id="agent-cancel" class="secondary" type="button">Cancel</button>
+</div>
+<button id="agents-check" type="button">Check confinement</button>
+<dl id="agent-check-results" aria-live="polite"></dl>
+<details>
+<summary>Modify or delete a named profile</summary>
+<form id="agent-maintenance">
+<label for="maintenance-name">Existing profile name</label>
+<input id="maintenance-name" type="text" autocomplete="off" required>
+<label for="maintenance-mode">Execution for modifications</label>
+<select id="maintenance-mode">
+<option value="docker">Local model in Docker</option>
+<option value="host">Local model on the host</option>
+<option value="cloud">ChatGPT in Docker</option>
+</select>
+<label for="maintenance-role">Replacement role</label>
+<textarea id="maintenance-role" rows="2" placeholder="Leave blank to keep the current role"></textarea>
+<label for="maintenance-rules">Replacement workspace rules</label>
+<textarea id="maintenance-rules" rows="2" placeholder="Leave blank to keep current rules"></textarea>
+<label><input id="maintenance-workspace" type="checkbox"> Also delete the workspace when deleting this profile</label>
+<button name="modify" type="submit">Preview modifications</button>
+<button name="delete" class="secondary" type="submit">Preview deletion</button>
+</form>
+</details>
+</section>
+<section aria-labelledby="kanban">
+<h2 id="kanban">Kanban</h2>
+<button id="dispatch-load" type="button">Inspect dispatch eligibility</button>
+<form id="dispatch-form" hidden>
+<fieldset id="dispatch-profiles"><legend>Profiles eligible for dispatch</legend></fieldset>
+<button type="submit">Preview dispatch list</button>
+</form>
+</section>
+<section aria-labelledby="privacy">
+<h2 id="privacy">Privacy</h2>
+<button id="privacy-load" type="button">Inspect privacy and credential keys</button>
+<dl id="privacy-results" aria-live="polite"></dl>
+<form id="credential-form" hidden>
+<label for="credential-profile">Cloud profile</label>
+<select id="credential-profile"></select>
+<fieldset id="credential-keys"><legend>Credential keys to remove</legend></fieldset>
+<button type="submit">Preview copied-key removal</button>
+</form>
+</section>
 <section aria-labelledby="docker">
 <h2 id="docker">Docker engine package</h2>
 <button id="docker-plan" type="button">Preview docker.io installation</button>

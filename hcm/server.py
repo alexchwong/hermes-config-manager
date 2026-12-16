@@ -13,7 +13,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from hcm import services, ssh_setup, vendor
+from hcm import agent_tooling, agents, confinement, dispatch, privacy, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import code_for, current_plan, docker_plan, prerequisite_plan, ssh_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
@@ -82,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             if process.poll() is not None and result["status"] == "pending":
                 result = {"status": "interrupted", "message": "Terminal closed before the result was verified."}
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running.")})
-        elif self.path in ("/api/hermes/result", "/api/service/result"):
+        elif self.path in ("/api/hermes/result", "/api/service/result", "/api/agents/result"):
             job = self.server.vendor_job
             if job is None:
                 self.reply(404, {"error": "No user operation started in this session."})
@@ -95,6 +95,17 @@ class Handler(BaseHTTPRequestHandler):
                 entries.append(asset("Windows helper", "WSL status", windows_status(self.server.workspace.state)))
                 entries.extend(wsl_hardening())
             self.reply(200, {"assets": entries})
+        elif self.path == "/api/agents/confinement":
+            self.reply(200, {"profiles": confinement.inventory(self.server.workspace.home, self.server.workspace.state)})
+        elif self.path == "/api/agents/dispatch":
+            try:
+                self.reply(200, {"profiles": dispatch.configuration(self.server.workspace.home)})
+            except ValueError as error:
+                self.reply(409, {"error": str(error)})
+        elif self.path == "/api/agents/privacy":
+            home, state = self.server.workspace.home, self.server.workspace.state
+            self.reply(200, {"profiles": privacy.profiles(home, state),
+                             "checks": privacy.checks(home, state, self.server.server_port, "WSL2" in self.server.platform)})
         elif self.path == "/api/overview":
             self.reply(200, {
                 "platform": self.server.platform,
@@ -132,6 +143,46 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.clear()
                 self.server.plans[plan_id] = (code, plan)
                 self.reply(200, {"id": plan_id, "code": code, **plan})
+            elif self.path in ("/api/agents/create/plan", "/api/agents/tooling/plan",
+                               "/api/agents/credentials/plan", "/api/agents/dispatch/plan",
+                               "/api/agents/modify/plan", "/api/agents/delete/plan"):
+                kind = self.path.split("/")[3]
+                home, state = self.server.workspace.home, self.server.workspace.state
+                if kind == "create":
+                    plan = agents.profile_plan(home, state, request)
+                elif kind == "tooling":
+                    plan = agent_tooling.preview(home, state)
+                elif kind == "credentials":
+                    plan = privacy.credential_plan(home, state, request)
+                elif kind == "dispatch":
+                    plan = dispatch.preview(home, request.get("names"))
+                else:
+                    plan = profile_management.preview(home, state, kind, request)
+                code = code_for(plan)
+                self.server.plans.clear()
+                self.server.plans[kind] = (code, plan)
+                self.reply(200, {"code": code, **plan})
+            elif self.path in ("/api/agents/create/apply", "/api/agents/tooling/apply",
+                               "/api/agents/credentials/apply", "/api/agents/dispatch/apply",
+                               "/api/agents/modify/apply", "/api/agents/delete/apply"):
+                kind = self.path.split("/")[3]
+                approved = self.server.plans.get(kind)
+                if approved is None or not hmac.compare_digest(approved[0], str(request.get("code", ""))):
+                    raise ValueError("Review the agent plan before confirming.")
+                code, plan = approved
+                if kind == "delete" and request.get("confirmation") != plan["name"]:
+                    raise ValueError("Type the profile name exactly to confirm deletion.")
+                del self.server.plans[kind]
+                home, state = self.server.workspace.home, self.server.workspace.state
+                pending = state / f"agent-operation-{code}.json"
+                write_record(pending, {"status": "pending", "plan": plan})
+                task = {"create": agents.run, "tooling": agent_tooling.run,
+                        "credentials": privacy.run, "dispatch": dispatch.run,
+                        "modify": profile_management.run, "delete": profile_management.run}[kind]
+                worker = threading.Thread(target=task, args=(home, state, plan, pending))
+                self.server.vendor_job = (worker, pending)
+                worker.start()
+                self.reply(202, {"status": "pending"})
             elif self.path == "/api/workspace/apply":
                 plan_id, code = request.get("id"), request.get("code")
                 if not isinstance(plan_id, str) or not isinstance(code, str):

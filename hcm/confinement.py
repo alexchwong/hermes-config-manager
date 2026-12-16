@@ -1,0 +1,198 @@
+"""Inspect declared and observed execution boundaries for managed Hermes profiles."""
+from pathlib import Path
+import json
+import os
+import re
+import stat
+
+from hcm.discovery import query, safe_load, YAMLError
+from hcm.services import ENGINE
+
+IMAGE = "nousresearch/hermes-sandbox:desktop"
+NAME = re.compile(r"[a-z][a-z0-9]+(?:-[a-z0-9]{2,})?")
+WORK = "/workspace/work"
+SHARED = "/workspace/shared"
+CAPABILITIES = {"DAC_OVERRIDE", "CHOWN", "FOWNER"}
+TEMPORARY_MOUNTS = {"/workspace", "/home", "/root", "/tmp", "/var/tmp", "/run"}
+
+
+def valid_name(name):
+    return isinstance(name, str) and len(name) <= 32 and NAME.fullmatch(name) is not None
+
+
+def settings(name, mode, workspace):
+    group = workspace / ("cloud-agents" if mode == "cloud" else "local-agents")
+    own = group / name
+    if mode == "host":
+        return {"backend": "local", "cwd": str(own)}
+    if mode not in {"cloud", "docker"}:
+        raise ValueError("Unknown agent execution mode.")
+    shared = group if mode == "cloud" else workspace
+    if any(":" in str(path) or "\n" in str(path) for path in (own, shared)):
+        raise ValueError("The workspace path cannot be represented as a Docker bind mount.")
+    return {
+        "backend": "docker",
+        "cwd": WORK,
+        "docker_image": IMAGE,
+        "docker_volumes": [f"{own}:{WORK}:rw", f"{shared}:{SHARED}:ro"],
+        "container_persistent": False,
+        "docker_mount_cwd_to_workspace": False,
+        "docker_run_as_host_user": True,
+        "docker_snap_compat": False,
+        "docker_forward_env": [],
+        "docker_env": {},
+        "docker_extra_args": [],
+        "docker_shared_container_key": "",
+    }
+
+
+def private_text(path, limit):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, encoding="utf-8", newline="") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > limit:
+            raise ValueError("Unsupported owner, type or size for the profile file.")
+        return stream.read(limit + 1)
+
+
+def load_config(path):
+    if path.parent.resolve(strict=True) != path.parent:
+        raise ValueError("Profile configuration uses a symlinked parent.")
+    contents = private_text(path, 262144)
+    try:
+        config = json.loads(contents)
+    except json.JSONDecodeError:
+        if not safe_load:
+            raise ValueError("A supported YAML parser is unavailable for this file.") from None
+        try:
+            config = safe_load(contents)
+        except (YAMLError, RecursionError) as error:
+            raise ValueError("Profile configuration could not be parsed.") from error
+    if not isinstance(config, dict):
+        raise ValueError("Profile configuration must contain a top-level mapping.")
+    return config
+
+
+def check_declared(config, env_text, expected):
+    terminal = config.get("terminal")
+    if not isinstance(terminal, dict):
+        raise ValueError("Terminal settings are missing.")
+    for key, value in expected.items():
+        if type(terminal.get(key)) is not type(value) or terminal[key] != value:
+            raise ValueError(f"Terminal setting {key} differs from the recorded policy.")
+    if re.search(r"(?m)^\s*(?:export\s+)?(?:TERMINAL_[A-Za-z0-9_]+|DOCKER_(?:HOST|CONTEXT))\s*=", env_text):
+        raise ValueError("Profile environment contains a terminal or Docker override.")
+    if any(key in terminal for key in ("docker_network", "docker_persist_across_processes")):
+        # These settings may narrow execution, but require a separate recorded policy.
+        if terminal.get("docker_network", True) is not True or terminal.get("docker_persist_across_processes", True) is not True:
+            raise ValueError("The Docker networking or reuse setting differs from the recorded policy.")
+
+
+def verify_global_policy(home):
+    if Path("/etc/hermes").exists() or os.environ.get("HERMES_MANAGED_DIR"):
+        raise ValueError("A centrally managed Hermes configuration needs separate qualification.")
+    if any(key.startswith("TERMINAL_") or key in {"DOCKER_HOST", "DOCKER_CONTEXT"} for key in os.environ):
+        raise ValueError("The current process has a terminal or Docker override.")
+    try:
+        root_env = private_text(home / ".hermes/.env", 262144)
+    except FileNotFoundError:
+        return
+    if re.search(r"(?m)^\s*(?:export\s+)?(?:TERMINAL_[A-Za-z0-9_]+|DOCKER_(?:HOST|CONTEXT))\s*=", root_env):
+        raise ValueError("The default Hermes environment contains a terminal or Docker override.")
+
+
+def inspect_runtime(record, expected, name, uid, gid):
+    config = record.get("Config") or {}
+    host = record.get("HostConfig") or {}
+    labels = config.get("Labels") or {}
+    if labels.get("hermes-agent") != "1" or labels.get("hermes-profile") != name:
+        raise ValueError("The container does not have the profile's Hermes identity.")
+    if config.get("User") != f"{uid}:{gid}" or uid == 0:
+        raise ValueError("The Docker container does not use the expected non-root identity.")
+    if config.get("Image") != expected["docker_image"]:
+        raise ValueError("The Docker container uses another image.")
+    if host.get("Privileged") or host.get("Devices") or host.get("DeviceRequests") or host.get("VolumesFrom"):
+        raise ValueError("The Docker container has privileged or additional host access.")
+    capabilities = {item.removeprefix("CAP_") for item in host.get("CapAdd") or []}
+    if (set(host.get("CapDrop") or []) != {"ALL"}
+            or capabilities != CAPABILITIES
+            or set(host.get("SecurityOpt") or []) not in ({"no-new-privileges"}, {"no-new-privileges:true"})):
+        raise ValueError("The Docker security options or capabilities differ from policy.")
+    if (host.get("NetworkMode") not in {"bridge", "default"}
+            or any(host.get(key) for key in ("PortBindings", "PublishAllPorts", "Links", "ExtraHosts"))
+            or any(host.get(key) == "host" for key in ("IpcMode", "PidMode", "UTSMode", "UsernsMode"))):
+        raise ValueError("The Docker container has unexpected namespace or network exposure.")
+    intended = set()
+    for entry in expected["docker_volumes"]:
+        source, target, mode = entry.split(":")
+        intended.add((source, target, mode == "rw"))
+    mounts = set()
+    for mount in record.get("Mounts") or []:
+        kind = mount.get("Type")
+        if kind == "tmpfs" and mount.get("Destination") in TEMPORARY_MOUNTS:
+            continue
+        if kind != "bind" or mount.get("Propagation") not in ("rprivate", "private"):
+            raise ValueError("The Docker container has an unapproved mount.")
+        mounts.add((mount.get("Source"), mount.get("Destination"), mount.get("RW")))
+    if mounts != intended:
+        raise ValueError("The Docker bind mounts do not match the recorded sources, destinations and modes.")
+
+
+def check_profile(home, profile, name, mode, workspace, docker=ENGINE):
+    if not valid_name(name) or home not in workspace.parents or workspace.resolve() != workspace:
+        raise ValueError("The recorded agent identity or workspace is invalid.")
+    verify_global_policy(home)
+    expected = settings(name, mode, workspace)
+    configured = load_config(profile / "config.yaml")
+    try:
+        environment = private_text(profile / ".env", 262144)
+    except FileNotFoundError:
+        environment = ""
+    check_declared(configured, environment, expected)
+    if mode == "host":
+        return "NOT RUN", "Host-mode configuration matches. Host commands are not isolated."
+    identifiers = query([*docker, "ps", "--no-trunc", "--filter", "label=hermes-agent=1",
+                         "--filter", f"label=hermes-profile={name}", "--format", "{{.ID}}"])
+    if identifiers is None:
+        return "NOT RUN", "The local Docker engine is unavailable."
+    containers = identifiers.splitlines()
+    if not containers:
+        return "NOT RUN", "Configuration matches. No running container has the profile label."
+    if len(containers) != 1 or not re.fullmatch(r"[a-f0-9]{64}", containers[0]):
+        raise ValueError("A running container could not be identified unambiguously.")
+    container = containers[0]
+    raw = query([*docker, "container", "inspect", "--format", "{{json .}}", container])
+    if not raw:
+        return "NOT RUN", "The labeled container stopped or could not be inspected."
+    inspected = json.loads(raw)
+    inspect_runtime(inspected, expected, name, os.getuid(), os.getgid())
+    effective = query([*docker, "exec", container, "/usr/bin/id", "-u"])
+    if effective is None:
+        return "NOT RUN", "The verified container could not report its effective user."
+    if effective != str(os.getuid()):
+        raise ValueError("The effective container user differs from the recorded policy.")
+    return "PASS", "Configured and running Docker confinement match the recorded profile policy."
+
+
+def inventory(home, state):
+    findings = []
+    for profile in sorted((home / ".hermes/profiles").glob("*"))[:128]:
+        name = profile.name
+        if not valid_name(name) or not profile.is_dir():
+            continue
+        try:
+            record = json.loads(private_text(state / f"agent-{name}.json", 32768))
+            if record.get("status") not in {"verified", "login pending"}:
+                findings.append({"name": name, "result": "WARN", "detail": "Provisioning is incomplete."})
+                continue
+            result, detail = check_profile(home, profile, name, record["mode"], Path(record["workspace"]))
+        except FileNotFoundError:
+            if (state / f"agent-{name}.json").exists():
+                result, detail = "FAIL", "A managed profile file is missing."
+            else:
+                result, detail = "NOT RUN", "No confinement policy was recorded by the app."
+        except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+            result = "FAIL"
+            detail = str(error) if type(error) is ValueError else "Recorded policy or profile files could not be inspected."
+        findings.append({"name": name, "result": result, "detail": detail})
+    return findings

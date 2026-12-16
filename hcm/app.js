@@ -48,6 +48,202 @@ api("/api/overview").then((overview) => {
     }
 }).catch(report);
 
+let pendingAgentPlan = null;
+function clearAgentPlan() {
+    pendingAgentPlan = null;
+    byId("agent-plan").hidden = true;
+}
+
+async function previewAgentPlan(action, request) {
+    clearAgentPlan();
+    try {
+        const plan = await api("/api/agents/" + action + "/plan", request);
+        let details;
+        switch (action) {
+        case "create":
+            details = [plan.name, plan.exposure, plan.role, plan.profile, plan.folder,
+                "Model: " + plan.model.default, ...(plan.terminal.docker_volumes || []),
+                ...(plan.disabled.length ? ["Disabled toolsets: " + plan.disabled.join(", ")] : [])];
+            break;
+        case "dispatch":
+            details = ["Eligible profiles: " + (plan.names.join(", ") || "None"),
+                ...plan.warnings, ...Object.keys(plan.files), ...plan.actions.map((argv) => argv.join(" "))];
+            break;
+        case "credentials":
+            details = [plan.effect, plan.path, "Keys: " + plan.keys.join(", "),
+                "Matching keys in the default profile: " + (plan.defaultKeysPresent.join(", ") || "None")];
+            break;
+        case "modify":
+        case "delete":
+            details = [plan.effect, plan.profile, plan.workspacePath || plan.workspace,
+                ...plan.gateway, ...plan.containers.map((item) => "Container " + item.id)];
+            if (action === "modify") details.push(plan.mode, plan.role, plan.rules);
+            break;
+        default:
+            details = [plan.effect, plan.workspace, ...plan.files];
+        }
+        if (plan.argv) details.push(plan.argv.join(" "));
+        byId("agent-plan-details").textContent = [...details, "Plan " + plan.code.slice(0, 12)].join("\n");
+        pendingAgentPlan = {action, code: plan.code, name: plan.name};
+        byId("agent-plan").hidden = false;
+        byId("agent-confirm").focus();
+    } catch (error) {
+        report(error);
+    }
+}
+
+byId("agent-tooling").addEventListener("click", () => previewAgentPlan("tooling", {}));
+byId("agent-create").addEventListener("input", clearAgentPlan);
+byId("agent-create").addEventListener("submit", (event) => {
+    event.preventDefault();
+    previewAgentPlan("create", {name: byId("agent-name").value,
+        mode: byId("agent-mode").value, role: byId("agent-role").value});
+});
+byId("agent-cancel").addEventListener("click", clearAgentPlan);
+byId("agent-confirm").addEventListener("click", async () => {
+    if (!pendingAgentPlan) return;
+    const {action, code, name} = pendingAgentPlan;
+    const confirmation = action === "delete" ? window.prompt("Type " + name + " to confirm profile deletion.") : undefined;
+    if (action === "delete" && confirmation !== name) return;
+    clearAgentPlan();
+    try {
+        await api("/api/agents/" + action + "/apply", {code, confirmation});
+        status.textContent = "Applying the confirmed agent plan.";
+        const timer = window.setInterval(async () => {
+            try {
+                const result = await api("/api/agents/result");
+                if (result.status !== "pending") {
+                    window.clearInterval(timer);
+                    status.textContent = result.message;
+                }
+            } catch (error) {
+                window.clearInterval(timer);
+                report(error);
+            }
+        }, 1000);
+    } catch (error) {
+        report(error);
+    }
+});
+
+byId("agent-maintenance").addEventListener("input", clearAgentPlan);
+byId("agent-maintenance").addEventListener("submit", (event) => {
+    event.preventDefault();
+    previewAgentPlan(event.submitter.name, {
+        name: byId("maintenance-name").value, mode: byId("maintenance-mode").value,
+        role: byId("maintenance-role").value || null, rules: byId("maintenance-rules").value || null,
+        workspace: byId("maintenance-workspace").checked,
+    });
+});
+
+function checkbox(value, text, checked = false) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = value;
+    input.checked = checked;
+    label.append(input, document.createTextNode(" " + text));
+    return label;
+}
+
+const selectedValues = (id) => Array.from(byId(id).querySelectorAll("input:checked"), (input) => input.value);
+
+byId("dispatch-load").addEventListener("click", async () => {
+    try {
+        const {profiles} = await api("/api/agents/dispatch");
+        const fields = byId("dispatch-profiles");
+        fields.querySelectorAll("label").forEach((item) => item.remove());
+        if (!profiles.length || profiles.some((profile) => profile.unknown)) {
+            status.textContent = "One or more gateway homes have unavailable dispatch settings.";
+            byId("dispatch-form").hidden = true;
+            return;
+        }
+        const selected = profiles.find((profile) => profile.name === "default").selected;
+        for (const profile of profiles) {
+            fields.append(checkbox(profile.name, profile.name + (profile.cloud ? " · cloud" : ""),
+                selected === null || selected.includes(profile.name)));
+        }
+        byId("dispatch-form").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+byId("dispatch-form").addEventListener("input", clearAgentPlan);
+byId("dispatch-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    previewAgentPlan("dispatch", {names: selectedValues("dispatch-profiles")});
+});
+
+let credentialProfiles = [];
+function showCredentialKeys() {
+    clearAgentPlan();
+    const target = byId("credential-keys");
+    target.querySelectorAll("label").forEach((item) => item.remove());
+    const selected = credentialProfiles.find((profile) => profile.name === byId("credential-profile").value);
+    if (selected) {
+        for (const key of selected.keys) target.append(checkbox(key, key));
+    }
+}
+
+byId("privacy-load").addEventListener("click", async () => {
+    try {
+        const {profiles, checks} = await api("/api/agents/privacy");
+        const list = byId("privacy-results");
+        list.replaceChildren();
+        const entries = [...checks.map((item) => [item.name, item.result + " · " + item.detail]),
+            ...profiles.map((item) => [item.name, item.keys === null ? "Keys unavailable" : item.keys.join(", ") || "No keys"])];
+        for (const [name, detail] of entries) {
+            const term = document.createElement("dt");
+            const description = document.createElement("dd");
+            term.textContent = name;
+            description.textContent = detail;
+            list.append(term, description);
+        }
+        credentialProfiles = profiles.filter((item) => (item.mode === "cloud" || item.provider === "openai-codex") && item.keys?.length);
+        byId("credential-profile").replaceChildren(...credentialProfiles.map((profile) => {
+            const option = document.createElement("option");
+            option.value = option.textContent = profile.name;
+            return option;
+        }));
+        byId("credential-form").hidden = !credentialProfiles.length;
+        showCredentialKeys();
+    } catch (error) {
+        report(error);
+    }
+});
+byId("credential-profile").addEventListener("change", showCredentialKeys);
+byId("credential-keys").addEventListener("input", clearAgentPlan);
+byId("credential-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    previewAgentPlan("credentials", {name: byId("credential-profile").value, keys: selectedValues("credential-keys")});
+});
+
+byId("agents-check").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const results = byId("agent-check-results");
+    button.disabled = true;
+    try {
+        const {profiles} = await api("/api/agents/confinement");
+        results.replaceChildren();
+        for (const profile of profiles) {
+            const term = document.createElement("dt");
+            const detail = document.createElement("dd");
+            term.textContent = profile.name;
+            detail.textContent = profile.result + " · " + profile.detail;
+            results.append(term, detail);
+        }
+        if (!profiles.length) {
+            const detail = document.createElement("dd");
+            detail.textContent = "No named profiles found.";
+            results.append(detail);
+        }
+    } catch (error) {
+        report(error);
+    } finally {
+        button.disabled = false;
+    }
+});
+
 byId("path").addEventListener("input", clearPlan);
 byId("cancel").addEventListener("click", clearPlan);
 byId("workspace-form").addEventListener("submit", async (event) => {
