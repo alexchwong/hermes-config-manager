@@ -1,11 +1,74 @@
 # Hermes Config Manager
 
-A local browser interface for managing Hermes on Ubuntu and WSL2. Development is in foundation v7 slice 1. The full automated gate and live acceptance are pending.
+Hermes Config Manager gives you a local browser interface for setting up Hermes Agent, its Docker sandbox and a Linux workspace. It also helps configure a default gateway and the Windows-to-WSL connection for Hermes Desktop.
 
-## Run
+This is a development build of foundation v7. The available workflows are listed below. The full installation and live acceptance suite is pending.
 
-On Ubuntu 24.04 or later, open a graphical session and run `./hermes-config-manager` as your regular user. For WSL2 use Ubuntu with WSLg and open the printed loopback URL in your browser. The URL contains a private session token.
+## Contents
 
-The GUI can preview and create an agent workspace, inspect basic component state, and preview installation of Ubuntu's `docker.io` package. Docker package installation requires an xterm popup and the supported Ubuntu classic sudo default. Enter your password only at the sudo prompt. Other policies are refused. The package action does not add group membership or qualify the Docker engine.
+- [Before you start](#before-you-start)
+- [Launch the app](#launch-the-app)
+- [Use the app](#use-the-app)
+- [Windows 11 and WSL2](#windows-11-and-wsl2)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
 
-The Hermes Agent action checks the official script hash, runs it without sudo access and checks the installed version and doctor result. The GUI also offers user gateway, Docker verification and WSL plans. The Windows helper sets up mirrored networking, local startup and the Desktop public key. The current build has no cloud-agent provisioning or model-service management.
+## Before you start
+
+| Requirement | Details |
+| --- | --- |
+| Linux | Ubuntu 24.04 or later |
+| Windows | Windows 11 with Ubuntu in WSL2 and WSLg |
+| Python | Python 3.12 or later |
+| Browser | A browser on the same machine |
+| Privileged changes | An xterm popup and a supported, password-required sudo policy |
+
+Run the app as your regular Linux user. To enable the popup on Ubuntu, install xterm from your Linux terminal with `sudo apt-get install xterm`.
+
+## Launch the app
+
+From an extracted candidate or a checkout of the app, run this in Ubuntu.
+
+```sh
+./hermes-config-manager
+```
+
+The app prints a loopback URL and opens your browser where available. On Windows, open the printed URL in your Windows browser. Keep the launching terminal open during the session and keep the URL private because it contains the session token. For a fresh URL, restart the app.
+
+## Use the app
+
+1. Select **Inspect components** to see what the app detects and where evidence is missing.
+2. Choose a workspace under your Linux home. Select **Preview changes** and review the paths and permission changes.
+3. Preview the Hermes or Docker operation you want. Confirm the displayed plan when you are ready.
+4. If a terminal opens, enter your Linux password directly into sudo. Review the result in the browser.
+
+Installing the Docker package and joining the Docker group are separate actions. Docker group membership grants root-equivalent access. After adding it, sign out and back in before running the engine and sandbox check.
+
+The Hermes installer verifies the vendor script's digest first. If Hermes Doctor reports findings after install, the page shows the count. Run `hermes doctor` in your terminal for the details.
+
+## Windows 11 and WSL2
+
+Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking and registers startup for that distro. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.
+
+```powershell
+.\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu -WhatIf
+.\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu
+```
+
+Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
+
+For native Windows Hermes Desktop, the **Windows Desktop connection** section previews the same-machine, key-only SSH service and accepts the Windows public key. Use the host, port and Linux username shown in the browser. Cloud administration and remote access are outside this build.
+
+## Troubleshooting
+
+| What you see | What to check |
+| --- | --- |
+| Request refused | Open the full URL printed by the current terminal, including the session token. |
+| Terminal popup unavailable | Check that xterm is installed and starts in your graphical session. For WSL2, check WSLg. |
+| Sudo policy refused | The development build accepts the qualified Ubuntu classic sudo policy. It refuses passwordless or unverified policies. |
+| Docker group inactive | Sign out and in again, then retry the engine check. |
+| Installer digest changed | The current installer needs qualification before the app can execute it. |
+
+## Development
+
+See [DEVEL.md](DEVEL.md) for local offline tests, CI qualification and the candidate ZIP.
