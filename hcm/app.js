@@ -202,22 +202,25 @@ byId("hermes-apply").addEventListener("click", async () => {
 });
 
 let wslCode = null;
+let wslAction = null;
 function clearWslPlan() {
     wslCode = null;
     byId("wsl-preview").hidden = true;
 }
 byId("wsl-cancel").addEventListener("click", clearWslPlan);
-byId("wsl-plan").addEventListener("click", async () => {
+async function previewWsl(kind) {
     clearPlan();
     clearDockerPlan();
     clearHermesPlan();
     clearWslPlan();
     try {
-        const plan = await api("/api/wsl/plan", {});
+        const plan = await api("/api/" + kind + "/plan", {});
         wslCode = plan.code;
+        wslAction = kind;
         byId("wsl-effect").textContent = plan.effect;
         byId("wsl-commands").textContent = [
-            plan.target, ...plan.settings, "SHA-256 " + plan.result_hash,
+            plan.target, ...(plan.settings || []),
+            ...(plan.result_hash ? ["SHA-256 " + plan.result_hash] : ["Remove the app-created file"]),
             ...[...plan.diagnostics, ...plan.argv].map((argv) => argv.join(" ")),
             "Plan " + plan.code.slice(0, 12),
         ].join("\n");
@@ -225,18 +228,21 @@ byId("wsl-plan").addEventListener("click", async () => {
     } catch (error) {
         report(error);
     }
-});
+}
+byId("wsl-plan").addEventListener("click", () => previewWsl("wsl"));
+byId("wsl-restore-plan").addEventListener("click", () => previewWsl("wsl-restore"));
 byId("wsl-apply").addEventListener("click", async () => {
     if (!wslCode) return;
     const code = wslCode;
+    const kind = wslAction;
     clearWslPlan();
     try {
-        await api("/api/wsl/apply", {code});
+        await api("/api/" + kind + "/apply", {code});
         status.textContent = "Complete authentication in the terminal.";
         let result;
         do {
             await new Promise((resolve) => setTimeout(resolve, 1000));
-            result = await api("/api/wsl/result");
+            result = await api("/api/" + kind + "/result");
         } while (result.status === "pending");
         status.textContent = result.message;
     } catch (error) {

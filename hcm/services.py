@@ -95,7 +95,7 @@ def preview(home, kind):
             raise ValueError("Install the compiler prerequisite before building Desktop.")
         return {"kind": kind, "actions": [[launcher, "desktop"]],
                 "effect": "Build and launch Hermes Desktop in your graphical session."}
-    if kind == "gateway":
+    if kind in {"gateway-install", "gateway-start"}:
         launcher = trusted_hermes(home)
         linger = read_state(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", home.owner()])
         if linger != "yes":
@@ -103,18 +103,29 @@ def preview(home, kind):
         if read_state(["/usr/bin/systemctl", "--user", "show-environment"]) is None:
             raise ValueError("The user systemd manager is unreachable.")
         unit = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
+        settings = gateway_config(home)
+        if kind == "gateway-start":
+            installed = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "FragmentPath", "--value", GATEWAY_UNIT])
+            expected = home / ".config/systemd/user" / GATEWAY_UNIT
+            if unit != "loaded" or installed != str(expected) or expected.is_symlink():
+                raise ValueError("Install the standard user gateway unit before starting it.")
+            active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])
+            if active not in {"inactive", "failed"}:
+                raise ValueError("The gateway is already running or in an uncertain state.")
+            return {"kind": kind, "settings": settings,
+                    "actions": [[launcher, "gateway", "start"],
+                                ["/usr/bin/systemctl", "--user", "is-active", GATEWAY_UNIT]],
+                    "recovery": ["/usr/bin/systemctl", "--user", "stop", GATEWAY_UNIT],
+                    "effect": "Start the installed user gateway with the current configuration. Stop it if startup or listener verification fails."}
         if unit != "not-found":
             raise ValueError("An installed or unknown gateway needs discovery before replacement.")
-        # Refuse existing unit variants before the vendor install can offer to remove them.
         locations = [home / ".config/systemd/user", Path("/etc/systemd/system"),
                      Path("/usr/lib/systemd/user"), Path("/etc/systemd/user")]
         if any(any(root.glob("*hermes*")) for root in locations if root.is_dir()):
             raise ValueError("Existing Hermes systemd assets require a separate replacement plan.")
-        return {"kind": kind, "settings": gateway_config(home),
-                "actions": [[launcher, "gateway", "install"], [launcher, "gateway", "start"],
-                            ["/usr/bin/systemctl", "--user", "is-active", GATEWAY_UNIT]],
-                "recovery": ["/usr/bin/systemctl", "--user", "stop", GATEWAY_UNIT],
-                "effect": "Install and start the default gateway as a persistent user service. Stop it if startup or listener verification fails."}
+        return {"kind": kind, "settings": settings,
+                "actions": [[launcher, "gateway", "install"]],
+                "effect": "Install the default user gateway unit. Hermes may initialise its configuration; private backups are saved before it runs."}
     raise ValueError("Unknown user-scope operation.")
 
 
@@ -130,6 +141,16 @@ def run(home, plan, record):
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"):
             if os.environ.get(name):
                 env[name] = os.environ[name]
+        if kind in {"gateway-install", "gateway-start"}:
+            backup = record.parent / (record.stem + "-backup")
+            backup.mkdir(mode=0o700, exist_ok=True)
+            for name, expected in plan["settings"].items():
+                source = home / ".hermes" / name
+                content = source.read_bytes()
+                if hashlib.sha256(content).hexdigest() != expected:
+                    raise ValueError("Gateway configuration changed before backup.")
+                with (backup / name).open("xb", opener=lambda body, flags: os.open(body, flags, 0o600)) as copy:
+                    copy.write(content)
         for arguments in plan["actions"]:
             argv = ["/usr/bin/setpriv", "--no-new-privs", *arguments]
             if kind == "desktop":
@@ -145,7 +166,7 @@ def run(home, plan, record):
                     raise ValueError(f"Desktop launcher exited with status {status}.")
                 result.update(status="launched", message="Desktop launcher exited successfully. Verify the opened window.")
                 return
-            if kind == "gateway" and arguments[1:] == ["gateway", "start"]:
+            if kind == "gateway-start" and arguments[1:] == ["gateway", "start"]:
                 if gateway_config(home) != plan["settings"]:
                     raise ValueError("Gateway configuration changed during installation.")
                 started = True
@@ -154,8 +175,15 @@ def run(home, plan, record):
                 raise ValueError(f"{Path(arguments[0]).name} exited with status {status}. Check detected state before retrying.")
             result["completed"].append(arguments)
             write_record(record, {**result, "status": "pending"})
-        if kind == "gateway":
+        if kind == "gateway-start":
             verify_gateway_listener()
+        elif kind == "gateway-install":
+            loaded = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
+            active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])
+            if loaded != "loaded" or active != "inactive":
+                raise ValueError("Could not verify the inactive installed gateway unit.")
+            result.update(status="verified", message="Gateway unit installed. Preview gateway start to verify the current configuration.")
+            return
         result.update(status="verified", message="The selected operation and its checks completed.")
     except ValueError as error:
         result["message"] = str(error)

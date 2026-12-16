@@ -130,7 +130,7 @@ def wsl_plan(state, nonce):
                     ["/usr/bin/mv", "-T", "--", str(pending), str(config)]])
     return {**with_sudo(actions, "Enable systemd and disable drive automount and interop. Restart WSL from Windows afterward."),
             "kind": "wsl", "nonce": nonce,
-            "target": str(config), "backup": str(backup) if config.exists() else None,
+            "target": str(config), "backup": str(backup) if config.exists() else None, "mode": mode,
             "settings": [f"[{section}] {key}={value}" for section, key, value in HARDENING],
             "original_hash": hashlib.sha256(original.encode()).hexdigest(),
             "result_hash": hashlib.sha256(replacement.encode()).hexdigest()}
@@ -174,11 +174,64 @@ def materialize_ssh(plan):
     return target
 
 
+def wsl_restore_plan(state, nonce, source_code=None):
+    if "wsl2" not in os.uname().release.lower():
+        raise ValueError("WSL restoration applies only inside WSL2.")
+    if not isinstance(nonce, str) or not re.fullmatch("[a-f0-9]{32}", nonce):
+        raise ValueError("Invalid WSL plan identifier.")
+    candidates = []
+    for path in state.glob("privilege-*.json"):
+        if not re.fullmatch(r"privilege-[a-f0-9]{64}\.json", path.name):
+            continue
+        if source_code and path.name != f"privilege-{source_code}.json":
+            continue
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            continue
+        entry = json.loads(path.read_text())
+        if entry.get("status") == "restart required" and entry.get("kind") == "wsl":
+            candidates.append((info.st_mtime_ns, path.stem.removeprefix("privilege-"), entry))
+    if not candidates:
+        raise ValueError("No app-recorded WSL hardening change is available to restore.")
+    _, prior_code, prior = max(candidates, key=lambda candidate: candidate[0])
+    config = Path("/etc/wsl.conf")
+    if not config.is_file() or config.is_symlink():
+        raise ValueError("The managed WSL configuration is unavailable.")
+    current_hash = hashlib.sha256(observed_wsl_config().encode()).hexdigest()
+    if current_hash != prior.get("result_hash"):
+        raise ValueError("WSL configuration changed after setup. Review and restore it manually.")
+    backup = prior.get("backup")
+    original_hash = prior.get("original_hash")
+    mode = prior.get("mode")
+    backup_check = None
+    if backup:
+        if not re.fullmatch(r"/etc/wsl\.conf\.hcm-backup-[a-f0-9]{32}", backup):
+            raise ValueError("Invalid managed backup path.")
+        info = Path(backup).lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                or stat.S_IMODE(info.st_mode) != 0o600 or mode not in ("0600", "0640", "0644")
+                or not isinstance(original_hash, str) or not re.fullmatch("[a-f0-9]{64}", original_hash)):
+            raise ValueError("Managed backup metadata is outside the verified boundary.")
+        staging = Path(f"/etc/wsl.conf.hcm-restore-{nonce}")
+        if os.path.lexists(staging):
+            raise ValueError("WSL recovery staging file already exists.")
+        backup_check = ["/usr/bin/sha256sum", "--", backup]
+        actions = [backup_check, ["/usr/bin/install", "-m", mode, "--", backup, str(staging)],
+                   ["/usr/bin/mv", "-T", "--", str(staging), str(config)]]
+    else:
+        actions = [["/usr/bin/rm", "--", str(config)]]
+    return {**with_sudo(actions, "Restore the recorded WSL configuration. Restart WSL from Windows afterward."),
+            "kind": "wsl-restore", "nonce": nonce, "source_code": prior_code, "target": str(config),
+            "backup": backup, "backup_check": backup_check, "result_hash": original_hash if backup else None}
+
+
 def current_plan(state, plan):
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
         return wsl_plan(state, plan.get("nonce"))
+    if plan.get("kind") == "wsl-restore":
+        return wsl_restore_plan(state, plan.get("nonce"), plan.get("source_code"))
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"))
     if plan.get("kind") in {"group", "linger", "libatomic", "compiler"}:
@@ -274,6 +327,9 @@ def run(state, code):
                 raise ValueError("Privileged operation failed. Inspect completed steps before retrying.")
             if plan["kind"] == "ssh" and action == plan["effective_check"]:
                 ssh_setup.verify_effective(process.stdout)
+            if plan["kind"] == "wsl-restore" and action == plan["backup_check"]:
+                if not process.stdout.split() or process.stdout.split()[0] != plan["result_hash"]:
+                    raise ValueError("Managed backup digest does not match the recorded original.")
             result["completed"].append(action)
             result["remaining"].pop(0)
         if plan["kind"] == "docker":
@@ -285,7 +341,15 @@ def run(state, code):
             observed = observed_wsl_config()
             if hashlib.sha256(observed.encode()).hexdigest() != plan["result_hash"]:
                 raise ValueError("The resulting WSL configuration could not be verified.")
-            result.update(status="restart required", message="WSL configuration written. Restart WSL from Windows and verify the settings.", backup=plan["backup"])
+            result.update(status="restart required", message="WSL configuration written. Restart WSL from Windows and verify the settings.", backup=plan["backup"], kind="wsl", mode=plan["mode"], original_hash=plan["original_hash"], result_hash=plan["result_hash"])
+        elif plan["kind"] == "wsl-restore":
+            target = Path(plan["target"])
+            if plan["result_hash"] is None:
+                if os.path.lexists(target):
+                    raise ValueError("The app-created WSL configuration still exists.")
+            elif hashlib.sha256(observed_wsl_config().encode()).hexdigest() != plan["result_hash"]:
+                raise ValueError("The restored WSL configuration could not be verified.")
+            result.update(status="restart required", message="Original WSL configuration restored. Restart WSL from Windows.")
         elif plan["kind"] == "ssh":
             listeners = invoke(["/usr/bin/ss", "-H", "-ltn"], capture=True)
             if listeners.returncode:

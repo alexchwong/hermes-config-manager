@@ -40,3 +40,39 @@ class PrivilegeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_policy({"actions": []})
             self.assertEqual(invoke.call_count, 1)
+
+
+class WslRestoreTest(unittest.TestCase):
+    def test_restore_uses_only_recorded_content_and_refuses_drift(self):
+        import hashlib
+        import json
+        from pathlib import Path
+        import tempfile
+        from types import SimpleNamespace
+
+        from hcm.privilege import wsl_restore_plan
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            config = state / "wsl.conf"
+            original = "[boot]\nsystemd=false\n"
+            changed = "[boot]\nsystemd=true\n"
+            config.write_text(changed)
+            code = "a" * 64
+            journal = state / f"privilege-{code}.json"
+            journal.write_text(json.dumps({
+                "status": "restart required", "kind": "wsl", "backup": None,
+                "original_hash": hashlib.sha256(original.encode()).hexdigest(),
+                "result_hash": hashlib.sha256(changed.encode()).hexdigest(),
+            }))
+            journal.chmod(0o600)
+            nonce = "b" * 32
+            with (patch("hcm.privilege.os.uname", return_value=SimpleNamespace(release="fixture-WSL2")),
+                  patch("hcm.privilege.Path", side_effect=lambda path: config if path == "/etc/wsl.conf" else Path(path)),
+                  patch("hcm.privilege.observed_wsl_config", side_effect=config.read_text)):
+                plan = wsl_restore_plan(state, nonce)
+                self.assertEqual(plan["actions"], [["/usr/bin/rm", "--", str(config)]])
+                self.assertEqual(plan["source_code"], code)
+                config.write_text(changed + "# owner edit")
+                with self.assertRaises(ValueError):
+                    wsl_restore_plan(state, nonce)

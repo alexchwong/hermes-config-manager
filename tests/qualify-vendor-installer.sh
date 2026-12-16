@@ -3,6 +3,10 @@
 set -eu
 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=25 update -qq
 sudo apt-get install -y -qq strace libatomic1 xauth xvfb git curl dbus-user-session iproute2 >/dev/null
+desktop="${HCM_QUALIFY_DESKTOP:-0}"
+if [ "$desktop" = 1 ]; then
+    sudo apt-get install -y -qq build-essential xdotool libgtk-3-0t64 libnss3 libasound2t64 >/dev/null
+fi
 sudo useradd -m -s /bin/bash hcmvendor
 sudo install -d -o hcmvendor -g hcmvendor /home/hcmvendor/fixture
 sudo cp -R hcm tests hermes-config-manager /home/hcmvendor/fixture/

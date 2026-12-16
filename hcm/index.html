@@ -54,6 +54,7 @@
 <section id="wsl-controls" aria-labelledby="wsl" hidden>
 <h2 id="wsl">WSL configuration</h2>
 <button id="wsl-plan" type="button">Preview hardening</button>
+<button id="wsl-restore-plan" class="secondary" type="button">Preview restoring the original</button>
 <div id="wsl-preview" hidden>
 <p id="wsl-effect"></p>
 <pre id="wsl-commands"></pre>
@@ -101,7 +102,8 @@
 <select id="service-kind">
 <option value="engine">Verify Docker and pull the Hermes sandbox</option>
 <option value="desktop">Launch Hermes Desktop</option>
-<option value="gateway">Install and start the Hermes user gateway</option>
+<option value="gateway-install">Install the Hermes user gateway</option>
+<option value="gateway-start">Start the installed Hermes user gateway</option>
 </select>
 <button id="service-plan" type="button">Preview user operation</button>
 <div id="service-preview" hidden>

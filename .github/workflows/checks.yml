@@ -30,7 +30,9 @@ jobs:
   hermes-contained-qualification:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 23
+    timeout-minutes: 32
+    env:
+      HCM_QUALIFY_DESKTOP: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[qualify slice 1]')) && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/qualify-vendor-installer.sh
