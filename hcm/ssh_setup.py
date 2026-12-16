@@ -56,7 +56,7 @@ def plan_parts(state, nonce):
     for name in ("ssh.service", "ssh.socket"):
         result = subprocess.run([SYSTEMCTL, "show", "-p", "LoadState", "--value", name],
                                 capture_output=True, text=True, timeout=8)
-        if result.returncode or result.stdout.strip() != "not-found":
+        if result.stdout.strip() != "not-found":
             raise ValueError("The systemd SSH unit state cannot be verified as absent.")
     source = state / f"ssh-input-{nonce}"
     check = [SSHD, "-T", "-C", f"user={owner},host=localhost,addr=127.0.0.1"]

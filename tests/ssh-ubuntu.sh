@@ -8,6 +8,10 @@ sudo /usr/bin/systemctl disable --now ssh.socket ssh.service 2>/dev/null || :
 if dpkg-query -W -f='${db:Status-Status}' openssh-server 2>/dev/null | grep -qx installed; then
     sudo apt-get purge -y openssh-server >/dev/null
 fi
+if [ -d /etc/ssh/sshd_config.d ]; then
+    fixture_backup=$(mktemp -d)
+    sudo mv /etc/ssh/sshd_config.d "$fixture_backup/sshd_config.d"
+fi
 sudo systemctl daemon-reload
 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=25 update -qq
 python3 - <<'PY'
