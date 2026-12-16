@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermes Config Manager</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<main>
+<header><h1>Hermes Config Manager</h1><p id="platform" aria-live="polite"></p></header>
+<section aria-labelledby="overview">
+<h2 id="overview">Detected commands</h2>
+<dl id="commands"></dl>
+<button id="discover" type="button">Inspect components</button>
+<dl id="assets"></dl>
+</section>
+<section aria-labelledby="workspace">
+<h2 id="workspace">Agent workspace</h2>
+<form id="workspace-form">
+<label for="path">Workspace path</label>
+<input id="path" name="path" type="text" spellcheck="false" autocomplete="off" required>
+<button type="submit">Preview changes</button>
+</form>
+<div id="preview" hidden>
+<h3>Changes to apply</h3>
+<ul id="actions"></ul>
+<p>Plan code <code id="code"></code></p>
+<button id="apply" type="button">Confirm and apply</button>
+<button id="cancel" class="secondary" type="button">Cancel</button>
+</div>
+</section>
+<section aria-labelledby="docker">
+<h2 id="docker">Docker engine package</h2>
+<button id="docker-plan" type="button">Preview docker.io installation</button>
+<div id="docker-preview" hidden>
+<p id="docker-effect"></p>
+<pre id="docker-commands"></pre>
+<button id="docker-apply" type="button">Confirm and open terminal</button>
+<button id="docker-cancel" class="secondary" type="button">Cancel</button>
+</div>
+</section>
+<p id="status" role="status"></p>
+</main>
+</body>
+</html>

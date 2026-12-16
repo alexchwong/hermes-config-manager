@@ -1,0 +1,215 @@
+"""Local browser entry point and confirmed workspace operations."""
+import argparse
+import hashlib
+import hmac
+import json
+import fcntl
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from hcm.discovery import discover
+from hcm.privilege import code_for, docker_plan, write_record
+from hcm.workspace import Workspace, private_directory
+
+
+class LocalServer(ThreadingHTTPServer):
+    def __init__(self, home, state, platform):
+        self.token = secrets.token_urlsafe(32)
+        self.workspace = Workspace(home, state)
+        self.platform = platform
+        self.lock = threading.Lock()
+        self.plans = {}
+        self.popup = None
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.authority = f"127.0.0.1:{self.server_port}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        # Request paths and headers can contain private values.
+        pass
+
+    def reply(self, status, value, mime="application/json"):
+        data = json.dumps(value).encode() if mime == "application/json" else value
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'self'; style-src 'self'; "
+                         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def allowed(self, api=False):
+        if self.headers.get_all("Host") != [self.server.authority]:
+            return False
+        origins = self.headers.get_all("Origin", [])
+        if origins and origins != [f"http://{self.server.authority}"]:
+            return False
+        if api:
+            tokens = self.headers.get_all("X-HCM-Token", [])
+            return (len(tokens) == 1 and tokens[0].isascii()
+                    and hmac.compare_digest(tokens[0], self.server.token))
+        return True
+
+    def do_GET(self):
+        if not self.allowed(self.path.startswith("/api/")):
+            self.reply(403, {"error": "Request refused."})
+            return
+        assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+                  "/style.css": ("style.css", "text/css")}
+        if self.path in assets:
+            filename, mime = assets[self.path]
+            self.reply(200, Path(__file__).with_name(filename).read_bytes(), mime + "; charset=utf-8")
+        elif self.path == "/api/docker/result":
+            job = self.server.popup
+            if job is None:
+                self.reply(404, {"error": "No installation started in this session."})
+                return
+            process, record = job
+            result = json.loads(record.read_text())
+            if process.poll() is not None and result["status"] == "pending":
+                result = {"status": "interrupted", "message": "Terminal closed before the result was verified."}
+            self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running.")})
+        elif self.path == "/api/discovery":
+            self.reply(200, {"assets": discover(self.server.workspace.home, self.server.platform)})
+        elif self.path == "/api/overview":
+            self.reply(200, {
+                "platform": self.server.platform,
+                "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
+                "defaultPath": str(self.server.workspace.home / "hermes-work"),
+                "pending": self.server.workspace.pending(),
+            })
+        else:
+            self.reply(404, {"error": "Unknown route."})
+
+    def do_POST(self):
+        if not self.allowed(api=True):
+            self.reply(403, {"error": "Request refused."})
+            return
+        if not self.server.lock.acquire(blocking=False):
+            self.reply(409, {"error": "Another change is in progress."})
+            return
+        try:
+            if self.server.popup and self.server.popup[0].poll() is None:
+                self.reply(409, {"error": "A privileged terminal is running."})
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            if not (0 < length <= 8192) or self.headers.get("Content-Type") != "application/json":
+                raise ValueError("Expected a small JSON request.")
+            request = json.loads(self.rfile.read(length))
+            if not isinstance(request, dict):
+                raise ValueError("Expected a JSON object.")
+            if self.path == "/api/workspace/plan":
+                plan = self.server.workspace.preview(request.get("path"))
+                plan_id = secrets.token_urlsafe(24)
+                code = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+                self.server.plans.clear()
+                self.server.plans[plan_id] = (code, plan)
+                self.reply(200, {"id": plan_id, "code": code, **plan})
+            elif self.path == "/api/workspace/apply":
+                plan_id, code = request.get("id"), request.get("code")
+                if not isinstance(plan_id, str) or not isinstance(code, str):
+                    raise ValueError("Invalid confirmation.")
+                approved = self.server.plans.get(plan_id)
+                if approved is None or approved[0] != code:
+                    raise ValueError("Preview this change again before confirming.")
+                del self.server.plans[plan_id]
+                self.reply(200, self.server.workspace.apply(approved[1], code))
+            elif self.path == "/api/docker/plan":
+                if not shutil.which("xterm"):
+                    raise ValueError("A working xterm popup is required for sudo.")
+                plan = docker_plan()
+                plan["nonce"] = secrets.token_hex(16)
+                code = code_for(plan)
+                self.server.plans.clear()
+                self.server.plans["docker"] = (code, plan)
+                self.reply(200, {"code": code, **plan})
+            elif self.path == "/api/docker/apply":
+                approved = self.server.plans.get("docker")
+                if approved is None or request.get("code") != approved[0]:
+                    raise ValueError("Preview this package installation again before confirming.")
+                code, plan = approved
+                del self.server.plans["docker"]
+                if docker_plan() != {key: value for key, value in plan.items() if key != "nonce"}:
+                    raise ValueError("Docker package state changed. Review a new plan.")
+                terminal = shutil.which("xterm")
+                if not terminal:
+                    raise ValueError("The terminal popup is unavailable.")
+                state = self.server.workspace.state
+                record = state / f"privilege-{code}.json"
+                write_record(record, {"status": "pending", "plan": plan})
+                process = subprocess.Popen([terminal, "-T", "Hermes Config Manager",
+                                            "-e", sys.executable, "-m", "hcm.privilege", str(state), code])
+                self.server.popup = (process, record)
+                self.reply(202, {"status": "pending"})
+            else:
+                self.reply(404, {"error": "Unknown route."})
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            message = str(error) if isinstance(error, ValueError) else "Filesystem operation failed. Check pending changes."
+            self.reply(409, {"error": message})
+        finally:
+            self.server.lock.release()
+
+
+def platform():
+    if os.getuid() == 0:
+        raise ValueError("Launch as your regular user.")
+    release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+    version = tuple(int(x) for x in release["VERSION_ID"].strip('"').split("."))
+    if release.get("ID", "").strip('"') != "ubuntu" or version < (24, 4):
+        raise ValueError("Ubuntu 24.04 or later is required.")
+    kernel = os.uname().release.lower()
+    if "microsoft" in kernel and "wsl2" not in kernel:
+        raise ValueError("WSL2 is required.")
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise ValueError("A graphical session is required.")
+    if "wsl2" in kernel and not Path("/mnt/wslg").is_dir():
+        raise ValueError("WSLg is required.")
+    return "Windows 11 / WSL2 Ubuntu" if "wsl2" in kernel else "Native Ubuntu"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-open", action="store_true", help="Print the URL without opening the browser.")
+    args = parser.parse_args()
+    try:
+        label = platform()
+        home = Path.home()
+        state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
+        private_directory(state)
+        with (state / "session.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("Another Config Manager session is active.") from None
+            return serve(home, state, label, args.no_open)
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ValueError, KeyError) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def serve(home, state, label, no_open):
+    with LocalServer(home, state, label) as server:
+        url = f"http://{server.authority}/#{server.token}"
+        print(url, flush=True)
+        opener = shutil.which("xdg-open")
+        if opener and not no_open and "WSL2" not in label:
+            subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

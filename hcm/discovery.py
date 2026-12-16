@@ -1,0 +1,97 @@
+"""Read-only component discovery. Command arguments and output are never logged."""
+import grp
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+
+
+def query(argv):
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=4, check=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip()
+
+
+def asset(name, status, detail):
+    return {"name": name, "status": status, "detail": detail}
+
+
+def installer_evidence(executable):
+    if not executable:
+        return "Unavailable on PATH"
+    resolved = str(Path(executable).resolve())
+    owner = query(["dpkg-query", "--search", resolved]) if shutil.which("dpkg-query") else None
+    return owner.split(":", 1)[0] if owner else f"Installer unknown. Executable at {resolved}."
+
+
+def unit(name, user=False):
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return "Unknown. systemctl unavailable."
+    args = [systemctl] + (["--user"] if user else [])
+    state = query(args + ["show", "--property=LoadState,ActiveState,UnitFileState", name])
+    if state is None:
+        return "Unknown. Service manager unavailable or refused the query."
+    fields = dict(line.split("=", 1) for line in state.splitlines() if "=" in line)
+    return ", ".join(filter(None, (fields.get("LoadState"), fields.get("ActiveState"),
+                                  fields.get("UnitFileState")))) or "Unknown. No unit state provided."
+
+
+def model_endpoint():
+    try:
+        request = urllib.request.Request("http://127.0.0.1:1234/v1/models")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open(request, timeout=2) as response:
+            payload = json.loads(response.read(65537))
+            if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                return "Responding to model-list probe. Generation and server identity unverified."
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    return "Unavailable or invalid response. Server ownership unknown."
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def discover(home, platform):
+    hermes = shutil.which("hermes")
+    docker = shutil.which("docker")
+    profile_root = home / ".hermes/profiles"
+    try:
+        profiles = [p.name for p in profile_root.iterdir() if not p.is_symlink() and p.is_dir()]
+        profile_state = ", ".join(sorted(profiles)) or "No named profiles found."
+    except OSError:
+        profile_state = "No readable standard profile directory."
+    engine = query([docker, "version", "--format", "{{.Server.Version}}"]) if docker else None
+    linux_models = home / ".lmstudio/models"
+    lms = shutil.which("lms") or (str(home / ".lmstudio/bin/lms") if (home / ".lmstudio/bin/lms").is_file() else None)
+    try:
+        group = grp.getgrnam("docker").gr_gid in (*os.getgroups(), os.getgid())
+    except KeyError:
+        group = False
+    context = query([docker, "context", "show"]) if docker else None
+    return [
+        asset("Hermes Agent", "Detected" if hermes else "Unknown", installer_evidence(hermes)),
+        asset("Hermes Desktop", "Unknown", "Hermes CLI presence alone does not establish Desktop install state."),
+        asset("Default gateway", "User service", unit("hermes-gateway.service", user=True)),
+        asset("System gateway", "System service", unit("hermes-gateway.service")),
+        asset("Profiles", "Standard install layout", profile_state),
+        asset("Docker", "Responding" if engine else "Unknown", installer_evidence(docker)),
+        asset("Docker context", "Reported" if context else "Unknown",
+              f"{context}. Docker Desktop integration is outside the managed engine path."
+              if context and ("desktop" in context or "WSL2" in platform)
+              else (context or "Docker did not report a context.")),
+        asset("Docker group", "Active" if group else "Inactive", "Current process groups only."),
+        asset("llmster", "Detected" if lms else "Unknown", lms or "No lms executable in the standard layout or PATH."),
+        asset("LM Studio user service", "User service", unit("lmstudio.service", user=True)),
+        asset("LM Studio legacy service", "System service", unit("lmstudio.service")),
+        asset("Models", "Standard directory", str(linux_models) if linux_models.is_dir() else "No standard directory found."),
+        asset("Inference endpoint", "Loopback", model_endpoint()),
+    ]

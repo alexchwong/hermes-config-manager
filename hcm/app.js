@@ -1,0 +1,156 @@
+"use strict";
+
+const token = window.location.hash.slice(1);
+window.history.replaceState(null, "", window.location.pathname);
+const byId = (id) => document.getElementById(id);
+const status = byId("status");
+let currentPlan = null;
+
+async function api(path, data) {
+    const headers = {"X-HCM-Token": token};
+    const request = {headers};
+    if (data !== undefined) {
+        headers["Content-Type"] = "application/json";
+        request.method = "POST";
+        request.body = JSON.stringify(data);
+    }
+    const response = await fetch(path, request);
+    const result = await response.json();
+    if (!response.ok) {
+        throw new Error(result.error || "Request failed.");
+    }
+    return result;
+}
+
+function clearPlan() {
+    currentPlan = null;
+    byId("preview").hidden = true;
+}
+
+function report(error) {
+    status.textContent = error.message;
+}
+
+api("/api/overview").then((overview) => {
+    byId("platform").textContent = overview.platform;
+    byId("path").value = overview.defaultPath;
+    for (const [name, path] of Object.entries(overview.commands)) {
+        const term = document.createElement("dt");
+        const definition = document.createElement("dd");
+        term.textContent = name;
+        definition.textContent = path || "Unavailable on PATH";
+        byId("commands").append(term, definition);
+    }
+    if (overview.pending.length) {
+        status.textContent = "Incomplete workspace changes: " + overview.pending.join(", ");
+    }
+}).catch(report);
+
+byId("path").addEventListener("input", clearPlan);
+byId("cancel").addEventListener("click", clearPlan);
+byId("workspace-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearPlan();
+    status.textContent = "";
+    const path = byId("path").value;
+    const button = event.submitter;
+    button.disabled = true;
+    try {
+        const plan = await api("/api/workspace/plan", {path});
+        if (byId("path").value !== path) {
+            return;
+        }
+        currentPlan = plan;
+        byId("actions").replaceChildren(...plan.actions.map((action) => {
+            const item = document.createElement("li");
+            item.textContent = action;
+            return item;
+        }));
+        byId("code").textContent = plan.code.slice(0, 12);
+        byId("apply").disabled = plan.actions.length === 0;
+        byId("preview").hidden = plan.actions.length === 0;
+        if (plan.actions.length === 0) {
+            status.textContent = "Workspace already configured.";
+        }
+    } catch (error) {
+        report(error);
+    } finally {
+        button.disabled = false;
+    }
+});
+
+byId("apply").addEventListener("click", async () => {
+    if (!currentPlan) {
+        return;
+    }
+    const {id, code} = currentPlan;
+    clearPlan();
+    status.textContent = "Applying confirmed changes.";
+    try {
+        const result = await api("/api/workspace/apply", {id, code});
+        status.textContent = "Workspace verified at " + result.path;
+    } catch (error) {
+        report(error);
+    }
+});
+
+let dockerCode = null;
+function clearDockerPlan() {
+    dockerCode = null;
+    byId("docker-preview").hidden = true;
+}
+
+byId("docker-cancel").addEventListener("click", clearDockerPlan);
+byId("docker-plan").addEventListener("click", async () => {
+    clearPlan();
+    clearDockerPlan();
+    try {
+        const plan = await api("/api/docker/plan", {});
+        dockerCode = plan.code;
+        byId("docker-effect").textContent = plan.effect;
+        byId("docker-commands").textContent = [...plan.diagnostics, ...plan.argv]
+            .map((argv) => argv.join(" ")).join("\n") + "\nPlan " + plan.code.slice(0, 12);
+        byId("docker-preview").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+
+byId("docker-apply").addEventListener("click", async () => {
+    if (!dockerCode) {
+        return;
+    }
+    const code = dockerCode;
+    clearDockerPlan();
+    try {
+        await api("/api/docker/apply", {code});
+        status.textContent = "Complete authentication in the terminal.";
+        let result;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            result = await api("/api/docker/result");
+        } while (result.status === "pending");
+        status.textContent = result.message;
+    } catch (error) {
+        report(error);
+    }
+});
+
+byId("discover").addEventListener("click", async () => {
+    const button = byId("discover");
+    button.disabled = true;
+    try {
+        const result = await api("/api/discovery");
+        byId("assets").replaceChildren(...result.assets.flatMap((asset) => {
+            const term = document.createElement("dt");
+            const detail = document.createElement("dd");
+            term.textContent = asset.name;
+            detail.textContent = asset.status + ". " + asset.detail;
+            return [term, detail];
+        }));
+    } catch (error) {
+        report(error);
+    } finally {
+        button.disabled = false;
+    }
+});
