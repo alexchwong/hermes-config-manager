@@ -48,3 +48,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/ssh-ubuntu.sh
+  engine-sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/engine-ubuntu.sh
