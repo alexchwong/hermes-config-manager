@@ -24,7 +24,7 @@ python3 tools/build-zip.py "$candidate"
 sudo install -o "$owner" -g "$owner" -m 600 "$candidate" "$owner_home/candidate.zip"
 rm "$candidate"
 sudo -u "$owner" unzip -q "$owner_home/candidate.zip" -d "$owner_home/candidate"
-sudo install -d -o "$owner" -g "$owner" "$owner_home/.local/bin" "$owner_home/.hermes"
+sudo install -d -o "$owner" -g "$owner" "$owner_home/.local" "$owner_home/.local/bin" "$owner_home/.hermes"
 printf '#!/bin/sh\nexec /usr/bin/sleep 180\n' |
     sudo -u "$owner" tee "$owner_home/.local/bin/hermes" >/dev/null
 sudo chmod 700 "$owner_home/.local/bin/hermes"
