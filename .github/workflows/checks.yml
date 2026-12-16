@@ -35,3 +35,10 @@ jobs:
             exit 1
           fi
           echo 'Installer syntax checked. No direct sudo call detected by this preflight.'
+  hermes-contained-qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl --fail --silent --show-error --location --max-time 30 https://hermesagent.com/install.sh -o "$RUNNER_TEMP/hermes-install.sh"
+      - run: ./tests/qualify-vendor-installer.sh "$RUNNER_TEMP/hermes-install.sh"
