@@ -4,7 +4,7 @@ import struct
 import tempfile
 import unittest
 
-from hcm.ssh_setup import apply_key, key_plan, verify_effective, verify_listeners
+from hcm.ssh_setup import apply_key, content, key_plan, verify_effective, verify_listeners
 
 
 class SSHSetupTest(unittest.TestCase):
@@ -37,3 +37,18 @@ class SSHSetupTest(unittest.TestCase):
         verify_listeners("LISTEN 0 128 127.0.0.1:2222 0.0.0.0:*\n")
         with self.assertRaises(ValueError):
             verify_listeners("LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")
+
+    def test_alternate_port_keeps_the_same_listener_boundary(self):
+        port = 4222
+        self.assertTrue(content("operator", port).startswith("Port 4222\nListenAddress 127.0.0.1\n"))
+        effective = ("port 4222\nlistenaddress 127.0.0.1:4222\npasswordauthentication no\n"
+                     "kbdinteractiveauthentication no\npermitrootlogin no\nauthenticationmethods publickey\n")
+        verify_effective(effective, port)
+        verify_listeners("LISTEN 0 128 127.0.0.1:4222 0.0.0.0:*\n", port)
+        with self.assertRaises(ValueError):
+            verify_listeners("LISTEN 0 128 127.0.0.1:2222 0.0.0.0:*\n", port)
+        with self.assertRaises(ValueError):
+            verify_listeners("LISTEN 0 128 0.0.0.0:4222 0.0.0.0:*\n", port)
+        for invalid in (22, 1234, 9119, 65536, "4222", True):
+            with self.assertRaises(ValueError):
+                content("operator", invalid)

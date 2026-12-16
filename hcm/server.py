@@ -14,7 +14,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from hcm import agent_tooling, agents, confinement, dispatch, maintenance, models, privacy, profile_management, services, ssh_setup, vendor
-from hcm.discovery import asset, discover, pending_operations, windows_status, wsl_hardening
+from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
 
@@ -84,8 +84,11 @@ class Handler(BaseHTTPRequestHandler):
             process, record = job
             result = json.loads(record.read_text())
             if process.poll() is not None and result["status"] == "pending":
-                result = {"status": "interrupted", "message": "Terminal closed before the result was verified."}
-            self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running.")})
+                result.update(status="interrupted", message="Terminal closed before the result was verified.")
+            initial_steps = result.get("plan", {}).get("actions", [])
+            self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
+                             "completedCount": len(result.get("completed", [])),
+                             "remainingCount": len(result.get("remaining", initial_steps))})
         elif self.path in ("/api/hermes/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result"):
             job = self.server.vendor_job
             if job is None:
@@ -93,6 +96,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             result = json.loads(job[1].read_text())
             self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running.")})
+        elif self.path == "/api/report":
+            self.reply(200, diagnostic_report(self.server.workspace.state, self.server.platform))
         elif self.path == "/api/discovery":
             entries = discover(self.server.workspace.home, self.server.platform, self.server.workspace.state)
             if "WSL2" in self.server.platform:
@@ -101,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"assets": entries})
         elif self.path == "/api/agents/confinement":
             self.reply(200, {"profiles": confinement.inventory(self.server.workspace.home, self.server.workspace.state)})
+        elif self.path == "/api/maintenance/assets":
+            self.reply(200, maintenance.detected_assets(self.server.workspace.home, self.server.workspace.state))
         elif self.path == "/api/maintenance":
             try:
                 self.reply(200, {"backups": maintenance.inventory(self.server.workspace.state)})
@@ -167,7 +174,10 @@ class Handler(BaseHTTPRequestHandler):
                 approved = self.server.plans.get("maintenance")
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Review the maintenance plan before confirming.")
-                code, plan = self.server.plans.pop("maintenance")
+                code, plan = approved
+                if plan["action"] == "backups" and request.get("confirmation") != "REMOVE BACKUPS":
+                    raise ValueError("Type REMOVE BACKUPS exactly to confirm permanent removal.")
+                del self.server.plans["maintenance"]
                 state = self.server.workspace.state
                 pending = state / f"service-{code}.json"
                 write_record(pending, {"status": "pending", "plan": plan})
@@ -250,17 +260,21 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/ssh-key/plan":
                 if "WSL2" not in self.server.platform:
                     raise ValueError("Windows Desktop keys apply only to WSL2.")
-                plan = ssh_setup.key_plan(self.server.workspace.home, request.get("key"))
+                home = self.server.workspace.home
+                port = ssh_setup.managed_port(home.owner())
+                plan = ssh_setup.key_plan(home, request.get("key"), port)
                 code = code_for(plan)
                 self.server.plans.clear()
                 self.server.plans["ssh-key"] = (code, plan)
-                self.reply(200, {"code": code, "target": plan["target"], "fingerprint": plan["fingerprint"]})
+                self.reply(200, {"code": code, "target": plan["target"], "fingerprint": plan["fingerprint"], "port": port})
             elif self.path == "/api/ssh-key/apply":
                 approved = self.server.plans.get("ssh-key")
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Preview the key again before confirming.")
                 code, plan = approved
                 del self.server.plans["ssh-key"]
+                if ssh_setup.managed_port(self.server.workspace.home.owner()) != plan["port"]:
+                    raise ValueError("The active WSL SSH port changed after preview.")
                 self.reply(200, ssh_setup.apply_key(self.server.workspace.home, self.server.workspace.state, plan, code))
             elif self.path == "/api/service/plan":
                 plan = services.preview(self.server.workspace.home, request.get("kind"))
@@ -310,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif kind == "wsl-restore":
                     plan = wsl_restore_plan(self.server.workspace.state, nonce)
                 elif kind == "ssh":
-                    plan = ssh_plan(self.server.workspace.state, nonce)
+                    plan = ssh_plan(self.server.workspace.state, nonce, request.get("port", ssh_setup.PORT))
                 elif kind == "docker":
                     plan = {**docker_plan(), "nonce": nonce}
                 elif kind == "legacy-gateway-migrate":
@@ -368,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.lock.release()
 
 
-def platform():
+def platform(require_display=True):
     if os.getuid() == 0:
         raise ValueError("Launch as your regular user.")
     release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
@@ -378,9 +392,9 @@ def platform():
     kernel = os.uname().release.lower()
     if "microsoft" in kernel and "wsl2" not in kernel:
         raise ValueError("WSL2 is required.")
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    if require_display and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         raise ValueError("A graphical session is required.")
-    if "wsl2" in kernel and not Path("/mnt/wslg").is_dir():
+    if require_display and "wsl2" in kernel and not Path("/mnt/wslg").is_dir():
         raise ValueError("WSLg is required.")
     return "Windows 11 / WSL2 Ubuntu" if "wsl2" in kernel else "Native Ubuntu"
 
@@ -388,12 +402,20 @@ def platform():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening the browser.")
+    parser.add_argument("--report", action="store_true", help="Write a sanitized diagnostic report under report/.")
     args = parser.parse_args()
     try:
-        label = platform()
+        label = platform(require_display=not args.report)
         home = Path.home()
         state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
         private_directory(state)
+        if args.report:
+            directory = Path(__file__).resolve().parent.parent / "report"
+            private_directory(directory)
+            target = directory / "diagnostics.json"
+            write_record(target, diagnostic_report(state, label))
+            print(target)
+            return 0
         with (state / "session.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

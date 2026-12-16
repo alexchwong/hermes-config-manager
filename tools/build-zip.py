@@ -13,7 +13,7 @@ MANIFEST = (
     "hcm/discovery.py", "hcm/dispatch.py", "hcm/hermes_assets.py", "hcm/index.html", "hcm/ini.py", "hcm/maintenance.py", "hcm/models.py", "hcm/privacy.py",
     "hcm/privilege.py", "hcm/profile_management.py", "hcm/server.py", "hcm/services.py", "hcm/ssh_setup.py",
     "hcm/style.css", "hcm/vendor.py", "hcm/workspace.py",
-)
+) + (("LICENSE",) if (ROOT / "LICENSE").exists() else ())
 
 
 def build(output):

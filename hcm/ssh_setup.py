@@ -19,8 +19,14 @@ PORT = 2222
 DROP_IN = Path("/etc/ssh/sshd_config.d/00-hermes-config-manager.conf")
 
 
-def content(owner):
-    return (f"Port {PORT}\nListenAddress 127.0.0.1\nAddressFamily inet\n"
+def valid_port(port):
+    if type(port) is not int or not 1024 <= port <= 65535 or port in {1234, 8642, 9119}:
+        raise ValueError("Choose an SSH port from 1024 to 65535 outside the reserved Hermes and model ports.")
+    return port
+
+
+def content(owner, port=PORT):
+    return (f"Port {valid_port(port)}\nListenAddress 127.0.0.1\nAddressFamily inet\n"
             "PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
             "PubkeyAuthentication yes\nAuthenticationMethods publickey\n"
             "AllowTcpForwarding local\nPermitOpen 127.0.0.1:* localhost:*\n"
@@ -28,8 +34,24 @@ def content(owner):
             f"AllowUsers {owner}\n")
 
 
-def plan_parts(state, nonce):
-    if not re.fullmatch("[a-f0-9]{32}", nonce):
+def managed_port(owner):
+    info = DROP_IN.lstat()
+    if (DROP_IN.resolve() != DROP_IN or info.st_uid != 0 or not stat.S_ISREG(info.st_mode)
+            or info.st_mode & 0o022 or info.st_size > 4096):
+        raise ValueError("The installed SSH drop-in is outside the supported policy.")
+    raw = DROP_IN.read_text()
+    port_line = re.match(r"Port ([0-9]{4,5})\n", raw)
+    if port_line is None:
+        raise ValueError("The installed SSH drop-in differs from the managed policy.")
+    port = valid_port(int(port_line[1]))
+    if raw != content(owner, port):
+        raise ValueError("The installed SSH drop-in differs from the managed policy.")
+    return port
+
+
+def plan_parts(state, nonce, port=PORT):
+    port = valid_port(port)
+    if not isinstance(nonce, str) or not re.fullmatch("[a-f0-9]{32}", nonce):
         raise ValueError("Invalid SSH plan identifier.")
     owner = pwd.getpwuid(os.getuid()).pw_name
     if not re.fullmatch("[a-z_][a-z0-9_-]{0,31}", owner):
@@ -50,16 +72,16 @@ def plan_parts(state, nonce):
                 raise ValueError("Existing SSH service overrides or masks need inspection.")
     with socket.socket() as server:
         try:
-            server.bind(("127.0.0.1", PORT))
+            server.bind(("127.0.0.1", port))
         except OSError:
-            raise ValueError("The planned SSH port is already occupied.") from None
+            raise ValueError("The planned SSH port is already occupied. Choose another free port.") from None
     for name in ("ssh.service", "ssh.socket"):
         result = subprocess.run([SYSTEMCTL, "show", "-p", "LoadState", "--value", name],
                                 capture_output=True, text=True, timeout=8)
         if result.stdout.strip() != "not-found":
             raise ValueError("The systemd SSH unit state cannot be verified as absent.")
     source = state / f"ssh-input-{nonce}"
-    check = [SSHD, "-T", "-C", f"user={owner},host=localhost,addr=127.0.0.1"]
+    check = [SSHD, "-T", "-C", f"user={owner},host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport={port}"]
     steps = [
         [SYSTEMCTL, "mask", "--runtime", "ssh.service", "ssh.socket"],
         ["/usr/bin/install", "-d", "-m", "0755", str(DROP_IN.parent)],
@@ -75,40 +97,42 @@ def plan_parts(state, nonce):
     return owner, source, steps, check, recovery
 
 
-def verify_effective(text):
+def verify_effective(text, port=PORT):
     settings = {}
     for line in text.splitlines():
         key, _, value = line.partition(" ")
         settings.setdefault(key, []).append(value)
-    wanted = {"port": [str(PORT)], "listenaddress": [f"127.0.0.1:{PORT}"],
+    wanted = {"port": [str(port)], "listenaddress": [f"127.0.0.1:{port}"],
               "passwordauthentication": ["no"], "kbdinteractiveauthentication": ["no"],
               "permitrootlogin": ["no"], "authenticationmethods": ["publickey"]}
     if any(settings.get(key) != value for key, value in wanted.items()):
         raise ValueError("Effective SSH settings do not match the loopback-only, key-only preview.")
 
 
-def verify_listeners(text):
+def verify_listeners(text, port=PORT):
+    target = str(valid_port(port))
     found = False
     for line in text.splitlines():
         fields = line.split()
         if len(fields) < 4:
             continue
         endpoint = fields[3]
-        address, _, port = endpoint.rpartition(":")
-        if port not in ("22", str(PORT)):
+        address, _, observed = endpoint.rpartition(":")
+        if observed not in ("22", target):
             continue
         try:
             safe = ipaddress.ip_address(address.strip("[]")).is_loopback
         except ValueError:
             safe = False
-        if not safe or port != str(PORT):
+        if not safe or observed != target or address != "127.0.0.1":
             raise ValueError("An unexpected SSH listener was found.")
         found = True
     if not found:
         raise ValueError("The loopback SSH listener was not detected.")
 
 
-def key_plan(home, value):
+def key_plan(home, value, port=PORT):
+    port = valid_port(port)
     if not isinstance(value, str) or len(value) > 512:
         raise ValueError("Provide one Ed25519 public key.")
     fields = value.strip().split()
@@ -136,14 +160,14 @@ def key_plan(home, value):
             raise ValueError("The authorized key file exceeds the supported size.")
         if fields[1].encode() in old:
             raise ValueError("This public key already occurs in authorized_keys.")
-    return {"target": str(path), "fingerprint": "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("="),
+    return {"target": str(path), "port": port, "fingerprint": "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("="),
             "key": f'from="127.0.0.1,::1" ssh-ed25519 {fields[1]}',
             "previous_hash": hashlib.sha256(old).hexdigest(), "exists": path.exists()}
 
 
 def apply_key(home, state, plan, code):
     bare_key = " ".join(plan["key"].split()[1:])
-    if key_plan(home, bare_key) != plan:
+    if key_plan(home, bare_key, plan["port"]) != plan:
         raise ValueError("Authorized key state changed after the preview.")
     target = Path(plan["target"])
     target.parent.mkdir(mode=0o700, exist_ok=True)
@@ -161,4 +185,4 @@ def apply_key(home, state, plan, code):
     if target.read_bytes() != appended:
         raise ValueError("The written key could not be verified.")
     return {"status": "verified", "fingerprint": plan["fingerprint"], "host": "127.0.0.1",
-            "port": PORT, "user": home.owner()}
+            "port": plan["port"], "user": home.owner()}

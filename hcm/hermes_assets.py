@@ -1,14 +1,18 @@
 """Discovery, replacement and retirement of owner-installed Hermes code."""
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 
 from hcm import agent_tooling, confinement, dispatch, vendor
+from hcm.agents import publish
 from hcm.discovery import query
+from hcm.privilege import write_record
 
 OFFICIAL_ORIGINS = {
     "https://github.com/nousresearch/hermes-agent",
@@ -16,6 +20,7 @@ OFFICIAL_ORIGINS = {
     "git@github.com:nousresearch/hermes-agent.git",
 }
 DATA_FILES = (".env", "config.yaml")
+RECOVERY = re.compile(r"service-[a-f0-9]{64}-hermes-recovery")
 
 
 def checkout_for(launcher, home):
@@ -96,11 +101,107 @@ def data_fingerprints(home):
     return fingerprints
 
 
+def discovered_launchers(home):
+    canonical = home / ".local/bin/hermes"
+    active = shutil.which("hermes")
+    search = [canonical, home / "bin/hermes"]
+    if active:
+        search.insert(0, Path(active))
+    for directory in os.get_exec_path():
+        path = Path(directory)
+        if path.is_absolute() and home in path.parents:
+            search.append(path / "hermes")
+    launchers = {}
+    for path in list(dict.fromkeys(search))[:32]:
+        if not path.is_absolute() or not os.path.lexists(path):
+            continue
+        try:
+            source = checkout_for(path, home)
+        except (ValueError, OSError):
+            source = None
+        launchers[str(path)] = str(source) if source else None
+    return launchers
+
+
+def restore_plan(home, state, recovery_id):
+    if not isinstance(recovery_id, str) or RECOVERY.fullmatch(recovery_id) is None:
+        raise ValueError("Select a Hermes recovery copy from discovery.")
+    backup = state / recovery_id
+    info = backup.lstat()
+    if backup.resolve() != backup or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("The Hermes recovery directory is outside the private state.")
+    metadata = json.loads(confinement.private_text(backup / "recovery.json", 16384))
+    locations = metadata.get("items", {})
+    identities = metadata.get("identity", {})
+    allowed_names = ("checkout", "launcher")
+    if not isinstance(locations, dict) or not set(locations) <= set(allowed_names) or not locations:
+        raise ValueError("The recovery copy has an unsupported Hermes asset list.")
+    files = []
+    for name in allowed_names:
+        if name not in locations:
+            continue
+        original = Path(locations[name])
+        if home not in original.parents or original.parent.resolve(strict=True) != original.parent:
+            raise ValueError("A recovery target is outside the owner installation.")
+        if name == "launcher" and original.name != "hermes":
+            raise ValueError("A recovery launcher has an unsupported path.")
+        if name == "checkout" and (original == home / ".hermes" or state == original or original in state.parents):
+            raise ValueError("A recovery checkout would replace the app or user data.")
+        saved = backup / name
+        if not os.path.lexists(saved):
+            continue
+        if os.path.lexists(original):
+            raise ValueError(f"An active file already occupies {original}. Select and remove it before restoring.")
+        current = saved.lstat()
+        identity = [current.st_dev, current.st_ino, current.st_mtime_ns, current.st_size]
+        if current.st_uid != os.getuid() or identity != identities.get(name):
+            raise ValueError("A retired Hermes asset changed after backup.")
+        files.append({"saved": str(saved), "target": str(original), "identity": identity})
+    if not files:
+        raise ValueError("This recovery copy has no retired Hermes assets.")
+    require_paused(home)
+    return {"action": "hermes-restore", "recovery": recovery_id, "entries": files,
+            "files": [entry["target"] for entry in files],
+            "effect": "Restore the selected retired Hermes assets to their original unused paths. Preserve current profiles and settings."}
+
+
+def recoveries(state):
+    return [path.name for path in sorted(state.glob("service-*-hermes-recovery"))
+            if RECOVERY.fullmatch(path.name) and path.is_dir() and not path.is_symlink()
+            and (os.path.lexists(path / "launcher") or os.path.lexists(path / "checkout"))
+            and (path / "recovery.json").is_file()]
+
+
+def restore(home, state, plan):
+    if restore_plan(home, state, plan["recovery"]) != plan:
+        raise ValueError("The Hermes recovery paths changed after preview.")
+    moved = []
+    try:
+        for row in plan["entries"]:
+            original = Path(row["target"])
+            saved = Path(row["saved"])
+            if os.path.lexists(original):
+                raise ValueError("A recovery destination changed after confirmation.")
+            publish(saved, original)
+            moved.append((original, saved))
+    except (OSError, ValueError):
+        for original, saved in reversed(moved):
+            if not os.path.lexists(saved):
+                publish(original, saved)
+        raise
+    return "Restored the selected Hermes assets to their original paths."
+
+
 def preview(home, state, request):
     action = request["action"]
     canonical = home / ".local/bin/hermes"
-    current = shutil.which("hermes")
-    launcher = Path(current) if current else canonical
+    discovered = discovered_launchers(home)
+    requested = request.get("launcher")
+    if requested is None:
+        requested = next(iter(discovered), str(canonical))
+    if not isinstance(requested, str) or requested not in discovered:
+        raise ValueError("Select an existing Hermes launcher from discovery.")
+    launcher = Path(requested)
     if not launcher.is_absolute() or home not in launcher.parents:
         raise ValueError("The active Hermes launcher is outside this owner's home.")
     if action == "hermes-replace" and launcher != canonical and os.path.lexists(canonical):
@@ -116,6 +217,9 @@ def preview(home, state, request):
     require_paused(home)
     if any(path == checkout or checkout in path.parents for path in confinement.mount_paths()):
         raise ValueError("The discovered checkout contains a mounted filesystem.")
+    affects_checkout = action == "hermes-replace" or request.get("ids") == ["launcher", "checkout"]
+    if affects_checkout and any(path != requested and source == str(checkout) for path, source in discovered.items()):
+        raise ValueError("Another discovered launcher uses this checkout. Remove that launcher first.")
     items = {"launcher": str(launcher), "checkout": str(checkout)}
     identities = {}
     for name, path in items.items():
@@ -123,7 +227,7 @@ def preview(home, state, request):
         identities[name] = [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
     launcher_identity = (os.readlink(launcher) if launcher.is_symlink()
                          else hashlib.sha256(launcher.read_bytes()).hexdigest())
-    plan = {"action": action, "items": items, "identity": identities, "launcherIdentity": launcher_identity,
+    plan = {"action": action, "launcher": requested, "items": items, "identity": identities, "launcherIdentity": launcher_identity,
             "files": list(items.values()), "data": data_fingerprints(home)}
     if action == "hermes-replace":
         installer = vendor.installer_plan([target, canonical])
@@ -188,9 +292,13 @@ def run(home, state, plan, record):
     moved = []
 
     def park(names):
+        write_record(backup / "recovery.json", {
+            "items": {name: plan["items"][name] for name in names},
+            "identity": {name: plan["identity"][name] for name in names},
+        })
         for name in names:
             original = Path(plan["items"][name])
-            original.rename(backup / name)
+            publish(original, backup / name)
             moved.append((original, backup / name))
 
     try:
@@ -218,12 +326,12 @@ def run(home, state, plan, record):
                     for name, destination in (("new-launcher", home / ".local/bin/hermes"),
                                               ("new-checkout", home / ".hermes/hermes-agent")):
                         if os.path.lexists(destination):
-                            destination.rename(backup / name)
+                            publish(destination, backup / name)
                     restore_configuration(home, config_backup, plan["data"])
                 for original, saved in reversed(moved):
                     if os.path.lexists(original):
                         raise ValueError("A file appeared at the original path during recovery.")
-                    saved.rename(original)
+                    publish(saved, original)
             except (OSError, ValueError):
                 raise ValueError(f"Hermes change failed and recovery is incomplete. Inspect {backup}.") from error
         detail = str(error) if type(error) is ValueError else "Hermes operation interrupted."

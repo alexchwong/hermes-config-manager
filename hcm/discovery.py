@@ -1,4 +1,5 @@
 """Read-only component discovery. Command arguments and output are never logged."""
+from datetime import datetime, timezone
 import grp
 import json
 import os
@@ -89,25 +90,53 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def pending_operations(state):
-    labels = {"privilege": "Privileged operation", "vendor": "Hermes installation",
-              "service": "User service operation", "agent-operation": "Agent operation"}
-    pending = []
-    for prefix, label in labels.items():
-        for record in sorted(state.glob(f"{prefix}-*.json"))[-64:]:
-            if not re.fullmatch(rf"{prefix}-[a-f0-9]{{64}}\.json", record.name):
-                continue
-            try:
-                info = record.lstat()
+OPERATION_RECORD = re.compile(
+    r"(privilege|vendor|service|agent-operation|model-operation)-([a-f0-9]{64})\.json"
+)
+OPERATION_LABEL = {
+    "privilege": "Privileged operation", "vendor": "Hermes installation",
+    "service": "User service operation", "agent-operation": "Agent operation",
+    "model-operation": "Model operation",
+}
+
+
+def operation_records(state):
+    candidates = [(path, match) for path in state.glob("*.json") if (match := OPERATION_RECORD.fullmatch(path.name))]
+    for path, match in sorted(candidates, key=lambda item: item[0].name)[-512:]:
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, encoding="utf-8") as stream:
+                info = os.fstat(stream.fileno())
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                         or info.st_mode & 0o077 or info.st_size > 131072):
                     continue
-                entry = json.loads(record.read_text())
-                if entry.get("status") == "pending":
-                    pending.append(f"{label} {record.stem.rsplit('-', 1)[1][:12]}. Inspect detected state before retrying.")
-            except (OSError, ValueError, AttributeError):
-                pass
-    return pending
+                entry = json.loads(stream.read(131073))
+            if isinstance(entry, dict):
+                yield match[1], match[2][:12], entry
+        except (OSError, ValueError):
+            continue
+
+
+def pending_operations(state):
+    return [f"{OPERATION_LABEL[kind]} {code}. Inspect detected state before retrying."
+            for kind, code, entry in operation_records(state) if entry.get("status") == "pending"]
+
+
+def diagnostic_report(state, platform):
+    statuses = {"pending", "failed", "verified", "restored", "interrupted", "restart required",
+                "installed with findings", "running", "launched", "login pending"}
+    operations = []
+    for kind, code, entry in operation_records(state):
+        status = entry.get("status")
+        row = {"category": kind, "id": code,
+               "status": status if isinstance(status, str) and status in statuses else "unknown"}
+        for key in ("completed", "remaining"):
+            if isinstance(entry.get(key), list):
+                row[key] = len(entry[key])
+        operations.append(row)
+    return {"timeUtc": datetime.now(timezone.utc).isoformat(), "platform": platform,
+            "appVersion": (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip(),
+            "operations": operations}
 
 
 def dispatch_list(config, known_profiles):
@@ -219,9 +248,32 @@ def model_files(directory):
     return f"{directory}. {count} model files, {total:,} bytes."
 
 
+def gateway_names(user=False):
+    manager = ["/usr/bin/systemctl"] + (["--user"] if user else [])
+    output = query(manager + ["list-unit-files", "--type=service", "--no-legend", "--no-pager", "hermes*.service"])
+    if output is None:
+        return None
+    return sorted({fields[0] for line in output.splitlines() if (fields := line.split())
+                   and re.fullmatch(r"hermes[-a-z0-9]{0,46}\.service", fields[0])})[:32]
+
+
+def docker_packages():
+    sources = []
+    for name in ("docker.io", "docker-ce"):
+        if query(["/usr/bin/dpkg-query", "--show", "--showformat=${db:Status-Status}", name]) == "installed":
+            sources.append(name)
+    if Path("/usr/bin/snap").is_file():
+        listing = query(["/usr/bin/snap", "list", "docker"])
+        if listing and any(line.split()[:1] == ["docker"] for line in listing.splitlines()):
+            sources.append("snap-docker")
+    return sources
+
+
 def discover(home, platform, state=None):
-    hermes = shutil.which("hermes")
+    canonical = home / ".local/bin/hermes"
+    hermes = shutil.which("hermes") or (str(canonical) if os.path.lexists(canonical) else None)
     docker = shutil.which("docker")
+    engine_packages = docker_packages()
     profile_root = home / ".hermes/profiles"
     try:
         profiles = [p.name for p in profile_root.iterdir() if not p.is_symlink() and p.is_dir()]
@@ -241,6 +293,14 @@ def discover(home, platform, state=None):
     except KeyError:
         group = False
     context = query([docker, "context", "show"]) if docker else None
+    gateway_assets = []
+    for user in (True, False):
+        scope = "User gateway" if user else "System gateway"
+        names = gateway_names(user=user)
+        if names is None:
+            gateway_assets.append(asset(scope, "Unknown", "The service catalog could not be read."))
+        else:
+            gateway_assets.extend(asset(scope, "Unit file", name) for name in names)
     return [
         asset("Hermes Agent", "Detected" if hermes else "Unknown", hermes_details(hermes, home)),
         asset("Hermes sandbox image", "Present" if image else "Unknown", image or "No verified image on the local engine."),
@@ -251,6 +311,8 @@ def discover(home, platform, state=None):
         asset("System gateway", "System service", unit("hermes-gateway.service")),
         asset("Profiles", "Standard install layout", profile_state),
         asset("Docker", "Responding" if engine else "Unknown", installer_evidence(docker)),
+        asset("Docker packages", "Detected" if engine_packages else "Unknown",
+              ", ".join(engine_packages) or "No supported in-distro engine package was identified."),
         asset("Docker context", "Reported" if context else "Unknown",
               f"{context}. Docker Desktop integration is outside the managed engine path."
               if context and ("desktop" in context or "WSL2" in platform)
@@ -261,7 +323,7 @@ def discover(home, platform, state=None):
         asset("LM Studio legacy service", "System service", unit("lmstudio.service")),
         asset("Models", "Standard directory", model_files(linux_models)),
         asset("Inference endpoint", "Loopback", model_endpoint()),
-    ] + profile_assets(home, state)
+    ] + gateway_assets + profile_assets(home, state)
 
 
 def windows_status(state):
@@ -277,7 +339,13 @@ def windows_status(state):
         if not 0 <= age <= 3600:
             return "Unknown. Windows helper status is stale."
         mode = "mirrored" if payload["configuredMode"] == "mirrored" else "unknown"
-        return f"Configured mode: {mode}. Effective networking mode remains unverified."
+        source = payload.get("source")
+        binding = payload.get("sourceBinding")
+        message = f"Configured mode: {mode}. Effective networking mode remains unverified."
+        if source in ("windows-lmstudio", "windows-llmster") and binding in ("loopback", "stopped", "unverified"):
+            label = "LM Studio" if source == "windows-lmstudio" else "llmster"
+            message += f" Windows {label} listener: {binding}."
+        return message
     except (OSError, ValueError, KeyError, TypeError):
         return "Unknown. No valid Windows helper status."
 

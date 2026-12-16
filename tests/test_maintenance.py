@@ -100,6 +100,14 @@ class HermesMaintenanceTest(unittest.TestCase):
         self.assertEqual(self.env.read_bytes(), b"KEY=fixture\r\n")
         self.assertEqual(self.profile_config.read_text(), "model: cloud\n")
         self.assertTrue(any(item["credentialRisk"] for item in maintenance.inventory(self.state)))
+        recovery, = maintenance.detected_assets(self.home, self.state)["recoveries"]
+        restore_plan = maintenance.preview(self.home, self.state, {"action": "hermes-restore", "recovery": recovery})
+        self.assertFalse(self.launcher.exists())
+        restore_record = self.state / ("service-" + "d" * 64 + ".json")
+        maintenance.run(self.home, self.state, restore_plan, restore_record)
+        self.assertEqual(json.loads(restore_record.read_text())["status"], "verified")
+        self.assertTrue(self.launcher.exists())
+        self.assertEqual(self.env.read_bytes(), b"KEY=fixture\r\n")
 
     def test_failed_replacement_recovers_original_code_and_configuration(self):
         from contextlib import nullcontext

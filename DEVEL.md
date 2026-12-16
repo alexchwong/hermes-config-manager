@@ -11,3 +11,9 @@ Run the full offline checks locally before each commit. Use `./tests/offline.sh`
 Routine pushes and pull requests run offline CI. Run the heavier Ubuntu checks for the candidate slice revision only. Until the workflow reaches the default branch, include `[qualify slice 1]` in the selected `devel` commit message to run them. Use `[qualify gateway]` for the contained installer and gateway check or `[qualify sudo]` for the policy fixtures. The installer and sandbox checks download Hermes or its Docker image. Use `[qualify slice 4]` for the disposable system gateway removal and popup check on Ubuntu. That job uses a small service fixture.
 
 Build a local candidate with `python3 tools/build-zip.py /tmp/hermes-config-manager.zip`. The archive uses an explicit file list and excludes private inputs.
+
+## Candidate and release
+
+A pull request from `devel` to `main` builds the installable candidate and uploads its SHA-256 with the ZIP. The job uses the short offline suite and checks the extracted launcher. Installations of vendor apps over 100 MB are owner live checks. Run them on the target disposable hosts after implementation.
+
+Before merging a release PR, record owner acceptance against the candidate digest and set the approved release version and licence. The merge workflow compares the resulting ZIP byte for byte with the tested PR artifact and publishes it with the Windows helper only when all release checks pass.

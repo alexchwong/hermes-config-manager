@@ -22,6 +22,7 @@ $link = Join-Path $startup "HermesConfigManager-$Distro.lnk"
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $desktopKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519_hermes'
 $modelRecord = Join-Path $state "model-$Distro.json"
+$ownedModelRecord = Join-Path $state "model-listener-$Distro.json"
 $lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
 
 function Read-ModelSettings {
@@ -36,6 +37,26 @@ function Read-ModelSettings {
 
 function Get-ModelBindings {
     return @(Get-NetTCPConnection -State Listen -LocalPort 1234 -ErrorAction SilentlyContinue)
+}
+
+function Get-OwnedWindowsModel {
+    if (-not (Test-Path -LiteralPath $ownedModelRecord -PathType Leaf)) { return $null }
+    try {
+        $ownerRecord = Get-Content -LiteralPath $ownedModelRecord -Raw | ConvertFrom-Json
+        $bindings = @(Get-ModelBindings)
+        if ($bindings.Count -ne 1 -or $bindings[0].LocalAddress -ne '127.0.0.1' -or
+            $bindings[0].OwningProcess -ne [int]$ownerRecord.ProcessId) { return $null }
+        $process = Get-Process -Id ([int]$ownerRecord.ProcessId) -ErrorAction Stop
+        if ($process.StartTime.Ticks -ne [long]$ownerRecord.Started) { return $null }
+        return $ownerRecord
+    } catch { return $null }
+}
+
+function Stop-OwnedWindowsModel {
+    if (-not (Get-OwnedWindowsModel)) { return }
+    & $lms server stop | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The managed Windows model server could not be stopped.' }
+    if (Test-Path -LiteralPath $ownedModelRecord) { Remove-Item -LiteralPath $ownedModelRecord }
 }
 
 function Test-ModelEndpoint($selected) {
@@ -65,7 +86,8 @@ function Start-WindowsModel($selected) {
     }
     $binding = @(Get-ModelBindings)[0]
     $process = Get-Process -Id $binding.OwningProcess -ErrorAction Stop
-    return @{ ProcessId = $process.Id; Started = $process.StartTime.Ticks }
+    @{ ProcessId = $process.Id; Started = $process.StartTime.Ticks } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath $ownedModelRecord -Encoding UTF8
 }
 
 function Install-WindowsLlmster {
@@ -253,34 +275,29 @@ with (path / "windows-lifetime.lock").open("a") as lock:
         time.sleep(3)
 '@
     $selected = Read-ModelSettings
-    if (-not $selected) {
-        Invoke-WslPython $keep
-        if ($LASTEXITCODE -ne 0) { throw 'The WSL keep-running process could not start.' }
-        return
-    }
     $encodedKeep = [Convert]::ToBase64String($utf8.GetBytes($keep))
     $keepJob = Start-Job -ArgumentList $wsl, $Distro, $encodedKeep -ScriptBlock {
         param($exe, $distroName, $program)
         & $exe -d $distroName --exec python3 -c 'import base64,sys;sys.argv.pop(0);exec(base64.b64decode(sys.argv[0]))' $program
     }
     try {
-        $ownedModel = Start-WindowsModel $selected
+        if ($selected) { Start-WindowsModel $selected }
         $failures = 0
-        while ($keepJob.State -in @('NotStarted','Running') -and (Test-Path -LiteralPath $modelRecord)) {
+        while ($keepJob.State -in @('NotStarted','Running') -and (Test-Path -LiteralPath $record)) {
             Send-Status $mode
             Start-Sleep -Seconds 30
+            if (-not $selected -or -not (Test-Path -LiteralPath $modelRecord) -or -not (Test-Path -LiteralPath $record)) { continue }
             if (Test-ModelEndpoint $selected) { $failures = 0 } else { $failures++ }
             if ($failures -ge 3) {
                 $failures = 0
                 try {
-                    $bindings = @(Get-ModelBindings)
-                    if ($ownedModel -and $bindings.Count -eq 1 -and $bindings[0].OwningProcess -eq $ownedModel.ProcessId) {
-                        $ownerProcess = Get-Process -Id $ownedModel.ProcessId -ErrorAction Stop
-                        if ($ownerProcess.StartTime.Ticks -eq $ownedModel.Started) { & $lms server stop | Out-Null }
-                    }
-                    if (-not @(Get-ModelBindings).Count) { $ownedModel = Start-WindowsModel $selected }
+                    Stop-OwnedWindowsModel
+                    if (-not @(Get-ModelBindings).Count) { Start-WindowsModel $selected }
                 } catch { Write-Warning 'The Windows model watchdog could not re-establish the endpoint.' }
             }
+        }
+        if ((Test-Path -LiteralPath $record) -and $keepJob.State -in @('Completed','Failed','Stopped')) {
+            throw 'The WSL keep-running process ended. Inspect Windows Subsystem for Linux before retrying.'
         }
     } finally {
         Remove-Job -Job $keepJob -Force
@@ -290,6 +307,8 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
     if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Selectively restore it before removing this record.' }
     if (-not $PSCmdlet.ShouldProcess("$config and $link", 'Restore the original WSL configuration and remove the managed Startup shortcut')) { return }
+    Stop-OwnedWindowsModel
+    if (Test-Path -LiteralPath $modelRecord) { Remove-Item -LiteralPath $modelRecord }
     $clear = 'import os,pathlib; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; (p/"windows-status.json").unlink(missing_ok=True)'
     Invoke-WslPython $clear
     if ($LASTEXITCODE -ne 0) { throw 'The distro refused cleanup. The setup record was preserved.' }
@@ -299,7 +318,9 @@ with (path / "windows-lifetime.lock").open("a") as lock:
         Remove-Item -LiteralPath $config
     }
     if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
-    if (Test-Path -LiteralPath $modelRecord) { Remove-Item -LiteralPath $modelRecord }
+    if (Test-Path -LiteralPath $ownedModelRecord) { Remove-Item -LiteralPath $ownedModelRecord }
     Remove-Item -LiteralPath $record
+    Invoke-WslPython $clear
+    if ($LASTEXITCODE -ne 0) { throw 'Windows setup was removed. The distro refused the final status-file cleanup.' }
     Write-Output 'Restart WSL from Windows to apply the restored configuration.'
 }

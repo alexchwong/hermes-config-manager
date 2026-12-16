@@ -1,0 +1,81 @@
+name: Candidate and release
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, closed]
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.event.action != 'closed' && github.event.pull_request.head.ref == 'devel' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    env:
+      HCM_SKIP_MODEL_TESTS: "1"
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/offline.sh
+      - name: Build and check the packaged app
+        run: |
+          mkdir candidate
+          python3 tools/build-zip.py candidate/hermes-config-manager.zip
+          unzip -tq candidate/hermes-config-manager.zip
+          target="$RUNNER_TEMP/hcm-install"
+          unzip -q candidate/hermes-config-manager.zip -d "$target"
+          "$target/hermes-config-manager" --help > /dev/null
+          printf '%s\n' "$PR_HEAD" "$PR_NUMBER" > candidate/pull-request.txt
+          (cd candidate && sha256sum hermes-config-manager.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hermes-config-manager-candidate
+          path: candidate/
+          if-no-files-found: error
+
+  publish:
+    if: github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.head.ref == 'devel' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      MERGED_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - name: Verify the merged release matches the candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MERGED_SHA"
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -s LICENSE
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=pull_request&head_sha=$PR_HEAD&status=success" |
+            jq -er '.workflow_runs[0].id')
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name hermes-config-manager-candidate --dir candidate
+          printf '%s\n' "$PR_HEAD" "$PR_NUMBER" | cmp - candidate/pull-request.txt
+          (cd candidate && sha256sum -c SHA256SUMS)
+          python3 tools/build-zip.py hermes-config-manager.zip
+          cmp hermes-config-manager.zip candidate/hermes-config-manager.zip
+          unzip -tq hermes-config-manager.zip
+          target="$RUNNER_TEMP/hcm-release"
+          unzip -q hermes-config-manager.zip -d "$target"
+          "$target/hermes-config-manager" --help > /dev/null
+          cmp hermes-config-manager-windows.ps1 "$target/hermes-config-manager-windows.ps1"
+          tag="v$version"
+          if git ls-remote --exit-code --refs origin "refs/tags/$tag"; then
+            echo "Release tag $tag already exists."
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          gh release create "$tag" hermes-config-manager.zip "$target/hermes-config-manager-windows.ps1" candidate/SHA256SUMS \
+            --target "$MERGED_SHA" --title "Hermes Config Manager $version" --generate-notes

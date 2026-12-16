@@ -27,9 +27,28 @@ function clearPlan() {
     byId("preview").hidden = true;
 }
 
+function outcomeMessage(result) {
+    if (typeof result.completedCount !== "number") return result.message;
+    return result.message + " Steps completed: " + result.completedCount + ". Steps remaining: " + result.remainingCount + ".";
+}
+
 function report(error) {
     status.textContent = error.message;
 }
+
+byId("download-report").addEventListener("click", async () => {
+    try {
+        const reportData = await api("/api/report");
+        const url = URL.createObjectURL(new Blob([JSON.stringify(reportData, null, 2)], {type: "application/json"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "hermes-config-manager-diagnostics.json";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+        report(error);
+    }
+});
 
 api("/api/overview").then((overview) => {
     byId("platform").textContent = overview.platform;
@@ -191,7 +210,7 @@ byId("agent-confirm").addEventListener("click", async () => {
                 const result = await api(root ? endpoint + "/result" : "/api/agents/result");
                 if (result.status !== "pending") {
                     window.clearInterval(timer);
-                    status.textContent = result.message;
+                    status.textContent = outcomeMessage(result);
                 }
             } catch (error) {
                 window.clearInterval(timer);
@@ -406,7 +425,7 @@ byId("docker-apply").addEventListener("click", async () => {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             result = await api("/api/docker/result");
         } while (result.status === "pending");
-        status.textContent = result.message;
+        status.textContent = outcomeMessage(result);
     } catch (error) {
         report(error);
     }
@@ -469,7 +488,7 @@ byId("hermes-apply").addEventListener("click", async () => {
             await new Promise((resolve) => setTimeout(resolve, 2000));
             result = await api("/api/hermes/result");
         } while (result.status === "pending");
-        status.textContent = result.message;
+        status.textContent = outcomeMessage(result);
     } catch (error) {
         report(error);
     }
@@ -518,7 +537,7 @@ byId("wsl-apply").addEventListener("click", async () => {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             result = await api("/api/" + kind + "/result");
         } while (result.status === "pending");
-        status.textContent = result.message;
+        status.textContent = outcomeMessage(result);
     } catch (error) {
         report(error);
     }
@@ -558,7 +577,7 @@ byId("prerequisite-apply").addEventListener("click", async () => {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             result = await api("/api/prerequisite/result");
         } while (result.status === "pending");
-        status.textContent = result.message;
+        status.textContent = outcomeMessage(result);
     } catch (error) {
         report(error);
     }
@@ -600,7 +619,7 @@ byId("service-apply").addEventListener("click", async () => {
             await new Promise((resolve) => setTimeout(resolve, 1500));
             result = await api("/api/service/result");
         } while (result.status === "pending");
-        status.textContent = result.message;
+        status.textContent = outcomeMessage(result);
     } catch (error) {
         report(error);
     }
@@ -612,10 +631,13 @@ function clearSshPlan() {
     byId("ssh-preview").hidden = true;
 }
 byId("ssh-cancel").addEventListener("click", clearSshPlan);
+byId("ssh-port").addEventListener("input", clearSshPlan);
 byId("ssh-plan").addEventListener("click", async () => {
     clearSshPlan();
     try {
-        const result = await api("/api/ssh/plan", {});
+        const port = Number(byId("ssh-port").value);
+        const result = await api("/api/ssh/plan", {port});
+        if (Number(byId("ssh-port").value) !== port) return;
         sshCode = result.code;
         byId("ssh-commands").textContent = [
             result.effect, result.configuration,
@@ -638,7 +660,7 @@ byId("ssh-apply").addEventListener("click", async () => {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             result = await api("/api/ssh/result");
         } while (result.status === "pending");
-        status.textContent = result.message;
+        status.textContent = outcomeMessage(result);
     } catch (error) {
         report(error);
     }
@@ -685,6 +707,32 @@ function clearMaintenance() {
     byId("maintenance-preview").hidden = true;
 }
 
+byId("maintenance-scan").addEventListener("click", async () => {
+    clearMaintenance();
+    try {
+        const assets = await api("/api/maintenance/assets");
+        const populate = (id, entries) => {
+            const select = byId(id);
+            select.replaceChildren();
+            for (const [value, label, disabled] of entries) {
+                const option = new Option(label, value);
+                option.disabled = Boolean(disabled);
+                select.add(option);
+            }
+            if (!select.options.length) select.add(new Option("None discovered", ""));
+        };
+        populate("maintenance-hermes", assets.hermes.map(({launcher, checkout}) =>
+            [launcher, checkout ? launcher + " → " + checkout : launcher + " (unsupported layout)", !checkout]));
+        populate("docker-remove-package", assets.docker.map((name) => [name, name === "snap-docker" ? "Docker snap" : name]));
+        populate("legacy-gateway-name", assets.gateways.map((unit) => [unit, unit]));
+        populate("user-gateway-name", assets.userGateways.map((unit) => [unit, unit]));
+        populate("hermes-recovery", assets.recoveries.map((id) => [id, id.split("-")[1].slice(0, 12)]));
+        maintenanceStatus.textContent = "Installed assets refreshed.";
+    } catch (error) {
+        maintenanceStatus.textContent = error.message;
+    }
+});
+
 byId("maintenance-cancel").addEventListener("click", clearMaintenance);
 byId("maintenance-form").addEventListener("input", clearMaintenance);
 byId("backups-load").addEventListener("click", async () => {
@@ -716,14 +764,14 @@ byId("maintenance-form").addEventListener("submit", async (event) => {
             : action === "legacy-model-migrate" ? await api("/api/legacy-model-migrate/plan", {})
             : action === "remove-support" ? await api("/api/prerequisite/plan", {kind: byId("maintenance-dependent").value})
             : action === "ssh-remove" ? await api("/api/ssh-remove/plan", {package: byId("ssh-remove-package").checked})
-            : await api("/api/maintenance/plan", {action, ids: action === "hermes-remove"
+            : await api("/api/maintenance/plan", {action, launcher: byId("maintenance-hermes").value, recovery: byId("hermes-recovery").value, unit: byId("user-gateway-name").value, ids: action === "hermes-remove"
                 ? [["launcher", "remove-hermes-launcher"], ["checkout", "remove-hermes-checkout"]]
                     .filter(([, id]) => byId(id).checked).map(([name]) => name)
-                : selectedValues("backup-list"), key: byId("maintenance-key").value});
-        const details = plan.files || plan.ids || plan.tooling?.files || plan.images || [];
+                : selectedValues(action === "tooling-remove" ? "tooling-remove-list" : "backup-list"), key: byId("maintenance-key").value});
+        const details = Array.isArray(plan.files) ? plan.files : plan.ids || plan.tooling?.files || plan.images || [];
         byId("maintenance-details").textContent = [plan.effect, ...details, ...(plan.transaction || []),
             ...(plan.argv || []).map((line) => line.join(" ")), ...(plan.userActions || []).map((line) => line.join(" ")),
-            ...(plan.rollback || []).map((line) => "Manual reactivation " + line.join(" ")), "Plan " + plan.code.slice(0, 12)].join("\n");
+            plan.userUnitContent, ...(plan.rollback || []).map((line) => "Manual reactivation " + line.join(" ")), "Plan " + plan.code.slice(0, 12)].filter(Boolean).join("\n");
         maintenancePlan = plan;
         byId("maintenance-preview").hidden = false;
     } catch (error) {
@@ -732,15 +780,16 @@ byId("maintenance-form").addEventListener("submit", async (event) => {
 });
 byId("maintenance-apply").addEventListener("click", async () => {
     if (!maintenancePlan) return;
-    const {code, kind, package: packageName} = maintenancePlan;
+    const {code, kind, action, package: packageName} = maintenancePlan;
     const endpoint = ["ssh-remove", "legacy-model-migrate", "legacy-gateway-migrate"].includes(kind)
         ? "/api/" + kind
         : kind?.startsWith("remove-") ? "/api/prerequisite"
         : packageName ? "/api/docker-remove" : "/api/maintenance";
     const packageToConfirm = typeof packageName === "string" ? packageName
         : kind === "ssh-remove" && packageName ? "openssh-server" : null;
-    const confirmation = packageToConfirm ? window.prompt("Type " + packageToConfirm + " to confirm removal.") : undefined;
-    if (packageToConfirm && confirmation !== packageToConfirm) return;
+    const requiredText = action === "backups" ? "REMOVE BACKUPS" : packageToConfirm;
+    const confirmation = requiredText ? window.prompt("Type " + requiredText + " to confirm removal.") : undefined;
+    if (requiredText && confirmation !== requiredText) return;
     clearMaintenance();
     try {
         await api(endpoint + "/apply", {code, confirmation});
@@ -750,7 +799,7 @@ byId("maintenance-apply").addEventListener("click", async () => {
                 const result = await api(endpoint + "/result");
                 if (result.status !== "pending") {
                     window.clearInterval(timer);
-                    maintenanceStatus.textContent = result.message;
+                    maintenanceStatus.textContent = outcomeMessage(result);
                 }
             } catch (error) {
                 window.clearInterval(timer);

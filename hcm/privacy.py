@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import stat
 
-from hcm import confinement
+from hcm import confinement, ssh_setup
 from hcm.agent_tooling import write_file
 from hcm.agents import cloud_credential_sources
 from hcm.dispatch import configuration
@@ -195,6 +195,15 @@ def checks(home, state, app_port, is_wsl):
         for entry in entries:
             if entry["cloud"] and (selected is None or entry["name"] in selected):
                 findings.append({"name": entry["name"], "result": "WARN", "detail": "Kanban can dispatch to this cloud profile."})
+    monitored_ports = PORTS | {app_port}
+    if is_wsl:
+        try:
+            monitored_ports.add(ssh_setup.managed_port(home.owner()))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            findings.append({"name": "Desktop SSH policy", "result": "FAIL",
+                             "detail": "The installed SSH drop-in could not be verified."})
     listeners = query(["/usr/bin/ss", "-H", "-ltn"])
     if listeners is None:
         findings.append({"name": "Listeners", "result": "NOT RUN", "detail": "Listener listing unavailable."})
@@ -204,7 +213,7 @@ def checks(home, state, app_port, is_wsl):
             if len(fields) < 4:
                 continue
             address, _, port = fields[3].rpartition(":")
-            if port.isdecimal() and int(port) in (PORTS | {app_port}):
+            if port.isdecimal() and int(port) in monitored_ports:
                 if address.strip("[]") not in {"127.0.0.1", "::1"}:
                     findings.append({"name": "Listener " + port, "result": "FAIL",
                                      "detail": "A checked port has a non-loopback listener."})

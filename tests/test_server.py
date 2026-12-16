@@ -97,7 +97,23 @@ class LocalSessionTest(unittest.TestCase):
         self.assertTrue(backup.exists())
         self.assertEqual(self.request("/api/maintenance/apply", "POST", {"code": "wrong"}, **self.auth())[0], 409)
         self.assertTrue(backup.exists())
-        self.assertEqual(self.request("/api/maintenance/apply", "POST", {"code": plan["code"]}, **self.auth())[0], 202)
+        self.assertEqual(self.request("/api/maintenance/apply", "POST", {"code": plan["code"]}, **self.auth())[0], 409)
+        self.assertTrue(backup.exists())
+        approval = {"code": plan["code"], "confirmation": "REMOVE BACKUPS"}
+        self.assertEqual(self.request("/api/maintenance/apply", "POST", approval, **self.auth())[0], 202)
         self.server.vendor_job[0].join(timeout=3)
         self.assertEqual(self.request("/api/maintenance/result", **self.auth())[1]["status"], "verified")
         self.assertFalse(backup.exists())
+
+    def test_report_exports_only_sanitized_operation_status(self):
+        state = self.server.workspace.state
+        record = state / ("privilege-" + "c" * 64 + ".json")
+        record.write_text(json.dumps({"status": "failed", "message": "synthetic-private-value",
+                                      "completed": [["synthetic-private-argument"]], "remaining": [["other"]]}))
+        record.chmod(0o600)
+        self.assertEqual(self.request("/api/report")[0], 403)
+        status, payload = self.request("/api/report", **self.auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["operations"], [{"category": "privilege", "id": "cccccccccccc",
+                                                  "status": "failed", "completed": 1, "remaining": 1}])
+        self.assertNotIn("synthetic-private", json.dumps(payload))

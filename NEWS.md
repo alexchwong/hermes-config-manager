@@ -1,3 +1,8 @@
 # Development
 
 - Added the loopback browser session, workspace preview and confirmation, basic discovery and the initial terminal-only Docker package path.
+
+- Added agent setup, confinement checks, Kanban dispatch, and copied credential removal.
+- Added native Ubuntu and WSL2 model services, Windows helper setup, and official llmster installation.
+- Added selectable SSH ports, maintenance previews, legacy replacement, and private asset recovery.
+- Added sanitized diagnostic downloads and release candidate verification.

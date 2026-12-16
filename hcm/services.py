@@ -6,6 +6,7 @@ import ipaddress
 import re
 import os
 import shutil
+import shlex
 import subprocess
 import threading
 
@@ -31,13 +32,27 @@ def trusted_hermes(home):
     return str(launcher)
 
 
-def gateway_config(home, allow_profiles=False):
-    profiles = home / ".hermes/profiles"
-    if not allow_profiles and profiles.exists() and any(profiles.iterdir()):
+def gateway_home(home, profile="default"):
+    from hcm.confinement import valid_name
+
+    root = home / ".hermes"
+    if profile == "default":
+        return root
+    if not valid_name(profile):
+        raise ValueError("The gateway profile name is unsupported.")
+    return root / "profiles" / profile
+
+
+def gateway_config(home, allow_profiles=False, profile="default"):
+    root = gateway_home(home, profile)
+    profiles = root / "profiles"
+    if root.resolve() != root or profiles.resolve() != profiles:
+        raise ValueError("The gateway configuration tree uses a symlink.")
+    if profile == "default" and not allow_profiles and profiles.exists() and any(profiles.iterdir()):
         raise ValueError("Existing named profiles need a qualified gateway migration plan.")
     result = {}
     for name in ("config.yaml", ".env"):
-        path = home / ".hermes" / name
+        path = root / name
         if path.is_symlink():
             raise ValueError("Gateway configuration uses a symlink.")
         if path.is_file():
@@ -52,8 +67,122 @@ def gateway_config(home, allow_profiles=False):
     return result
 
 
-def verify_gateway_listener():
-    pid = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "MainPID", "--value", GATEWAY_UNIT])
+def inspect_system_gateway(raw, home, launcher):
+    """Recognize the vendor system unit and the older owner-launcher layout."""
+    from hcm.hermes_assets import checkout_for
+
+    expected_commands = {launcher}
+    try:
+        checkout = checkout_for(Path(launcher), home)
+    except (OSError, ValueError):
+        checkout = home / ".hermes/hermes-agent"
+    runtime = checkout / ".hermes/bin/hermes"
+    if runtime.resolve() == runtime and runtime.is_file() and runtime.owner() == home.owner():
+        expected_commands.add(str(runtime))
+    sections = {"Unit": {}, "Service": {}, "Install": {}}
+    section = None
+    for original in raw.decode().splitlines():
+        line = original.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line in {"[Unit]", "[Service]", "[Install]"}:
+            section = line[1:-1]
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or section not in sections or line.endswith("\\"):
+            raise ValueError("The legacy gateway unit has unsupported directive syntax.")
+        sections[section].setdefault(key, []).append(value)
+    unit, service, install = (sections[name] for name in ("Unit", "Service", "Install"))
+    user_unit = f"user@{home.stat().st_uid}.service"
+    identity = home.owner()
+    if (set(unit) - {"Description", "After", "Wants", "StartLimitIntervalSec"}
+            or set(install) != {"WantedBy"} or install["WantedBy"] != ["multi-user.target"]
+            or service.get("User") != [identity]
+            or any(word not in {"network.target", "network-online.target", user_unit}
+                   for name in ("After", "Wants") for line in unit.get(name, []) for word in line.split())):
+        raise ValueError("The system gateway does not use a supported owner-scoped unit.")
+    if unit.get("Description") not in (["Hermes Gateway"], ["Hermes Agent Gateway - Messaging Platform Integration"]):
+        raise ValueError("The system unit is not identified as a Hermes gateway.")
+    if unit.get("StartLimitIntervalSec", ["0"]) != ["0"]:
+        raise ValueError("The legacy gateway uses custom start limits.")
+    start = shlex.split(service.get("ExecStart", [""])[0])
+    prefix, arguments = start[:1], start[1:]
+    profile = "default"
+    if arguments[:1] in (["-p"], ["--profile"]) and len(arguments) >= 2:
+        profile = arguments[1]
+        arguments = arguments[2:]
+    if not prefix or prefix[0] not in expected_commands or arguments != ["gateway", "run"]:
+        raise ValueError("The legacy gateway start command is outside the supported layout.")
+    profile_home = gateway_home(home, profile)
+    if profile_home.resolve() != profile_home or (profile != "default" and not profile_home.is_dir()):
+        raise ValueError("The legacy gateway profile home could not be verified.")
+    simple = {"Type": {"simple", "notify"}, "NotifyAccess": {"main"},
+              "Group": {home.group()}, "Restart": {"always", "on-failure"},
+              "KillMode": {"mixed"}, "KillSignal": {"SIGTERM"}, "StandardOutput": {"journal"},
+              "StandardError": {"journal"}, "WorkingDirectory": {str(profile_home), str(checkout)},
+              "ExecReload": {"/bin/kill -USR1 $MAINPID", "/usr/bin/kill -USR1 $MAINPID"}}
+    numeric = {"WatchdogSec", "RestartSec", "TimeoutStopSec", "RestartForceExitStatus",
+               "SuccessExitStatus", "RestartPreventExitStatus", "RestartMaxDelaySec", "RestartSteps"}
+    allowed = {"User", "Environment", "ExecStart", "ExecStop", "ExecStopPost"} | simple.keys() | numeric
+    if set(service) - allowed or any(len(values) != 1 for key, values in service.items() if key != "Environment"):
+        raise ValueError("The legacy gateway has unexpected service overrides.")
+    for key, options in simple.items():
+        if key in service and service[key][0] not in options:
+            raise ValueError(f"The legacy gateway uses an unsupported {key} setting.")
+    for key in numeric & service.keys():
+        if not re.fullmatch(r"[0-9]{1,5}s?", service[key][0]):
+            raise ValueError(f"The legacy gateway uses an unsupported {key} setting.")
+    values = {"HOME": str(home), "USER": identity, "LOGNAME": identity,
+              "HERMES_HOME": str(profile_home), "HERMES_SUPERVISED_CHILD": "1"}
+    seen = set()
+    for setting in service.get("Environment", []):
+        fields = shlex.split(setting)
+        if len(fields) != 1 or "=" not in fields[0]:
+            raise ValueError("The legacy gateway environment is outside the supported layout.")
+        key, value = fields[0].split("=", 1)
+        if key in seen or (key != "PATH" and values.get(key) != value):
+            raise ValueError("The legacy gateway has an unsupported environment override.")
+        if key == "PATH" and any(not path.startswith("/") or "$" in path or "%" in path for path in value.split(":")):
+            raise ValueError("The legacy gateway PATH must contain absolute directories.")
+        seen.add(key)
+    for key, module in (("ExecStop", "gateway.systemd_stop_mark"), ("ExecStopPost", "gateway.cgroup_cleanup")):
+        if key not in service:
+            continue
+        value = service[key][0]
+        hook = shlex.split(value[1:]) if value.startswith("-") else []
+        if not hook or hook[0] != start[0] or hook[1:] != ["--run-module", module]:
+            raise ValueError("The legacy gateway has a custom stop hook.")
+
+
+    return profile
+
+
+def replacement_gateway_unit(home, launcher, profile):
+    def quote(text):
+        return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+
+    root = gateway_home(home, profile)
+    argv = [launcher] + (["-p", profile] if profile != "default" else []) + ["gateway", "run"]
+    command = " ".join(quote(arg) for arg in argv)
+    return ("[Unit]\nDescription=Hermes Agent Gateway\nAfter=network-online.target\n\n"
+            "[Service]\nType=simple\n" + f"ExecStart={command}\nWorkingDirectory={quote(root)}\n"
+            f"Environment={quote(f'HERMES_HOME={root}')}\nEnvironment=HERMES_SUPERVISED_CHILD=1\n"
+            "Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
+
+
+def publish_gateway_unit(path, contents):
+    if path.resolve() != path:
+        raise ValueError("The confirmed user gateway path now uses a symlink.")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        stream.write(contents)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def verify_gateway_listener(unit=GATEWAY_UNIT):
+    pid = read_state([*USER_SYSTEMCTL, "show", "-p", "MainPID", "--value", unit])
     sockets = read_state(["/usr/bin/ss", "-H", "-ltnp"])
     if not pid or not pid.isdigit() or pid == "0" or sockets is None:
         raise ValueError("Gateway listener state could not be inspected.")
@@ -144,13 +273,13 @@ def preview(home, kind):
     raise ValueError("Unknown user-scope operation.")
 
 
-def save_gateway_backup(home, record, settings):
+def save_gateway_backup(home, record, settings, profile="default"):
     backup = record.parent / (record.stem + "-backup")
     backup.mkdir(mode=0o700, exist_ok=True)
     for name, expected in settings.items():
         if name not in {"config.yaml", ".env"}:
             raise ValueError("Unexpected file in gateway backup plan.")
-        source = home / ".hermes" / name
+        source = gateway_home(home, profile) / name
         if source.is_symlink():
             raise ValueError("Gateway configuration uses a symlink.")
         content = source.read_bytes()
@@ -159,6 +288,25 @@ def save_gateway_backup(home, record, settings):
         descriptor = os.open(backup / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, "wb") as copy:
             copy.write(content)
+
+
+def restore_gateway_backup(home, record, expected, modes, profile="default"):
+    from hcm.agent_tooling import snapshot, write_file
+
+    backup = record.with_name(record.stem + "-backup")
+    for name in ("config.yaml", ".env"):
+        target = gateway_home(home, profile) / name
+        current = snapshot(target)
+        if name in expected:
+            saved = snapshot(backup / name)
+            if saved is None or hashlib.sha256(saved).hexdigest() != expected[name]:
+                raise ValueError("The private gateway configuration backup did not verify.")
+            if current != saved or target.lstat().st_mode & 0o777 != modes[name]:
+                write_file(target, saved, modes[name])
+        elif current is not None:
+            target.unlink()
+    if gateway_config(home, allow_profiles=True, profile=profile) != expected:
+        raise ValueError("Restored gateway configuration did not verify.")
 
 
 def cleanup_desktop_tools(process, tools):

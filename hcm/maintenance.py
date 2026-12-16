@@ -5,19 +5,20 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import tempfile
 
 from hcm import agent_tooling, confinement, hermes_assets, models, privacy, services
 from hcm.agents import check_docker_probe, vendor_environment
-from hcm.discovery import query
+from hcm.discovery import docker_packages, gateway_names, query
 from hcm.privilege import write_record
 from hcm.services import ENGINE, USER_SYSTEMCTL, trusted_hermes
 from hcm.vendor import run_bounded, tool_path
 
 BACKUP_DIR = re.compile(r"(?:service|privilege|agent-operation|model-operation)-[a-f0-9]{64}-backup")
-BACKUP_NAME = re.compile(r"(?:\.env|\.usage\.json|authorized_keys|config\.yaml|[a-f0-9]{64}\.(?:yaml|env)|SKILL\.md|SOUL\.md|AGENTS\.md|hermes-agent-setup|hermes-gateway\.service|hermes-config-manager-llmster(?:-watchdog)?\.(?:service|timer))")
+BACKUP_NAME = re.compile(r"(?:\.env|\.usage\.json|authorized_keys|config\.yaml|[a-f0-9]{64}\.(?:yaml|env)|SKILL\.md|SOUL\.md|AGENTS\.md|hermes-agent-setup|hermes-gateway(?:-[a-z0-9-]{1,32})?\.service|hermes-config-manager-llmster(?:-watchdog)?\.(?:service|timer))")
 FLAT_BACKUP = re.compile(r"(?:authorized-keys-[a-f0-9]{64}\.bak|legacy-(?:gateway-)?unit-[a-f0-9]{32}\.service)")
 
 
@@ -55,6 +56,13 @@ def inventory(state):
              "date": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
              "credentialRisk": path.name == ".env" or path.suffix in {".env", ".yaml"},
              "size": info.st_size} for path, info in backup_files(state)]
+
+
+def detected_assets(home, state):
+    launchers = hermes_assets.discovered_launchers(home)
+    return {"hermes": [{"launcher": path, "checkout": source} for path, source in launchers.items()],
+            "docker": docker_packages(), "gateways": gateway_names() or [],
+            "userGateways": gateway_names(user=True) or [], "recoveries": hermes_assets.recoveries(state)}
 
 
 def recorded_docker_profiles(home, state):
@@ -169,6 +177,8 @@ def preview(home, state, request):
         return {"action": action, "key": " ".join(fields[:2]), "line": line,
                 "path": str(path), "before": hashlib.sha256(original.encode()).hexdigest(),
                 "effect": "Remove the matching loopback-only Desktop key and keep a private backup of authorized_keys."}
+    if action == "hermes-restore":
+        return hermes_assets.restore_plan(home, state, request.get("recovery"))
     if action in {"hermes-remove", "hermes-replace"}:
         return hermes_assets.preview(home, state, request)
     if action == "hermes-update":
@@ -183,23 +193,45 @@ def preview(home, state, request):
     if action == "tooling":
         return {"action": action, "tooling": agent_tooling.preview(home, state, replace=True),
                 "effect": "Back up and replace the app tooling, then verify the default profile skill lock."}
+    if action == "tooling-remove":
+        choices = request.get("ids")
+        targets = {path.name: path for path in agent_tooling.assets_for(home, state)}
+        if (not isinstance(choices, list) or not choices
+                or any(not isinstance(key, str) or key not in targets for key in choices)):
+            raise ValueError("Select the setup tool or the spawn-agent skill.")
+        hermes_assets.require_paused(home)
+        files = {}
+        for key in sorted(set(choices)):
+            path = targets[key]
+            raw = agent_tooling.snapshot(path)
+            if raw is None:
+                raise ValueError("A selected tooling asset is not installed.")
+            info = path.lstat()
+            files[str(path)] = {"digest": hashlib.sha256(raw).hexdigest(),
+                                "size": info.st_size, "mode": stat.S_IMODE(info.st_mode)}
+        return {"action": action, "ids": sorted(set(choices)), "files": list(files), "before": files,
+                "effect": "Back up and remove only the selected tooling files. Preserve the workspace, agents and other skills."}
     if action in {"gateway-remove", "gateway-repair"}:
-        target = home / ".config/systemd/user" / services.GATEWAY_UNIT
-        options = {"action": action, "files": [str(target)]}
+        unit = services.GATEWAY_UNIT if action == "gateway-repair" else request.get("unit")
+        if not isinstance(unit, str) or not re.fullmatch(r"hermes-gateway(?:-[a-z0-9-]{1,32})?\.service", unit):
+            raise ValueError("Select a discovered user gateway service to remove.")
+        target = home / ".config/systemd/user" / unit
+        options = {"action": action, "files": [str(target)], "unit": unit}
         if action == "gateway-repair":
             repair = services.preview(home, "gateway-repair")
             return {**options, "repair": repair, "argv": repair["actions"], "effect": repair["effect"]}
         if (target.resolve() != target or not target.is_file()
-                or query(USER_SYSTEMCTL + ["show", "-p", "FragmentPath", "--value", services.GATEWAY_UNIT]) != str(target)
-                or query(USER_SYSTEMCTL + ["show", "-p", "DropInPaths", "--value", services.GATEWAY_UNIT]) != ""):
-            raise ValueError("The default gateway definition is outside the supported layout.")
+                or query(USER_SYSTEMCTL + ["show", "-p", "FragmentPath", "--value", unit]) != str(target)
+                or query(USER_SYSTEMCTL + ["show", "-p", "DropInPaths", "--value", unit]) != ""):
+            raise ValueError("The selected gateway definition is outside the supported user layout.")
         raw = confinement.private_text(target, 65536)
-        if not re.search(r"(?m)^ExecStart=.*\bgateway run(?:\s.*)?$", raw):
+        entries = [shlex.split(line.partition("=")[2]) for line in raw.splitlines() if line.startswith("ExecStart=")]
+        if len(entries) != 1 or entries[0][-2:] != ["gateway", "run"]:
             raise ValueError("The selected unit is not a recognized Hermes gateway.")
-        if query(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", services.GATEWAY_UNIT]) not in {"inactive", "failed"}:
-            raise ValueError("Stop the user gateway before removing its unit.")
-        if query(USER_SYSTEMCTL + ["is-enabled", services.GATEWAY_UNIT]) != "disabled":
-            raise ValueError("Disable the user gateway before removing its unit.")
+        if query(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", unit]) not in {"inactive", "failed"}:
+            raise ValueError("Stop the selected user gateway before removing its unit.")
+        if query(USER_SYSTEMCTL + ["is-enabled", unit]) != "disabled":
+            raise ValueError("Disable the selected user gateway before removing its unit.")
         return {**options, "before": hashlib.sha256(raw.encode()).hexdigest(),
                 "argv": [USER_SYSTEMCTL + ["daemon-reload"]],
                 "effect": "Back up and remove the stopped user gateway unit. Preserve Hermes configuration and linger."}
@@ -294,10 +326,32 @@ def run(home, state, plan, record):
                 agent_tooling.write_file(path, original.encode(), 0o600)
                 raise
             completed.append("Desktop key removed")
+        elif action == "hermes-restore":
+            completed.append(hermes_assets.restore(home, state, plan))
         elif action in {"hermes-remove", "hermes-replace"}:
             completed.append(hermes_assets.run(home, state, plan, record))
         elif action == "hermes-update":
             completed.append(update_hermes(home, state, plan))
+        elif action == "tooling-remove":
+            backup = record.with_name(record.stem + "-backup")
+            backup.mkdir(mode=0o700, exist_ok=True)
+            removed = {}
+            try:
+                for location, metadata in plan["before"].items():
+                    path = Path(location)
+                    raw = agent_tooling.snapshot(path)
+                    if raw is None or hashlib.sha256(raw).hexdigest() != metadata["digest"]:
+                        raise ValueError("The selected tooling file changed before removal.")
+                    agent_tooling.write_file(backup / path.name, raw, 0o600)
+                    path.unlink()
+                    removed[path] = (raw, metadata["mode"])
+            except (OSError, ValueError):
+                for path, (raw, mode) in removed.items():
+                    if os.path.lexists(path):
+                        raise ValueError("A previously removed tooling file now has a conflicting replacement.")
+                    agent_tooling.write_file(path, raw, mode)
+                raise
+            completed.extend(path.name for path in removed)
         elif action == "gateway-repair":
             services.run(home, plan["repair"], record)
             return
@@ -312,7 +366,7 @@ def run(home, state, plan, record):
             target.unlink()
             try:
                 models.call(plan["argv"][0])
-                if query(USER_SYSTEMCTL + ["show", "-p", "LoadState", "--value", services.GATEWAY_UNIT]) != "not-found":
+                if query(USER_SYSTEMCTL + ["show", "-p", "LoadState", "--value", plan["unit"]]) != "not-found":
                     raise ValueError("The user gateway unit is still loaded.")
             except (OSError, ValueError, subprocess.SubprocessError):
                 agent_tooling.write_file(target, saved, 0o600)

@@ -54,7 +54,7 @@ Use **Check confinement** to compare a managed profile's configuration and runni
 
 Under **Model source**, select cloud only or a local source. Enter the model key reported by `lms ls`, choose the context length, and preview the settings. For Ubuntu and WSL2, select the local llmster source and preview the official installation before configuring a model. The update preview runs the same installer after pausing the managed service and watchdog, then restores their prior running state. For Windows llmster, the installation preview provides a PowerShell command that runs the official installer from Windows. The Linux and Windows actions use the current vendor downloads. Download the helper in the app or use the copy in the candidate ZIP. The generation checks send a fixed prompt to the model endpoint or through the default Hermes agent and report the loaded context when available. Use the vendor’s `hermes model` command to choose a model directly in Hermes.
 
-Under **Maintenance and backups**, preview Hermes and sandbox image updates, repair the default tooling, or select private backups to remove. To repair the recorded Docker mounts for an existing confined profile, use **Agents → Modify or delete a named profile**. Use discovery before replacing or removing an existing component. A recognized owner-installed Hermes checkout can be moved to private recovery storage and replaced in the standard layout. Preview system gateway removal by service name. To replace Docker Desktop integration with the in-distro engine, turn off integration for this distro in Docker Desktop first, then rerun discovery. The in-distro engine uses a separate data directory.
+Under **Maintenance and backups**, preview Hermes and sandbox image updates, repair the default tooling, or select private backups to remove. To repair the recorded Docker mounts for an existing confined profile, use **Agents → Modify or delete a named profile**. Select **Detect installed assets** before replacing or removing an existing component. The preview shows which assets the app can safely identify. A recognized owner-installed Hermes checkout can be moved to private recovery storage and replaced in the standard layout. Preview system gateway removal by service name. To replace Docker Desktop integration with the in-distro engine, turn off integration for this distro in Docker Desktop first, then rerun discovery. The in-distro engine uses a separate data directory.
 
 ## Windows 11 and WSL2
 
@@ -67,7 +67,7 @@ Run the Linux app inside the Ubuntu distro you want to manage. The Windows helpe
 
 Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
 
-For native Windows Hermes Desktop, the **Windows Desktop connection** section previews the same-machine, key-only SSH service and accepts the Windows public key. Use the host, port and Linux username shown in the browser. Cloud administration and remote access are outside this build.
+For native Windows Hermes Desktop, the **Windows Desktop connection** section previews the same-machine, key-only SSH service and accepts the Windows public key. Use the host, port and Linux username shown in the browser. If port 2222 is occupied, select another free port in the SSH preview. Cloud administration and remote access are outside this build.
 
 ## Troubleshooting
 
@@ -78,6 +78,8 @@ For native Windows Hermes Desktop, the **Windows Desktop connection** section pr
 | Sudo policy refused | The development build supports the qualified Ubuntu classic sudo and sudo-rs password-required policies. It refuses passwordless or unverified policies. |
 | Docker group inactive | Sign out and in again, then retry the engine check. |
 | Hermes installer digest changed | The current installer needs qualification before the app can execute it. |
+
+Use **Download diagnostic report** to export operation status without command arguments or configuration contents. From the installation directory, `./hermes-config-manager --report` writes the same report under `report/`.
 
 ## Development
 

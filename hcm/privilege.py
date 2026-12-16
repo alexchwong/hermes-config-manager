@@ -20,6 +20,11 @@ from hcm.workspace import private_directory
 
 SUDO = "/usr/bin/sudo"
 APT = "/usr/bin/apt-get"
+DOCKER_REPLACEMENT_CHECKS = [
+    ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "pull", "nousresearch/hermes-sandbox:desktop"],
+    ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "image", "inspect",
+     "--format", "{{.Id}}", "nousresearch/hermes-sandbox:desktop"],
+]
 DPKG = "/usr/bin/dpkg-query"
 DEFAULTS = (
     "env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin"
@@ -46,13 +51,27 @@ def code_for(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
 
 
+def destructive_step(action):
+    return (action[0] in {"/usr/bin/rm", "/usr/bin/mv", "/usr/bin/gpasswd"}
+            or action[:2] in ([APT, "remove"], ["/usr/bin/snap", "remove"],
+                              ["/usr/bin/loginctl", "disable-linger"]))
+
+
 def with_sudo(actions, effect):
     policy = [[SUDO, "--version"], [SUDO, "-k"], [SUDO, "-n", "true"]]
     policy.extend([[SUDO, "-n", "-l", "--", *action] for action in actions])
     policy.extend([[SUDO, "-v"], [SUDO, "-n", "-ll"]])
-    return {"actions": actions, "diagnostics": policy,
-            "argv": [[SUDO, "-n", "--", *action] for action in actions] + [[SUDO, "-k"]],
-            "effect": effect}
+    removals = [index for index, action in enumerate(actions) if destructive_step(action)]
+    reauthenticate = removals[1:]
+    arguments = []
+    for index, action in enumerate(actions):
+        if index in reauthenticate:
+            arguments.extend([policy[0], policy[1], policy[2], policy[3 + index], *policy[-2:]])
+        arguments.append([SUDO, "-n", "--", *action])
+    if reauthenticate:
+        effect += " Each additional destructive step requires fresh terminal authentication."
+    return {"actions": actions, "diagnostics": policy, "reauthenticate": reauthenticate,
+            "argv": [*arguments, [SUDO, "-k"]], "effect": effect}
 
 
 def docker_plan():
@@ -205,14 +224,16 @@ def materialize_wsl(state, plan):
     return path
 
 
-def ssh_plan(state, nonce):
+def ssh_plan(state, nonce, port=ssh_setup.PORT):
     if "wsl2" not in os.uname().release.lower():
         raise ValueError("Same-machine SSH setup is available only under WSL2.")
-    owner, source, steps, check, recovery = ssh_setup.plan_parts(state, nonce)
+    owner, source, steps, check, recovery = ssh_setup.plan_parts(state, nonce, port)
     plan = with_sudo(steps, "Install a dedicated loopback-only, key-only WSL SSH service.")
-    plan["argv"].insert(-1, [SUDO, "-n", "--", *recovery])
+    cleanup = [recovery, ["/usr/bin/rm", "--", str(ssh_setup.DROP_IN)]]
+    plan["diagnostics"][3:3] = [[SUDO, "-n", "-l", "--", *action] for action in cleanup if action not in steps]
+    plan["argv"][-1:-1] = [[SUDO, "-n", "--", *action] for action in cleanup]
     return {**plan, "kind": "ssh", "nonce": nonce, "user": owner, "source": str(source),
-            "configuration": ssh_setup.content(owner), "recovery": recovery, "effective_check": check}
+            "port": port, "configuration": ssh_setup.content(owner, port), "recovery": recovery, "cleanup": cleanup, "effective_check": check}
 
 
 def materialize_ssh(plan):
@@ -284,7 +305,7 @@ def current_plan(state, plan):
     if plan.get("kind") == "wsl-restore":
         return wsl_restore_plan(state, plan.get("nonce"), plan.get("source_code"))
     if plan.get("kind") == "ssh":
-        return ssh_plan(state, plan.get("nonce"))
+        return ssh_plan(state, plan.get("nonce"), plan.get("port", ssh_setup.PORT))
     if plan.get("kind") in {"group", "linger", "libatomic", "compiler",
                               "remove-group", "remove-linger", "remove-libatomic", "remove-compiler"}:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
@@ -303,7 +324,7 @@ def current_plan(state, plan):
 
 
 def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
-    from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, gateway_config, trusted_hermes
+    from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, gateway_config, inspect_system_gateway, replacement_gateway_unit, trusted_hermes
 
     if not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
         raise ValueError("Invalid legacy gateway migration identifier.")
@@ -314,32 +335,24 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
     if (not isinstance(unit_name, str) or not re.fullmatch(r"hermes[-a-z0-9]{0,46}\.service", unit_name)
             or type(remove_only) is not bool):
         raise ValueError("Select a discovered Hermes system service name.")
-    configuration = gateway_config(home, allow_profiles=True) if not remove_only else {}
     owner = pwd.getpwuid(os.getuid()).pw_name
     linger = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner], capture=True)
     if not remove_only and (linger.returncode or linger.stdout.strip() != "yes"):
         raise ValueError("Enable user linger before migrating the gateway.")
     systemctl = "/usr/bin/systemctl"
     target = Path("/etc/systemd/system") / unit_name
-    local = home / ".config/systemd/user" / GATEWAY_UNIT
-    if target.resolve() != target or (not remove_only and (local.resolve() != local or os.path.lexists(local))):
-        raise ValueError("An existing user gateway or symlink needs separate inspection.")
+    if target.resolve() != target:
+        raise ValueError("The selected system gateway definition uses a symlink.")
     info = target.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 8192:
         raise ValueError("The system gateway unit has unsupported ownership or permissions.")
     raw = target.read_bytes()
-    allowed = {
-        "[Unit]", "Description=Hermes Gateway", "After=network.target", "After=network-online.target",
-        "Wants=network-online.target", "[Service]", "Type=simple", f"User={home.owner()}",
-        f"Environment=HOME={home}", f"Environment=HERMES_HOME={home / '.hermes'}",
-        f"ExecStart={launcher} gateway run", "Restart=on-failure", "RestartSec=5",
-        "[Install]", "WantedBy=multi-user.target",
-    }
-    directives = [line.strip() for line in raw.decode().splitlines()
-                  if line.strip() and not line.lstrip().startswith(("#", ";"))]
-    if not set(directives) <= allowed or any(directives.count(item) != 1 for item in
-            ("[Service]", f"User={home.owner()}", f"ExecStart={launcher} gateway run")):
-        raise ValueError("The legacy gateway command or policy is outside the supported layout.")
+    profile = inspect_system_gateway(raw, home, launcher)
+    user_name = GATEWAY_UNIT if profile == "default" else f"hermes-gateway-{profile}.service"
+    local = home / ".config/systemd/user" / user_name
+    if not remove_only and (local.resolve() != local or os.path.lexists(local)):
+        raise ValueError("An existing user gateway or symlink needs separate inspection.")
+    configuration = gateway_config(home, allow_profiles=True, profile=profile) if not remove_only else {}
     values = {}
     for prop, accepted in (("FragmentPath", {str(target)}), ("DropInPaths", {""}), ("User", {owner}),
                            ("ActiveState", {"active", "inactive"}), ("UnitFileState", {"enabled", "disabled"})):
@@ -356,19 +369,18 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
         recover.append([systemctl, "enable", unit_name])
     if values["ActiveState"] == "active":
         recover.append([systemctl, "start", unit_name])
-    user_actions = [
-        ["/usr/bin/setpriv", "--no-new-privs", launcher, "gateway", "install", "--no-start-now", "--no-start-on-login"],
-        USER_SYSTEMCTL + ["start", GATEWAY_UNIT],
-        USER_SYSTEMCTL + ["enable", GATEWAY_UNIT],
-    ]
+    user_actions = [USER_SYSTEMCTL + ["daemon-reload"],
+                    USER_SYSTEMCTL + ["start", user_name], USER_SYSTEMCTL + ["enable", user_name]]
     effect = (f"Remove the recognized system gateway {unit_name}. Preserve the Hermes data and current linger setting."
               if remove_only else f"Replace {unit_name} with an owner-scoped user service. Keep its previous unit file until the replacement verifies.")
     plan = with_sudo(actions, effect)
     return {**plan, "kind": "legacy-gateway-migrate", "nonce": nonce, "unit": str(target),
             "unitHash": hashlib.sha256(raw).hexdigest(), "backup": str(backup),
-            "userUnit": str(local), "configuration": configuration, "sourceUnit": unit_name, "removeOnly": remove_only,
+            "userUnit": str(local), "userUnitName": user_name, "profile": profile,
+            "userUnitContent": "" if remove_only else replacement_gateway_unit(home, launcher, profile),
+            "configuration": configuration, "sourceUnit": unit_name, "removeOnly": remove_only,
             "userActions": [] if remove_only else user_actions, "rollback": recover,
-            "userRollback": USER_SYSTEMCTL + ["disable", "--now", GATEWAY_UNIT]}
+            "userRollback": USER_SYSTEMCTL + ["disable", "--now", user_name]}
 
 
 def legacy_model_plan(state, nonce):
@@ -443,12 +455,10 @@ def ssh_remove_plan(remove_package, nonce):
     target = ssh_setup.DROP_IN
     owner = pwd.getpwuid(os.getuid()).pw_name
     try:
+        port = ssh_setup.managed_port(owner)
         metadata = target.lstat()
     except FileNotFoundError:
         raise ValueError("The managed SSH drop-in was not discovered.") from None
-    if (target.resolve() != target or metadata.st_uid != 0 or not stat.S_ISREG(metadata.st_mode)
-            or metadata.st_mode & 0o022 or target.read_text() != ssh_setup.content(owner)):
-        raise ValueError("The SSH drop-in differs from the verified managed configuration.")
     actions = [[ssh_setup.SYSTEMCTL, "disable", "--now", "ssh.service", "ssh.socket"],
                ["/usr/bin/rm", "--", str(target)]]
     if remove_package:
@@ -460,7 +470,7 @@ def ssh_remove_plan(remove_package, nonce):
             raise ValueError("Removing OpenSSH would change other packages.")
         actions.append([APT, "remove", "-y", package])
     return {**with_sudo(actions, "Disable both SSH activation paths before removing the managed drop-in."),
-            "kind": "ssh-remove", "package": remove_package, "nonce": nonce,
+            "kind": "ssh-remove", "package": remove_package, "nonce": nonce, "port": port,
             "identity": [metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns]}
 
 
@@ -510,7 +520,8 @@ def snap_docker_plan(nonce, replace):
               + (" Install Ubuntu docker.io with a separate data directory. The old containers and images will not be migrated."
                  if replace else ""))
     return {**with_sudo(actions, effect), "kind": "docker-remove", "package": "snap-docker", "nonce": nonce,
-            "replace": replace, "transaction": transaction, "counts": counts, "snapshots": docker_snapshots()}
+            "replace": replace, "transaction": transaction, "counts": counts, "snapshots": docker_snapshots(),
+            "userActions": DOCKER_REPLACEMENT_CHECKS if replace else []}
 
 
 def docker_remove_plan(package, nonce, replace=False):
@@ -557,7 +568,8 @@ def docker_remove_plan(package, nonce, replace=False):
     effect = ("Replace docker-ce with Ubuntu docker.io. " if replace else f"Remove {package}. ") + retained
     plan = with_sudo([[APT, *args]], effect)
     return {**plan, "kind": "docker-remove", "package": package, "replace": replace,
-            "inventory": inventory, "transaction": transaction, "nonce": nonce}
+            "inventory": inventory, "transaction": transaction, "nonce": nonce,
+            "userActions": DOCKER_REPLACEMENT_CHECKS if replace else []}
 
 
 def agent_sandbox_plan(state, name, nonce):
@@ -605,7 +617,8 @@ def verify_policy(plan):
         raise PasswordlessPolicy("Passwordless or unknown sudo policy.")
     if probe.stderr.strip() != password_required:
         raise ValueError("Passwordless or unknown sudo policy.")
-    for action in plan["actions"] + plan.get("rollback", []):
+    approved = plan["actions"] + plan.get("cleanup", [])
+    for action in approved:
         listing = invoke([SUDO, "-n", "-l", "--", *action], capture=True)
         if listing.returncode == 0 or listing.stderr.strip() != password_required:
             raise ValueError("Passwordless, denied or unknown sudo policy for a planned command.")
@@ -648,6 +661,7 @@ def run(state, code):
     payload = None
     started = False
     migration_started = False
+    gateway_modified = False
     try:
         print(f"Plan {code[:12]}", flush=True)
         print(plan["effect"], flush=True)
@@ -668,28 +682,35 @@ def run(state, code):
             with os.fdopen(descriptor, "wb") as file:
                 file.write(unit)
         if plan["kind"] == "legacy-gateway-migrate" and not plan["removeOnly"]:
-            from hcm.services import save_gateway_backup
+            from hcm.services import gateway_home, save_gateway_backup
 
             home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
-            save_gateway_backup(home, record, plan["configuration"])
+            profile_home = gateway_home(home, plan["profile"])
+            modes = {name: stat.S_IMODE((profile_home / name).lstat().st_mode) for name in plan["configuration"]}
+            save_gateway_backup(home, record, plan["configuration"], plan["profile"])
         for index, action in enumerate(plan["actions"]):
+            if index in plan.get("reauthenticate", []):
+                print("Fresh authentication required for the next destructive step.", flush=True)
+                verify_policy({"actions": [action]})
             if plan["kind"] == "legacy-gateway-migrate":
                 if index == 1 and not plan["removeOnly"]:
                     from hcm.confinement import inventory
                     from hcm.models import call
                     from hcm.privacy import checks
-                    from hcm.services import gateway_config, verify_gateway_listener
+                    from hcm.services import gateway_config, publish_gateway_unit, verify_gateway_listener
 
-                    if gateway_config(home, allow_profiles=True) != plan["configuration"]:
+                    if gateway_config(home, allow_profiles=True, profile=plan["profile"]) != plan["configuration"]:
                         raise ValueError("The gateway configuration changed during migration.")
                     findings = inventory(home, state) + checks(home, state, 0, False)
                     if any(item["result"] == "FAIL" for item in findings):
                         raise ValueError("Resolve failed confinement or privacy checks before starting the replacement gateway.")
+                    publish_gateway_unit(Path(plan["userUnit"]), plan["userUnitContent"])
+                    gateway_modified = True
                     for user_index, user_action in enumerate(plan["userActions"]):
                         if user_index == 2:
-                            verify_gateway_listener()
+                            verify_gateway_listener(plan["userUnitName"])
                         call(user_action, timeout=90)
-                    if gateway_config(home, allow_profiles=True) != plan["configuration"]:
+                    if gateway_config(home, allow_profiles=True, profile=plan["profile"]) != plan["configuration"]:
                         raise ValueError("The replacement changed the preserved gateway configuration.")
                 if index == 1 and hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
                     raise ValueError("The system gateway unit changed before removal.")
@@ -713,12 +734,13 @@ def run(state, code):
             if process.returncode:
                 raise ValueError("Privileged operation failed. Inspect completed steps before retrying.")
             if plan["kind"] == "ssh" and action == plan["effective_check"]:
-                ssh_setup.verify_effective(process.stdout)
+                ssh_setup.verify_effective(process.stdout, plan["port"])
             if plan["kind"] == "wsl-restore" and action == plan["backup_check"]:
                 if not process.stdout.split() or process.stdout.split()[0] != plan["result_hash"]:
                     raise ValueError("Managed backup digest does not match the recorded original.")
             result["completed"].append(action)
             result["remaining"].pop(0)
+            write_record(record, {**result, "status": "pending"})
         if plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
             if verification.returncode or verification.stdout != "installed":
@@ -741,8 +763,8 @@ def run(state, code):
             listeners = invoke(["/usr/bin/ss", "-H", "-ltn"], capture=True)
             if listeners.returncode:
                 raise ValueError("SSH listener inspection was unavailable.")
-            ssh_setup.verify_listeners(listeners.stdout)
-            result.update(status="verified", message="Key-only WSL SSH listens on 127.0.0.1:2222.")
+            ssh_setup.verify_listeners(listeners.stdout, plan["port"])
+            result.update(status="verified", message=f'Key-only WSL SSH listens on 127.0.0.1:{plan["port"]}.')
         elif plan["kind"] == "remove-group":
             group = grp.getgrnam("docker")
             if group.gr_gid != plan["gid"] or plan["owner"] in group.gr_mem:
@@ -805,8 +827,19 @@ def run(state, code):
                 replacement = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
                 if replacement.returncode or replacement.stdout != "installed":
                     raise ValueError("The replacement Docker package could not be verified.")
-                message += " Ubuntu docker.io installed. Use the engine check to verify its sandbox image."
-            result.update(status="verified", message=message)
+                message += " Ubuntu docker.io installed."
+                try:
+                    pull, inspect = plan["userActions"]
+                    downloaded = invoke(pull, capture=True, timeout=600)
+                    image = invoke(inspect, capture=True)
+                    if downloaded.returncode or image.returncode or not re.fullmatch(r"sha256:[a-f0-9]{64}", image.stdout.strip()):
+                        raise ValueError("The sandbox image could not be verified.")
+                    message += " The sandbox image was pulled and verified."
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    result.update(status="restart required", message=message +
+                                  " Verify Docker group access in a fresh login, then run the engine check to finish the sandbox setup.")
+            if result["status"] != "restart required":
+                result.update(status="verified", message=message)
         elif plan["kind"] == "agent-sandbox":
             if os.path.lexists(plan["target"]):
                 raise ValueError("The profile sandbox still exists.")
@@ -830,7 +863,7 @@ def run(state, code):
 
                 if plan["kind"] == "legacy-gateway-migrate":
                     local = Path(plan["userUnit"])
-                    if not plan["removeOnly"] and local.is_file() and not local.is_symlink():
+                    if gateway_modified and local.is_file() and not local.is_symlink() and local.read_text() == plan["userUnitContent"]:
                         models.call(plan["userRollback"], timeout=90)
                         local.unlink()
                         models.call(["/usr/bin/systemctl", "--user", "daemon-reload"])
@@ -838,6 +871,14 @@ def run(state, code):
                     models.call(plan["userRollback"], timeout=90)
             except (OSError, ValueError, subprocess.SubprocessError):
                 result["message"] += " The replacement could not be fully stopped. Inspect listener state before reactivating the prior service."
+            if gateway_modified:
+                from hcm.services import restore_gateway_backup
+
+                try:
+                    restore_gateway_backup(home, record, plan["configuration"], modes, plan["profile"])
+                    result["message"] += " Restored the prior gateway configuration."
+                except (OSError, ValueError):
+                    result["message"] += " Check the private gateway configuration backup before restarting a service."
             if os.path.lexists(plan["unit"]):
                 result["message"] += " The prior unit remains on disk. Review the reactivation commands in the preview."
             else:
@@ -847,8 +888,16 @@ def run(state, code):
                 recovery = invoke([SUDO, "-n", "--", *plan["recovery"]], capture=True)
                 if recovery.returncode:
                     result["message"] += " Automatic SSH shutdown failed; inspect listener state immediately."
-            except (OSError, subprocess.SubprocessError):
-                result["message"] += " Automatic SSH shutdown was interrupted."
+                elif os.path.lexists(ssh_setup.DROP_IN):
+                    if ssh_setup.managed_port(plan["user"]) != plan["port"]:
+                        raise ValueError("The SSH drop-in changed during recovery.")
+                    cleanup = invoke([SUDO, "-n", "--", *plan["cleanup"][1]], capture=True)
+                    if cleanup.returncode:
+                        result["message"] += " SSH stopped, but its drop-in could not be removed."
+                    else:
+                        result["message"] += " Removed the app-created SSH drop-in after shutting down SSH."
+            except (OSError, ValueError, subprocess.SubprocessError):
+                result["message"] += " SSH recovery was interrupted. Inspect the remaining service state."
         try:
             if invoke([SUDO, "-k"], capture=True).returncode:
                 result.update(status="failed", message="Could not invalidate the sudo ticket.")

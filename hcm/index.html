@@ -14,6 +14,7 @@
 <h2 id="overview">Detected commands</h2>
 <dl id="commands"></dl>
 <button id="discover" type="button">Inspect components</button>
+<button id="download-report" type="button">Download diagnostic report</button>
 <dl id="assets"></dl>
 </section>
 <section aria-labelledby="workspace">
@@ -144,6 +145,9 @@
 <section aria-labelledby="maintenance">
 <h2 id="maintenance">Maintenance and backups</h2>
 <form id="maintenance-form">
+<button id="maintenance-scan" type="button">Detect installed assets</button>
+<label for="maintenance-hermes">Discovered Hermes launcher</label>
+<select id="maintenance-hermes"><option value="">Detect installed assets first</option></select>
 <button id="backups-load" type="button">List private backups</button>
 <fieldset id="backup-list"><legend>Backups to remove</legend></fieldset>
 <button name="backups" type="submit">Preview backup removal</button>
@@ -153,12 +157,20 @@
 <label><input id="remove-hermes-checkout" type="checkbox"> Its source checkout</label>
 <button name="hermes-remove" type="submit">Preview selected Hermes removal</button>
 </fieldset>
+<label for="hermes-recovery">Retired Hermes recovery copy</label>
+<select id="hermes-recovery"><option value="">Detect installed assets first</option></select>
+<button name="hermes-restore" type="submit">Preview restoring selected Hermes assets</button>
 <button name="hermes-update" type="submit">Preview Hermes update</button>
 <button name="image" type="submit">Preview sandbox image update</button>
 <button name="tooling" type="submit">Preview tooling repair or update</button>
+<fieldset id="tooling-remove-list"><legend>Default-profile tooling to remove</legend>
+<label><input type="checkbox" value="hermes-agent-setup"> Agent setup tool</label>
+<label><input type="checkbox" value="SKILL.md"> Spawn-agent skill</label>
+<button name="tooling-remove" type="submit">Preview selected tooling removal</button>
+</fieldset>
 <button name="remove-model-units" type="submit">Preview removing inactive model services</button>
 <label for="docker-remove-package">Docker package to remove</label>
-<select id="docker-remove-package"><option value="docker.io">docker.io</option><option value="docker-ce">docker-ce</option><option value="snap-docker">Docker snap</option></select>
+<select id="docker-remove-package"><option value="">Detect installed assets first</option></select>
 <label for="maintenance-dependent">Support component to remove</label>
 <select id="maintenance-dependent">
 <option value="remove-group">My Docker group membership</option>
@@ -170,9 +182,11 @@
 <button name="docker-remove" type="submit">Preview Docker package removal</button>
 <button name="docker-replace" type="submit">Preview replacing the selected engine with docker.io</button>
 <label for="legacy-gateway-name">Discovered Hermes system service name</label>
-<input id="legacy-gateway-name" value="hermes-gateway.service" maxlength="60" autocomplete="off">
+<select id="legacy-gateway-name"><option value="">Detect installed assets first</option></select>
 <button name="gateway-repair" type="submit">Preview restoring a missing user gateway</button>
-<button name="gateway-remove" type="submit">Preview removing the stopped user gateway</button>
+<label for="user-gateway-name">Discovered user gateway</label>
+<select id="user-gateway-name"><option value="">Detect installed assets first</option></select>
+<button name="gateway-remove" type="submit">Preview removing the selected stopped user gateway</button>
 <button name="legacy-gateway-remove" type="submit">Preview system gateway removal</button>
 <button name="legacy-gateway-migrate" type="submit">Preview system gateway migration</button>
 <button name="legacy-model-migrate" type="submit">Preview legacy model service migration</button>
@@ -213,6 +227,8 @@
 </section>
 <section id="ssh-controls" aria-labelledby="ssh" hidden>
 <h2 id="ssh">Windows Desktop connection</h2>
+<label for="ssh-port">Loopback SSH port</label>
+<input id="ssh-port" type="number" min="1024" max="65535" value="2222">
 <button id="ssh-plan" type="button">Preview local SSH service</button>
 <div id="ssh-preview" hidden>
 <pre id="ssh-commands"></pre>
