@@ -2,6 +2,8 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import secrets
+import subprocess
 import threading
 import time
 
@@ -65,10 +67,17 @@ def qualify_agents(call):
         try:
             operation(call, "create", {"mode": "host", "name": "local-host", "role": role})
             operation(call, "create", {"mode": "docker", "name": "local-docker", "role": role})
+            state = home / ".local/state/hermes-config-manager"
+            request = state / "requests" / (secrets.token_hex(16) + ".json")
+            request.write_text(json.dumps({"mode": "host", "name": "skill-host", "role": role}))
+            run = subprocess.run([str(home / ".local/bin/hermes-agent-setup"), "--confirmed-request", request.name],
+                                 capture_output=True, text=True, timeout=120)
+            assert run.returncode == 0 and run.stdout.startswith("RESULT: skill-host"), run.stdout
+            assert not request.exists(), "The skill request was not consumed."
         finally:
             endpoint.shutdown()
     operation(call, "create", {"mode": "cloud", "name": "cloud-test", "role": role}, success="login pending")
-    for name in ("local-host", "local-docker", "cloud-test"):
+    for name in ("local-host", "local-docker", "cloud-test", "skill-host"):
         assert (agents / name / "SOUL.md").read_text() == role + "\n"
         assert not (agents / name / "skills/agent-admin/spawn-agent").exists()
     print("PASS: local host, confined Docker and detached cloud provisioning through the GUI")
@@ -78,3 +87,9 @@ def qualify_agents(call):
     assert (agents / "cloud-test/.env").read_text() == "# Synthetic credential\n"
     operation(call, "dispatch", {"names": ["local-host", "local-docker"]})
     print("PASS: copied-key removal and real Hermes dispatch list read-back")
+    operation(call, "modify", {"name": "local-host", "mode": "host", "role": "Updated role.", "rules": None})
+    assert (agents / "local-host/SOUL.md").read_text() == "Updated role.\n"
+    operation(call, "delete", {"name": "skill-host", "workspace": False}, confirmed="skill-host")
+    assert (workspace / "local-agents/skill-host").is_dir()
+    assert not (agents / "skill-host").exists()
+    print("PASS: profile editing and scoped vendor deletion preserve unrelated workspace data")

@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from hcm import agent_tooling, agents, confinement, dispatch, privacy, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, discover, pending_operations, windows_status, wsl_hardening
-from hcm.privilege import code_for, current_plan, docker_plan, prerequisite_plan, ssh_plan, write_record, wsl_plan, wsl_restore_plan
+from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, prerequisite_plan, ssh_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
 
 
@@ -72,7 +72,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in assets:
             filename, mime = assets[self.path]
             self.reply(200, Path(__file__).with_name(filename).read_bytes(), mime + "; charset=utf-8")
-        elif self.path in ("/api/docker/result", "/api/wsl/result", "/api/wsl-restore/result", "/api/ssh/result", "/api/prerequisite/result"):
+        elif self.path in ("/api/docker/result", "/api/wsl/result", "/api/wsl-restore/result",
+                           "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result"):
             job = self.server.popup
             if job is None:
                 self.reply(404, {"error": "No installation started in this session."})
@@ -145,7 +146,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"id": plan_id, "code": code, **plan})
             elif self.path in ("/api/agents/create/plan", "/api/agents/tooling/plan",
                                "/api/agents/credentials/plan", "/api/agents/dispatch/plan",
-                               "/api/agents/modify/plan", "/api/agents/delete/plan"):
+                               "/api/agents/modify/plan", "/api/agents/delete/plan",
+                               "/api/agents/sandbox-prepare/plan"):
                 kind = self.path.split("/")[3]
                 home, state = self.server.workspace.home, self.server.workspace.state
                 if kind == "create":
@@ -164,13 +166,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"code": code, **plan})
             elif self.path in ("/api/agents/create/apply", "/api/agents/tooling/apply",
                                "/api/agents/credentials/apply", "/api/agents/dispatch/apply",
-                               "/api/agents/modify/apply", "/api/agents/delete/apply"):
+                               "/api/agents/modify/apply", "/api/agents/delete/apply",
+                               "/api/agents/sandbox-prepare/apply"):
                 kind = self.path.split("/")[3]
                 approved = self.server.plans.get(kind)
                 if approved is None or not hmac.compare_digest(approved[0], str(request.get("code", ""))):
                     raise ValueError("Review the agent plan before confirming.")
                 code, plan = approved
-                if kind == "delete" and request.get("confirmation") != plan["name"]:
+                if kind in ("delete", "sandbox-prepare") and request.get("confirmation") != plan["name"]:
                     raise ValueError("Type the profile name exactly to confirm deletion.")
                 del self.server.plans[kind]
                 home, state = self.server.workspace.home, self.server.workspace.state
@@ -178,7 +181,8 @@ class Handler(BaseHTTPRequestHandler):
                 write_record(pending, {"status": "pending", "plan": plan})
                 task = {"create": agents.run, "tooling": agent_tooling.run,
                         "credentials": privacy.run, "dispatch": dispatch.run,
-                        "modify": profile_management.run, "delete": profile_management.run}[kind]
+                        "modify": profile_management.run, "delete": profile_management.run,
+                        "sandbox-prepare": profile_management.run}[kind]
                 worker = threading.Thread(target=task, args=(home, state, plan, pending))
                 self.server.vendor_job = (worker, pending)
                 worker.start()
@@ -244,7 +248,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.vendor_job = (worker, record)
                 worker.start()
                 self.reply(202, {"status": "pending"})
-            elif self.path in ("/api/docker/plan", "/api/wsl/plan", "/api/wsl-restore/plan", "/api/ssh/plan", "/api/prerequisite/plan"):
+            elif self.path in ("/api/docker/plan", "/api/wsl/plan", "/api/wsl-restore/plan",
+                               "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan"):
                 if not shutil.which("xterm"):
                     raise ValueError("A working xterm popup is required for sudo.")
                 kind = self.path.split("/")[2]
@@ -257,6 +262,8 @@ class Handler(BaseHTTPRequestHandler):
                     plan = ssh_plan(self.server.workspace.state, nonce)
                 elif kind == "docker":
                     plan = {**docker_plan(), "nonce": nonce}
+                elif kind == "agent-sandbox":
+                    plan = agent_sandbox_plan(self.server.workspace.state, request.get("name"), nonce)
                 else:
                     requested = request.get("kind")
                     if not isinstance(requested, str):
@@ -266,12 +273,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.clear()
                 self.server.plans[kind] = (code, plan)
                 self.reply(200, {"code": code, **plan})
-            elif self.path in ("/api/docker/apply", "/api/wsl/apply", "/api/wsl-restore/apply", "/api/ssh/apply", "/api/prerequisite/apply"):
+            elif self.path in ("/api/docker/apply", "/api/wsl/apply", "/api/wsl-restore/apply",
+                               "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply"):
                 kind = self.path.split("/")[2]
                 approved = self.server.plans.get(kind)
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Review this plan before confirming.")
                 code, plan = approved
+                if kind == "agent-sandbox" and request.get("confirmation") != plan["name"]:
+                    raise ValueError("Type the profile name exactly to confirm the sandbox removal.")
                 del self.server.plans[kind]
                 if current_plan(self.server.workspace.state, plan) != plan:
                     raise ValueError("Target state changed. Review a new plan.")
@@ -335,6 +345,10 @@ def main():
 
 def serve(home, state, label, no_open):
     with LocalServer(home, state, label) as server:
+        try:
+            dispatch.recover_interrupted(home, state)
+        except ValueError:
+            pass
         url = f"http://{server.authority}/#{server.token}"
         print(url, flush=True)
         opener = shutil.which("xdg-open")

@@ -28,10 +28,7 @@ def refuse_unreadable_tree(_):
 def safe_tree(home, target):
     if target == home or home not in target.parents or target.resolve(strict=True) != target or not target.is_dir():
         raise ValueError("The selected tree is outside its canonical user path.")
-    mountinfo = Path("/proc/self/mountinfo").read_text().splitlines()
-    for record in mountinfo:
-        encoded = record.partition(" - ")[0].split()[4]
-        mount = Path(re.sub(r"\\([0-7]{3})", lambda value: chr(int(value[1], 8)), encoded))
+    for mount in confinement.mount_paths():
         if mount == target or target in mount.parents:
             raise ValueError("The selected tree contains a mount.")
     visited = 0
@@ -143,20 +140,29 @@ def preview(home, state, action, data):
             raise ValueError("Keep the profile kind and choose a supported execution mode, role and rules.")
         safe_tree(home, own)
         terminal = confinement.settings(name, new_mode, workspace)
+        image = entry.get("imageId")
         if new_mode != mode:
             rewrite_terminal(raw, terminal, config.get("terminal"))
             if rules is None:
                 raise ValueError("Enter the workspace rules to apply with the new execution mode.")
-            if new_mode == "docker" and not query([*ENGINE, "image", "inspect", "--format", "{{.Id}}", confinement.IMAGE]):
-                raise ValueError("Verify the local Docker engine and pull the sandbox image first.")
+            if new_mode == "docker":
+                image = query([*ENGINE, "image", "inspect", "--format", "{{.Id}}", confinement.IMAGE])
+                if not image or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+                    raise ValueError("Verify the local Docker engine and pull the sandbox image first.")
+            else:
+                image = None
         files = {}
         for path in (profile / "SOUL.md", own / "AGENTS.md"):
             before = read_optional(path)
             files[str(path)] = None if before is None else hashlib.sha256(before.encode()).hexdigest()
         plan.update(mode=new_mode, role=role, rules=rules, files=files,
-                    terminal=terminal, workspace=str(workspace), priorMode=mode,
+                    terminal=terminal, workspace=str(workspace), priorMode=mode, imageId=image,
                     effect="Pause profile execution, update the selected role and rules, and verify the execution mode."
                            + (" Host mode uses the Linux account's access, including any active Docker group." if new_mode == "host" else ""))
+    elif action == "sandbox-prepare":
+        sandbox = profile / "sandboxes"
+        plan.update(workspace=False, sandbox=str(sandbox), identity=safe_tree(home, sandbox),
+                    effect="Park the profile and stop and remove its identified Docker container before the separate sandbox removal batch.")
     elif action == "delete":
         if not isinstance(data.get("workspace"), bool):
             raise ValueError("Choose whether to delete the workspace as part of this operation.")
@@ -237,7 +243,8 @@ def paused_profile(home, profile, plan, changes):
     finally:
         if handle is not None:
             os.close(handle)
-        if not restore_failed and not was_parked and profile.is_dir() and marker.is_file() and not marker.is_symlink():
+        if (plan["action"] != "sandbox-prepare" and not restore_failed and not was_parked
+                and profile.is_dir() and marker.is_file() and not marker.is_symlink()):
             marker.unlink()
 
 
@@ -266,7 +273,9 @@ def run(home, state, plan, operation):
         with paused_profile(home, profile, plan, changes):
             remove_containers(plan)
             record = Path(plan["record"])
-            if plan["action"] == "delete":
+            if plan["action"] == "sandbox-prepare":
+                result = {"status": "verified", "message": "The profile is parked. Preview the separate sandbox removal terminal batch."}
+            elif plan["action"] == "delete":
                 if safe_tree(home, profile) != plan["identity"]:
                     raise ValueError("The profile tree changed before deletion.")
                 status, _ = run_bounded(
@@ -311,6 +320,7 @@ def run(home, state, plan, operation):
                 if plan["mode"] == "docker" and plan["mode"] != plan["priorMode"]:
                     check_docker_probe(home, profile.parent.parent, plan)
                 entry["mode"] = plan["mode"]
+                entry["imageId"] = plan["imageId"]
                 write_record(record, entry)
                 result = {"status": "verified", "message": "The profile settings and workspace rules were updated."}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
@@ -318,3 +328,30 @@ def run(home, state, plan, operation):
             result["message"] = str(error)
     finally:
         write_record(operation, result)
+
+
+def sandbox_identity(home, state, name):
+    profile, _, entry = safe_profile(home, state, name)
+    marker = profile / "gateway.parked"
+    if not marker.is_file() or marker.is_symlink():
+        raise ValueError("Prepare sandbox removal and verify the profile is parked first.")
+    pid_file = read_optional(profile / "gateway.pid")
+    if pid_file is not None:
+        info = json.loads(pid_file)
+        pid = info.get("pid") if isinstance(info, dict) else info
+        if type(pid) is not int or pid <= 0 or Path(f"/proc/{pid}").exists():
+            raise ValueError("The parked profile still has a running or unverified gateway.")
+    expected = confinement.settings(name, entry["mode"], Path(entry["workspace"])) if entry else None
+    if container_targets(name, expected):
+        raise ValueError("The profile still has a Docker container.")
+    lock = profile / "gateway.lock"
+    if os.path.lexists(lock):
+        descriptor = os.open(lock, os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("A running process still holds the profile gateway lock.") from None
+        finally:
+            os.close(descriptor)
+    sandbox = profile / "sandboxes"
+    return sandbox, safe_tree(home, sandbox)

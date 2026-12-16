@@ -147,6 +147,17 @@ def run(home, state, approved, record):
 
 def checks(home, state, app_port, is_wsl):
     findings = []
+    records = sorted(state.glob("privilege-*.json"), key=lambda path: path.lstat().st_mtime_ns, reverse=True)
+    for record in records[:64]:
+        try:
+            entry = json.loads(confinement.private_text(record, 131072))
+            if entry.get("status") == "pending":
+                continue
+            if entry.get("sudoPolicy") == "passwordless":
+                findings.append({"name": "Sudo policy", "result": "FAIL", "detail": "The last completed probe was passwordless."})
+            break
+        except (OSError, ValueError, AttributeError):
+            continue
     try:
         shared = cloud_credential_sources(home)
         if shared:

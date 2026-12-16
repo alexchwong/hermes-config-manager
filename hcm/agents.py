@@ -47,15 +47,19 @@ finally:
 
 def select_workspace(home, state):
     ws = Workspace(home, state)
-    targets = {record.get("path") for record in ws.state_entries()
-               if isinstance(record, dict) and record.get("status") == "verified"}
-    if len(targets) != 1:
-        raise ValueError("Configure one workspace in the app before creating a profile.")
-    target = next(iter(targets))
-    checked = ws.preview(target)
-    if checked["actions"]:
-        raise ValueError("Repair the configured workspace before creating a profile.")
-    return Path(target)
+    candidates = sorted(state.glob("workspace-*.json"),
+                        key=lambda path: (path.lstat().st_mtime_ns, path.name), reverse=True)
+    for candidate in candidates:
+        try:
+            record = json.loads(confinement.private_text(candidate, 8192))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("status") == "verified":
+            target = record.get("path")
+            if ws.preview(target)["actions"]:
+                raise ValueError("Repair the configured workspace before creating a profile.")
+            return Path(target)
+    raise ValueError("Configure a workspace in the app before creating a profile.")
 
 
 def model_template(home, mode):
@@ -104,6 +108,8 @@ def profile_plan(home, state, data):
         raise ValueError("Choose a lowercase profile name with at most one dash and up to 32 characters.")
     if mode not in ("host", "docker", "cloud") or not isinstance(role, str) or len(role) > 1024 or "\x00" in role:
         raise ValueError("Select an execution mode and provide a short role.")
+    if len([sentence for sentence in re.split(r"(?<=[.!?])\s+", role.strip()) if sentence]) > 2:
+        raise ValueError("Describe the requested role in at most two sentences.")
     confinement.verify_global_policy(home)
     workspace = select_workspace(home, state)
     group = workspace / ("cloud-agents" if mode == "cloud" else "local-agents")
@@ -116,6 +122,7 @@ def profile_plan(home, state, data):
     launcher = trusted_hermes(home)
     template = model_template(home, mode)
     expected = confinement.settings(name, mode, workspace)
+    image = None
     if mode != "host":
         image = query([*ENGINE, "image", "inspect", "--format", "{{.Id}}", confinement.IMAGE])
         if not image or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
@@ -137,7 +144,7 @@ def profile_plan(home, state, data):
     return {
         "name": name, "mode": mode, "role": role, "workspace": str(workspace),
         "folder": str(group / name), "profile": str(profile_root / name), "model": template,
-        "terminal": expected, "exposure": exposure,
+        "terminal": expected, "imageId": image, "exposure": exposure,
         "disabled": CLOUD_DISABLED if mode == "cloud" else [],
         "argv": [launcher, "profile", "create", name, "--no-alias", "--no-credentials", "--no-skills"],
     }
@@ -173,9 +180,21 @@ def vendor_python(home, hermes_home):
     return checkout, interpreter
 
 
+def verify_staging_root(home, stage):
+    checkout, interpreter = vendor_python(home, stage)
+    check = subprocess.run(
+        [str(interpreter), "-c", "from hermes_constants import get_default_hermes_root;"
+         " print(get_default_hermes_root().resolve())"],
+        cwd=checkout, env=vendor_environment(home, stage), capture_output=True, text=True, timeout=15,
+    )
+    if check.returncode or check.stdout.strip() != str(stage):
+        raise ValueError("Hermes did not resolve the private staging root. Nothing was published.")
+
+
 def check_docker_probe(home, stage, plan):
     checkout, interpreter = vendor_python(home, stage)
     profile = stage / "profiles" / plan["name"]
+    confinement.verify_bind_sources(plan["terminal"])
     args = ["/usr/bin/setpriv", "--no-new-privs", str(interpreter), "-c",
             CONTROLLED_DOCKER, json.dumps(plan["terminal"])]
     with subprocess.Popen(args, cwd=checkout, env=vendor_environment(home, profile),
@@ -185,7 +204,8 @@ def check_docker_probe(home, stage, plan):
             if not select.select([probe.stdout], [], [], 90)[0] or probe.stdout.readline().strip() != "HCM_READY":
                 raise ValueError("The controlled Hermes container did not become ready.")
             outcome, reason = confinement.check_profile(
-                home, profile, plan["name"], plan["mode"], Path(plan["workspace"]))
+                home, profile, plan["name"], plan["mode"], Path(plan["workspace"]),
+                expected_image=plan.get("imageId"))
             if outcome != "PASS":
                 raise ValueError(reason)
         finally:
@@ -226,10 +246,14 @@ def provision(home, state, approved):
         if mode != "cloud":
             verify_local_generation(approved["model"])
         record = state / f"agent-{name}.json"
-        entry = {"name": name, "mode": mode, "status": "pending", "workspace": approved["workspace"]}
+        entry = {"name": name, "mode": mode, "status": "pending", "workspace": approved["workspace"],
+                 "imageId": approved["imageId"]}
         write_record(record, entry)
-        stage = Path(tempfile.mkdtemp(prefix="hcm-profile-", dir=Path(approved["profile"]).parent.parent))
+        stage = Path(tempfile.mkdtemp(prefix=".hcm-profile-", dir=home))
         try:
+            if stage.stat().st_dev != (home / ".hermes").stat().st_dev:
+                raise ValueError("Private staging and the profile root must be on the same filesystem.")
+            verify_staging_root(home, stage)
             workspace = Path(approved["folder"])
             workspace.mkdir(mode=0o700)
             (workspace / "AGENTS.md").write_text(

@@ -29,6 +29,10 @@ CLASSIC_PASSWORD_REQUIRED = "sudo: a password is required"
 RUST_PASSWORD_REQUIRED = "sudo-rs: authentication failed: interaction required"
 
 
+class PasswordlessPolicy(ValueError):
+    """A sudo invocation succeeded immediately after clearing the ticket."""
+
+
 def write_record(path, value):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
         json.dump(value, output, sort_keys=True)
@@ -238,8 +242,20 @@ def current_plan(state, plan):
         return ssh_plan(state, plan.get("nonce"))
     if plan.get("kind") in {"group", "linger", "libatomic", "compiler"}:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
+    if plan.get("kind") == "agent-sandbox":
+        return agent_sandbox_plan(state, plan.get("name"), plan.get("nonce"))
 
     raise ValueError("Unknown privileged operation.")
+
+
+def agent_sandbox_plan(state, name, nonce):
+    from hcm.profile_management import sandbox_identity
+
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
+    sandbox, identity = sandbox_identity(home, state, name)
+    return {**with_sudo([["/usr/bin/rm", "-rf", "--one-file-system", "--", str(sandbox)]],
+                       "Delete only the parked profile's inspected sandbox tree."),
+            "kind": "agent-sandbox", "name": name, "nonce": nonce, "identity": identity, "target": str(sandbox)}
 
 
 def invoke(args, capture=False, timeout=15):
@@ -273,7 +289,9 @@ def verify_policy(plan):
     if invoke([SUDO, "-k"], capture=True).returncode:
         raise ValueError("Could not invalidate sudo authentication.")
     probe = invoke([SUDO, "-n", "true"], capture=True)
-    if probe.returncode == 0 or probe.stderr.strip() != password_required:
+    if probe.returncode == 0:
+        raise PasswordlessPolicy("Passwordless or unknown sudo policy.")
+    if probe.stderr.strip() != password_required:
         raise ValueError("Passwordless or unknown sudo policy.")
     for action in plan["actions"]:
         listing = invoke([SUDO, "-n", "-l", "--", *action], capture=True)
@@ -376,12 +394,18 @@ def run(state, code):
             if response.returncode or response.stdout.strip() != "yes":
                 raise ValueError("Linger could not be verified.")
             result.update(status="verified", message="Systemd user linger is enabled.")
+        elif plan["kind"] == "agent-sandbox":
+            if os.path.lexists(plan["target"]):
+                raise ValueError("The profile sandbox still exists.")
+            result.update(status="verified", message="The selected profile sandbox was removed.")
         else:
             name = {"libatomic": "libatomic1", "compiler": "build-essential"}[plan["kind"]]
             response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
             if response.returncode or response.stdout.strip() != "installed":
                 raise ValueError("The prerequisite package could not be verified.")
             result.update(status="verified", message=f"{name} installation verified.")
+    except PasswordlessPolicy as error:
+        result.update(message=str(error), sudoPolicy="passwordless")
     except ValueError as error:
         result["message"] = str(error)
     except (OSError, subprocess.SubprocessError):

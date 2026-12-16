@@ -57,7 +57,9 @@ function clearAgentPlan() {
 async function previewAgentPlan(action, request) {
     clearAgentPlan();
     try {
-        const plan = await api("/api/agents/" + action + "/plan", request);
+        const root = action === "agent-sandbox";
+        const endpoint = root ? "/api/agent-sandbox" : "/api/agents/" + action;
+        const plan = await api(endpoint + "/plan", request);
         let details;
         switch (action) {
         case "create":
@@ -79,12 +81,18 @@ async function previewAgentPlan(action, request) {
                 ...plan.gateway, ...plan.containers.map((item) => "Container " + item.id)];
             if (action === "modify") details.push(plan.mode, plan.role, plan.rules);
             break;
+        case "sandbox-prepare":
+            details = [plan.effect, plan.sandbox, ...plan.containers.map((item) => "Container " + item.id)];
+            break;
+        case "agent-sandbox":
+            details = [plan.effect, plan.target, ...plan.diagnostics.map((argv) => argv.join(" "))];
+            break;
         default:
             details = [plan.effect, plan.workspace, ...plan.files];
         }
-        if (plan.argv) details.push(plan.argv.join(" "));
+        if (plan.argv) details.push(...(root ? plan.argv.map((argv) => argv.join(" ")) : [plan.argv.join(" ")]));
         byId("agent-plan-details").textContent = [...details, "Plan " + plan.code.slice(0, 12)].join("\n");
-        pendingAgentPlan = {action, code: plan.code, name: plan.name};
+        pendingAgentPlan = {action, code: plan.code, name: plan.name, endpoint, root};
         byId("agent-plan").hidden = false;
         byId("agent-confirm").focus();
     } catch (error) {
@@ -102,16 +110,17 @@ byId("agent-create").addEventListener("submit", (event) => {
 byId("agent-cancel").addEventListener("click", clearAgentPlan);
 byId("agent-confirm").addEventListener("click", async () => {
     if (!pendingAgentPlan) return;
-    const {action, code, name} = pendingAgentPlan;
-    const confirmation = action === "delete" ? window.prompt("Type " + name + " to confirm profile deletion.") : undefined;
-    if (action === "delete" && confirmation !== name) return;
+    const {action, code, name, endpoint, root} = pendingAgentPlan;
+    const destructive = ["delete", "sandbox-prepare", "agent-sandbox"].includes(action);
+    const confirmation = destructive ? window.prompt("Type " + name + " to confirm this profile operation.") : undefined;
+    if (destructive && confirmation !== name) return;
     clearAgentPlan();
     try {
-        await api("/api/agents/" + action + "/apply", {code, confirmation});
+        await api(endpoint + "/apply", {code, confirmation});
         status.textContent = "Applying the confirmed agent plan.";
         const timer = window.setInterval(async () => {
             try {
-                const result = await api("/api/agents/result");
+                const result = await api(root ? endpoint + "/result" : "/api/agents/result");
                 if (result.status !== "pending") {
                     window.clearInterval(timer);
                     status.textContent = result.message;

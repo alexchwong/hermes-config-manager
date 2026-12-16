@@ -13,11 +13,29 @@ NAME = re.compile(r"[a-z][a-z0-9]+(?:-[a-z0-9]{2,})?")
 WORK = "/workspace/work"
 SHARED = "/workspace/shared"
 CAPABILITIES = {"DAC_OVERRIDE", "CHOWN", "FOWNER"}
+BOUNDING_CAPABILITIES = (1 << 0) | (1 << 1) | (1 << 3)
 TEMPORARY_MOUNTS = {"/workspace", "/home", "/root", "/tmp", "/var/tmp", "/run"}
 
 
 def valid_name(name):
     return isinstance(name, str) and len(name) <= 32 and NAME.fullmatch(name) is not None
+
+
+def mount_paths():
+    for record in Path("/proc/self/mountinfo").read_text().splitlines():
+        encoded = record.partition(" - ")[0].split()[4]
+        yield Path(re.sub(r"\\([0-7]{3})", lambda value: chr(int(value[1], 8)), encoded))
+
+
+def verify_bind_sources(expected):
+    sources = []
+    for entry in expected.get("docker_volumes", []):
+        source = Path(entry.split(":", 1)[0])
+        if source.resolve(strict=True) != source or not source.is_dir():
+            raise ValueError("An expected bind source is missing or symlinked.")
+        sources.append(source)
+    if any(mount == source or source in mount.parents for mount in mount_paths() for source in sources):
+        raise ValueError("An expected bind source contains an unqualified host mount.")
 
 
 def settings(name, mode, workspace):
@@ -101,7 +119,7 @@ def verify_global_policy(home):
         raise ValueError("The default Hermes environment contains a terminal or Docker override.")
 
 
-def inspect_runtime(record, expected, name, uid, gid):
+def inspect_runtime(record, expected, name, uid, gid, expected_image=None):
     config = record.get("Config") or {}
     host = record.get("HostConfig") or {}
     labels = config.get("Labels") or {}
@@ -111,6 +129,8 @@ def inspect_runtime(record, expected, name, uid, gid):
         raise ValueError("The Docker container does not use the expected non-root identity.")
     if config.get("Image") != expected["docker_image"]:
         raise ValueError("The Docker container uses another image.")
+    if expected_image is not None and record.get("Image") != expected_image:
+        raise ValueError("The running Docker image differs from the verified image.")
     if host.get("Privileged") or host.get("Devices") or host.get("DeviceRequests") or host.get("VolumesFrom"):
         raise ValueError("The Docker container has privileged or additional host access.")
     capabilities = {item.removeprefix("CAP_") for item in host.get("CapAdd") or []}
@@ -138,7 +158,7 @@ def inspect_runtime(record, expected, name, uid, gid):
         raise ValueError("The Docker bind mounts do not match the recorded sources, destinations and modes.")
 
 
-def check_profile(home, profile, name, mode, workspace, docker=ENGINE):
+def check_profile(home, profile, name, mode, workspace, docker=ENGINE, expected_image=None):
     if not valid_name(name) or home not in workspace.parents or workspace.resolve() != workspace:
         raise ValueError("The recorded agent identity or workspace is invalid.")
     verify_global_policy(home)
@@ -151,6 +171,7 @@ def check_profile(home, profile, name, mode, workspace, docker=ENGINE):
     check_declared(configured, environment, expected)
     if mode == "host":
         return "NOT RUN", "Host-mode configuration matches. Host commands are not isolated."
+    verify_bind_sources(expected)
     identifiers = query([*docker, "ps", "--no-trunc", "--filter", "label=hermes-agent=1",
                          "--filter", f"label=hermes-profile={name}", "--format", "{{.ID}}"])
     if identifiers is None:
@@ -165,12 +186,19 @@ def check_profile(home, profile, name, mode, workspace, docker=ENGINE):
     if not raw:
         return "NOT RUN", "The labeled container stopped or could not be inspected."
     inspected = json.loads(raw)
-    inspect_runtime(inspected, expected, name, os.getuid(), os.getgid())
+    inspect_runtime(inspected, expected, name, os.getuid(), os.getgid(), expected_image)
     effective = query([*docker, "exec", container, "/usr/bin/id", "-u"])
     if effective is None:
         return "NOT RUN", "The verified container could not report its effective user."
     if effective != str(os.getuid()):
         raise ValueError("The effective container user differs from the recorded policy.")
+    process_status = query([*docker, "exec", container, "/usr/bin/cat", "/proc/self/status"])
+    if process_status is None:
+        return "NOT RUN", "The verified container could not report its effective capabilities."
+    caps = {name: int(value, 16) for name, value in re.findall(
+        r"(?m)^(CapEff|CapBnd):\s*([a-fA-F0-9]+)$", process_status)}
+    if caps.get("CapEff") != 0 or caps.get("CapBnd") != BOUNDING_CAPABILITIES:
+        raise ValueError("Effective or bounding container capabilities differ from the recorded policy.")
     return "PASS", "Configured and running Docker confinement match the recorded profile policy."
 
 
@@ -185,7 +213,8 @@ def inventory(home, state):
             if record.get("status") not in {"verified", "login pending"}:
                 findings.append({"name": name, "result": "WARN", "detail": "Provisioning is incomplete."})
                 continue
-            result, detail = check_profile(home, profile, name, record["mode"], Path(record["workspace"]))
+            result, detail = check_profile(home, profile, name, record["mode"], Path(record["workspace"]),
+                                           expected_image=record.get("imageId"))
         except FileNotFoundError:
             if (state / f"agent-{name}.json").exists():
                 result, detail = "FAIL", "A managed profile file is missing."

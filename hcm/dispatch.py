@@ -190,6 +190,52 @@ def verify_effective(home, directory, names):
         raise ValueError("Hermes did not read back the confirmed dispatch list.")
 
 
+def recover_interrupted(home, state):
+    homes_now = {str(path / "config.yaml") for path in homes(home).values()}
+    for operation in sorted(state.glob("agent-operation-*.json"))[-64:]:
+        try:
+            entry = json.loads(private_text(operation, 131072))
+            if entry.get("status") != "pending":
+                continue
+            plan = entry.get("plan", {})
+            if not {"names", "files", "units"}.issubset(plan):
+                continue
+            backup = state / (operation.stem + "-backup")
+            manifest = json.loads(private_text(backup / "rollback.json", 131072))
+            if set(manifest) != set(plan["files"]) or not set(manifest).issubset(homes_now):
+                continue
+            units = plan["units"]
+            if any(unit != "hermes-gateway.service" and not re.fullmatch(
+                    r"hermes-gateway-[a-z][a-z0-9-]{1,31}\.service", unit) for unit in units):
+                continue
+            restore = []
+            for source, (old_digest, changed_digest, mode) in manifest.items():
+                path = Path(source)
+                current = private_text(path, 262144)
+                content = hashlib.sha256(current.encode()).hexdigest()
+                if content == old_digest:
+                    continue
+                if content != changed_digest:
+                    raise ValueError("An interrupted dispatch target was edited outside the app.")
+                original = private_text(backup / (hashlib.sha256(os.fsencode(path)).hexdigest() + ".yaml"), 262144)
+                if hashlib.sha256(original.encode()).hexdigest() != old_digest:
+                    raise ValueError("An interrupted dispatch backup could not be verified.")
+                restore.append((path, original, mode))
+            if restore:
+                for unit in units:
+                    service_action("stop", unit)
+                for path, original, mode in restore:
+                    write_file(path, original.encode(), mode)
+                    if private_text(path, 262144) != original:
+                        raise ValueError("An interrupted dispatch target did not restore.")
+            for unit in units:
+                service_action("start", unit)
+            write_record(operation, {"status": "restored", "message": "Interrupted dispatch changes were restored."})
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+            # Preserve the pending journal whenever the observed state cannot prove recovery is safe.
+            continue
+
+
 def run(home, state, plan, record):
     result = {"status": "failed", "message": "Dispatch update stopped."}
     saved = {}
@@ -201,6 +247,7 @@ def run(home, state, plan, record):
             raise ValueError("Dispatch configuration or gateway state changed after preview.")
         backup = record.parent / (record.stem + "-backup")
         private_directory(backup)
+        manifest = {}
         for key, digest in plan["files"].items():
             path = Path(key)
             raw = private_text(path, 262144)
@@ -208,6 +255,10 @@ def run(home, state, plan, record):
                 raise ValueError("A dispatch file changed before backup.")
             saved[path] = raw, stat.S_IMODE(path.lstat().st_mode)
             write_file(backup / (hashlib.sha256(os.fsencode(path)).hexdigest() + ".yaml"), raw.encode(), 0o600)
+            config = load_config(path)
+            proposed = raw if list_from(config) == plan["names"] else edit_list(raw, config, plan["names"])
+            manifest[key] = [digest, hashlib.sha256(proposed.encode()).hexdigest(), saved[path][1]]
+        write_record(backup / "rollback.json", manifest)
         for unit in plan_units:
             service_action("stop", unit)
             stopped.append(unit)

@@ -25,10 +25,25 @@ SOURCE = Path(__file__).resolve().parent.parent
 def edit_default_cwd(contents, original, workspace):
     if not safe_load:
         raise ValueError("The preserving YAML editor is unavailable.")
+    newline = "\r\n" if "\r\n" in contents else "\n"
+    expected = deepcopy(original)
+    if "terminal" not in original:
+        expected["terminal"] = {"cwd": str(workspace)}
+        suffix = "" if contents.endswith(newline) else newline
+        output = contents + suffix + "terminal:" + newline + "  cwd: " + json.dumps(str(workspace)) + newline
+        if safe_load(output) != expected:
+            raise ValueError("The proposed workspace edit would change unrelated YAML settings.")
+        return output
     sections = list(re.finditer(r"(?m)^terminal:[ \t]*(?:#[^\r\n]*)?\r?$", contents))
     if len(sections) != 1 or not isinstance(original.get("terminal"), dict):
         raise ValueError("The default terminal section is outside the preserving editor's supported layout.")
     start = sections[0].end() + 1
+    expected["terminal"]["cwd"] = str(workspace)
+    if "cwd" not in original["terminal"]:
+        output = contents[:start] + "  cwd: " + json.dumps(str(workspace)) + newline + contents[start:]
+        if safe_load(output) != expected:
+            raise ValueError("The proposed workspace edit would change unrelated YAML settings.")
+        return output
     tail = contents[start:]
     next_section = re.search(r"(?m)^[^\s#][^\r\n]*:", tail)
     end = start + next_section.start() if next_section else len(contents)
@@ -41,8 +56,6 @@ def edit_default_cwd(contents, original, workspace):
     match = matches[0]
     replacement = section[:match.start()] + match[1] + json.dumps(str(workspace)) + match[2] + match[3] + section[match.end():]
     output = contents[:start] + replacement + contents[end:]
-    expected = deepcopy(original)
-    expected["terminal"]["cwd"] = str(workspace)
     if safe_load(output) != expected:
         raise ValueError("The proposed workspace edit would change unrelated YAML settings.")
     return output
@@ -129,7 +142,7 @@ def run(home, state, plan, record):
             edits.append(path)
             write_file(path, contents.encode(), mode)
         configuration = load_config(config)
-        if configuration["terminal"].get("cwd") != plan["workspace"]:
+        if configuration.get("terminal", {}).get("cwd") != plan["workspace"]:
             output = edit_default_cwd(previous[config].decode(), configuration, Path(plan["workspace"]))
             edits.append(config)
             write_file(config, output.encode(), 0o600)

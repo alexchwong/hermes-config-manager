@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from hcm import confinement
 from hcm.agent_tooling import edit_default_cwd
-from hcm.agents import publish
+from hcm.agents import profile_plan, provision, publish
+from hcm.workspace import Workspace
 
 
 class ConfinementTest(unittest.TestCase):
@@ -50,6 +51,7 @@ class ConfinementTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             workspace = home / "work"
+            (workspace / "local-agents/briefing").mkdir(parents=True)
             profile = home / ".hermes/profiles/briefing"
             profile.mkdir(parents=True)
             profile_config = profile / "config.yaml"
@@ -81,3 +83,36 @@ class ConfinementTest(unittest.TestCase):
                 publish(new, live)
             self.assertEqual(os.stat(live).st_ino, owner)
             self.assertTrue(new.is_dir())
+
+    def test_staged_profile_is_hidden_until_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            state = home / ".state"
+            workspace = Workspace(home, state)
+            target = home / "work"
+            workspace.apply(workspace.preview(str(target)), "fixture")
+            profile_root = home / ".hermes"
+            profile_root.mkdir()
+            profile_root.joinpath("config.yaml").write_text(json.dumps({
+                "model": {"provider": "lmstudio", "default": "fixture", "base_url": "http://127.0.0.1:1234/v1"}
+            }))
+            role = "Keep $(printf literal) and the next line verbatim.\nEOF"
+
+            def fake_create(*args, env, **kwargs):
+                stage = Path(env["HERMES_HOME"])
+                self.assertNotIn(profile_root, (stage, *stage.parents))
+                self.assertFalse((profile_root / "profiles/briefing").exists())
+                (stage / "profiles/briefing").mkdir(parents=True)
+                return 0, None
+
+            with patch("hcm.agents.trusted_hermes", return_value="/fixture/hermes"), \
+                 patch("hcm.agents.verify_local_generation"), \
+                 patch("hcm.agents.verify_staging_root") as check, \
+                 patch("hcm.agents.run_bounded", side_effect=fake_create):
+                plan = profile_plan(home, state, {"name": "briefing", "mode": "host", "role": role})
+                result = provision(home, state, plan)
+            check.assert_called_once()
+            self.assertEqual(result["status"], "verified")
+            final = profile_root / "profiles/briefing"
+            self.assertEqual((final / "SOUL.md").read_text(), role + "\n")
+            self.assertEqual(list(home.glob(".hcm-profile-*")), [])
