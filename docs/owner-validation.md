@@ -1,0 +1,248 @@
+# Owner VM validation
+
+Use Strix as the Linux KVM host. Keep the Ubuntu and Windows VMs disposable. The Windows VM runs WSL2 inside it. If nested WSL2 or WSLg fails on Strix, use the physical Windows 11 laptop with a throwaway Ubuntu distro for Windows acceptance and record the VM limitation.
+
+The validation tools in this checkout target **Foundation v7 candidate `587df3f409c33249a3fbf87fc59f4509d0973f00`**. The expected ZIP SHA-256 is `7f1eebb4b64d6d4920dc14136cac17359b53dcccdfe235ff8ca49f848074065b`. Build the ZIP from that exact revision. The newer checkout supplies the validation tools.
+
+## Prepare Strix and the transfer ISO
+
+On an Ubuntu or Debian Strix installation:
+
+```sh
+sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst \
+  virt-viewer ovmf swtpm xorriso libguestfs-tools
+sudo usermod -aG libvirt,kvm "$USER"
+```
+
+Sign out and back in after changing the groups. On other Linux distributions, install the equivalent KVM, libvirt, virt-install, OVMF, swtpm, xorriso, and libguestfs packages. Confirm the local hypervisor is reachable:
+
+```sh
+virt-host-validate qemu
+virsh -c qemu:///system net-list --all
+grep -m1 -oE 'vmx|svm' /proc/cpuinfo
+cat /sys/module/kvm_intel/parameters/nested 2>/dev/null
+cat /sys/module/kvm_amd/parameters/nested 2>/dev/null
+```
+
+Start the `default` virtual network with `virsh -c qemu:///system net-start default` if it exists and is inactive. The applicable KVM module must report `Y` or `1` for nested virtualization. If disabled, enable `nested=1` for that module in the host modprobe configuration and reboot Strix before installing WSL2. [Kernel nested virtualization guide](https://docs.kernel.org/virt/kvm/x86/running-nested-guests.html)
+
+Clone under your usual project directory. If you already have the clone, refresh its `devel` checkout with `git pull --ff-only`.
+
+```sh
+mkdir -p ~/vscode-projects
+cd ~/vscode-projects
+git clone --branch devel https://github.com/alexchwong/hermes-config-manager.git
+cd hermes-config-manager
+
+candidate_tree=$(mktemp -d)
+git archive 587df3f409c33249a3fbf87fc59f4509d0973f00 | tar -x -C "$candidate_tree"
+kit=$(mktemp -d)
+python3 "$candidate_tree/tools/build-zip.py" "$kit/hermes-config-manager.zip"
+cp tools/owner/check-linux.py tools/owner/check-windows.ps1 "$kit/"
+(
+  cd "$kit"
+  printf '%s  %s\n' \
+    7f1eebb4b64d6d4920dc14136cac17359b53dcccdfe235ff8ca49f848074065b \
+    hermes-config-manager.zip | sha256sum -c -
+) &&
+xorriso -as mkisofs -J -r -V HCM_OWNER -o "$kit/hcm-owner.iso" \
+  "$kit/hermes-config-manager.zip" "$kit/check-linux.py" "$kit/check-windows.ps1" &&
+sudo install -D -m 0644 "$kit/hcm-owner.iso" /var/lib/libvirt/images/iso/hcm-owner.iso
+```
+
+Stop if the ZIP digest differs. The ISO carries the package and checkers into both guests without exposing a shared host directory.
+
+## Create and start the VMs
+
+Download the Ubuntu **24.04 Desktop** and **Windows 11 x64** ISOs. Save them as `~/Downloads/ubuntu.iso` and `~/Downloads/win11.iso`, or adjust the source paths below. [Ubuntu Desktop](https://ubuntu.com/download/desktop) · [Windows 11](https://www.microsoft.com/software-download/windows11)
+
+```sh
+sudo install -D -m 0644 ~/Downloads/ubuntu.iso /var/lib/libvirt/images/iso/ubuntu.iso
+sudo install -D -m 0644 ~/Downloads/win11.iso /var/lib/libvirt/images/iso/win11.iso
+
+virt-install --connect qemu:///system --name hcm-owner-ubuntu \
+  --osinfo ubuntu24.04 --memory 6144 --vcpus 4 --machine q35 \
+  --disk path=/var/lib/libvirt/images/hcm-owner-ubuntu.qcow2,size=50,format=qcow2,bus=virtio \
+  --network network=default,model=virtio --graphics spice \
+  --disk path=/var/lib/libvirt/images/iso/hcm-owner.iso,device=cdrom,bus=sata,readonly=on \
+  --cdrom /var/lib/libvirt/images/iso/ubuntu.iso --noautoconsole
+virt-viewer --connect qemu:///system hcm-owner-ubuntu
+```
+
+```sh
+nested_cpu=svm  # Use vmx on Intel
+virt-install --connect qemu:///system --name hcm-owner-win11 \
+  --osinfo win11 --memory 12288 --vcpus 4 --machine q35 \
+  --cpu "host-passthrough,require=$nested_cpu" --boot uefi \
+  --tpm emulator,version=2.0,model=tpm-crb \
+  --disk path=/var/lib/libvirt/images/hcm-owner-win11.qcow2,size=100,format=qcow2,bus=sata \
+  --network network=default,model=e1000e --graphics spice \
+  --disk path=/var/lib/libvirt/images/iso/hcm-owner.iso,device=cdrom,bus=sata,readonly=on \
+  --cdrom /var/lib/libvirt/images/iso/win11.iso --noautoconsole
+virt-viewer --connect qemu:///system hcm-owner-win11
+```
+
+Complete both installers through their consoles. If an already defined VM is off, use `virsh -c qemu:///system start hcm-owner-ubuntu` or `virsh -c qemu:///system start hcm-owner-win11`, then run its `virt-viewer` command again. Run the VMs one at a time if host memory is tight.
+
+The VM creation commands attach both the installer ISO and the read-only owner ISO. If the boot menu displays both optical drives, choose the installer. If a pre-existing VM needs the transfer ISO, shut it down, verify the chosen target is free with `virsh domblklist --details`, then attach the ISO to its inactive configuration with `virsh attach-disk <vm> /var/lib/libvirt/images/iso/hcm-owner.iso <free-target> --targetbus sata --type cdrom --mode readonly --config`. Start the VM again.
+
+## Validate Ubuntu
+
+Inside the Ubuntu guest, open a graphical terminal. If the transfer ISO did not automount, mount it read-only as shown.
+
+```sh
+sudo install -d /mnt/hcm-owner
+sudo mount -o ro /dev/disk/by-label/HCM_OWNER /mnt/hcm-owner
+mkdir -p ~/hcm-owner
+cp /mnt/hcm-owner/{hermes-config-manager.zip,check-linux.py} ~/hcm-owner/
+cd ~/hcm-owner
+sudo apt install xterm unzip
+python3 check-linux.py --platform native --archive hermes-config-manager.zip
+
+mkdir -p ~/.local/share/hermes-config-manager
+unzip hermes-config-manager.zip -d ~/.local/share/hermes-config-manager
+~/.local/share/hermes-config-manager/hermes-config-manager
+```
+
+Use the app to install the vendor components, confirm plans, and exercise the owner checks below. Installations over 100 MB belong to this owner live pass. When Docker and the gateway are running, execute the ready check from a second terminal:
+
+```sh
+cd ~/hcm-owner
+python3 check-linux.py --platform native --phase ready --archive hermes-config-manager.zip --app
+```
+
+Paste the app's printed URL into the hidden prompt. The script checks the loopback listener, authenticated overview, and refusal of missing tokens and foreign origins or hosts. It omits the URL and token from the report.
+
+## Validate Windows 11 and WSL2
+
+In **Administrator PowerShell in the Windows guest**, install Ubuntu and restart if prompted:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Open Ubuntu and create its Linux user. Check `wsl --list --verbose` for version 2. Check WSLg inside Ubuntu with `ls -d /mnt/wslg`. [WSL troubleshooting](https://learn.microsoft.com/windows/wsl/troubleshooting)
+
+In ordinary PowerShell, copy the files from the transfer ISO to a stable Windows directory. Use the letter shown for `HCM_OWNER`:
+
+```powershell
+$media = (Get-Volume -FileSystemLabel HCM_OWNER).DriveLetter + ':\'
+New-Item -ItemType Directory -Path "$env:USERPROFILE\hcm-owner" -Force
+Copy-Item (Join-Path $media 'hermes-config-manager.zip'), (Join-Path $media 'check-windows.ps1') "$env:USERPROFILE\hcm-owner"
+Set-Location "$env:USERPROFILE\hcm-owner"
+Expand-Archive .\hermes-config-manager.zip -DestinationPath .\candidate
+.\check-windows.ps1 -Archive .\hermes-config-manager.zip -Distro Ubuntu-24.04
+.\candidate\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu-24.04 -WhatIf
+.\candidate\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu-24.04
+```
+
+While Windows drive automount is still enabled, copy the ZIP and Linux checker from the ISO into the Ubuntu filesystem. Inside WSL2, replace `/mnt/d` with the ISO path. If WSL does not expose the optical drive, use Windows Explorer or PowerShell to copy the files from the ISO into `\\wsl.localhost\Ubuntu-24.04\home\<linux-user>\hcm-owner`.
+
+```sh
+mkdir -p ~/hcm-owner ~/.local/share/hermes-config-manager
+cp /mnt/d/{hermes-config-manager.zip,check-linux.py} ~/hcm-owner/
+cd ~/hcm-owner
+sudo apt install xterm unzip
+python3 check-linux.py --platform wsl --archive hermes-config-manager.zip
+unzip hermes-config-manager.zip -d ~/.local/share/hermes-config-manager
+~/.local/share/hermes-config-manager/hermes-config-manager
+```
+
+Apply WSL hardening from the app. From Windows, run `wsl --shutdown`, reopen Ubuntu, and relaunch the app. Open its printed URL in the Windows guest browser. Configure the app's WSL SSH service and Desktop key and confirm the SSH port, for example 2222. After the vendor components are installed, run both ready checks:
+
+```sh
+# In WSL2
+cd ~/hcm-owner
+python3 check-linux.py --platform wsl --phase ready --archive hermes-config-manager.zip --app --ssh-port 2222
+```
+
+```powershell
+# In Windows PowerShell
+Set-Location "$env:USERPROFILE\hcm-owner"
+.\check-windows.ps1 -Archive .\hermes-config-manager.zip -Distro Ubuntu-24.04 -Phase ready -SshPort 2222 -App
+```
+
+For sign-in persistence, repeat the Windows ready check after signing in and waiting for the required interval, before running a separate command that starts WSL. The Windows checker inventories WSL without launching it.
+
+## Small model and owner observations
+
+For the optional VM smoke test, use **Qwen2.5-0.5B-Instruct Q4_K_M GGUF**, the roughly 400 MB quant from Qwen. Load it with CPU offload selected, a context of 2048 tokens, and a loopback listener. This is a small-model functional check. Record it separately from v7's prescribed Qwen 1.5B hardware acceptance. [Qwen GGUF files](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
+
+Once the model is running, add `--model-id '<exact ID shown by lms>'` to the Linux ready command. This sends a fixed prompt to the loopback endpoint and checks for exactly `OK`. The checker does not fetch a model, install llmster, or start inference unless you supply that option. Record the distinct default-agent check from the app, and the actual CPU/GPU and loaded context as owner observations. A Windows-hosted model can be probed from WSL2 through loopback. Keep the model checks **NOT RUN** if you are retaining the testing waiver for your own pass.
+
+Record these owner observations against the same candidate separately. The scripts leave these items marked **NOT RUN** even when closely related automatic probes pass:
+
+- **AC1.2–1.8.** Observe popup authentication and cancellation, retained config and backup, discovery on existing layouts, core vendor installation, reboot or sign-in persistence, and Windows Desktop using the restricted SSH key.
+- **AC2.1–2.10.** Exercise local, Docker and cloud agents, the locked skill, explicit dispatch, mount drift, unchanged unselected credentials, and safe profile removal. Use synthetic data and enter any owner credentials in vendor prompts.
+- **AC3.1–3.4 and AC4.1.** If included in the owner pass, record the default-agent result, actual context, execution device, service recovery, update and legacy migration separately.
+- **AC4.2–4.5.** Validate older Hermes and gateway replacement, Docker replacement and image checks, selective removal, failed recovery, and repair. Verify preserved profiles, settings and credentials from disposable fixtures.
+
+Each run writes timestamped `results.json` and `results.txt` in `report/owner/` and prints the directory. The reports contain candidate identity, phase, check ID, result and sanitized evidence. Exit code 0 means the automated checks had no failure or blocker, 1 means at least one failure, and 2 means a blocker. **NOT RUN** remains an unresolved result. Use the app’s **Download diagnostic report** for failure details and keep tokens, private keys and credentials out of owner notes.
+
+## Export reports or retain a whole VM
+
+Copy WSL reports into the Windows report directory before shutting down Windows. Windows can read the Linux home through the distro share even after WSL hardening:
+
+```powershell
+$reports = "$env:USERPROFILE\hcm-owner\report\owner"
+New-Item -ItemType Directory -Path $reports -Force
+Copy-Item '\\wsl.localhost\Ubuntu-24.04\home\<linux-user>\hcm-owner\report\owner\*' $reports -Recurse
+```
+
+Replace `<linux-user>` with the Linux account name.
+
+Shut down the guests normally. On Strix, confirm each guest is off before reading its disk. Export the guest reports into the checkout’s ignored `report/` directory:
+
+```sh
+cd ~/vscode-projects/hermes-config-manager
+umask 077
+linux_user='replace-with-linux-account'
+windows_user='replace-with-windows-profile-directory'
+mkdir -p report/export/ubuntu report/export/windows
+virsh -c qemu:///system domstate hcm-owner-ubuntu
+virsh -c qemu:///system domstate hcm-owner-win11
+
+sudo virt-copy-out -a /var/lib/libvirt/images/hcm-owner-ubuntu.qcow2 \
+  "/home/$linux_user/hcm-owner/report/owner" "$PWD/report/export/ubuntu"
+sudo virt-copy-out -a /var/lib/libvirt/images/hcm-owner-win11.qcow2 \
+  "/Users/$windows_user/hcm-owner/report/owner" "$PWD/report/export/windows"
+sudo chown -R "$(id -u):$(id -g)" report/export/ubuntu report/export/windows
+```
+
+Substitute the account directory names before running the commands. If guest disk encryption or a Windows filesystem restriction blocks extraction, export reports from inside the still-unlocked guest over an existing authorized file-transfer service. You do not need to change the app's loopback binding.
+
+For **whole-VM retention**, leave the source VM powered off and save its inactive XML and QCOW2 disk together. For Windows also retain the UEFI NVRAM from the XML and the emulated TPM state associated with the VM UUID. Those files can be needed to boot or unlock a restored Windows VM.
+
+```sh
+umask 077
+mkdir -p report/vm-export
+for vm in hcm-owner-ubuntu hcm-owner-win11; do
+  virsh -c qemu:///system dumpxml --inactive "$vm" > "report/vm-export/$vm.xml"
+  sudo cp --sparse=always "/var/lib/libvirt/images/$vm.qcow2" report/vm-export/
+done
+virsh -c qemu:///system domuuid hcm-owner-win11
+```
+
+With a cold guest, copy the Windows XML's `<nvram>` source file and its libvirt-managed swtpm state into the same private archive. The swtpm path varies by distribution. On typical system libvirt installations it is under `/var/lib/libvirt/swtpm/<VM-UUID>/`. Inspect the saved XML for the NVRAM path and verify both files before stopping retention work:
+
+```sh
+grep -A2 '<nvram' report/vm-export/hcm-owner-win11.xml
+vm_uuid=$(virsh -c qemu:///system domuuid hcm-owner-win11)
+sudo ls -ld "/var/lib/libvirt/swtpm/$vm_uuid"
+```
+
+Copy the identified NVRAM file and the verified swtpm directory with `sudo cp -a` into `report/vm-export/`. Keep these exports private and preserve any recovery key independently. A disk image by itself does not reproduce firmware or TPM state.
+
+## Remove the VMs
+
+After checking the exported reports and any whole-VM backups, use `domstate` and `domblklist --details` to confirm both guests are off and their writable disks match the two exact paths below. Then remove the definitions, firmware and Windows TPM state:
+
+```sh
+virsh -c qemu:///system undefine hcm-owner-ubuntu --nvram
+virsh -c qemu:///system undefine hcm-owner-win11 --nvram --tpm
+
+sudo rm -i -- /var/lib/libvirt/images/hcm-owner-ubuntu.qcow2 \
+  /var/lib/libvirt/images/hcm-owner-win11.qcow2
+```
+
+If `undefine` reports a missing inactive firmware or an unsupported TPM flag, check `virsh help undefine` and inspect the VM definition before proceeding. These commands preserve the shared installer ISOs and your exported reports.

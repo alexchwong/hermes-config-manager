@@ -17,3 +17,7 @@ Build a local candidate with `python3 tools/build-zip.py /tmp/hermes-config-mana
 A pull request from `devel` to `main` builds the installable candidate and uploads its SHA-256 with the ZIP. The job uses the short offline suite and checks the extracted launcher. Installations of vendor apps over 100 MB are owner live checks. Run them on the target disposable hosts after implementation.
 
 Before merging a release PR, record owner acceptance against the candidate digest and set the approved release version and licence. The merge workflow compares the resulting ZIP byte for byte with the tested PR artifact and publishes it with the Windows helper only when all release checks pass.
+
+## Owner VM validation
+
+Use the [Strix VM setup, validation and export guide](docs/owner-validation.md) for the v7 owner pass.
