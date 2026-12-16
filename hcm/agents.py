@@ -25,6 +25,20 @@ from hcm.workspace import Workspace, private_directory
 
 RESERVED = {"default", "hermes", "help", "system"}
 CLOUD_DISABLED = ["browser", "computer_use", "cronjob", "kanban", "moa", "vision"]
+CREATE_PROFILE = """from pathlib import Path
+import os
+import sys
+from hermes_constants import get_default_hermes_root
+from hermes_cli.profiles import create_profile
+
+root = Path(os.environ["HERMES_HOME"])
+if get_default_hermes_root().resolve() != root:
+    raise SystemExit("The installed Hermes runtime selected another profile root.")
+name = sys.argv[1]
+target = create_profile(name, no_alias=True, no_skills=True, seed_model=False)
+if target != root / "profiles" / name:
+    raise SystemExit("The installed Hermes runtime returned an unexpected profile path.")
+"""
 CONTROLLED_DOCKER = """
 import json, time
 from terminal_backends.docker import DockerEnvironment
@@ -119,7 +133,8 @@ def profile_plan(home, state, data):
     paths = (profile_root / name, group / name, home / ".local/bin" / name, state / f"agent-{name}.json")
     if any(os.path.lexists(path) for path in paths) or shutil.which(name):
         raise ValueError("This profile name collides with an existing asset or command.")
-    launcher = trusted_hermes(home)
+    trusted_hermes(home)
+    checkout, interpreter = vendor_python(home)
     template = model_template(home, mode)
     expected = confinement.settings(name, mode, workspace)
     image = None
@@ -146,7 +161,8 @@ def profile_plan(home, state, data):
         "folder": str(group / name), "profile": str(profile_root / name), "model": template,
         "terminal": expected, "imageId": image, "exposure": exposure,
         "disabled": CLOUD_DISABLED if mode == "cloud" else [],
-        "argv": [launcher, "profile", "create", name, "--no-alias", "--no-credentials", "--no-skills"],
+        "checkout": str(checkout),
+        "argv": ["/usr/bin/setpriv", "--no-new-privs", str(interpreter), "-c", CREATE_PROFILE, name],
     }
 
 
@@ -258,10 +274,11 @@ def provision(home, state, approved):
             workspace.mkdir(mode=0o700)
             (workspace / "AGENTS.md").write_text(
                 f"# Workspace rules\n\n{approved['exposure']} Put new work in this agent's own folder.\n")
-            status, _ = run_bounded(
-                ["/usr/bin/setpriv", "--no-new-privs", *approved["argv"]], home=home,
-                env=vendor_environment(home, stage), timeout=60,
-            )
+            try:
+                status, _ = run_bounded(approved["argv"], home=Path(approved["checkout"]),
+                                        env=vendor_environment(home, stage), timeout=30)
+            except subprocess.TimeoutExpired:
+                raise ValueError("The private Hermes profile creation exceeded its time limit.") from None
             if status:
                 raise ValueError("Hermes refused the private profile staging request.")
             staged = stage / "profiles" / name

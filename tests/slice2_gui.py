@@ -76,6 +76,22 @@ def qualify_agents(call):
             assert not request.exists(), "The skill request was not consumed."
         finally:
             endpoint.shutdown()
+    shared_store = hermes / "auth.json"
+    original = shared_store.read_bytes() if shared_store.exists() else None
+    shared_store.write_text(json.dumps({"providers": {"openai-codex": {"token": "synthetic"}}}))
+    try:
+        try:
+            call("/api/agents/create/plan", {"mode": "cloud", "name": "cloud-blocked", "role": role})
+        except AssertionError as error:
+            assert "shared logins" in str(error)
+        else:
+            raise AssertionError("A cloud profile plan exposed a shared login.")
+        assert not (agents / "cloud-blocked").exists()
+    finally:
+        if original is None:
+            shared_store.unlink()
+        else:
+            shared_store.write_bytes(original)
     operation(call, "create", {"mode": "cloud", "name": "cloud-test", "role": role}, success="login pending")
     for name in ("local-host", "local-docker", "cloud-test", "skill-host"):
         assert (agents / name / "SOUL.md").read_text() == role + "\n"

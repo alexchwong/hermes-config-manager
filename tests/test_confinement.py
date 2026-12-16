@@ -47,6 +47,16 @@ class ConfinementTest(unittest.TestCase):
                 else:
                     changed["Mounts"].append({"Type": "volume", "Destination": "/escape"})
                 confinement.inspect_runtime(changed, expected, "briefing", 1001, 1001)
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary)
+            cache = profile / "cache/images"
+            cache.mkdir(parents=True)
+            runtime["Mounts"].append({"Type": "bind", "Propagation": "rprivate", "Source": str(cache),
+                                      "Destination": "/root/.hermes/cache/images", "RW": False})
+            confinement.inspect_runtime(runtime, expected, "briefing", 1001, 1001, profile=profile)
+            runtime["Mounts"][-1]["RW"] = True
+            with self.assertRaises(ValueError):
+                confinement.inspect_runtime(runtime, expected, "briefing", 1001, 1001, profile=profile)
 
     def test_stopped_docker_config_and_host_drift_have_different_outcomes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -120,6 +130,7 @@ class ConfinementTest(unittest.TestCase):
                 return 0, None
 
             with patch("hcm.agents.trusted_hermes", return_value="/fixture/hermes"), \
+                 patch("hcm.agents.vendor_python", return_value=(profile_root, Path("/usr/bin/python3"))), \
                  patch("hcm.agents.verify_local_generation"), \
                  patch("hcm.agents.verify_staging_root") as check, \
                  patch("hcm.agents.run_bounded", side_effect=fake_create):

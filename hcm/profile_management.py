@@ -47,7 +47,7 @@ def safe_tree(home, target):
     return [info.st_dev, info.st_ino, info.st_uid]
 
 
-def container_targets(name, expected):
+def container_targets(name, expected, profile=None, image=None):
     ids = query([*ENGINE, "ps", "-a", "--no-trunc", "--filter", "label=hermes-agent=1",
                  "--filter", f"label=hermes-profile={name}", "--format", "{{.ID}}"])
     if ids is None:
@@ -65,7 +65,7 @@ def container_targets(name, expected):
     if not raw:
         raise ValueError("The matching container could not be inspected.")
     inspected = json.loads(raw)
-    confinement.inspect_runtime(inspected, expected, name, os.getuid(), os.getgid())
+    confinement.inspect_runtime(inspected, expected, name, os.getuid(), os.getgid(), image, profile)
     return [{"id": matches[0], "running": bool(inspected["State"]["Running"])}]
 
 
@@ -121,7 +121,7 @@ def preview(home, state, action, data):
         mode = entry["mode"]
         expected = confinement.settings(name, mode, workspace)
         own = workspace / ("cloud-agents" if mode == "cloud" else "local-agents") / name
-    containers = container_targets(name, expected)
+    containers = container_targets(name, expected, profile, entry.get("imageId") if entry else None)
     config_file = profile / "config.yaml"
     config = confinement.load_config(config_file)
     raw = confinement.private_text(config_file, 262144)
@@ -342,7 +342,7 @@ def sandbox_identity(home, state, name):
         if type(pid) is not int or pid <= 0 or Path(f"/proc/{pid}").exists():
             raise ValueError("The parked profile still has a running or unverified gateway.")
     expected = confinement.settings(name, entry["mode"], Path(entry["workspace"])) if entry else None
-    if container_targets(name, expected):
+    if container_targets(name, expected, profile, entry.get("imageId") if entry else None):
         raise ValueError("The profile still has a Docker container.")
     lock = profile / "gateway.lock"
     if os.path.lexists(lock):

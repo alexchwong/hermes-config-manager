@@ -15,6 +15,9 @@ SHARED = "/workspace/shared"
 CAPABILITIES = {"DAC_OVERRIDE", "CHOWN", "FOWNER"}
 BOUNDING_CAPABILITIES = (1 << 0) | (1 << 1) | (1 << 3)
 TEMPORARY_MOUNTS = {"/workspace", "/home", "/root", "/tmp", "/var/tmp", "/run"}
+PROFILE_READ_ONLY = {"skills", "cache/documents", "cache/images", "cache/audio", "cache/videos",
+                     "cache/screenshots", "cache/web", "cache/delegation", "cache/spillover",
+                     "cache/pruned", "cache/generated", "images", "attachments", "composer-pastes"}
 
 
 def valid_name(name):
@@ -100,6 +103,8 @@ def check_declared(config, env_text, expected):
             raise ValueError(f"Terminal setting {key} differs from the recorded policy.")
     if re.search(r"(?m)^\s*(?:export\s+)?(?:TERMINAL_[A-Za-z0-9_]+|DOCKER_(?:HOST|CONTEXT))\s*=", env_text):
         raise ValueError("Profile environment contains a terminal or Docker override.")
+    if terminal.get("credential_files"):
+        raise ValueError("The profile requests extra credential file mounts.")
     if any(key in terminal for key in ("docker_network", "docker_persist_across_processes")):
         # These settings may narrow execution, but require a separate recorded policy.
         if terminal.get("docker_network", True) is not True or terminal.get("docker_persist_across_processes", True) is not True:
@@ -119,7 +124,7 @@ def verify_global_policy(home):
         raise ValueError("The default Hermes environment contains a terminal or Docker override.")
 
 
-def inspect_runtime(record, expected, name, uid, gid, expected_image=None):
+def inspect_runtime(record, expected, name, uid, gid, expected_image=None, profile=None):
     config = record.get("Config") or {}
     host = record.get("HostConfig") or {}
     labels = config.get("Labels") or {}
@@ -147,13 +152,28 @@ def inspect_runtime(record, expected, name, uid, gid, expected_image=None):
         source, target, mode = entry.split(":")
         intended.add((source, target, mode == "rw"))
     mounts = set()
+    optional = set()
+    if profile is not None:
+        for item in PROFILE_READ_ONLY:
+            source = profile / item
+            if source.is_dir() and source.resolve() == source:
+                optional.add((str(source), f"/root/.hermes/{item}", False))
+    mounted_paths = None
     for mount in record.get("Mounts") or []:
         kind = mount.get("Type")
         if kind == "tmpfs" and mount.get("Destination") in TEMPORARY_MOUNTS:
             continue
         if kind != "bind" or mount.get("Propagation") not in ("rprivate", "private"):
             raise ValueError("The Docker container has an unapproved mount.")
-        mounts.add((mount.get("Source"), mount.get("Destination"), mount.get("RW")))
+        identity = (mount.get("Source"), mount.get("Destination"), mount.get("RW"))
+        if identity in optional:
+            if mounted_paths is None:
+                mounted_paths = list(mount_paths())
+            source = Path(identity[0])
+            if any(path == source or source in path.parents for path in mounted_paths):
+                raise ValueError("A profile-private readonly directory crosses another host mount.")
+        else:
+            mounts.add(identity)
     if mounts != intended:
         raise ValueError("The Docker bind mounts do not match the recorded sources, destinations and modes.")
 
@@ -186,7 +206,7 @@ def check_profile(home, profile, name, mode, workspace, docker=ENGINE, expected_
     if not raw:
         return "NOT RUN", "The labeled container stopped or could not be inspected."
     inspected = json.loads(raw)
-    inspect_runtime(inspected, expected, name, os.getuid(), os.getgid(), expected_image)
+    inspect_runtime(inspected, expected, name, os.getuid(), os.getgid(), expected_image, profile)
     effective = query([*docker, "exec", container, "/usr/bin/id", "-u"])
     if effective is None:
         return "NOT RUN", "The verified container could not report its effective user."

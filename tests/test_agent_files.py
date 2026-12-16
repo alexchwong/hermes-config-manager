@@ -7,6 +7,7 @@ import unittest
 from hcm.dispatch import edit_list, recover_interrupted
 from hcm.discovery import safe_load
 from hcm.privacy import remove_keys
+from hcm.profile_management import safe_tree
 
 
 class AgentFilesTest(unittest.TestCase):
@@ -53,3 +54,19 @@ class AgentFilesTest(unittest.TestCase):
             recover_interrupted(home, state)
             self.assertEqual(config.read_text(), before)
             self.assertEqual(json.loads(operation.read_text())["status"], "restored")
+
+    def test_recursive_profile_target_refuses_models_and_symbolic_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "selected"
+            profile.mkdir()
+            unrelated = home / "elsewhere"
+            unrelated.mkdir()
+            link = profile / "link"
+            link.symlink_to(unrelated, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                safe_tree(home, profile)
+            link.unlink()
+            (profile / "fixture.gguf").write_text("fixture")
+            with self.assertRaisesRegex(ValueError, "model data"):
+                safe_tree(home, profile)
