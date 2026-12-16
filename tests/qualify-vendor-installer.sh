@@ -12,9 +12,9 @@ sudo loginctl enable-linger hcmvendor
 uid=$(id -u hcmvendor)
 sudo systemctl start "user@$uid.service"
 runtime="/run/user/$uid"
-if [ -S "$runtime/bus" ]; then
+if sudo -u hcmvendor test -S "$runtime/bus"; then
     manager_socket="$runtime/bus"
-elif [ -S "$runtime/systemd/private" ]; then
+elif sudo -u hcmvendor test -S "$runtime/systemd/private"; then
     manager_socket="$runtime/systemd/private"
 else
     sudo systemctl show "user@$uid.service" -p ActiveState -p SubState -p Result
