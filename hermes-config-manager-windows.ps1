@@ -4,6 +4,7 @@ param(
     [Parameter(ParameterSetName='Setup', Mandatory)][switch]$Setup,
     [Parameter(ParameterSetName='Run', Mandatory)][switch]$Run,
     [Parameter(ParameterSetName='Uninstall', Mandatory)][switch]$Uninstall,
+    [Parameter(ParameterSetName='InstallLlmster', Mandatory)][switch]$InstallLlmster,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro,
     [Parameter(ParameterSetName='Setup')][ValidateSet('windows-lmstudio','windows-llmster')][string]$ModelSource,
     [Parameter(ParameterSetName='Setup')][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$')][string]$Model,
@@ -67,11 +68,36 @@ function Start-WindowsModel($selected) {
     return @{ ProcessId = $process.Id; Started = $process.StartTime.Ticks }
 }
 
+function Install-WindowsLlmster {
+    if (Test-Path -LiteralPath $lms -PathType Leaf) {
+        Write-Output "An lms command is already installed at $lms."
+        return
+    }
+    $installerUrl = 'https://lmstudio.ai/install.ps1'
+    if (-not $PSCmdlet.ShouldProcess($installerUrl, 'Download and run the official llmster installer as the current Windows user')) { return }
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $bootstrap = @'
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Invoke-RestMethod 'https://lmstudio.ai/install.ps1' | Invoke-Expression
+'@
+    & $powershell -NoProfile -NonInteractive -Command $bootstrap
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $lms -PathType Leaf)) {
+        throw 'The official llmster installer did not complete or the vendor lms command could not be found.'
+    }
+    & $lms --help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The installed lms command did not respond.' }
+    Write-Output 'The official llmster installer completed.'
+}
+
 function Save-WindowsModel {
     if (-not $ModelSource) { return }
     if (-not $Model) { throw 'Supply the chosen Windows model key with -Model.' }
+    if ($ModelSource -eq 'windows-llmster' -and -not (Test-Path -LiteralPath $lms -PathType Leaf)) {
+        Install-WindowsLlmster
+    }
     if (-not $PSCmdlet.ShouldProcess($modelRecord, 'Record the Windows model, context and GPU setting for sign-in')) { return }
-    if (-not (Test-Path -LiteralPath $lms -PathType Leaf)) { throw 'Install the selected Windows source and its lms command first.' }
+    if (-not (Test-Path -LiteralPath $lms -PathType Leaf)) { throw 'Install LM Studio and its lms command first.' }
     @{ source = $ModelSource; model = $Model; context = $Context; gpu = $Gpu } |
         ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $modelRecord
     if ($PSCmdlet.ShouldProcess("127.0.0.1:1234", 'Start the selected Windows source now')) {
@@ -165,11 +191,16 @@ function Ensure-DesktopKey {
     }
 }
 
-if ($Setup) {
+if ($Setup -or $InstallLlmster) {
     $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     if ($windows.InstallationType -ne 'Client' -or [int]$windows.CurrentBuildNumber -lt 22621) {
-        throw 'Mirrored networking requires Windows 11 version 22H2 or later.'
+        throw 'Hermes Config Manager requires Windows 11 version 22H2 or later.'
     }
+}
+
+if ($InstallLlmster) {
+    Install-WindowsLlmster
+} elseif ($Setup) {
     if (-not (Test-Path -LiteralPath $wsl -PathType Leaf)) {
         throw 'WSL is unavailable. Install WSL and an Ubuntu 24.04 or later distro before setup.'
     }

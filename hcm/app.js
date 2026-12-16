@@ -83,7 +83,7 @@ byId("model-form").addEventListener("submit", async (event) => {
             context: Number(byId("model-context").value), gpu: byId("model-gpu").value,
         });
         byId("model-detail").textContent = [plan.effect, plan.entry.source, plan.entry.model,
-            plan.windowsCommand, ...(plan.files || []), ...(plan.argv || []).map((args) => args.join(" ")),
+            plan.url, plan.windowsCommand, ...(plan.files || []), ...(plan.argv || []).map((args) => args.join(" ")),
             ...(plan.lms || []).map((args) => args.join(" ")), "Plan " + plan.code.slice(0, 12)].filter(Boolean).join("\n");
         selectedModelPlan = plan;
         byId("model-preview").hidden = false;

@@ -72,6 +72,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in assets:
             filename, mime = assets[self.path]
             self.reply(200, Path(__file__).with_name(filename).read_bytes(), mime + "; charset=utf-8")
+        elif self.path == "/hermes-config-manager-windows.ps1" and "WSL2" in self.server.platform:
+            path = Path(__file__).resolve().parent.parent / "hermes-config-manager-windows.ps1"
+            self.reply(200, path.read_bytes(), "application/octet-stream")
         elif self.path in ("/api/docker/result", "/api/wsl/result", "/api/wsl-restore/result",
                            "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result", "/api/docker-remove/result", "/api/ssh-remove/result", "/api/legacy-model-migrate/result", "/api/legacy-gateway-migrate/result"):
             job = self.server.popup

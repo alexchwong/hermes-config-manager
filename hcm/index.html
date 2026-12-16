@@ -125,10 +125,13 @@
 <input id="model-context" type="number" value="2048" min="1" max="262144">
 <label for="model-gpu">GPU offload</label>
 <select id="model-gpu"><option value="off">CPU only</option><option value="max">Maximum GPU offload</option></select>
+<button name="install" type="submit">Preview official llmster installation</button>
+<button name="update" type="submit">Preview official Linux llmster update</button>
 <button name="configure" type="submit">Preview source settings</button>
 <button name="start" type="submit">Preview starting Linux source</button>
 <button name="stop" type="submit">Preview stopping Linux source</button>
-<button name="verify" type="submit">Preview generation check</button>
+<button name="verify" type="submit">Preview model endpoint check</button>
+<button name="verify-profile" type="submit">Preview default Hermes agent check</button>
 <button name="configure-profile" type="submit">Preview configuring the default profile</button>
 </form>
 <div id="model-preview" hidden>
@@ -179,7 +182,7 @@
 <label id="ssh-remove-package-control" hidden><input id="ssh-remove-package" type="checkbox"> Also remove the OpenSSH server package</label>
 <button id="ssh-remove-control" name="ssh-remove" type="submit" hidden>Preview removing the WSL Desktop SSH service</button>
 </form>
-<p id="windows-removal" hidden>On Windows, run <code>.\hermes-config-manager-windows.ps1 -Uninstall -Distro Ubuntu -WhatIf</code> with your distro name to preview WSL helper and model startup cleanup. Use Settings → Apps → Installed apps for native Windows apps, including Docker Desktop.</p>
+<p id="windows-removal" hidden><a href="/hermes-config-manager-windows.ps1" download>Download the Windows helper</a>. On Windows, run <code>.\hermes-config-manager-windows.ps1 -Uninstall -Distro Ubuntu -WhatIf</code> with your distro name to preview WSL helper and model startup cleanup. Use Settings → Apps → Installed apps for native Windows apps, including Docker Desktop.</p>
 <div id="maintenance-preview" hidden>
 <pre id="maintenance-details"></pre>
 <button id="maintenance-apply" type="button">Confirm maintenance plan</button>

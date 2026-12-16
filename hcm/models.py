@@ -8,15 +8,19 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from hcm.agent_tooling import write_file
+from hcm.agents import vendor_environment
 from hcm.confinement import load_config, private_text
 from hcm.discovery import NoRedirect, query, safe_load
 from hcm.privilege import write_record
-from hcm.services import USER_SYSTEMCTL
+from hcm.services import USER_SYSTEMCTL, trusted_hermes
+from hcm.vendor import run_bounded, tool_path
 from hcm.workspace import private_directory
 
 SERVICE = "hermes-config-manager-llmster.service"
@@ -24,6 +28,8 @@ WATCHDOG = "hermes-config-manager-llmster-watchdog.service"
 TIMER = "hermes-config-manager-llmster-watchdog.timer"
 LINUX = {"native", "wsl"}
 WINDOWS = {"windows-lmstudio", "windows-llmster"}
+INSTALLER_URL = "https://lmstudio.ai/install.sh"
+INSTALLER_COMMAND = ["/usr/bin/setpriv", "--no-new-privs", "/bin/bash", "<downloaded official installer>"]
 
 
 def request(path, body=None, timeout=3):
@@ -50,10 +56,27 @@ def observed_models():
             and re.fullmatch(r"[A-Za-z0-9._:/-]{1,200}", str(row.get("id", "")))]
 
 
+def native_model_list():
+    try:
+        result = request("/api/v1/models")
+    except ValueError:
+        return []
+    models = result.get("models") if isinstance(result, dict) else None
+    return models if isinstance(models, list) else []
+
+
+def maximum_context(name):
+    for model in native_model_list():
+        if isinstance(model, dict) and model.get("key") == name:
+            limit = model.get("max_context_length")
+            if type(limit) is int and limit > 0:
+                return limit
+    return None
+
+
 def loaded_context(name):
     try:
-        payload = request("/api/v1/models")
-        for model in payload["models"]:
+        for model in native_model_list():
             for item in model.get("loaded_instances", []):
                 if item.get("id") == name or model.get("key") == name:
                     value = item.get("config", {}).get("context_length")
@@ -146,11 +169,16 @@ def unit_files(state):
     }
 
 
+def profile_model_settings(entry):
+    return {"provider": "lmstudio", "default": entry["model"],
+            "base_url": "http://127.0.0.1:1234/v1", "context_length": entry["context"],
+            "lmstudio_load_mode": "explicit"}
+
+
 def edit_profile_model(raw, original, entry):
     if not safe_load:
         raise ValueError("A preserving YAML parser is unavailable.")
-    change = {"provider": "lmstudio", "default": entry["model"],
-              "base_url": "http://127.0.0.1:1234/v1", "context_length": entry["context"]}
+    change = profile_model_settings(entry)
     expected = deepcopy(original)
     if not isinstance(expected.setdefault("model", {}), dict):
         raise ValueError("The existing model field does not use a supported mapping.")
@@ -184,8 +212,131 @@ def edit_profile_model(raw, original, entry):
     return proposed
 
 
+def windows_distro():
+    distro = os.environ.get("WSL_DISTRO_NAME", "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", distro):
+        raise ValueError("The WSL distro name could not be verified.")
+    return distro
+
+
+def installer_plan(home, state, platform, action, source):
+    allowed = {"wsl", "windows-llmster"} if "WSL2" in platform else {"native"}
+    if not isinstance(source, str) or source not in allowed:
+        raise ValueError("Choose the llmster source on the host where you want to install it.")
+    if source == "windows-llmster":
+        if action != "install":
+            raise ValueError("Use the official Windows updater on an existing Windows installation.")
+        return {"action": action, "entry": {"source": source}, "url": "https://lmstudio.ai/install.ps1",
+                "windowsCommand": f'.\\hermes-config-manager-windows.ps1 -InstallLlmster -Distro "{windows_distro()}"',
+                "effect": "Run the Windows helper as your Windows user. It downloads and runs LM Studio’s official PowerShell installer."}
+    dependency = query(["/usr/bin/dpkg-query", "--show", "--showformat=${db:Status-Status}", "libatomic1"])
+    if dependency != "installed":
+        raise ValueError("Install the libatomic1 prerequisite through Hermes Config Manager first.")
+    plan = {"action": action, "entry": {"source": source}, "url": INSTALLER_URL,
+            "argv": [INSTALLER_COMMAND],
+            "effect": "Download and run the official LM Studio installer as your Linux user. This follows the current vendor installer URL."}
+    if action == "install":
+        if os.path.lexists(home / ".lmstudio/bin/lms"):
+            raise ValueError("An lms command already exists in the vendor location. Use the update preview for an existing managed Linux source.")
+        return plan
+    if current(state)["source"] != source:
+        raise ValueError("Configure this Linux source before updating it.")
+    binary = cli(home)
+    for name, contents in unit_files(state).items():
+        if private_text(unit_path(home, name), 16384) != contents:
+            raise ValueError("Repair the managed model units before updating.")
+    if query(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", "lmstudio.service"]) != "inactive":
+        raise ValueError("Resolve the system llmster service state before updating the managed source.")
+    before = {}
+    for unit in (TIMER, SERVICE):
+        active = query([*USER_SYSTEMCTL, "show", "-p", "ActiveState", "--value", unit])
+        if active not in {"active", "inactive"}:
+            raise ValueError(f"Inspect the uncertain state of {unit} before updating.")
+        before[unit] = active
+    daemon = daemon_identity(binary)
+    if daemon is not None:
+        try:
+            owned = json.loads(private_text(state / "model-daemon.json", 8192))
+        except FileNotFoundError:
+            owned = None
+        if before[SERVICE] != "active" or daemon != owned:
+            raise ValueError("Stop the unmanaged llmster daemon before updating.")
+    pause = [[*USER_SYSTEMCTL, "stop", unit] for unit in (TIMER, WATCHDOG, SERVICE)]
+    restore = [[*USER_SYSTEMCTL, "start", unit] for unit in (SERVICE, TIMER) if before[unit] == "active"]
+    plan.update(binary=binary, before=before, pause=pause, restore=restore, argv=[*pause, INSTALLER_COMMAND, *restore],
+                effect="Pause the managed watchdog and service, run the official installer, then restore the prior running state.")
+    return plan
+
+
+class InstallerRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, destination):
+        url = urlsplit(destination)
+        if url.scheme != "https" or url.username is not None or url.password is not None:
+            raise ValueError("The official installer attempted an unsupported URL redirect.")
+        return super().redirect_request(request, response, code, message, headers, destination)
+
+
+def run_installer(home, state):
+    with tempfile.TemporaryDirectory(prefix="hcm-llmster-", dir=state) as directory:
+        root = Path(directory)
+        tools = root / "tools"
+        tool_path(tools)
+        opener = urllib.request.build_opener(InstallerRedirect())
+        with opener.open(INSTALLER_URL, timeout=30) as response:
+            source = response.read(1024 * 1024 + 1)
+        if not source.startswith(b"#!") or len(source) > 1024 * 1024:
+            raise ValueError("The official installer did not return a supported shell script.")
+        script = root / "install.sh"
+        script.write_bytes(source)
+        script.chmod(0o600)
+        env = {"HOME": str(home), "USER": home.owner(), "LOGNAME": home.owner(),
+               "PATH": str(tools), "LC_ALL": "C.UTF-8", "TERM": "dumb"}
+        status, _ = run_bounded([*INSTALLER_COMMAND[:-1], str(script)], home=home, env=env, timeout=600)
+        if status:
+            raise ValueError(f"The official llmster installer exited with status {status}.")
+        binary = cli(home)
+        call([binary, "--help"], timeout=20)
+
+
+def apply_installer(home, state, platform, plan):
+    if installer_plan(home, state, platform, plan["action"], plan["entry"]["source"]) != plan:
+        raise ValueError("The installer or service state changed after preview. Review a new plan.")
+    if "windowsCommand" in plan:
+        return "Run the displayed PowerShell command to install llmster on Windows."
+    if plan["action"] == "install":
+        run_installer(home, state)
+        return "The official installer completed and the lms command responded. Configure the model source when ready."
+    error = None
+    try:
+        for argv in plan["pause"]:
+            call(argv, timeout=160)
+        if daemon_identity(plan["binary"]) is not None:
+            raise ValueError("An llmster daemon is still running. The installer was not started.")
+        run_installer(home, state)
+    except (ValueError, OSError, subprocess.SubprocessError) as failure:
+        error = failure
+    try:
+        for argv in plan["restore"]:
+            call(argv, timeout=165)
+        for unit, expected in plan["before"].items():
+            if query([*USER_SYSTEMCTL, "show", "-p", "ActiveState", "--value", unit]) != expected:
+                raise ValueError("The previous service state could not be confirmed.")
+        if plan["before"][SERVICE] == "active":
+            entry = current(state)
+            if binding() != ["127.0.0.1:1234"] or entry["model"] not in observed_models():
+                raise ValueError("The restored loopback endpoint or selected model could not be verified.")
+    except (ValueError, OSError, subprocess.SubprocessError) as failure:
+        raise ValueError("The update ended with incomplete service recovery. Check the model service and watchdog before retrying.") from failure
+    if error is not None:
+        detail = str(error) if isinstance(error, ValueError) else "The official installer or service operation was interrupted."
+        raise ValueError(f"{detail} The previous service state was restored.") from error
+    return "The official installer completed. The previous model service and watchdog state was restored and checked."
+
+
 def preview(home, state, platform, data):
     action = data.get("action")
+    if action in ("install", "update"):
+        return installer_plan(home, state, platform, action, data.get("source"))
     active = current(state)
     if action == "configure-profile":
         if active["source"] in {"unconfigured", "cloud"}:
@@ -193,17 +344,39 @@ def preview(home, state, platform, data):
         path = home / ".hermes/config.yaml"
         raw = private_text(path, 262144)
         edit_profile_model(raw, load_config(path), active)
+        maximum = maximum_context(active["model"])
+        if maximum is not None and active["context"] > maximum:
+            raise ValueError(f"The selected model reports a maximum context of {maximum} tokens.")
         return {"action": action, "entry": active, "files": [str(path)],
                 "before": hashlib.sha256(raw.encode()).hexdigest(),
                 "effect": "Set the default profile to the selected loopback model and save a private backup."}
     if action == "verify":
         if active["source"] == "unconfigured":
             raise ValueError("Select a model source first.")
-        return {"action": action, "entry": active, "effect": "Send the fixed OK prompt and check the loaded context."}
+        return {"action": action, "entry": active, "effect": "Send the fixed OK prompt to the model endpoint and check the loaded context."}
+    if action == "verify-profile":
+        if active["source"] in {"unconfigured", "cloud"}:
+            raise ValueError("Configure a local model for the default Hermes agent first.")
+        path = home / ".hermes/config.yaml"
+        raw = private_text(path, 262144)
+        config = load_config(path)
+        settings = config.get("model")
+        if not isinstance(settings, dict) or any(settings.get(key) != value for key, value in profile_model_settings(active).items()):
+            raise ValueError("Apply the selected loopback settings to the default Hermes agent first.")
+        if config.get("fallback_model") or config.get("fallback_models"):
+            raise ValueError("Disable model fallback in Hermes before the local default-agent check.")
+        command = ["/usr/bin/setpriv", "--no-new-privs", trusted_hermes(home), "-p", "default",
+                   "chat", "--quiet", "--ignore-rules", "--max-turns", "1",
+                   "--provider", "lmstudio", "--model", active["model"], "--query", "Reply with exactly OK"]
+        return {"action": action, "entry": active, "argv": [command],
+                "before": hashlib.sha256(raw.encode()).hexdigest(),
+                "effect": "Run a single fixed prompt through the default Hermes agent using the selected loopback model."}
     if action in ("start", "stop"):
         if active["source"] not in LINUX:
             raise ValueError("Manage the Windows source through the Windows helper and vendor controls.")
         binary = cli(home)
+        if action == "start" and query(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", home.owner()]) != "yes":
+            raise ValueError("Enable user linger before starting the managed Linux model source.")
         if action == "start" and binding():
             raise ValueError("Port 1234 already has a listener. Stop its owner before starting this source.")
         if action == "start" and query(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", "lmstudio.service"]) == "active":
@@ -241,9 +414,10 @@ def preview(home, state, platform, data):
     if source in LINUX:
         plan["files"] = [str(unit_path(home, name)) for name in unit_files(state)]
     if source in WINDOWS:
-        distro = os.environ.get("WSL_DISTRO_NAME", "")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", distro):
-            raise ValueError("The WSL distro name could not be verified.")
+        distro = windows_distro()
+        if source == "windows-lmstudio":
+            plan["effect"] += " In LM Studio on Windows, keep Serve on Local Network off and keep the desktop app available to the helper."
+
         plan["windowsCommand"] = (f'.\\hermes-config-manager-windows.ps1 -Setup -Distro "{distro}" '
                                   f'-ModelSource {source} -Model "{entry["model"]}" -Context {entry["context"]} -Gpu {entry["gpu"]}')
     return plan
@@ -286,7 +460,9 @@ def stop_owned_daemon(binary, state):
 def apply(home, state, platform, plan, record):
     result = {"status": "failed", "message": "Model operation stopped."}
     try:
-        if plan["action"] == "configure":
+        if plan["action"] in ("install", "update"):
+            message = apply_installer(home, state, platform, plan)
+        elif plan["action"] == "configure":
             original = plan["entry"]
             if preview(home, state, platform, {"action": "configure", **original}) != plan:
                 raise ValueError("The model source changed after preview.")
@@ -319,6 +495,20 @@ def apply(home, state, platform, plan, record):
                 write_file(path, raw.encode(), 0o600)
                 raise
             message = "Default profile model settings updated and backed up. Restart the profile session to apply them."
+        elif plan["action"] == "verify-profile":
+            if preview(home, state, platform, {"action": "verify-profile"}) != plan:
+                raise ValueError("The default agent or selected model changed after preview.")
+            entry = plan["entry"]
+            if entry["model"] not in observed_models():
+                raise ValueError("The selected model was not listed by the loopback endpoint.")
+            status, output = run_bounded(plan["argv"][0], home=home,
+                                         env=vendor_environment(home, home / ".hermes"), timeout=90, capture=True)
+            if status or not output or output.strip() != b"OK":
+                raise ValueError("The default Hermes agent did not return exactly OK.")
+            seen = loaded_context(entry["model"])
+            if seen is not None and seen != entry["context"]:
+                raise ValueError(f"Hermes returned OK. Loaded context is {seen}, expected {entry['context']}.")
+            message = f"The default Hermes agent returned OK. Loaded context: {seen if seen is not None else 'unknown'}."
         elif plan["action"] == "verify":
             if current(state) != plan["entry"]:
                 raise ValueError("The model selection changed after preview.")
@@ -338,6 +528,8 @@ def apply(home, state, platform, plan, record):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if type(error) is ValueError:
             result["message"] = str(error)
+        elif plan["action"] in ("install", "update"):
+            result["message"] = "The official installer download or execution was interrupted. Review the model source state before retrying."
     finally:
         write_record(record, result)
 

@@ -52,7 +52,7 @@ Under **Agents**, install the default agent tooling after you have created a wor
 
 Use **Check confinement** to compare a managed profile's configuration and running container with its recorded policy. Use **Kanban** to review which profiles can receive tasks. **Privacy** shows credential key names and lets you preview removal of copied keys from a cloud profile.
 
-Under **Model source**, select cloud only or a local source. Enter the model key reported by `lms ls`, choose the context length, and preview the settings. On Linux, install the official llmster runtime yourself before using the app’s start and stop previews. Those previews manage the local service and watchdog. On WSL2, the Windows source preview gives you a PowerShell command to run on Windows. The separate generation check sends a fixed prompt and reports the loaded context when the server provides it.
+Under **Model source**, select cloud only or a local source. Enter the model key reported by `lms ls`, choose the context length, and preview the settings. For Ubuntu and WSL2, select the local llmster source and preview the official installation before configuring a model. The update preview runs the same installer after pausing the managed service and watchdog, then restores their prior running state. For Windows llmster, the installation preview provides a PowerShell command that runs the official installer from Windows. The Linux and Windows actions use the current vendor downloads. Download the helper in the app or use the copy in the candidate ZIP. The generation checks send a fixed prompt to the model endpoint or through the default Hermes agent and report the loaded context when available. Use the vendor’s `hermes model` command to choose a model directly in Hermes.
 
 Under **Maintenance and backups**, preview Hermes and sandbox image updates, repair the default tooling, or select private backups to remove. To repair the recorded Docker mounts for an existing confined profile, use **Agents → Modify or delete a named profile**. Use discovery before replacing or removing an existing component. A recognized owner-installed Hermes checkout can be moved to private recovery storage and replaced in the standard layout. Preview system gateway removal by service name. To replace Docker Desktop integration with the in-distro engine, turn off integration for this distro in Docker Desktop first, then rerun discovery. The in-distro engine uses a separate data directory.
 
@@ -77,7 +77,7 @@ For native Windows Hermes Desktop, the **Windows Desktop connection** section pr
 | Terminal popup unavailable | Check that xterm is installed and starts in your graphical session. For WSL2, check WSLg. |
 | Sudo policy refused | The development build supports the qualified Ubuntu classic sudo and sudo-rs password-required policies. It refuses passwordless or unverified policies. |
 | Docker group inactive | Sign out and in again, then retry the engine check. |
-| Installer digest changed | The current installer needs qualification before the app can execute it. |
+| Hermes installer digest changed | The current installer needs qualification before the app can execute it. |
 
 ## Development
 
