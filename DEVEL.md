@@ -8,6 +8,6 @@ With Docker available, `./tests/run-ubuntu-popup.sh` launches the production GUI
 
 Run the full offline checks locally before each commit. Use `./tests/offline.sh` with PowerShell 7 available as `pwsh` or set `HCM_TEST_PWSH` to its executable. Native Windows CI also exercises the helper logic under Windows PowerShell 5.1.
 
-Routine pushes and pull requests run offline CI. Run the heavier Ubuntu checks for the candidate slice revision only. Until the workflow reaches the default branch, include `[qualify slice 1]` in the selected `devel` commit message to run them. The expensive checks download Hermes and the sandbox image.
+Routine pushes and pull requests run offline CI. Run the heavier Ubuntu checks for the candidate slice revision only. Until the workflow reaches the default branch, include `[qualify slice 1]` in the selected `devel` commit message to run them. Use `[qualify gateway]` for a targeted retry of the contained installer and gateway check. The expensive checks download Hermes or the sandbox image.
 
 Build a local candidate with `python3 tools/build-zip.py /tmp/hermes-config-manager.zip`. The archive uses an explicit file list and excludes private inputs.

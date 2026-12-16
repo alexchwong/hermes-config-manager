@@ -12,6 +12,9 @@ sudo loginctl enable-linger hcmvendor
 uid=$(id -u hcmvendor)
 sudo systemctl start "user@$uid.service"
 runtime="/run/user/$uid"
+if [ ! -S "$runtime/bus" ]; then
+    sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime"         DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/systemd/private"         systemctl --user start dbus.socket
+fi
 attempt=0
 while [ ! -S "$runtime/bus" ] && [ "$attempt" -lt 20 ]; do
     sleep 1
