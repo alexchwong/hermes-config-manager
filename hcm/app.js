@@ -34,6 +34,7 @@ function report(error) {
 api("/api/overview").then((overview) => {
     byId("platform").textContent = overview.platform;
     byId("wsl-controls").hidden = !overview.platform.includes("WSL2");
+    byId("ssh-controls").hidden = !overview.platform.includes("WSL2");
     byId("path").value = overview.defaultPath;
     for (const [name, path] of Object.entries(overview.commands)) {
         const term = document.createElement("dt");
@@ -320,6 +321,77 @@ byId("service-apply").addEventListener("click", async () => {
             result = await api("/api/service/result");
         } while (result.status === "pending");
         status.textContent = result.message;
+    } catch (error) {
+        report(error);
+    }
+});
+
+let sshCode = null;
+function clearSshPlan() {
+    sshCode = null;
+    byId("ssh-preview").hidden = true;
+}
+byId("ssh-cancel").addEventListener("click", clearSshPlan);
+byId("ssh-plan").addEventListener("click", async () => {
+    clearSshPlan();
+    try {
+        const result = await api("/api/ssh/plan", {});
+        sshCode = result.code;
+        byId("ssh-commands").textContent = [
+            result.effect, result.configuration,
+            ...[...result.diagnostics, ...result.argv].map((argv) => argv.join(" ")),
+        ].join("\n");
+        byId("ssh-preview").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+byId("ssh-apply").addEventListener("click", async () => {
+    if (!sshCode) return;
+    const code = sshCode;
+    clearSshPlan();
+    try {
+        await api("/api/ssh/apply", {code});
+        status.textContent = "Complete authentication in the terminal.";
+        let result;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            result = await api("/api/ssh/result");
+        } while (result.status === "pending");
+        status.textContent = result.message;
+    } catch (error) {
+        report(error);
+    }
+});
+
+let keyCode = null;
+function clearKeyPlan() {
+    keyCode = null;
+    byId("ssh-key-preview").hidden = true;
+}
+byId("ssh-key").addEventListener("input", clearKeyPlan);
+byId("ssh-key-cancel").addEventListener("click", clearKeyPlan);
+byId("ssh-key-plan").addEventListener("click", async () => {
+    clearKeyPlan();
+    try {
+        const key = byId("ssh-key").value;
+        const plan = await api("/api/ssh-key/plan", {key});
+        if (byId("ssh-key").value !== key) return;
+        keyCode = plan.code;
+        byId("ssh-key-detail").textContent = "Add " + plan.fingerprint + " to " + plan.target + " for loopback connections.";
+        byId("ssh-key-preview").hidden = false;
+    } catch (error) {
+        report(error);
+    }
+});
+byId("ssh-key-apply").addEventListener("click", async () => {
+    if (!keyCode) return;
+    const code = keyCode;
+    clearKeyPlan();
+    try {
+        const result = await api("/api/ssh-key/apply", {code});
+        byId("ssh-key").value = "";
+        status.textContent = "Key verified. Connect Windows Desktop as " + result.user + " to " + result.host + ":" + result.port + ".";
     } catch (error) {
         report(error);
     }

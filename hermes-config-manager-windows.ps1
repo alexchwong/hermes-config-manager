@@ -15,6 +15,7 @@ $backup = Join-Path $state "wsl-$Distro.original"
 $startup = [Environment]::GetFolderPath('Startup')
 $link = Join-Path $startup "HermesConfigManager-$Distro.lnk"
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
+$desktopKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519_hermes'
 
 function Merge-Mirrored([string]$content) {
     $newline = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -69,11 +70,34 @@ function Send-Status([string]$configured) {
     if ($LASTEXITCODE -ne 0) { throw 'The distro refused the private status file.' }
 }
 
+function Ensure-DesktopKey {
+    $publicKey = "$desktopKey.pub"
+    if ([bool](Test-Path -LiteralPath $desktopKey) -ne [bool](Test-Path -LiteralPath $publicKey)) {
+        throw 'The Desktop key pair is incomplete. Resolve it before setup.'
+    }
+    if (-not (Test-Path -LiteralPath $desktopKey)) {
+        if (-not $PSCmdlet.ShouldProcess($desktopKey, 'Generate the local Windows Desktop Ed25519 key pair')) { return }
+        $keygen = Get-Command ssh-keygen.exe -ErrorAction Stop
+        New-Item -ItemType Directory -Path (Split-Path -Parent $desktopKey) -Force | Out-Null
+        & $keygen.Source -q -t ed25519 -f $desktopKey
+        if ($LASTEXITCODE -ne 0) { throw 'Ed25519 key creation failed.' }
+    }
+    $public = Get-Content -LiteralPath $publicKey -Raw
+    if ($public -notmatch '^ssh-ed25519\s+[A-Za-z0-9+/=]+(?:\s+[^\r\n]+)?\s*$') {
+        throw 'The public key file is not a single Ed25519 key.'
+    }
+    if ($PSCmdlet.ShouldProcess('Windows clipboard', 'Copy the Desktop public key')) {
+        Set-Clipboard -Value $public.Trim()
+        Write-Output "Copied the public key. Paste it into the Windows Desktop connection section. Private key path: $desktopKey"
+    }
+}
+
 if ($Setup) {
     if (Test-Path -LiteralPath $record) {
         $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
         if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Review it before continuing.' }
         if ($PSCmdlet.ShouldProcess($Distro, 'Refresh WSL status')) { Send-Status 'mirrored' }
+        Ensure-DesktopKey
         Write-Output 'WSL setup is already recorded for this distro.'
         return
     }
@@ -93,6 +117,7 @@ if ($Setup) {
     $shortcut.Arguments = "-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`" -Run -Distro $Distro"
     $shortcut.Save()
     Send-Status 'mirrored'
+    Ensure-DesktopKey
     Write-Output 'Restart WSL from Windows to apply mirrored networking. The recorded mode is configured state.'
 } elseif ($Run) {
     if (-not (Test-Path -LiteralPath $record)) { throw 'Complete WSL setup before starting this distro.' }

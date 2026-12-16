@@ -61,6 +61,23 @@
 <button id="wsl-cancel" class="secondary" type="button">Cancel</button>
 </div>
 </section>
+<section id="ssh-controls" aria-labelledby="ssh" hidden>
+<h2 id="ssh">Windows Desktop connection</h2>
+<button id="ssh-plan" type="button">Preview local SSH service</button>
+<div id="ssh-preview" hidden>
+<pre id="ssh-commands"></pre>
+<button id="ssh-apply" type="button">Confirm and open terminal</button>
+<button id="ssh-cancel" class="secondary" type="button">Cancel</button>
+</div>
+<label for="ssh-key">Windows Desktop Ed25519 public key</label>
+<input id="ssh-key" type="text" autocomplete="off" spellcheck="false">
+<button id="ssh-key-plan" type="button">Preview public key</button>
+<div id="ssh-key-preview" hidden>
+<p id="ssh-key-detail"></p>
+<button id="ssh-key-apply" type="button">Confirm public key</button>
+<button id="ssh-key-cancel" class="secondary" type="button">Cancel</button>
+</div>
+</section>
 <section aria-labelledby="prerequisites">
 <h2 id="prerequisites">System prerequisites</h2>
 <label for="prerequisite-kind">Action</label>

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+from hcm import ssh_setup
 from hcm.ini import HARDENING, merge, observed_wsl_config
 from hcm.workspace import private_directory
 
@@ -153,11 +154,33 @@ def materialize_wsl(state, plan):
     return path
 
 
+def ssh_plan(state, nonce):
+    if "wsl2" not in os.uname().release.lower():
+        raise ValueError("Same-machine SSH setup is available only under WSL2.")
+    owner, source, steps, check, recovery = ssh_setup.plan_parts(state, nonce)
+    plan = with_sudo(steps, "Install a dedicated loopback-only, key-only WSL SSH service.")
+    plan["argv"].insert(-1, [SUDO, "-n", "--", *recovery])
+    return {**plan, "kind": "ssh", "nonce": nonce, "user": owner, "source": str(source),
+            "configuration": ssh_setup.content(owner), "recovery": recovery, "effective_check": check}
+
+
+def materialize_ssh(plan):
+    target = Path(plan["source"])
+    descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(plan["configuration"].encode())
+        output.flush()
+        os.fsync(output.fileno())
+    return target
+
+
 def current_plan(state, plan):
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
         return wsl_plan(state, plan.get("nonce"))
+    if plan.get("kind") == "ssh":
+        return ssh_plan(state, plan.get("nonce"))
     if plan.get("kind") in {"group", "linger", "libatomic", "compiler"}:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
 
@@ -230,6 +253,7 @@ def run(state, code):
         return 1
     os.close(descriptor)
     payload = None
+    started = False
     try:
         print(f"Plan {code[:12]}", flush=True)
         print(plan["effect"], flush=True)
@@ -240,10 +264,16 @@ def run(state, code):
             raise ValueError("Target state changed during authentication.")
         if plan["kind"] == "wsl":
             payload = materialize_wsl(state, plan)
+        elif plan["kind"] == "ssh":
+            payload = materialize_ssh(plan)
         for action in plan["actions"]:
+            if plan["kind"] == "ssh":
+                started = True
             process = invoke([SUDO, "-n", "--", *action], capture=True, timeout=900)
             if process.returncode:
                 raise ValueError("Privileged operation failed. Inspect completed steps before retrying.")
+            if plan["kind"] == "ssh" and action == plan["effective_check"]:
+                ssh_setup.verify_effective(process.stdout)
             result["completed"].append(action)
             result["remaining"].pop(0)
         if plan["kind"] == "docker":
@@ -256,6 +286,12 @@ def run(state, code):
             if hashlib.sha256(observed.encode()).hexdigest() != plan["result_hash"]:
                 raise ValueError("The resulting WSL configuration could not be verified.")
             result.update(status="restart required", message="WSL configuration written. Restart WSL from Windows and verify the settings.", backup=plan["backup"])
+        elif plan["kind"] == "ssh":
+            listeners = invoke(["/usr/bin/ss", "-H", "-ltn"], capture=True)
+            if listeners.returncode:
+                raise ValueError("SSH listener inspection was unavailable.")
+            ssh_setup.verify_listeners(listeners.stdout)
+            result.update(status="verified", message="Key-only WSL SSH listens on 127.0.0.1:2222.")
         elif plan["kind"] == "group":
             group = grp.getgrnam("docker")
             if group.gr_gid != plan["gid"] or plan["owner"] not in group.gr_mem:
@@ -277,6 +313,13 @@ def run(state, code):
     except (OSError, subprocess.SubprocessError):
         pass
     finally:
+        if started and result["status"] != "verified":
+            try:
+                recovery = invoke([SUDO, "-n", "--", *plan["recovery"]], capture=True)
+                if recovery.returncode:
+                    result["message"] += " Automatic SSH shutdown failed; inspect listener state immediately."
+            except (OSError, subprocess.SubprocessError):
+                result["message"] += " Automatic SSH shutdown was interrupted."
         try:
             if invoke([SUDO, "-k"], capture=True).returncode:
                 result.update(status="failed", message="Could not invalidate the sudo ticket.")
