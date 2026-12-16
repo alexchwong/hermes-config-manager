@@ -39,7 +39,7 @@ def operation(call, name, request, success="verified", confirmed=None):
     raise AssertionError(f"The {name} operation did not finish.")
 
 
-def qualify_agents(call):
+def setup_workspace(call):
     import yaml
     home = Path.home()
     hermes = home / ".hermes"
@@ -49,13 +49,19 @@ def qualify_agents(call):
                         "base_url": "http://127.0.0.1:1234/v1"}
     current["terminal"] = {"backend": "local", "cwd": "."}
     (hermes / "config.yaml").write_text(yaml.safe_dump(current))
+    workspace_plan = call("/api/workspace/plan", {"path": str(workspace)})
+    call("/api/workspace/apply", {"id": workspace_plan["id"], "code": workspace_plan["code"]})
+    return hermes, workspace
+
+
+def qualify_agents(call):
+    hermes, workspace = setup_workspace(call)
+    home = hermes.parent
     agents = hermes / "profiles"
     cloud_template = agents / "cloud"
     cloud_template.mkdir(parents=True)
     (cloud_template / "config.yaml").write_text(
         'model:\n  provider: openai-codex\n  default: fixture-cloud\ngateway:\n  standalone: true\n')
-    workspace_plan = call("/api/workspace/plan", {"path": str(workspace)})
-    call("/api/workspace/apply", {"id": workspace_plan["id"], "code": workspace_plan["code"]})
     operation(call, "tooling", {})
     assert (hermes / "skills/agent-admin/spawn-agent/SKILL.md").is_file()
     print("PASS: installed reviewed default skill and verified the real lock")
@@ -109,3 +115,23 @@ def qualify_agents(call):
     assert (workspace / "local-agents/skill-host").is_dir()
     assert not (agents / "skill-host").exists()
     print("PASS: profile editing and scoped vendor deletion preserve unrelated workspace data")
+
+
+def qualify_profile_removal(call):
+    hermes, workspace = setup_workspace(call)
+    with ThreadingHTTPServer(("127.0.0.1", 1234), LocalModel) as endpoint:
+        fixture = threading.Thread(target=endpoint.serve_forever, daemon=True)
+        fixture.start()
+        try:
+            operation(call, "create", {"mode": "host", "name": "remove-test", "role": "Disposable profile."})
+        finally:
+            endpoint.shutdown()
+    plan = call("/api/agents/delete/plan", {"name": "remove-test", "workspace": False})
+    assert plan["defaultGateway"], "A running default gateway is needed for this fixture."
+    operation(call, "delete", {"name": "remove-test", "workspace": False}, confirmed="remove-test")
+    assert not (hermes / "profiles/remove-test").exists()
+    assert (workspace / "local-agents/remove-test").is_dir()
+    service = subprocess.run(["systemctl", "--user", "is-active", "hermes-gateway.service"],
+                             check=True, capture_output=True, text=True, timeout=10)
+    assert service.stdout.strip() == "active"
+    print("PASS: real profile deletion, retained workspace and restored default gateway")

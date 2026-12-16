@@ -111,7 +111,9 @@ def cloud_credential_sources(home):
         for provider, value in entries.items():
             if value:
                 names.add(provider if re.fullmatch(r"[a-z0-9_-]{1,50}", provider) else "unrecognized provider")
-    if os.path.lexists(home / ".codex/auth.json") or os.environ.get("CODEX_HOME"):
+    override = os.environ.get("CODEX_HOME")
+    external = Path(override).expanduser() if override else home / ".codex"
+    if not external.is_absolute() or os.path.lexists(external / "auth.json") or os.path.lexists(home / ".codex/auth.json"):
         names.add("Codex CLI login store")
     return sorted(names)
 

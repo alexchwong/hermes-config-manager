@@ -16,7 +16,7 @@ from hcm.agent_tooling import write_file
 from hcm.agents import check_docker_probe, vendor_environment
 from hcm.discovery import query
 from hcm.privilege import write_record
-from hcm.services import ENGINE, trusted_hermes
+from hcm.services import ENGINE, GATEWAY_UNIT, USER_SYSTEMCTL, trusted_hermes
 from hcm.vendor import run_bounded
 from hcm.workspace import private_directory
 
@@ -181,10 +181,17 @@ def preview(home, state, action, data):
         if data["workspace"] and own is None:
             raise ValueError("The workspace of this externally managed profile could not be identified safely.")
         workspace_identity = safe_tree(home, own) if data["workspace"] else None
+        gateways = dispatch.running_gateways(dispatch.homes(home))
+        default_running = GATEWAY_UNIT in gateways
         plan.update(workspace=data["workspace"], workspacePath=str(own) if own else None,
                     workspaceIdentity=workspace_identity, identity=snapshot,
                     argv=[launcher, "profile", "delete", name, "--yes"],
+                    defaultGateway=default_running,
+                    gatewayActions=[USER_SYSTEMCTL + [verb, GATEWAY_UNIT] for verb in ("stop", "start", "is-active")]
+                    if default_running else [],
                     effect="Delete the named profile and selected containers."
+                           + (" Briefly pause the default gateway while Hermes settles the removed profile's routing records."
+                              if default_running else "")
                            + (" Delete its workspace data." if data["workspace"] else " Keep its workspace data."))
     else:
         raise ValueError("Unknown profile maintenance operation.")
@@ -203,8 +210,16 @@ def paused_profile(home, profile, plan, changes):
     handle = None
     restore_failed = False
     try:
+        handle = os.open(profile / "gateway.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDONLY, 0o600)
+        locked = False
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            locked = True
+        else:
+            fcntl.flock(handle, fcntl.LOCK_UN)
         pid = read_optional(profile / "gateway.pid")
-        if pid is not None:
+        if pid is not None or locked:
             process = subprocess.run(
                 ["/usr/bin/setpriv", "--no-new-privs", *plan["gateway"]], cwd=home,
                 env=vendor_environment(home, home / ".hermes"), stdout=subprocess.DEVNULL,
@@ -212,8 +227,7 @@ def paused_profile(home, profile, plan, changes):
             )
             if process.returncode:
                 raise ValueError("Hermes could not pause the profile safely.")
-        handle = os.open(profile / "gateway.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDONLY, 0o600)
-        for _ in range(30):
+        for _ in range(170):
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
@@ -263,6 +277,20 @@ def remove_containers(plan):
             raise ValueError("The container's removal could not be verified.")
 
 
+@contextmanager
+def pause_default_gateway(plan):
+    if plan.get("defaultGateway"):
+        dispatch.service_action("stop", GATEWAY_UNIT)
+        try:
+            yield
+        finally:
+            dispatch.service_action("start", GATEWAY_UNIT)
+            if query([*USER_SYSTEMCTL, "is-active", GATEWAY_UNIT]) != "active":
+                raise ValueError("The default gateway could not be verified after profile deletion.")
+    else:
+        yield
+
+
 def run(home, state, plan, operation):
     result = {"status": "failed", "message": "Profile maintenance stopped. Inspect the current state."}
     changes = []
@@ -270,7 +298,7 @@ def run(home, state, plan, operation):
         if preview(home, state, plan["action"], plan) != plan:
             raise ValueError("The profile, selected files or gateway state changed after preview.")
         profile = Path(plan["profile"])
-        with paused_profile(home, profile, plan, changes):
+        with pause_default_gateway(plan), paused_profile(home, profile, plan, changes):
             remove_containers(plan)
             record = Path(plan["record"])
             if plan["action"] == "sandbox-prepare":
@@ -281,8 +309,10 @@ def run(home, state, plan, operation):
                 status, _ = run_bounded(
                     ["/usr/bin/setpriv", "--no-new-privs", *plan["argv"]], home=home,
                     env=vendor_environment(home, home / ".hermes"), timeout=80)
-                if status or profile.exists():
-                    raise ValueError("Hermes did not verify removal of the profile.")
+                if profile.exists():
+                    raise ValueError("The vendor command could not remove the profile folder.")
+                if status:
+                    raise ValueError("The profile folder was removed, but Hermes returned an incomplete removal result.")
                 if plan["workspace"]:
                     workspace = Path(plan["workspacePath"])
                     if safe_tree(home, workspace) != plan["workspaceIdentity"]:

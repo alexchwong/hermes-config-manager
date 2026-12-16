@@ -78,6 +78,9 @@ def main():
             if os.environ.get("HCM_QUALIFY_AGENTS") == "1":
                 from slice2_gui import qualify_agents
                 qualify_agents(call)
+            if os.environ.get("HCM_QUALIFY_PROFILE_REMOVAL") == "1":
+                from slice2_gui import qualify_profile_removal
+                qualify_profile_removal(call)
 
             if os.environ.get("HCM_QUALIFY_DESKTOP") == "1":
                 desktop = call("/api/service/plan", {"kind": "desktop"})

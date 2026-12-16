@@ -3,11 +3,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import call, patch
 
 from hcm.dispatch import edit_list, recover_interrupted
 from hcm.discovery import safe_load
 from hcm.privacy import remove_keys
-from hcm.profile_management import safe_tree
+from hcm.profile_management import pause_default_gateway, safe_tree
+from hcm.services import GATEWAY_UNIT
 
 
 class AgentFilesTest(unittest.TestCase):
@@ -70,3 +72,11 @@ class AgentFilesTest(unittest.TestCase):
             (profile / "fixture.gguf").write_text("fixture")
             with self.assertRaisesRegex(ValueError, "model data"):
                 safe_tree(home, profile)
+
+    def test_profile_removal_failure_restarts_the_previously_active_gateway(self):
+        with patch("hcm.profile_management.dispatch.service_action") as action, \
+             patch("hcm.profile_management.query", return_value="active"):
+            with self.assertRaisesRegex(ValueError, "synthetic removal failed"):
+                with pause_default_gateway({"defaultGateway": True}):
+                    raise ValueError("synthetic removal failed")
+        self.assertEqual(action.call_args_list, [call("stop", GATEWAY_UNIT), call("start", GATEWAY_UNIT)])

@@ -80,6 +80,7 @@ async function previewAgentPlan(action, request) {
             details = [plan.effect, plan.profile, plan.workspacePath || plan.workspace,
                 ...plan.gateway, ...plan.containers.map((item) => "Container " + item.id)];
             if (action === "modify") details.push(plan.mode, plan.role, plan.rules);
+            if (plan.gatewayActions) details.push(...plan.gatewayActions.map((argv) => argv.join(" ")));
             break;
         case "sandbox-prepare":
             details = [plan.effect, plan.sandbox, ...plan.containers.map((item) => "Container " + item.id)];
