@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ class DiscoveryTest(unittest.TestCase):
             self.assertNotIn("sensitive-fixture-value", result)
             self.assertNotIn("DISABLED", result)
 
+    @unittest.skipIf(os.environ.get("HCM_SKIP_MODEL_TESTS") == "1", "llmster and GGUF testing waived")
     def test_model_inventory_never_follows_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

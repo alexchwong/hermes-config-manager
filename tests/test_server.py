@@ -78,3 +78,26 @@ class LocalSessionTest(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o755)
         self.assertEqual(self.apply(plan)[0], 200)
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+
+    def test_backup_preview_cancel_and_apply_through_loopback(self):
+        state = self.server.workspace.state
+        directory = state / ("service-" + "a" * 64 + "-backup")
+        directory.mkdir(mode=0o700)
+        journal = directory.with_name(directory.name[:-7] + ".json")
+        journal.write_text('{"status":"verified"}')
+        journal.chmod(0o600)
+        backup = directory / ".env"
+        backup.write_text("KEY=synthetic-private-value\n")
+        backup.chmod(0o600)
+        status, inventory = self.request("/api/maintenance", **self.auth())
+        self.assertEqual(status, 200)
+        self.assertNotIn("synthetic-private-value", json.dumps(inventory))
+        _, plan = self.request("/api/maintenance/plan", "POST",
+                               {"action": "backups", "ids": [inventory["backups"][0]["id"]]}, **self.auth())
+        self.assertTrue(backup.exists())
+        self.assertEqual(self.request("/api/maintenance/apply", "POST", {"code": "wrong"}, **self.auth())[0], 409)
+        self.assertTrue(backup.exists())
+        self.assertEqual(self.request("/api/maintenance/apply", "POST", {"code": plan["code"]}, **self.auth())[0], 202)
+        self.server.vendor_job[0].join(timeout=3)
+        self.assertEqual(self.request("/api/maintenance/result", **self.auth())[1]["status"], "verified")
+        self.assertFalse(backup.exists())

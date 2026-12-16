@@ -13,9 +13,9 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from hcm import agent_tooling, agents, confinement, dispatch, privacy, profile_management, services, ssh_setup, vendor
+from hcm import agent_tooling, agents, confinement, dispatch, maintenance, models, privacy, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, discover, pending_operations, windows_status, wsl_hardening
-from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, prerequisite_plan, ssh_plan, write_record, wsl_plan, wsl_restore_plan
+from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
 
 
@@ -73,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             filename, mime = assets[self.path]
             self.reply(200, Path(__file__).with_name(filename).read_bytes(), mime + "; charset=utf-8")
         elif self.path in ("/api/docker/result", "/api/wsl/result", "/api/wsl-restore/result",
-                           "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result"):
+                           "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result", "/api/docker-remove/result", "/api/ssh-remove/result", "/api/legacy-model-migrate/result", "/api/legacy-gateway-migrate/result"):
             job = self.server.popup
             if job is None:
                 self.reply(404, {"error": "No installation started in this session."})
@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
             if process.poll() is not None and result["status"] == "pending":
                 result = {"status": "interrupted", "message": "Terminal closed before the result was verified."}
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running.")})
-        elif self.path in ("/api/hermes/result", "/api/service/result", "/api/agents/result"):
+        elif self.path in ("/api/hermes/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result"):
             job = self.server.vendor_job
             if job is None:
                 self.reply(404, {"error": "No user operation started in this session."})
@@ -98,6 +98,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"assets": entries})
         elif self.path == "/api/agents/confinement":
             self.reply(200, {"profiles": confinement.inventory(self.server.workspace.home, self.server.workspace.state)})
+        elif self.path == "/api/maintenance":
+            try:
+                self.reply(200, {"backups": maintenance.inventory(self.server.workspace.state)})
+            except (OSError, ValueError):
+                self.reply(409, {"error": "The backup inventory could not be read."})
+        elif self.path == "/api/models":
+            try:
+                self.reply(200, models.status(self.server.workspace.state))
+            except (OSError, ValueError):
+                self.reply(409, {"error": "The selected model source could not be read."})
         elif self.path == "/api/agents/dispatch":
             try:
                 self.reply(200, {"profiles": dispatch.configuration(self.server.workspace.home)})
@@ -144,6 +154,44 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.clear()
                 self.server.plans[plan_id] = (code, plan)
                 self.reply(200, {"id": plan_id, "code": code, **plan})
+            elif self.path == "/api/maintenance/plan":
+                plan = maintenance.preview(self.server.workspace.home, self.server.workspace.state, request)
+                code = code_for(plan)
+                self.server.plans.clear()
+                self.server.plans["maintenance"] = (code, plan)
+                self.reply(200, {"code": code, **plan})
+            elif self.path == "/api/maintenance/apply":
+                approved = self.server.plans.get("maintenance")
+                if approved is None or request.get("code") != approved[0]:
+                    raise ValueError("Review the maintenance plan before confirming.")
+                code, plan = self.server.plans.pop("maintenance")
+                state = self.server.workspace.state
+                pending = state / f"service-{code}.json"
+                write_record(pending, {"status": "pending", "plan": plan})
+                worker = threading.Thread(target=maintenance.run,
+                                          args=(self.server.workspace.home, state, plan, pending))
+                self.server.vendor_job = (worker, pending)
+                worker.start()
+                self.reply(202, {"status": "pending"})
+            elif self.path == "/api/models/plan":
+                plan = models.preview(self.server.workspace.home, self.server.workspace.state, self.server.platform, request)
+                code = code_for(plan)
+                self.server.plans.clear()
+                self.server.plans["model"] = (code, plan)
+                self.reply(200, {"code": code, **plan})
+            elif self.path == "/api/models/apply":
+                approved = self.server.plans.get("model")
+                if approved is None or request.get("code") != approved[0]:
+                    raise ValueError("Review the model plan before confirming.")
+                code, plan = self.server.plans.pop("model")
+                state = self.server.workspace.state
+                pending = state / f"model-operation-{code}.json"
+                write_record(pending, {"status": "pending", "plan": plan})
+                worker = threading.Thread(target=models.apply, args=(self.server.workspace.home, state,
+                                                                      self.server.platform, plan, pending))
+                self.server.vendor_job = (worker, pending)
+                worker.start()
+                self.reply(202, {"status": "pending"})
             elif self.path in ("/api/agents/create/plan", "/api/agents/tooling/plan",
                                "/api/agents/credentials/plan", "/api/agents/dispatch/plan",
                                "/api/agents/modify/plan", "/api/agents/delete/plan",
@@ -249,7 +297,7 @@ class Handler(BaseHTTPRequestHandler):
                 worker.start()
                 self.reply(202, {"status": "pending"})
             elif self.path in ("/api/docker/plan", "/api/wsl/plan", "/api/wsl-restore/plan",
-                               "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan"):
+                               "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan", "/api/docker-remove/plan", "/api/ssh-remove/plan", "/api/legacy-model-migrate/plan", "/api/legacy-gateway-migrate/plan"):
                 if not shutil.which("xterm"):
                     raise ValueError("A working xterm popup is required for sudo.")
                 kind = self.path.split("/")[2]
@@ -262,6 +310,14 @@ class Handler(BaseHTTPRequestHandler):
                     plan = ssh_plan(self.server.workspace.state, nonce)
                 elif kind == "docker":
                     plan = {**docker_plan(), "nonce": nonce}
+                elif kind == "legacy-gateway-migrate":
+                    plan = legacy_gateway_plan(self.server.workspace.state, nonce)
+                elif kind == "legacy-model-migrate":
+                    plan = legacy_model_plan(self.server.workspace.state, nonce)
+                elif kind == "ssh-remove":
+                    plan = ssh_remove_plan(request.get("package"), nonce)
+                elif kind == "docker-remove":
+                    plan = docker_remove_plan(request.get("package"), nonce, request.get("replace", False))
                 elif kind == "agent-sandbox":
                     plan = agent_sandbox_plan(self.server.workspace.state, request.get("name"), nonce)
                 else:
@@ -274,12 +330,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans[kind] = (code, plan)
                 self.reply(200, {"code": code, **plan})
             elif self.path in ("/api/docker/apply", "/api/wsl/apply", "/api/wsl-restore/apply",
-                               "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply"):
+                               "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply", "/api/docker-remove/apply", "/api/ssh-remove/apply", "/api/legacy-model-migrate/apply", "/api/legacy-gateway-migrate/apply"):
                 kind = self.path.split("/")[2]
                 approved = self.server.plans.get(kind)
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Review this plan before confirming.")
                 code, plan = approved
+                if kind == "docker-remove" and request.get("confirmation") != plan["package"]:
+                    raise ValueError("Type the package name exactly to confirm removal.")
+                if kind == "ssh-remove" and plan["package"] and request.get("confirmation") != "openssh-server":
+                    raise ValueError("Type openssh-server exactly to confirm package removal.")
                 if kind == "agent-sandbox" and request.get("confirmation") != plan["name"]:
                     raise ValueError("Type the profile name exactly to confirm the sandbox removal.")
                 del self.server.plans[kind]

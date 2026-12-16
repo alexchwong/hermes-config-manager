@@ -35,6 +35,14 @@ api("/api/overview").then((overview) => {
     byId("platform").textContent = overview.platform;
     byId("wsl-controls").hidden = !overview.platform.includes("WSL2");
     byId("ssh-controls").hidden = !overview.platform.includes("WSL2");
+    for (const id of ["ssh-remove-control", "ssh-remove-package-control", "maintenance-key", "maintenance-key-label",
+        "maintenance-key-remove", "windows-removal"]) {
+        byId(id).hidden = !overview.platform.includes("WSL2");
+    }
+    const modelHost = overview.platform.includes("WSL2") ? "wsl" : "native";
+    byId("model-source").querySelectorAll("option[data-host]").forEach((option) => {
+        if (option.dataset.host !== modelHost) option.remove();
+    });
     byId("path").value = overview.defaultPath;
     for (const [name, path] of Object.entries(overview.commands)) {
         const term = document.createElement("dt");
@@ -47,6 +55,65 @@ api("/api/overview").then((overview) => {
         status.textContent = "Incomplete operations or workspace changes: " + overview.pending.join(", ");
     }
 }).catch(report);
+
+let selectedModelPlan = null;
+const modelStatus = byId("model-status");
+api("/api/models").then((result) => {
+    modelStatus.textContent = result.message;
+    if (result.settings.source !== "unconfigured") {
+        byId("model-source").value = result.settings.source;
+        byId("model-name").value = result.settings.model || "";
+        byId("model-context").value = result.settings.context || 2048;
+    }
+}).catch(report);
+
+function clearModelPlan() {
+    selectedModelPlan = null;
+    byId("model-preview").hidden = true;
+}
+
+byId("model-cancel").addEventListener("click", clearModelPlan);
+byId("model-form").addEventListener("input", clearModelPlan);
+byId("model-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearModelPlan();
+    try {
+        const plan = await api("/api/models/plan", {
+            action: event.submitter.name, source: byId("model-source").value, model: byId("model-name").value,
+            context: Number(byId("model-context").value), gpu: byId("model-gpu").value,
+        });
+        byId("model-detail").textContent = [plan.effect, plan.entry.source, plan.entry.model,
+            plan.windowsCommand, ...(plan.files || []), ...(plan.argv || []).map((args) => args.join(" ")),
+            ...(plan.lms || []).map((args) => args.join(" ")), "Plan " + plan.code.slice(0, 12)].filter(Boolean).join("\n");
+        selectedModelPlan = plan;
+        byId("model-preview").hidden = false;
+    } catch (error) {
+        modelStatus.textContent = error.message;
+    }
+});
+byId("model-confirm").addEventListener("click", async () => {
+    if (!selectedModelPlan) return;
+    const plan = selectedModelPlan;
+    clearModelPlan();
+    try {
+        await api("/api/models/apply", {code: plan.code});
+        modelStatus.textContent = "Applying the model plan.";
+        const timer = window.setInterval(async () => {
+            try {
+                const result = await api("/api/models/result");
+                if (result.status !== "pending") {
+                    window.clearInterval(timer);
+                    modelStatus.textContent = [result.message, plan.windowsCommand].filter(Boolean).join("\n");
+                }
+            } catch (error) {
+                window.clearInterval(timer);
+                modelStatus.textContent = error.message;
+            }
+        }, 1000);
+    } catch (error) {
+        modelStatus.textContent = error.message;
+    }
+});
 
 let pendingAgentPlan = null;
 function clearAgentPlan() {
@@ -139,8 +206,9 @@ byId("agent-confirm").addEventListener("click", async () => {
 byId("agent-maintenance").addEventListener("input", clearAgentPlan);
 byId("agent-maintenance").addEventListener("submit", (event) => {
     event.preventDefault();
-    previewAgentPlan(event.submitter.name, {
-        name: byId("maintenance-name").value, mode: byId("maintenance-mode").value,
+    const repair = event.submitter.name === "repair-mounts";
+    previewAgentPlan(repair ? "modify" : event.submitter.name, {
+        repair, name: byId("maintenance-name").value, mode: byId("maintenance-mode").value,
         role: byId("maintenance-role").value || null, rules: byId("maintenance-rules").value || null,
         workspace: byId("maintenance-workspace").checked,
     });
@@ -606,5 +674,79 @@ byId("ssh-key-apply").addEventListener("click", async () => {
         status.textContent = "Key verified. Connect Windows Desktop as " + result.user + " to " + result.host + ":" + result.port + ".";
     } catch (error) {
         report(error);
+    }
+});
+
+let maintenancePlan = null;
+const maintenanceStatus = byId("maintenance-status");
+
+function clearMaintenance() {
+    maintenancePlan = null;
+    byId("maintenance-preview").hidden = true;
+}
+
+byId("maintenance-cancel").addEventListener("click", clearMaintenance);
+byId("maintenance-form").addEventListener("input", clearMaintenance);
+byId("backups-load").addEventListener("click", async () => {
+    clearMaintenance();
+    try {
+        const {backups} = await api("/api/maintenance");
+        const list = byId("backup-list");
+        list.querySelectorAll("label").forEach((element) => element.remove());
+        for (const item of backups) {
+            list.append(checkbox(item.id, [item.name, item.source, item.date,
+                item.credentialRisk ? "may contain credentials" : ""].filter(Boolean).join(" · ")));
+        }
+        maintenanceStatus.textContent = backups.length ? "" : "No eligible private backups found.";
+    } catch (error) {
+        maintenanceStatus.textContent = error.message;
+    }
+});
+byId("maintenance-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearMaintenance();
+    try {
+        const action = event.submitter.name;
+        const plan = action === "docker-remove" || action === "docker-replace"
+            ? await api("/api/docker-remove/plan", {package: action === "docker-replace" ? "docker-ce" : byId("docker-remove-package").value, replace: action === "docker-replace"})
+            : ["legacy-model-migrate", "legacy-gateway-migrate"].includes(action) ? await api("/api/" + action + "/plan", {})
+            : action === "ssh-remove" ? await api("/api/ssh-remove/plan", {package: byId("ssh-remove-package").checked})
+            : await api("/api/maintenance/plan", {action, ids: selectedValues("backup-list"), key: byId("maintenance-key").value});
+        const details = plan.ids || plan.files || plan.tooling?.files || plan.images || [];
+        byId("maintenance-details").textContent = [plan.effect, ...details, ...(plan.transaction || []),
+            ...(plan.argv || []).map((line) => line.join(" ")), ...(plan.userActions || []).map((line) => line.join(" ")),
+            ...(plan.rollback || []).map((line) => "Manual reactivation " + line.join(" ")), "Plan " + plan.code.slice(0, 12)].join("\n");
+        maintenancePlan = plan;
+        byId("maintenance-preview").hidden = false;
+    } catch (error) {
+        maintenanceStatus.textContent = error.message;
+    }
+});
+byId("maintenance-apply").addEventListener("click", async () => {
+    if (!maintenancePlan) return;
+    const {code, kind, package: packageName} = maintenancePlan;
+    const endpoint = ["ssh-remove", "legacy-model-migrate", "legacy-gateway-migrate"].includes(kind) ? "/api/" + kind : packageName ? "/api/docker-remove" : "/api/maintenance";
+    const packageToConfirm = typeof packageName === "string" ? packageName
+        : kind === "ssh-remove" && packageName ? "openssh-server" : null;
+    const confirmation = packageToConfirm ? window.prompt("Type " + packageToConfirm + " to confirm removal.") : undefined;
+    if (packageToConfirm && confirmation !== packageToConfirm) return;
+    clearMaintenance();
+    try {
+        await api(endpoint + "/apply", {code, confirmation});
+        maintenanceStatus.textContent = "Applying maintenance plan.";
+        const timer = window.setInterval(async () => {
+            try {
+                const result = await api(endpoint + "/result");
+                if (result.status !== "pending") {
+                    window.clearInterval(timer);
+                    maintenanceStatus.textContent = result.message;
+                }
+            } catch (error) {
+                window.clearInterval(timer);
+                maintenanceStatus.textContent = error.message;
+            }
+        }, 1000);
+    } catch (error) {
+        maintenanceStatus.textContent = error.message;
     }
 });

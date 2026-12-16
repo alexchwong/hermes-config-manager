@@ -27,7 +27,7 @@ Run the app as your regular Linux user. To enable the popup on Ubuntu, install x
 
 ## Launch the app
 
-From an extracted candidate or a checkout of the app, run this in Ubuntu.
+Extract the candidate ZIP into `~/.local/share/hermes-config-manager/` in your Ubuntu home. From that directory or a development checkout, run:
 
 ```sh
 ./hermes-config-manager
@@ -52,6 +52,10 @@ Under **Agents**, install the default agent tooling after you have created a wor
 
 Use **Check confinement** to compare a managed profile's configuration and running container with its recorded policy. Use **Kanban** to review which profiles can receive tasks. **Privacy** shows credential key names and lets you preview removal of copied keys from a cloud profile.
 
+Under **Model source**, select cloud only or a local source. Enter the model key reported by `lms ls`, choose the context length, and preview the settings. On Linux, install the official llmster runtime yourself before using the app’s start and stop previews. Those previews manage the local service and watchdog. On WSL2, the Windows source preview gives you a PowerShell command to run on Windows. The separate generation check sends a fixed prompt and reports the loaded context when the server provides it.
+
+Under **Maintenance and backups**, preview Hermes and sandbox image updates, repair the default tooling, or select private backups to remove. To repair the recorded Docker mounts for an existing confined profile, use **Agents → Modify or delete a named profile**. Use discovery before replacing or removing an existing component.
+
 ## Windows 11 and WSL2
 
 Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking and registers startup for that distro. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.
@@ -71,7 +75,7 @@ For native Windows Hermes Desktop, the **Windows Desktop connection** section pr
 | --- | --- |
 | Request refused | Open the full URL printed by the current terminal, including the session token. |
 | Terminal popup unavailable | Check that xterm is installed and starts in your graphical session. For WSL2, check WSLg. |
-| Sudo policy refused | The development build accepts the qualified Ubuntu classic sudo policy. It refuses passwordless or unverified policies. |
+| Sudo policy refused | The development build supports the qualified Ubuntu classic sudo and sudo-rs password-required policies. It refuses passwordless or unverified policies. |
 | Docker group inactive | Sign out and in again, then retry the engine check. |
 | Installer digest changed | The current installer needs qualification before the app can execute it. |
 

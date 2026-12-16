@@ -70,6 +70,13 @@ def verify_gateway_listener():
 
 
 def preview(home, kind):
+    if kind == "gateway-stop":
+        fragment = read_state(USER_SYSTEMCTL + ["show", "-p", "FragmentPath", "--value", GATEWAY_UNIT])
+        expected = home / ".config/systemd/user" / GATEWAY_UNIT
+        if fragment != str(expected) or expected.resolve() != expected or expected.owner() != home.owner():
+            raise ValueError("The default user gateway unit is outside the supported layout.")
+        return {"kind": kind, "actions": [USER_SYSTEMCTL + ["disable", "--now", GATEWAY_UNIT]],
+                "effect": "Stop the default user gateway and disable automatic startup."}
     if kind == "engine":
         socket_path = Path("/var/run/docker.sock")
         if not Path(ENGINE[0]).is_file() or not socket_path.is_socket():
@@ -213,6 +220,9 @@ def run(home, plan, record):
         if kind == "gateway-start":
             if read_state(USER_SYSTEMCTL + ["is-enabled", GATEWAY_UNIT]) != "enabled":
                 raise ValueError("Gateway startup succeeded but enablement could not be verified.")
+        elif kind == "gateway-stop":
+            if read_state(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", GATEWAY_UNIT]) != "inactive":
+                raise ValueError("The gateway did not verify as stopped.")
         elif kind == "gateway-install":
             loaded = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
             active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])

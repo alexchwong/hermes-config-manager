@@ -72,6 +72,7 @@
 <textarea id="maintenance-rules" rows="2" placeholder="Leave blank to keep current rules"></textarea>
 <label><input id="maintenance-workspace" type="checkbox"> Also delete the workspace when deleting this profile</label>
 <button name="modify" type="submit">Preview modifications</button>
+<button name="repair-mounts" type="submit">Preview repairing recorded Docker mounts</button>
 <button name="sandbox-prepare" class="secondary" type="submit">Preview preparing sandbox removal</button>
 <button name="agent-sandbox" class="secondary" type="submit">Preview sandbox removal terminal</button>
 <button name="delete" class="secondary" type="submit">Preview deletion</button>
@@ -106,6 +107,66 @@
 <button id="docker-apply" type="button">Confirm and open terminal</button>
 <button id="docker-cancel" class="secondary" type="button">Cancel</button>
 </div>
+</section>
+<section aria-labelledby="models">
+<h2 id="models">Model source</h2>
+<form id="model-form">
+<label for="model-source">Source</label>
+<select id="model-source">
+<option value="cloud">Cloud only</option>
+<option value="native" data-host="native">llmster on Ubuntu</option>
+<option value="wsl" data-host="wsl">llmster inside WSL2</option>
+<option value="windows-lmstudio" data-host="wsl">LM Studio on Windows</option>
+<option value="windows-llmster" data-host="wsl">llmster on Windows</option>
+</select>
+<label for="model-name">Model key from lms</label>
+<input id="model-name" maxlength="160" autocomplete="off">
+<label for="model-context">Context tokens</label>
+<input id="model-context" type="number" value="2048" min="1" max="262144">
+<label for="model-gpu">GPU offload</label>
+<select id="model-gpu"><option value="off">CPU only</option><option value="max">Maximum GPU offload</option></select>
+<button name="configure" type="submit">Preview source settings</button>
+<button name="start" type="submit">Preview starting Linux source</button>
+<button name="stop" type="submit">Preview stopping Linux source</button>
+<button name="verify" type="submit">Preview generation check</button>
+<button name="configure-profile" type="submit">Preview configuring the default profile</button>
+</form>
+<div id="model-preview" hidden>
+<pre id="model-detail"></pre>
+<button id="model-confirm" type="button">Confirm model plan</button>
+<button id="model-cancel" class="secondary" type="button">Cancel</button>
+</div>
+<p id="model-status" aria-live="polite"></p>
+</section>
+<section aria-labelledby="maintenance">
+<h2 id="maintenance">Maintenance and backups</h2>
+<form id="maintenance-form">
+<button id="backups-load" type="button">List private backups</button>
+<fieldset id="backup-list"><legend>Backups to remove</legend></fieldset>
+<button name="backups" type="submit">Preview backup removal</button>
+<button name="hermes-update" type="submit">Preview Hermes update</button>
+<button name="image" type="submit">Preview sandbox image update</button>
+<button name="tooling" type="submit">Preview tooling repair or update</button>
+<button name="remove-model-units" type="submit">Preview removing inactive model services</button>
+<label for="docker-remove-package">Docker package to remove</label>
+<select id="docker-remove-package"><option value="docker.io">docker.io</option><option value="docker-ce">docker-ce</option></select>
+<button name="docker-remove" type="submit">Preview Docker package removal</button>
+<button name="docker-replace" type="submit">Preview replacing docker-ce with docker.io</button>
+<button name="legacy-gateway-migrate" type="submit">Preview system gateway migration</button>
+<button name="legacy-model-migrate" type="submit">Preview legacy model service migration</button>
+<label id="maintenance-key-label" for="maintenance-key" hidden>Desktop public key to remove</label>
+<input id="maintenance-key" type="text" maxlength="512" autocomplete="off" hidden>
+<button id="maintenance-key-remove" name="windows-key-remove" type="submit" hidden>Preview removing the Desktop key</button>
+<label id="ssh-remove-package-control" hidden><input id="ssh-remove-package" type="checkbox"> Also remove the OpenSSH server package</label>
+<button id="ssh-remove-control" name="ssh-remove" type="submit" hidden>Preview removing the WSL Desktop SSH service</button>
+</form>
+<p id="windows-removal" hidden>On Windows, run <code>.\hermes-config-manager-windows.ps1 -Uninstall -Distro Ubuntu -WhatIf</code> with your distro name to preview WSL helper and model startup cleanup. Use Settings → Apps → Installed apps for native Windows apps, including Docker Desktop.</p>
+<div id="maintenance-preview" hidden>
+<pre id="maintenance-details"></pre>
+<button id="maintenance-apply" type="button">Confirm maintenance plan</button>
+<button id="maintenance-cancel" type="button">Cancel</button>
+</div>
+<p id="maintenance-status" aria-live="polite"></p>
 </section>
 <section aria-labelledby="hermes">
 <h2 id="hermes">Hermes Agent</h2>
@@ -170,6 +231,7 @@
 <option value="desktop">Launch Hermes Desktop</option>
 <option value="gateway-install">Install the Hermes user gateway</option>
 <option value="gateway-start">Start the installed Hermes user gateway</option>
+<option value="gateway-stop">Stop and disable the default Hermes user gateway</option>
 </select>
 <button id="service-plan" type="button">Preview user operation</button>
 <div id="service-preview" hidden>

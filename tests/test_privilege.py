@@ -1,5 +1,6 @@
+import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 from subprocess import CompletedProcess
 
 from hcm.privilege import DEFAULTS, SUDO, supported_listing, verify_policy
@@ -49,6 +50,45 @@ class PrivilegeTest(unittest.TestCase):
         tagged = default.replace("    Commands:", "    Options: !authenticate\n    Commands:")
         self.assertFalse(supported_listing(tagged, "operator", rust=True))
         self.assertFalse(supported_listing(default + tagged, "operator", rust=True))
+
+
+    @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
+    def test_batch_executes_every_confirmed_command_in_order(self):
+        import json
+        from pathlib import Path
+        import tempfile
+
+        from hcm.privilege import DPKG, code_for, run, with_sudo, write_record
+
+        actions = [["/usr/bin/apt-get", "update"],
+                   ["/usr/bin/apt-get", "install", "-y", "libatomic1"]]
+        plan = {**with_sudo(actions, "Install the library."), "kind": "libatomic"}
+        code = code_for(plan)
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            record = state / f"privilege-{code}.json"
+            write_record(record, {"status": "pending", "plan": plan})
+            completed = []
+
+            def invoke(argv, **_):
+                if argv[0] == DPKG:
+                    return result(stdout="installed")
+                if argv[:3] == [SUDO, "-n", "--"]:
+                    completed.append(argv[3:])
+                return result()
+
+            with (patch("builtins.open", mock_open()),
+                  patch("builtins.print"),
+                  patch("hcm.privilege.sys.stdin.isatty", return_value=True),
+                  patch("hcm.privilege.sys.stdout.isatty", return_value=True),
+                  patch("hcm.privilege.signal.signal"),
+                  patch("hcm.privilege.current_plan", return_value=plan),
+                  patch("hcm.privilege.verify_policy"),
+                  patch("hcm.privilege.invoke", side_effect=invoke)):
+                self.assertEqual(run(state, code), 0)
+            self.assertEqual(completed, actions)
+            self.assertEqual(len(completed), 2)
+            self.assertEqual(json.loads(record.read_text())["remaining"], [])
 
 
 class WslRestoreTest(unittest.TestCase):

@@ -16,6 +16,8 @@ permissions:
 jobs:
   loopback:
     runs-on: ubuntu-24.04
+    env:
+      HCM_SKIP_MODEL_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v

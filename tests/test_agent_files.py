@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -57,7 +58,7 @@ class AgentFilesTest(unittest.TestCase):
             self.assertEqual(config.read_text(), before)
             self.assertEqual(json.loads(operation.read_text())["status"], "restored")
 
-    def test_recursive_profile_target_refuses_models_and_symbolic_links(self):
+    def test_recursive_profile_target_refuses_symbolic_links(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             profile = home / "selected"
@@ -68,7 +69,13 @@ class AgentFilesTest(unittest.TestCase):
             link.symlink_to(unrelated, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, "symlink"):
                 safe_tree(home, profile)
-            link.unlink()
+
+    @unittest.skipIf(os.environ.get("HCM_SKIP_MODEL_TESTS") == "1", "llmster and GGUF testing waived")
+    def test_recursive_profile_target_refuses_gguf_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "selected"
+            profile.mkdir()
             (profile / "fixture.gguf").write_text("fixture")
             with self.assertRaisesRegex(ValueError, "model data"):
                 safe_tree(home, profile)

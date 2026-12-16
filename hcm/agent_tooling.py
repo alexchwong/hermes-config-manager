@@ -82,7 +82,7 @@ def snapshot(path):
         return None
 
 
-def preview(home, state):
+def preview(home, state, replace=False):
     workspace = select_workspace(home, state)
     config_path = home / ".hermes/config.yaml"
     config = load_config(config_path)
@@ -96,9 +96,9 @@ def preview(home, state):
     for path in files:
         previous = snapshot(path)
         checksums[str(path)] = None if previous is None else hashlib.sha256(previous).hexdigest()
-        if path in targets and previous is not None and previous != targets[path][0].encode():
+        if not replace and path in targets and previous is not None and previous != targets[path][0].encode():
             raise ValueError("Existing tooling differs from the reviewed assets. Inspect it before replacement.")
-    return {"workspace": str(workspace), "files": list(map(str, files)), "digests": checksums,
+    return {"workspace": str(workspace), "files": list(map(str, files)), "digests": checksums, "replace": replace,
             "argv": [trusted_hermes(home), "-p", "default", "curator", "lock", "spawn-agent"],
             "effect": "Set the default profile's workspace, install its agent setup tool and lock the default-only skill."}
 
@@ -123,7 +123,7 @@ def run(home, state, plan, record):
     previous_modes = {}
     edits = []
     try:
-        if preview(home, state) != plan:
+        if preview(home, state, plan["replace"]) != plan:
             raise ValueError("The tooling target changed after preview.")
         config, usage, *targets = map(Path, plan["files"])
         backup = record.parent / (record.stem + "-backup")

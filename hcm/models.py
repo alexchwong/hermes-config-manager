@@ -1,0 +1,412 @@
+"""Manage one loopback model source and its user services."""
+import argparse
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+from hcm.agent_tooling import write_file
+from hcm.confinement import load_config, private_text
+from hcm.discovery import NoRedirect, query, safe_load
+from hcm.privilege import write_record
+from hcm.services import USER_SYSTEMCTL
+from hcm.workspace import private_directory
+
+SERVICE = "hermes-config-manager-llmster.service"
+WATCHDOG = "hermes-config-manager-llmster-watchdog.service"
+TIMER = "hermes-config-manager-llmster-watchdog.timer"
+LINUX = {"native", "wsl"}
+WINDOWS = {"windows-lmstudio", "windows-llmster"}
+
+
+def request(path, body=None, timeout=3):
+    payload = json.dumps(body).encode() if body is not None else None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(urllib.request.Request(
+            "http://127.0.0.1:1234" + path, data=payload,
+            headers={"Content-Type": "application/json"}), timeout=timeout) as response:
+            return json.loads(response.read(262145))
+    except urllib.error.HTTPError as error:
+        raise ValueError(f"Model endpoint returned HTTP {error.code}.") from None
+    except (OSError, urllib.error.URLError):
+        raise ValueError("Model endpoint is unreachable.") from None
+    except (ValueError, TypeError):
+        raise ValueError("Model endpoint returned invalid JSON.") from None
+
+
+def observed_models():
+    result = request("/v1/models")
+    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+        raise ValueError("Model listing could not be verified.")
+    return [row["id"] for row in result["data"] if isinstance(row, dict)
+            and re.fullmatch(r"[A-Za-z0-9._:/-]{1,200}", str(row.get("id", "")))]
+
+
+def loaded_context(name):
+    try:
+        payload = request("/api/v1/models")
+        for model in payload["models"]:
+            for item in model.get("loaded_instances", []):
+                if item.get("id") == name or model.get("key") == name:
+                    value = item.get("config", {}).get("context_length")
+                    if type(value) is int and value > 0:
+                        return value
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    return None
+
+
+def verify(entry):
+    if entry["source"] == "cloud":
+        return "Cloud only. No local model probe is required."
+    if entry["model"] not in observed_models():
+        raise ValueError("The selected model was not listed by the loopback endpoint.")
+    result = request("/v1/chat/completions", {
+        "model": entry["model"], "max_tokens": 8,
+        "messages": [{"role": "user", "content": "Reply with exactly OK"}],
+    }, timeout=50)
+    try:
+        reply = result["choices"][0]["message"]["content"]
+    except (TypeError, KeyError, IndexError):
+        raise ValueError("The generation response was incomplete.") from None
+    if not isinstance(reply, str) or reply.strip() != "OK":
+        raise ValueError("Generation did not return exactly OK.")
+    seen = loaded_context(entry["model"])
+    if seen is not None and seen != entry["context"]:
+        raise ValueError(f"Generation returned OK. Loaded context is {seen}, expected {entry['context']}.")
+    return f"Generation returned OK. Loaded context: {seen if seen is not None else 'unknown'}."
+
+
+def current(state):
+    try:
+        return json.loads(private_text(state / "model-source.json", 8192))
+    except FileNotFoundError:
+        return {"source": "unconfigured"}
+
+
+def status(state):
+    entry = current(state)
+    message = "Not configured."
+    if entry["source"] == "cloud":
+        message = "Cloud only."
+    elif entry["source"] != "unconfigured":
+        try:
+            listed = observed_models()
+            message = "Responding. Selected model listed." if entry["model"] in listed else "Responding. Selected model absent."
+        except ValueError as error:
+            message = str(error)
+    return {"settings": entry, "message": message}
+
+
+def binding():
+    listing = query(["/usr/bin/ss", "-H", "-ltn", "sport = :1234"])
+    if listing is None:
+        raise ValueError("Unable to inspect port 1234.")
+    return [line.split()[3] for line in listing.splitlines() if len(line.split()) >= 4]
+
+
+def cli(home):
+    path = home / ".lmstudio/bin/lms"
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError("Install the official llmster runtime before starting the Linux source.")
+    return str(path)
+
+
+def unit_path(home, name):
+    path = home / ".config/systemd/user" / name
+    if path.resolve() != path:
+        raise ValueError("The model unit path uses a symlink.")
+    return path
+
+
+def systemd_quote(value):
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+
+
+def unit_files(state):
+    source = Path(__file__).resolve().parent.parent
+    command = " ".join(systemd_quote(value) for value in (sys.executable, "-m", "hcm.models", str(state)))
+    header = "[Unit]\nDescription=Hermes Config Manager"
+    worker = f"WorkingDirectory={systemd_quote(source)}\n"
+    return {
+        SERVICE: header + " llmster\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n" + worker
+        + f"ExecStart={command} start\nExecStop={command} stop\nTimeoutStartSec=150\n\n[Install]\nWantedBy=default.target\n",
+        WATCHDOG: header + " llmster watchdog\nAfter=" + SERVICE + "\n\n[Service]\nType=oneshot\n" + worker
+        + f"ExecStart={command} watchdog\n",
+        TIMER: header + " llmster watchdog timer\n\n[Timer]\nOnActiveSec=30s\nOnUnitActiveSec=30s\n"
+        + f"AccuracySec=1s\nUnit={WATCHDOG}\n\n[Install]\nWantedBy=timers.target\n",
+    }
+
+
+def edit_profile_model(raw, original, entry):
+    if not safe_load:
+        raise ValueError("A preserving YAML parser is unavailable.")
+    change = {"provider": "lmstudio", "default": entry["model"],
+              "base_url": "http://127.0.0.1:1234/v1", "context_length": entry["context"]}
+    expected = deepcopy(original)
+    if not isinstance(expected.setdefault("model", {}), dict):
+        raise ValueError("The existing model field does not use a supported mapping.")
+    expected["model"].update(change)
+    marker = list(re.finditer(r"(?m)^model:[ \t]*(?:#[^\r\n]*)?\r?$", raw))
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    if "model" not in original:
+        section = ""
+        head = raw + ("" if raw.endswith(newline) else newline) + "model:" + newline
+        tail = ""
+    elif len(marker) == 1:
+        start = min(len(raw), marker[0].end() + 1)
+        following = re.search(r"(?m)^[^\s#][^\r\n]*:", raw[start:])
+        finish = start + following.start() if following else len(raw)
+        section = raw[start:finish]
+        head, tail = raw[:start], raw[finish:]
+    else:
+        raise ValueError("The model section cannot be updated without changing unrelated text.")
+    for key, value in change.items():
+        replacement = "  " + key + ": " + json.dumps(value)
+        if key in original.get("model", {}):
+            pattern = re.compile(rf"(?m)^  {key}:[ \t]*(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|[^#\r\n]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$")
+            section, count = pattern.subn(lambda match: replacement + match[1] + match[2], section)
+            if count != 1:
+                raise ValueError(f"The existing {key} setting cannot be preserved safely.")
+        else:
+            section = replacement + newline + section
+    proposed = head + section + tail
+    if safe_load(proposed) != expected:
+        raise ValueError("The proposed edit would change unrelated Hermes settings.")
+    return proposed
+
+
+def preview(home, state, platform, data):
+    action = data.get("action")
+    active = current(state)
+    if action == "configure-profile":
+        if active["source"] in {"unconfigured", "cloud"}:
+            raise ValueError("Select a local model source before changing the default profile.")
+        path = home / ".hermes/config.yaml"
+        raw = private_text(path, 262144)
+        edit_profile_model(raw, load_config(path), active)
+        return {"action": action, "entry": active, "files": [str(path)],
+                "before": hashlib.sha256(raw.encode()).hexdigest(),
+                "effect": "Set the default profile to the selected loopback model and save a private backup."}
+    if action == "verify":
+        if active["source"] == "unconfigured":
+            raise ValueError("Select a model source first.")
+        return {"action": action, "entry": active, "effect": "Send the fixed OK prompt and check the loaded context."}
+    if action in ("start", "stop"):
+        if active["source"] not in LINUX:
+            raise ValueError("Manage the Windows source through the Windows helper and vendor controls.")
+        binary = cli(home)
+        if action == "start" and binding():
+            raise ValueError("Port 1234 already has a listener. Stop its owner before starting this source.")
+        if action == "start" and query(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", "lmstudio.service"]) == "active":
+            raise ValueError("An existing system llmster service is active. Migrate it before using this source.")
+        if any(not unit_path(home, name).is_file() for name in unit_files(state)):
+            raise ValueError("The model service files are unavailable. Configure the source again.")
+        argv = [
+            [*USER_SYSTEMCTL, "enable", "--now", SERVICE], [*USER_SYSTEMCTL, "enable", "--now", TIMER]
+        ] if action == "start" else [
+            [*USER_SYSTEMCTL, "disable", "--now", TIMER], [*USER_SYSTEMCTL, "disable", "--now", SERVICE]
+        ]
+        return {"action": action, "entry": active, "argv": argv,
+                "lms": ([binary, "daemon", "up"], [binary, "load", active["model"], "--identifier", active["model"],
+                         "--context-length", str(active["context"]), "--gpu", active["gpu"], "--yes"],
+                        [binary, "server", "start", "--bind", "127.0.0.1", "--port", "1234"]) if action == "start" else [],
+                "effect": "Start the selected Linux model and watchdog." if action == "start" else "Stop the managed watchdog and model service."}
+    if action != "configure":
+        raise ValueError("Choose a supported model action.")
+    source = data.get("source")
+    allowed = {"cloud", "wsl", *WINDOWS} if "WSL2" in platform else {"cloud", "native"}
+    if not isinstance(source, str) or source not in allowed:
+        raise ValueError("This source is unavailable on the current host.")
+    if query([*USER_SYSTEMCTL, "is-active", SERVICE]) == "active":
+        raise ValueError("Stop the managed Linux model source before changing it.")
+    entry = {"source": source}
+    if source != "cloud":
+        name, context, gpu = data.get("model"), data.get("context"), data.get("gpu")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}", name):
+            raise ValueError("Enter the model key displayed by lms.")
+        if type(context) is not int or not 1 <= context <= 262144 or gpu not in ("off", "max"):
+            raise ValueError("Choose a supported context and GPU setting.")
+        entry.update(model=name, context=context, gpu=gpu)
+    plan = {"action": action, "entry": entry, "previous": active,
+            "effect": "Record the selected model source. Starting it is a separate action."}
+    if source in LINUX:
+        plan["files"] = [str(unit_path(home, name)) for name in unit_files(state)]
+    if source in WINDOWS:
+        distro = os.environ.get("WSL_DISTRO_NAME", "")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", distro):
+            raise ValueError("The WSL distro name could not be verified.")
+        plan["windowsCommand"] = (f'.\\hermes-config-manager-windows.ps1 -Setup -Distro "{distro}" '
+                                  f'-ModelSource {source} -Model "{entry["model"]}" -Context {entry["context"]} -Gpu {entry["gpu"]}')
+    return plan
+
+
+def call(argv, timeout=45):
+    process = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, timeout=timeout)
+    if process.returncode:
+        raise ValueError(f"{Path(argv[0]).name} exited with status {process.returncode}.")
+
+
+def daemon_identity(binary):
+    raw = query([binary, "daemon", "status", "--json"])
+    status = json.loads(raw or "{}")
+    if status.get("status") == "not-running":
+        return None
+    pid = status.get("pid")
+    if status.get("status") != "running" or status.get("isDaemon") is not True or type(pid) is not int or pid <= 0:
+        raise ValueError("The llmster daemon identity could not be verified.")
+    statline = Path(f"/proc/{pid}/stat").read_text()
+    start_time = statline.rsplit(")", 1)[1].split()[19]
+    return {"pid": pid, "startTime": start_time}
+
+
+def stop_owned_daemon(binary, state):
+    marker = state / "model-daemon.json"
+    try:
+        owner = json.loads(private_text(marker, 8192))
+    except FileNotFoundError:
+        return
+    live = daemon_identity(binary)
+    if live is not None:
+        if live != owner:
+            raise ValueError("The running daemon differs from the one started by the app.")
+        call([binary, "daemon", "down"])
+    marker.unlink()
+
+
+def apply(home, state, platform, plan, record):
+    result = {"status": "failed", "message": "Model operation stopped."}
+    try:
+        if plan["action"] == "configure":
+            original = plan["entry"]
+            if preview(home, state, platform, {"action": "configure", **original}) != plan:
+                raise ValueError("The model source changed after preview.")
+            if original["source"] in LINUX:
+                for name, contents in unit_files(state).items():
+                    path = unit_path(home, name)
+                    if path.exists() and path.read_text() != contents:
+                        raise ValueError("An existing model service differs from the managed definition.")
+                for name, contents in unit_files(state).items():
+                    write_file(unit_path(home, name), contents.encode(), 0o600)
+                call([*USER_SYSTEMCTL, "daemon-reload"])
+            write_record(state / "model-source.json", original)
+            message = "Model source saved."
+        elif plan["action"] == "configure-profile":
+            if preview(home, state, platform, {"action": "configure-profile"}) != plan:
+                raise ValueError("The source or default profile changed after preview.")
+            path = Path(plan["files"][0])
+            raw = private_text(path, 262144)
+            if hashlib.sha256(raw.encode()).hexdigest() != plan["before"]:
+                raise ValueError("The default configuration changed before backup.")
+            proposed = edit_profile_model(raw, load_config(path), plan["entry"])
+            backup = state / (record.stem + "-backup")
+            private_directory(backup)
+            write_file(backup / "config.yaml", raw.encode(), 0o600)
+            try:
+                write_file(path, proposed.encode(), 0o600)
+                if private_text(path, 262144) != proposed:
+                    raise ValueError("The new model settings could not be verified.")
+            except (OSError, ValueError):
+                write_file(path, raw.encode(), 0o600)
+                raise
+            message = "Default profile model settings updated and backed up. Restart the profile session to apply them."
+        elif plan["action"] == "verify":
+            if current(state) != plan["entry"]:
+                raise ValueError("The model selection changed after preview.")
+            message = verify(plan["entry"])
+        else:
+            if preview(home, state, platform, {"action": plan["action"]}) != plan:
+                raise ValueError("The model service changed after preview.")
+            try:
+                for argv in plan["argv"]:
+                    call(argv, timeout=165)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                if plan["action"] == "start":
+                    subprocess.run([*USER_SYSTEMCTL, "stop", SERVICE], timeout=40, capture_output=True)
+                raise
+            message = "Managed model and watchdog started." if plan["action"] == "start" else "Managed model and watchdog stopped."
+        result.update(status="verified", message=message)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if type(error) is ValueError:
+            result["message"] = str(error)
+    finally:
+        write_record(record, result)
+
+
+def worker(home, state, action):
+    entry = current(state)
+    if entry["source"] not in LINUX:
+        raise ValueError("No Linux model source is selected.")
+    binary = cli(home)
+    if action == "start":
+        if binding():
+            raise ValueError("Port 1234 is already in use.")
+        # Qualify the daemon state before taking ownership. A responding model
+        # daemon cannot be adopted by invoking its global stop command.
+        if daemon_identity(binary) is not None:
+            raise ValueError("An existing llmster daemon is running.")
+        call([binary, "daemon", "up"])
+        try:
+            started = daemon_identity(binary)
+            if started is None:
+                raise ValueError("The started daemon did not report a process identity.")
+            write_record(state / "model-daemon.json", started)
+            call([binary, "load", entry["model"], "--identifier", entry["model"], "--context-length",
+                  str(entry["context"]), "--gpu", entry["gpu"], "--yes"], timeout=95)
+            call([binary, "server", "start", "--bind", "127.0.0.1", "--port", "1234"])
+            for _ in range(10):
+                if binding():
+                    break
+                time.sleep(.2)
+            if binding() != ["127.0.0.1:1234"] or entry["model"] not in observed_models():
+                raise ValueError("The model or loopback-only binding could not be verified.")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            stop_owned_daemon(binary, state)
+            raise
+        write_record(state / "model-watchdog.json", {"failures": 0})
+    elif action == "stop":
+        stop_owned_daemon(binary, state)
+        write_record(state / "model-watchdog.json", {"failures": 0})
+    elif action == "watchdog":
+        if query([*USER_SYSTEMCTL, "is-enabled", TIMER]) != "enabled":
+            return
+        counter = state / "model-watchdog.json"
+        try:
+            previous = json.loads(private_text(counter, 8192))["failures"]
+        except FileNotFoundError:
+            previous = 0
+        try:
+            healthy = entry["model"] in observed_models() and binding() == ["127.0.0.1:1234"]
+        except ValueError:
+            healthy = False
+        failures = 0 if healthy else previous + 1
+        write_record(counter, {"failures": 0 if failures >= 3 else failures})
+        if failures >= 3:
+            call([*USER_SYSTEMCTL, "--no-block", "restart", SERVICE])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("state", type=Path)
+    parser.add_argument("action", choices=("start", "stop", "watchdog"))
+    args = parser.parse_args()
+    try:
+        private_directory(args.state)
+        worker(Path.home(), args.state, args.action)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(str(error) if type(error) is ValueError else "Model operation failed.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

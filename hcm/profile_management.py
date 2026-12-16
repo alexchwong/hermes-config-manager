@@ -132,7 +132,13 @@ def preview(home, state, action, data):
     if action == "modify":
         if not entry:
             raise ValueError("A mode change needs an app-recorded workspace and confinement policy.")
-        new_mode, role, rules = (data.get(key) for key in ("mode", "role", "rules"))
+        repair = data.get("repair", False)
+        if type(repair) is not bool:
+            raise ValueError("Choose a supported profile modification.")
+        new_mode, role, rules = (mode, None, None) if repair else (
+            data.get("mode"), data.get("role"), data.get("rules"))
+        if repair and mode not in ("docker", "cloud"):
+            raise ValueError("Mount repair requires a confined Docker profile.")
         if (new_mode not in ("docker", "host", "cloud")
                 or (new_mode == "cloud") != (mode == "cloud")
                 or any(text is not None and (not isinstance(text, str) or len(text) > 4096 or "\x00" in text)
@@ -141,8 +147,9 @@ def preview(home, state, action, data):
         safe_tree(home, own)
         terminal = confinement.settings(name, new_mode, workspace)
         image = entry.get("imageId")
-        if new_mode != mode:
+        if repair or new_mode != mode:
             rewrite_terminal(raw, terminal, config.get("terminal"))
+        if new_mode != mode:
             if rules is None:
                 raise ValueError("Enter the workspace rules to apply with the new execution mode.")
             if new_mode == "docker":
@@ -155,10 +162,12 @@ def preview(home, state, action, data):
         for path in (profile / "SOUL.md", own / "AGENTS.md"):
             before = read_optional(path)
             files[str(path)] = None if before is None else hashlib.sha256(before.encode()).hexdigest()
-        plan.update(mode=new_mode, role=role, rules=rules, files=files,
+        plan.update(mode=new_mode, role=role, rules=rules, files=files, repair=repair,
                     terminal=terminal, workspace=str(workspace), priorMode=mode, imageId=image,
-                    effect="Pause profile execution, update the selected role and rules, and verify the execution mode."
-                           + (" Host mode uses the Linux account's access, including any active Docker group." if new_mode == "host" else ""))
+                    effect=("Pause the profile, restore its recorded Docker policy, and verify the mounts."
+                            if repair else "Pause profile execution, update the selected role and rules, and verify the execution mode."
+                            + (" Host mode uses the Linux account's access, including any active Docker group."
+                               if new_mode == "host" else "")))
     elif action == "sandbox-prepare":
         sandbox = profile / "sandboxes"
         plan.update(workspace=False, sandbox=str(sandbox), identity=safe_tree(home, sandbox),
@@ -325,7 +334,7 @@ def run(home, state, plan, operation):
                 raw = confinement.private_text(config, 262144)
                 entry = json.loads(confinement.private_text(record, 32768))
                 replacement = raw
-                if plan["mode"] != plan["priorMode"]:
+                if plan["repair"] or plan["mode"] != plan["priorMode"]:
                     replacement = rewrite_terminal(raw, plan["terminal"], confinement.load_config(config)["terminal"])
                 files = list(map(Path, plan["files"]))
                 updates = {}
@@ -347,12 +356,14 @@ def run(home, state, plan, operation):
                     changes.append((target, old, mode))
                     write_file(target, text.encode(), mode)
                 confinement.check_declared(confinement.load_config(config), read_optional(profile / ".env") or "", plan["terminal"])
-                if plan["mode"] == "docker" and plan["mode"] != plan["priorMode"]:
+                if plan["repair"] or (plan["mode"] == "docker" and plan["mode"] != plan["priorMode"]):
                     check_docker_probe(home, profile.parent.parent, plan)
                 entry["mode"] = plan["mode"]
                 entry["imageId"] = plan["imageId"]
                 write_record(record, entry)
-                result = {"status": "verified", "message": "The profile settings and workspace rules were updated."}
+                message = ("The recorded Docker policy and mounts were verified."
+                           if plan["repair"] else "The profile settings and workspace rules were updated.")
+                result = {"status": "verified", "message": message}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         if type(error) is ValueError:
             result["message"] = str(error)

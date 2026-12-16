@@ -4,7 +4,11 @@ param(
     [Parameter(ParameterSetName='Setup', Mandatory)][switch]$Setup,
     [Parameter(ParameterSetName='Run', Mandatory)][switch]$Run,
     [Parameter(ParameterSetName='Uninstall', Mandatory)][switch]$Uninstall,
-    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro,
+    [Parameter(ParameterSetName='Setup')][ValidateSet('windows-lmstudio','windows-llmster')][string]$ModelSource,
+    [Parameter(ParameterSetName='Setup')][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$')][string]$Model,
+    [Parameter(ParameterSetName='Setup')][ValidateRange(1,262144)][int]$Context = 2048,
+    [Parameter(ParameterSetName='Setup')][ValidateSet('off','max')][string]$Gpu = 'off'
 )
 $ErrorActionPreference = 'Stop'
 $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
@@ -16,6 +20,64 @@ $startup = [Environment]::GetFolderPath('Startup')
 $link = Join-Path $startup "HermesConfigManager-$Distro.lnk"
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $desktopKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519_hermes'
+$modelRecord = Join-Path $state "model-$Distro.json"
+$lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
+
+function Read-ModelSettings {
+    if (-not (Test-Path -LiteralPath $modelRecord)) { return $null }
+    $selected = Get-Content -Raw -LiteralPath $modelRecord | ConvertFrom-Json
+    if ($selected.source -notin @('windows-lmstudio', 'windows-llmster') -or
+        $selected.model -notmatch '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$' -or
+        [int]$selected.context -lt 1 -or [int]$selected.context -gt 262144 -or
+        $selected.gpu -notin @('off','max')) { throw 'Invalid Windows model settings.' }
+    return $selected
+}
+
+function Get-ModelBindings {
+    return @(Get-NetTCPConnection -State Listen -LocalPort 1234 -ErrorAction SilentlyContinue)
+}
+
+function Test-ModelEndpoint($selected) {
+    $bindings = @(Get-ModelBindings)
+    if ($bindings.Count -ne 1 -or $bindings[0].LocalAddress -ne '127.0.0.1') { return $false }
+    try {
+        $found = Invoke-RestMethod 'http://127.0.0.1:1234/v1/models' -TimeoutSec 3
+        return @($found.data | Where-Object { $_.id -eq $selected.model }).Count -ge 1
+    } catch { return $false }
+}
+
+function Start-WindowsModel($selected) {
+    if (-not (Test-Path -LiteralPath $lms -PathType Leaf)) { throw 'Install the selected Windows source and its lms command first.' }
+    if (Test-ModelEndpoint $selected) { return $null }
+    if (@(Get-ModelBindings).Count) { throw 'Port 1234 is already used by another or unverified listener.' }
+    if ($selected.source -eq 'windows-llmster') {
+        & $lms daemon up | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'llmster could not start.' }
+    }
+    & $lms load $selected.model --identifier $selected.model --context-length $selected.context --gpu $selected.gpu --yes | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The selected model could not load.' }
+    & $lms server start --bind 127.0.0.1 --port 1234 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The model server could not bind to loopback.' }
+    if (-not (Test-ModelEndpoint $selected)) {
+        & $lms server stop | Out-Null
+        throw 'The configured model and loopback listener could not be verified.'
+    }
+    $binding = @(Get-ModelBindings)[0]
+    $process = Get-Process -Id $binding.OwningProcess -ErrorAction Stop
+    return @{ ProcessId = $process.Id; Started = $process.StartTime.Ticks }
+}
+
+function Save-WindowsModel {
+    if (-not $ModelSource) { return }
+    if (-not $Model) { throw 'Supply the chosen Windows model key with -Model.' }
+    if (-not $PSCmdlet.ShouldProcess($modelRecord, 'Record the Windows model, context and GPU setting for sign-in')) { return }
+    if (-not (Test-Path -LiteralPath $lms -PathType Leaf)) { throw 'Install the selected Windows source and its lms command first.' }
+    @{ source = $ModelSource; model = $Model; context = $Context; gpu = $Gpu } |
+        ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $modelRecord
+    if ($PSCmdlet.ShouldProcess("127.0.0.1:1234", 'Start the selected Windows source now')) {
+        Start-WindowsModel (Read-ModelSettings) | Out-Null
+    }
+}
 
 function Merge-Mirrored([string]$content) {
     $newline = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -64,6 +126,14 @@ function Send-Status([string]$configured) {
     $status = @{ schema = 1; distro = $Distro; configuredMode = $configured
                  recordedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                  observedMode = $null }
+    $activeModel = Read-ModelSettings
+    if ($activeModel) {
+        $bindings = @(Get-ModelBindings)
+        $status.source = $activeModel.source
+        $status.sourceBinding = if ($bindings.Count -eq 1 -and $bindings[0].LocalAddress -eq '127.0.0.1') {
+            'loopback'
+        } elseif ($bindings.Count) { 'unverified' } else { 'stopped' }
+    }
     $encoded = [Convert]::ToBase64String($utf8.GetBytes(($status | ConvertTo-Json -Compress)))
     $writer = 'import base64,os,pathlib,stat,sys,tempfile; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; p.mkdir(mode=0o700,parents=True,exist_ok=True); s=p.lstat(); assert stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o700; f=tempfile.NamedTemporaryFile(dir=p,delete=False); f.write(base64.b64decode(sys.argv[1])); f.close(); os.replace(f.name,p/"windows-status.json")'
     Invoke-WslPython $writer @($encoded)
@@ -108,6 +178,7 @@ if ($Setup) {
         if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Review it before continuing.' }
         if ($PSCmdlet.ShouldProcess($Distro, 'Refresh WSL status')) { Send-Status 'mirrored' }
         Ensure-DesktopKey
+        Save-WindowsModel
         Write-Output 'WSL setup is already recorded for this distro.'
         return
     }
@@ -116,7 +187,7 @@ if ($Setup) {
     $replacement = Merge-Mirrored $original
     if (-not $PSCmdlet.ShouldProcess("$config, $link, $record and the status file in $Distro",
                                     'Back up configuration, set mirrored networking, register WSL startup and record status')) {
-        if ($WhatIfPreference) { Ensure-DesktopKey }
+        if ($WhatIfPreference) { Ensure-DesktopKey; Save-WindowsModel }
         return
     }
     New-Item -ItemType Directory -Path $state -Force | Out-Null
@@ -132,6 +203,7 @@ if ($Setup) {
     $shortcut.Save()
     Send-Status 'mirrored'
     Ensure-DesktopKey
+    Save-WindowsModel
     Write-Output 'Restart WSL from Windows to apply mirrored networking. The recorded mode is configured state.'
 } elseif ($Run) {
     if (-not (Test-Path -LiteralPath $record)) { throw 'Complete WSL setup before starting this distro.' }
@@ -149,8 +221,39 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     while (path / "windows-status.json").is_file():
         time.sleep(3)
 '@
-    Invoke-WslPython $keep
-    if ($LASTEXITCODE -ne 0) { throw 'The WSL keep-running process could not start.' }
+    $selected = Read-ModelSettings
+    if (-not $selected) {
+        Invoke-WslPython $keep
+        if ($LASTEXITCODE -ne 0) { throw 'The WSL keep-running process could not start.' }
+        return
+    }
+    $encodedKeep = [Convert]::ToBase64String($utf8.GetBytes($keep))
+    $keepJob = Start-Job -ArgumentList $wsl, $Distro, $encodedKeep -ScriptBlock {
+        param($exe, $distroName, $program)
+        & $exe -d $distroName --exec python3 -c 'import base64,sys;sys.argv.pop(0);exec(base64.b64decode(sys.argv[0]))' $program
+    }
+    try {
+        $ownedModel = Start-WindowsModel $selected
+        $failures = 0
+        while ($keepJob.State -in @('NotStarted','Running') -and (Test-Path -LiteralPath $modelRecord)) {
+            Send-Status $mode
+            Start-Sleep -Seconds 30
+            if (Test-ModelEndpoint $selected) { $failures = 0 } else { $failures++ }
+            if ($failures -ge 3) {
+                $failures = 0
+                try {
+                    $bindings = @(Get-ModelBindings)
+                    if ($ownedModel -and $bindings.Count -eq 1 -and $bindings[0].OwningProcess -eq $ownedModel.ProcessId) {
+                        $ownerProcess = Get-Process -Id $ownedModel.ProcessId -ErrorAction Stop
+                        if ($ownerProcess.StartTime.Ticks -eq $ownedModel.Started) { & $lms server stop | Out-Null }
+                    }
+                    if (-not @(Get-ModelBindings).Count) { $ownedModel = Start-WindowsModel $selected }
+                } catch { Write-Warning 'The Windows model watchdog could not re-establish the endpoint.' }
+            }
+        }
+    } finally {
+        Remove-Job -Job $keepJob -Force
+    }
 } elseif ($Uninstall) {
     if (-not (Test-Path -LiteralPath $record)) { return }
     $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
@@ -165,6 +268,7 @@ with (path / "windows-lifetime.lock").open("a") as lock:
         Remove-Item -LiteralPath $config
     }
     if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
+    if (Test-Path -LiteralPath $modelRecord) { Remove-Item -LiteralPath $modelRecord }
     Remove-Item -LiteralPath $record
     Write-Output 'Restart WSL from Windows to apply the restored configuration.'
 }
