@@ -1,0 +1,41 @@
+name: Owner checker smoke
+
+on:
+  push:
+    branches: [devel]
+    paths:
+      - '.github/workflows/owner-checkers.yml'
+      - 'tests/owner-checkers-ci.py'
+      - 'tools/owner/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checker:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: Ubuntu 24.04
+          - runner: windows-2025
+            platform: Windows Server 2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tests/owner-checkers-ci.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owner-checks-${{ matrix.runner }}
+          path: report/owner-ci/
+          if-no-files-found: warn
