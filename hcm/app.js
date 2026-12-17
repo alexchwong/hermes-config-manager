@@ -791,7 +791,18 @@
     }
     if (p.version) rows.push(["Version", esc(p.version)]);
     rows.push(...packageRows(p));
-    if (installed && !p.updateState && !isWindows(id) && !["gateway", "units", "image"].includes(id))
+    const canCheck = installed && !data.wsl && ["studio", "llm", "hermes"].includes(id);
+    if (canCheck) {
+      const version = id === "hermes" ? p.version : p.newestInstalledVersion;
+      if (id !== "hermes" || !version)
+        rows.push([id === "hermes" ? "Version" : "Newest installed version", esc(version || "Unknown")]);
+      if (p.release) rows.push(["Latest stable", esc(p.release.latest || "Unavailable")]);
+      rows.push(["Update availability", esc(p.release?.status || "Not checked")]);
+      main += btn("Check for updates", async () => {
+        p.release = await api("versions/check", { app: id, installed: version });
+        render();
+      }, "scan");
+    } else if (installed && !p.updateState && !isWindows(id) && !["gateway", "units", "image"].includes(id))
       rows.push(["Update availability", "Not checked"]);
     if (id === "docker" && data.assets.docker.length) rows.push(["Packages", esc(data.assets.docker.join(", "))]);
     let note = "";
@@ -1377,6 +1388,62 @@
     ];
   }
 
+  const manualModel = "Enter manually";
+  async function detectModels(refresh = false) {
+    const cache = detailCache.models;
+    const previous = refresh ? val("model") : cache.settings.source === "native" ? cache.settings.model : "";
+    try {
+      cache.catalog = await api("models/detect", {});
+    } catch (e) {
+      cache.catalog = { models: [], message: e.message };
+    }
+    cache.key = previous || cache.catalog.models[0]?.key || "";
+    show("configure");
+  }
+
+  function nativeSettings(configure) {
+    const { catalog, key, settings } = detailCache.models;
+    const model = catalog.models.find((item) => item.key === key);
+    const saved = settings.source === "native" && settings.model === key ? settings : null;
+    const limit = Math.min(model?.maximum || 262144, 262144);
+    const context = saved?.context ?? (model?.loaded && model.loaded <= limit ? model.loaded : Math.min(2048, limit));
+    const tokens = (n) => n ? n.toLocaleString("en-US") + " tokens" : "Unknown";
+    const count = model?.instances;
+    const observedGpu = model?.gpu === "0%" ? "off" : model?.gpu === "100%" ? "max" : model?.gpu;
+    const gpu = saved?.gpu || (["off", "max"].includes(observedGpu) ? observedGpu : model ? "Choose offload" : "off");
+    const reviewSource = () => {
+      const maximum = catalog.models.find((item) => item.key === val("model"))?.maximum;
+      if (maximum && Number(val("context")) > maximum)
+        throw Error("The selected model reports a maximum context of " + tokens(maximum) + ".");
+      if (val("gpu") === "Choose offload") throw Error("Choose off or max for the next managed load.");
+      return configure();
+    };
+    return formHead("Configure llmster", "Settings apply on the next managed load. Detection does not load models.") +
+      stack(
+        actions(btn("Refresh models", () => detectModels(true), "scan")),
+        catalog.message ? msg(catalog.message) : "",
+        catalog.models.length ? select("Available model", "availableModel",
+          [...catalog.models.map((item) => item.key), manualModel], model?.key || manualModel) : "",
+        saved && !model ? msg("Saved model not detected. Its settings are retained.", "note") : "",
+        field("Model key", "model", key, model ? "readonly" : ""),
+        model ? info(
+          ["Model status", count == null ? "Unknown" : count === 0 ? "Not loaded" : count === 1 ? "Loaded" : "Multiple loaded instances"],
+          ["Quantization", esc(model.quant || "Unknown")],
+          ["Model maximum", tokens(model.maximum)],
+          ["Loaded context", tokens(model.loaded)],
+          ...(model.profileContext ? [["Default profile context", tokens(model.profileContext)]] : []),
+          ["Default profile output cap", tokens(model.profileOutput)],
+          ["Current GPU offload", esc(model.gpu || "Unknown")],
+          ["GPU KV-cache offload", model.kv == null ? "Unknown" : model.kv ? "Enabled" : "Disabled"],
+        ) : "",
+        saved ? info(["Saved context", tokens(saved.context)], ["Saved GPU offload", esc(saved.gpu)]) : "",
+        field("Context length", "context", context, `type="number" min="1" max="${limit}"`),
+        `<span class="hc-small" id="context-note">${model?.loaded && context > model.loaded ? "Requested context exceeds loaded context." : ""}</span>`,
+        select("Requested GPU offload", "gpu", gpu === "Choose offload" ? [gpu, "off", "max"] : ["off", "max"], gpu),
+        formEnd("Review source", reviewSource),
+      );
+  }
+
   function inference() {
     const { settings, message } = detailCache.models;
     const sources = {
@@ -1408,6 +1475,7 @@
         context: Number(val("context")),
         gpu: val("gpu"),
       });
+    if (mode === "configure" && focus === "native") return [left, nativeSettings(configure)];
     if (mode === "configure")
       return [
         left,
@@ -1424,7 +1492,8 @@
             formEnd("Review source", configure),
           ),
       ];
-    const sourceButton = primary(active ? "Edit settings" : "Configure", () => show("configure"), "sliders");
+    const sourceButton = primary(active ? "Edit settings" : "Configure",
+      () => focus === "native" ? detectModels() : show("configure"), "sliders");
     let right = title(i, t, name, host);
     if (cloud)
       return [
@@ -1797,6 +1866,15 @@
     if (review?.confirmation && event.target.name === "confirmation")
       view.querySelector(".hc-detail .hc-primary").disabled = event.target.value !== review.confirmation;
     if (event.target.name === "launcher") instance = event.target.selectedIndex;
+    if (event.target.name === "availableModel") {
+      detailCache.models.key = event.target.value === manualModel ? "" : event.target.value;
+      render();
+    }
+    if (event.target.name === "context" && focus === "native") {
+      const loaded = detailCache.models.catalog.models.find((item) => item.key === val("model"))?.loaded;
+      view.querySelector("#context-note").textContent = loaded && Number(val("context")) > loaded
+        ? "Requested context exceeds loaded context." : "";
+    }
   });
   async function start() {
     try {

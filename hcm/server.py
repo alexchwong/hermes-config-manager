@@ -13,7 +13,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from hcm import access, folders, inventory
+from hcm import access, folders, inventory, versions
 from hcm import agent_tooling, agents, confinement, dispatch, maintenance, models, privacy, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
@@ -164,7 +164,14 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             if not isinstance(request, dict):
                 raise ValueError("Expected a JSON object.")
-            if self.path == "/api/workspace/plan":
+            if self.path in ("/api/versions/check", "/api/models/detect"):
+                if "WSL2" in self.server.platform:
+                    raise ValueError("Available on native Ubuntu only.")
+                if self.path == "/api/versions/check":
+                    self.reply(200, versions.check(request.get("app"), request.get("installed")))
+                else:
+                    self.reply(200, models.detect(self.server.workspace.home))
+            elif self.path == "/api/workspace/plan":
                 plan = self.server.workspace.preview(request.get("path"))
                 plan_id = secrets.token_urlsafe(24)
                 code = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()

@@ -75,7 +75,13 @@ Inside the sandbox, the agent writes in `/workspace/work` and reads shared group
 
 The Local or Cloud badge is inferred from the model provider and endpoint. It is separate from the execution backend. Check unknown providers before giving them work. **Kanban** distinguishes unrestricted dispatch from an explicit list. **Privacy** displays key names and supports selective removal of copied credentials.
 
-For managed Linux inference, install llmster under **Components → LM Studio & llmster**. On native Ubuntu, use the separate LM Studio app to tune models loaded in that app. **Rescan** refreshes installed paths and versions, observed desktop and llmster processes, and the separate system and HCM user service/watchdog states. Process observations do not verify endpoint readiness. HCM does not offer routine reinstalls or unverified updates. In **Inference**, enter the key from `lms ls` and review the settings. Starting the service and applying settings to the default profile are separate actions. **Model services** still offers removal of the managed user unit files. Windows commands run in PowerShell using the helper. Generation checks send a fixed prompt to the endpoint or through the default Hermes agent.
+For managed Linux inference, install llmster under **Components → LM Studio & llmster**. On native Ubuntu, use the separate LM Studio app to tune models loaded in that app. **Rescan** refreshes installed paths and versions, observed desktop and llmster processes, and the separate system and HCM user service/watchdog states. Process observations do not verify endpoint readiness.
+
+On native Ubuntu, **Check for updates** contacts LM Studio or GitHub only when clicked. It compares the newest identifiable local installation of LM Studio or llmster, or the installed Hermes Agent version, with the vendor release. It does not install software. Rescan clears the result.
+
+In **Inference → Configure** on native Ubuntu, select an available model from the verified local llmster server or enter the key manually. **Refresh models** repeats detection without starting the server or loading a model. Compare model limits, loaded settings and saved values before reviewing. GPU KV-cache placement does not indicate how many model layers run on the GPU. Unknown values are not measurements of zero. If detection is unavailable, use the exact key from `lms ls`.
+
+Starting the service and applying settings to the default profile are separate actions. **Model services** still offers removal of the managed user unit files. Windows commands run in PowerShell using the helper. Generation checks send a fixed prompt to the endpoint or through the default Hermes agent.
 
 ## Windows 11 and WSL2
 

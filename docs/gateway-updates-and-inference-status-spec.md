@@ -1,6 +1,13 @@
 # Gateway startup, update offers and local inference status
 
-**Status:** First pass implemented; remaining work proposed · **Date:** 2026-12-18 · **Target:** HCM on native Ubuntu
+**Status:** First pass and read-only second phase implemented · **Date:** 2026-12-18 · **Target:** HCM on native Ubuntu
+
+## Second phase — explicit checks and llmster configuration
+
+These narrow exceptions supersede the first-pass deferrals below. Inventory remains offline; Windows helper behavior and existing apply permissions are unchanged.
+
+- **V1–V3:** Installed component details offer an informational version check. LM Studio uses the architecture-specific download redirect without following it. llmster reads the official installer’s version declaration as text only. Hermes compares its local stamp (or legacy literal version) with the latest stable GitHub release. No installer is executed and no Update action is enabled.
+- **M1–M4:** Opening or refreshing native llmster Configure lists language models only when the current user's recognized llmster executable owns the single loopback listener before and after the request. Manual entry remains available. Show model maximum, loaded context, matching default-profile caps, saved settings and GPU observations separately. KV-cache placement never establishes layer offload. Ambiguous instances leave runtime settings unknown. Recheck the model maximum at preview and before saving; retain the existing 262,144-token ceiling and off/max choices. No model load, generation or service change during detection.
 
 The decisions below describe the intended behavior. See **Implemented in the first pass** for what is in the code. Include a change only if its risk is low **and** its utility is at least moderate. A short patch is not necessarily low risk: selecting the wrong gateway profile, running an unverified executable or stopping another service can affect a working installation.
 

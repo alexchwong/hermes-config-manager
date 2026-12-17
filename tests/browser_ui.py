@@ -94,6 +94,18 @@ def exercise(browser, home, platform):
             expect(page.locator(".hc-nav button")).to_have_text(["Components", "Agents", "Inference", "Checks"])
             expect(page.locator(".hc-list button")).to_have_count(3)
             select("LM Studio & llmster")
+            if native:
+                def version_check(route):
+                    assert route.request.post_data_json == {"app": "studio", "installed": "0.4.30-2"}
+                    route.fulfill(json={"latest": "0.4.31-1", "status": "Newer version available"})
+
+                page.route("**/api/versions/check", version_check)
+                click("Check for updates")
+                expect(detail).to_contain_text("Newer version available")
+                expect(detail).to_contain_text("0.4.31-1")
+                expect(button("Update")).to_have_count(0)
+            else:
+                expect(button("Check for updates")).to_have_count(0)
             click("llmster (WSL)" if "WSL2" in platform else "llmster")
             expect(detail).to_contain_text("Only the shared lms command was found.")
             expect(detail).to_contain_text(str(shared_cli))
@@ -180,7 +192,27 @@ def exercise(browser, home, platform):
             confirm()
             assert "TEST_KEY" not in (profile / ".env").read_text()
             click("Inference")
+            if native:
+                page.route("**/api/models/detect", lambda route: route.fulfill(json={"models": [
+                    dict(key="fixture", maximum=8192, loaded=4096, instances=1, kv=True, gpu=None),
+                    dict(key="tiny", maximum=1024, instances=0)]}))
             click("Configure")
+            if native:
+                expect(detail.locator("[name=context]")).to_have_value("4096")
+                expect(detail).to_contain_text("8,192 tokens")
+                expect(detail).to_contain_text("Enabled")
+                expect(detail.locator("[name=gpu]")).to_have_value("Choose offload")
+                click("Review source")
+                expect(detail.locator(".hc-error")).to_contain_text("Choose off or max")
+                detail.locator("[name=availableModel]").select_option("tiny")
+                expect(detail.locator("[name=context]")).to_have_value("1024")
+                expect(detail).not_to_contain_text("4,096 tokens")
+                detail.locator("[name=context]").fill("1025")
+                click("Review source")
+                expect(detail.locator(".hc-error")).to_contain_text("1,024 tokens")
+                detail.locator("[name=availableModel]").select_option("Enter manually")
+            else:
+                expect(button("Refresh models")).to_have_count(0)
             page.locator("[name=model]").fill("sample")
             click("Review source")
             expect(detail).to_contain_text("sample")

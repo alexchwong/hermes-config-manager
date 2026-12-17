@@ -8,7 +8,7 @@ import re
 import shutil
 import stat
 
-from hcm import agent_tooling, confinement, discovery, folders, maintenance, models, services, ssh_setup
+from hcm import agent_tooling, confinement, discovery, folders, maintenance, models, services, ssh_setup, versions
 
 
 def binaries(commands, candidates):
@@ -302,6 +302,12 @@ def scan(home, state, platform):
     if (checkout / "hermes_cli").is_dir():
         paths.append(checkout)
     parts["hermes"] = component(paths)
+    if native and paths:
+        sources = {row["checkout"] for row in assets["hermes"]}
+        if checkout in paths:
+            sources.add(str(checkout))
+        if len(sources) == 1 and None not in sources:
+            parts["hermes"]["version"] = versions.hermes_version(Path(sources.pop()))
     release = checkout / "apps/desktop/release"
     desktop = [p for p in release.glob("linux*-unpacked/*") if p.name.lower() == "hermes"]
     parts["desktop"] = component(
@@ -379,8 +385,8 @@ def scan(home, state, platform):
     if native:
         studio_installs = installation_details(parts["studio"]["paths"])
         llm_installs = installation_details(runtimes, directory / "llmster")
-        parts["studio"]["newestInstalledVersion"] = newest_version(studio_installs)
         for key, installs in (("studio", studio_installs), ("llm", llm_installs)):
+            parts[key]["newestInstalledVersion"] = newest_version(installs)
             parts[key]["installations"] = list(installs.values())
         for key, fields in inference_runtime(home.stat().st_uid, studio_installs, llm_installs).items():
             parts[key].update(fields)

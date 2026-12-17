@@ -29,6 +29,7 @@ TIMER = "hermes-config-manager-llmster-watchdog.timer"
 LINUX = {"native", "wsl"}
 WINDOWS = {"windows-lmstudio", "windows-llmster"}
 INSTALLER_URL = "https://lmstudio.ai/install.sh"
+MODEL_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}")
 INSTALLER_COMMAND = ["/usr/bin/setpriv", "--no-new-privs", "/bin/bash", "<downloaded official installer>"]
 
 
@@ -56,13 +57,92 @@ def observed_models():
             and re.fullmatch(r"[A-Za-z0-9._:/-]{1,200}", str(row.get("id", "")))]
 
 
-def native_model_list():
+def native_model_list(*, strict=False):
     try:
         result = request("/api/v1/models")
     except ValueError:
+        if strict:
+            raise
         return []
     models = result.get("models") if isinstance(result, dict) else None
+    if strict and not isinstance(models, list):
+        raise ValueError("Invalid model listing.")
     return models if isinstance(models, list) else []
+
+
+def listener_identity(home, proc=Path("/proc")):
+    listing = query(["/usr/bin/ss", "-H", "-ltnp", "sport = :1234"])
+    lines = (listing or "").splitlines()
+    if len(lines) != 1 or lines[0].split()[3:4] != ["127.0.0.1:1234"]:
+        return None
+    pids = re.findall(r"pid=(\d+),", lines[0])
+    if len(pids) != 1:
+        return None
+    process = proc / pids[0]
+    try:
+        exe = (process / "exe").resolve(strict=True)
+        root = home / ".lmstudio"
+        if exe != root / "bin/llmster" and not (exe.is_relative_to(root / "llmster") and exe.name == "llmster"):
+            return None
+        if process.stat().st_uid != os.getuid() or exe.stat().st_uid != os.getuid() or not exe.is_file():
+            return None
+        return pids[0], exe, (process / "stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, ValueError, IndexError, RuntimeError):
+        return None
+
+
+def tokens(value):
+    return value if type(value) is int and 0 < value <= 2**31 - 1 else None
+
+
+def model_details(row):
+    instances = row.get("loaded_instances")
+    count = len(instances) if isinstance(instances, list) else None
+    config = instances[0].get("config") if count == 1 and isinstance(instances[0], dict) else None
+    config = config if isinstance(config, dict) else {}
+    quant = row.get("quantization")
+    quant = quant.get("name") if isinstance(quant, dict) else None
+    kv = config.get("offload_kv_cache_to_gpu")
+    # The usual v1 listing reports only KV placement. Never infer layer offload from it.
+    gpu = config.get("gpu_offload")
+    if type(gpu) in (float, int) and 0 <= gpu <= 1:
+        gpu = "0%" if gpu == 0 else "100%" if gpu == 1 else f"{gpu * 100:g}% (partial)"
+    elif gpu not in ("off", "max"):
+        gpu = None
+    return {"key": row["key"], "instances": count, "maximum": tokens(row.get("max_context_length")),
+            "loaded": tokens(config.get("context_length")), "gpu": gpu, "kv": kv if type(kv) is bool else None,
+            "quant": quant if isinstance(quant, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,48}", quant) else None}
+
+
+def detect(home):
+    owner = listener_identity(home)
+    if not owner:
+        return {"models": [], "message": "No verified local llmster listener. Enter a model key manually."}
+    try:
+        rows = native_model_list(strict=True)
+    except (ValueError, RecursionError):
+        return {"models": [], "message": "Model list unavailable. Enter a model key manually."}
+    if listener_identity(home) != owner:
+        return {"models": [], "message": "The listener changed. Refresh to detect models again."}
+    found = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("type") != "llm":
+            continue
+        key = row.get("key")
+        if isinstance(key, str) and MODEL_KEY.fullmatch(key):
+            found[key] = model_details(row) if key not in found else None
+    available = [item for item in found.values() if item]
+    try:
+        profile = load_config(home / ".hermes/config.yaml").get("model")
+        if (isinstance(profile, dict) and profile.get("provider") == "lmstudio" and
+                profile.get("base_url") == "http://127.0.0.1:1234/v1"):
+            for item in available:
+                if item["key"] == profile.get("default"):
+                    item["profileContext"] = tokens(profile.get("context_length"))
+                    item["profileOutput"] = tokens(profile.get("max_tokens"))
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return {"models": available, "message": "" if available else "No supported language models found."}
 
 
 def maximum_context(name):
@@ -404,10 +484,14 @@ def preview(home, state, platform, data):
     entry = {"source": source}
     if source != "cloud":
         name, context, gpu = data.get("model"), data.get("context"), data.get("gpu")
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}", name):
+        if not isinstance(name, str) or not MODEL_KEY.fullmatch(name):
             raise ValueError("Enter the model key displayed by lms.")
         if type(context) is not int or not 1 <= context <= 262144 or gpu not in ("off", "max"):
             raise ValueError("Choose a supported context and GPU setting.")
+        if source == "native":
+            for model in detect(home)["models"]:
+                if model["key"] == name and model["maximum"] and context > model["maximum"]:
+                    raise ValueError(f"The selected model reports a maximum context of {model['maximum']} tokens.")
         entry.update(model=name, context=context, gpu=gpu)
     plan = {"action": action, "entry": entry, "previous": active,
             "effect": "Record the selected model source. Starting it is a separate action."}
