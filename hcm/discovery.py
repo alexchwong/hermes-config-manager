@@ -19,12 +19,12 @@ except ImportError:
     safe_load = None
 
 
-def query(argv):
+def query(argv, *, env=None, returncodes=(0,)):
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=4, check=True)
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=4, env=env)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return result.stdout.strip()
+    return result.stdout.strip() if result.returncode in returncodes else None
 
 
 def asset(name, status, detail):

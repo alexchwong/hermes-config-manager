@@ -57,6 +57,12 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                     recoveries=["copy"],
                 )
                 j["parts"]["gateway"]["runtime"] = "active"
+                j["parts"]["gateway"]["status"] = "Installed"
+                j["parts"]["hermes"]["status"] = "Installed"
+                j["parts"]["docker"]["status"] = "Installed"
+                j["parts"]["image"]["status"] = "Installed"
+                j["parts"]["llm"].update(status="Unknown", sharedOnly=True)
+                j["parts"]["units"]["status"] = "Installed"
                 j["parts"]["desktop"].update(status="Installed", paths=["/home/dev/legacy-linux/Hermes"])
                 j["parts"]["units"]["runtime"] = "active"
                 j["source"] = "wsl"
@@ -108,12 +114,17 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             select(name)
             click("Manage")
 
+        def no_replacement(*, install=False):
+            detail = p.locator(".hc-detail")
+            for label in ["Update", "Review update", "Reinstall"] + ([] if install else ["Install"]):
+                assert detail.get_by_text(label, exact=True).count() == 0, label
+
         try:
-            test("Install", "hermes")
+            p.get_by_text("Hermes Agent", exact=True).wait_for()
+            no_replacement()
             click("Manage")
+            no_replacement()
             p.locator("[name=launcher]").select_option(index=1)
-            test("Reinstall", "maintenance", action="hermes-replace", launcher="/home/dev/.local/bin/hermes")
-            test("Update", "maintenance", action="hermes-update")
             click("Uninstall")
             test(
                 "Review removal",
@@ -135,6 +146,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Gateway")
             test("Stop and disable", "service", kind="gateway-stop")
             click("Manage")
+            no_replacement()
             test("Repair missing gateway", "maintenance", action="gateway-repair")
             click("Uninstall")
             test("Review removal", "maintenance", action="gateway-remove", unit="hermes-gateway.service")
@@ -148,8 +160,10 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             assert len(actions) == count
             select("LM Studio & llmster")
             click("llmster (WSL)")
+            no_replacement()
             click("Manage")
-            test("Update", "models", action="update", source="wsl")
+            no_replacement()
+            assert p.locator(".hc-detail").get_by_text("Rescan", exact=True).count()
             count = len(actions)
             click("Uninstall")
             p.get_by_text("Follow the vendor", exact=False).wait_for()
@@ -157,6 +171,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Model services")
             test("Stop service", "models", action="stop")
             click("Manage")
+            no_replacement()
             test("Uninstall", "maintenance", action="remove-model-units")
             click("Back")
             click("llmster (Windows)")
@@ -164,21 +179,18 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Install", "models", source="windows-llmster")
             select("Docker & sandbox")
             click("Manage")
-            test("Install", "docker")
-            test("Reinstall", "prerequisite", kind="reinstall-engine")
-            test("Update", "prerequisite", kind="update-engine")
+            no_replacement()
             click("Uninstall")
             p.locator("[name=package]").select_option("docker-ce")
             p.locator("[name=replace]").check()
             test("Review change", "docker-remove", package="docker-ce", replace=True)
             click("Back")
             click("Hermes sandbox")
-            click("Manage")
-            test("Reinstall", "service", kind="engine")
-            test("Update", "maintenance", action="image")
+            no_replacement()
+            test("Refresh images", "maintenance", action="image")
             click("Support")
             manage("libatomic1")
-            test("Update", "prerequisite", kind="update-libatomic")
+            no_replacement()
             test("Uninstall", "prerequisite", kind="remove-libatomic")
             manage("build-essential")
             test("Install", "prerequisite", kind="compiler")
@@ -186,7 +198,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Install", "agents/tooling")
             test("Uninstall", "maintenance", ids=["hermes-agent-setup"])
             manage("Spawn agent")
-            test("Reinstall", "maintenance", action="tooling")
+            no_replacement(install=True)
             test("Uninstall", "maintenance", ids=["SKILL.md"])
             click("Agents")
             click("Add agent")
@@ -245,8 +257,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Components")
             click("Support")
             manage("OpenSSH Server")
-            test("Update", "prerequisite", kind="update-ssh")
-            test("Reinstall", "prerequisite", kind="reinstall-ssh")
+            no_replacement(install=True)
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:

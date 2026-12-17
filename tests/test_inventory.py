@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import patch, Mock
 
-from hcm import dispatch, folders, inventory, privilege
+from hcm import discovery, dispatch, folders, inventory, models, privilege
 from hcm.workspace import Workspace
 
 
@@ -24,6 +24,137 @@ class InventoryTest(unittest.TestCase):
         path.write_text(contents)
         path.chmod(0o600)
         return path
+
+    def test_apt_policy_compares_only_matching_local_package_versions(self):
+        installed = "1:2.3-1ubuntu2"
+
+        def policy(candidate, shown=installed, header="libatomic1:amd64"):
+            return f"{header}:\n  Installed: {shown}\n  Candidate: {candidate}"
+
+        for raw, state in (
+            (policy(installed), "equal"),
+            (policy("1:2.3-1ubuntu10"), "newer"),
+            (policy("999-1ubuntu9"), "older"),
+            (policy("(none)"), "unknown"), (policy("1-"), "unknown"),
+            (policy("1 foo"), "unknown"), (policy("2", shown="1"), "unknown"),
+            (policy("2", header="libatomic1:arm64"), "unknown"), (None, "unknown"),
+        ):
+            def query(argv, *, env):
+                self.assertEqual(env["LC_ALL"], "C")
+                if argv[0] == "/usr/bin/apt-cache":
+                    self.assertEqual(argv[1:], ["policy", "libatomic1:amd64"])
+                    return raw
+                self.assertEqual(argv[0], "/usr/bin/dpkg")
+                return read_only_query(argv, env=env)
+
+            read_only_query = discovery.query
+            with self.subTest(raw=raw), patch.object(discovery, "query", side_effect=query):
+                evidence = inventory.apt_candidate("libatomic1", "amd64", installed)
+                self.assertEqual(evidence["updateState"], state)
+                self.assertEqual("candidateVersion" in evidence, state != "unknown")
+        with patch.object(discovery, "query", side_effect=[policy("2:1"), None]):
+            self.assertEqual(inventory.apt_candidate("libatomic1", "amd64", installed)["updateState"], "unknown")
+
+    def test_package_inventory_retains_presence_and_rejects_ambiguous_architectures(self):
+        records = "libatomic1 installed 1 amd64\nlibatomic1 installed 1 arm64\nopenssh-server installed 2 amd64"
+        with patch.object(discovery, "query", side_effect=[records, None, None]), \
+             patch.object(inventory, "apt_candidate", return_value={"updateState": "equal"}) as candidate:
+            packages = inventory.packages(compare=True)
+        candidate.assert_called_once_with("openssh-server", "amd64", "2")
+        self.assertEqual(packages["libatomic"]["status"], "Installed")
+        self.assertEqual(packages["libatomic"]["updateState"], "unknown")
+        self.assertEqual(packages["compiler"]["status"], "Not installed")
+        self.assertEqual(packages["ssh"]["version"], "2")
+        with patch.object(discovery, "query", return_value=None):
+            self.assertEqual(inventory.packages(compare=True)["compiler"]["status"], "Unknown")
+
+    def test_installations_keep_distinct_files_and_build_suffixes(self):
+        paths = [self.file(f"{directory}/LM-Studio-{version}-2-x64.AppImage") for directory, version in (
+            ("Applications", "0.4.21"), ("Applications", "0.4.30"), ("Downloads", "0.4.30"))]
+        alias = self.home / "alias.AppImage"
+        alias.symlink_to(paths[0])
+        details = inventory.installation_details([*paths, alias])
+        self.assertEqual([row["version"] for row in details.values()], ["0.4.21-2", "0.4.30-2", "0.4.30-2"])
+        self.assertEqual(inventory.newest_version(details), "0.4.30-2")
+        details = inventory.installation_details([*paths, self.file("LM-Studio-custom.AppImage")])
+        self.assertIsNone(inventory.newest_version(details))
+        duplicate_release = self.file("LM-Studio-0.4.30-x64.AppImage")
+        self.assertIsNone(inventory.newest_version(inventory.installation_details([*paths, duplicate_release])))
+
+    def process(self, pid, executable, *, parent=1, uid=None):
+        path = f"proc/{pid}"
+        uid = os.getuid() if uid is None else uid
+        self.file(f"{path}/status", f"Name:\tfixture\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nPPid:\t{parent}\n")
+        self.file(f"{path}/cmdline", "ignored --lm-studio --private")
+        if executable is not None:
+            (self.home / path / "exe").symlink_to(executable)
+        return self.home / path
+
+    def test_inference_processes_use_identity_and_keep_apps_independent(self):
+        desktop = self.file("LM-Studio-0.4.30-2-x64.AppImage")
+        llm = self.file(".lmstudio/llmster/1.0.0-2/llmster")
+        other = self.file("port-listener")
+        studio = inventory.installation_details([desktop])
+        runtime = inventory.installation_details([llm], self.home / ".lmstudio/llmster")
+        def observe():
+            return inventory.inference_runtime(os.getuid(), studio, runtime, self.home / "proc")
+        self.process(1, other)
+        self.process(2, desktop, uid=os.getuid() + 1)
+        self.assertEqual([p["runtime"] for p in observe().values()], ["stopped", "stopped"])
+        self.process(3, desktop)
+        self.assertEqual(observe()["studio"], {"runtime": "running", "runningVersion": "0.4.30-2"})
+        self.assertEqual(observe()["llm"]["runtime"], "stopped")
+        self.process(4, llm)
+        self.process(5, desktop, parent=4)
+        self.assertEqual(observe()["llm"], {"runtime": "running", "runningVersion": "1.0.0-2"})
+        self.assertEqual(observe()["studio"]["runtime"], "running")
+        (self.home / "proc/3/status").write_text(f"State: Z\nUid: {os.getuid()}\n")
+        self.assertEqual(observe()["studio"]["runtime"], "stopped")
+        self.process(6, None)
+        self.assertEqual(observe()["studio"]["runtime"], "unknown")
+        self.assertEqual(observe()["llm"]["runtime"], "running")
+        self.assertNotIn("private", json.dumps(observe()))
+
+    def test_mounted_appimage_requires_corroboration_and_can_have_unknown_version(self):
+        proc_root = self.home / "proc"
+        image = self.file("LM-Studio-0.4.21-2-x64.AppImage")
+        executable = self.file(".mount_studio/lm-studio")
+        process = self.process(1, executable)
+        (process / "root").symlink_to("/")
+        mounts = self.file("proc/1/mountinfo", f"30 1 0:2 / {executable.parent} rw - fuse.AppImage {image} rw\n")
+        studio = inventory.installation_details([image])
+        def observe():
+            return inventory.inference_runtime(os.getuid(), studio, {}, proc_root)["studio"]
+        self.assertEqual(observe(), {"runtime": "running", "runningVersion": "0.4.21-2"})
+        mounts.write_text(f"30 1 0:2 / {executable.parent} rw - fuse.AppImage generic rw\n")
+        self.file("proc/1/environ", f"PRIVATE=ignore\0APPIMAGE={image}\0")
+        self.assertEqual(observe(), {"runtime": "running", "runningVersion": None})
+        self.file("proc/1/environ", "PRIVATE=ignore\0")
+        self.assertEqual(observe()["runtime"], "unknown")
+        self.assertEqual(inventory.inference_runtime(os.getuid(), studio, {}, self.home / "missing")["studio"]["runtime"], "unknown")
+
+    def test_model_unit_scopes_do_not_imply_application_runtime(self):
+        system_result = "Id=lmstudio.service\nLoadState=loaded\nActiveState=active\nSubState=running\n\n" \
+                        "Id=lms-watchdog.timer\nLoadState=not-found\nActiveState=inactive"
+        user_result = f"Id={models.SERVICE}\nLoadState=loaded\nActiveState=inactive\n\n" \
+                      f"Id={models.TIMER}\nLoadState=loaded\nActiveState=active\nSubState=waiting"
+        def query(argv, **kwargs):
+            return (user_result if "--user" in argv else system_result) if argv[0] == "/usr/bin/systemctl" else None
+        with patch.object(discovery, "query", side_effect=query), patch.object(inventory, "inference_runtime", return_value={
+            "studio": {"runtime": "unknown", "runningVersion": None},
+            "llm": {"runtime": "stopped", "runningVersion": None},
+        }):
+            parts = inventory.scan(self.home, self.state, "Native Ubuntu")["parts"]
+        scopes = parts["units"]["scopes"]
+        self.assertEqual(scopes["system"]["units"][0]["state"], "active")
+        self.assertEqual(scopes["system"]["units"][1]["load"], "not-found")
+        self.assertEqual(scopes["user"]["units"][0]["state"], "inactive")
+        self.assertEqual(scopes["user"]["units"][1]["subState"], "waiting")
+        self.assertEqual(parts["studio"]["runtime"], "unknown")
+        with patch.object(discovery, "query", return_value=""):
+            loads = {}
+            units, known = inventory.unit_details(self.home, set(inventory.SYSTEM_MODEL_UNITS), False, loads=loads)
+        self.assertFalse(inventory.model_unit_pair(inventory.SYSTEM_MODEL_UNITS, units, loads, known)["managerReachable"])
 
     @patch("hcm.inventory.shutil.which", return_value=None)
     @patch("hcm.discovery.query", return_value=None)

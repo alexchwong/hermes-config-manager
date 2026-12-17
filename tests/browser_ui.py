@@ -6,10 +6,12 @@ from pathlib import Path
 import shutil
 import tempfile
 import threading
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright, expect
 
 from hcm.server import LocalServer
+from hcm import inventory
 
 
 def exercise(browser, home, platform):
@@ -32,7 +34,31 @@ def exercise(browser, home, platform):
     shared_cli.parent.mkdir(parents=True)
     shared_cli.write_text("#!/bin/sh\nexit 0\n")
     shared_cli.chmod(0o700)
-    with LocalServer(home, state, platform) as server:
+    native = "WSL2" not in platform
+    if native:
+        for version in ("0.4.21-2", "0.4.30-2"):
+            (home / f"LM-Studio-{version}-x64.AppImage").touch()
+
+    original_scan = inventory.scan
+
+    def fixture_scan(*args):
+        result = original_scan(*args)
+        parts = result["parts"]
+        if native:
+            parts["studio"].update(runtime="running", runningVersion="0.4.21-2")
+            parts["llm"].update(runtime="running", runningVersion=None)
+            system, user = (parts["units"]["scopes"][scope] for scope in ("system", "user"))
+            system["managerReachable"] = True
+            system["units"][0].update(state="inactive", load="loaded")
+            system["units"][1].update(state="active", load="loaded", subState="waiting")
+            user["managerReachable"] = False
+            for unit in user["units"]:
+                unit.update(state=None, load=None, subState=None, startup=None)
+            parts["libatomic"].update(status="Installed", version="1:12-1ubuntu1", candidateVersion="1:12-1ubuntu2",
+                                      versionSource="APT local package lists", updateState="newer")
+        return result
+
+    with patch.object(inventory, "scan", side_effect=fixture_scan), LocalServer(home, state, platform) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         page = browser.new_page(viewport={"width": 1366, "height": 768})
@@ -78,6 +104,10 @@ def exercise(browser, home, platform):
                 click("Check Windows")
                 expect(detail).to_contain_text("Download Windows helper")
                 click("Core")
+                select("LM Studio & llmster")
+                expect(detail).not_to_contain_text("LM Studio process")
+                expect(detail).not_to_contain_text("Newest installed")
+                select("Hermes")
             else:
                 def desktop_preview(route):
                     assert route.request.post_data_json == {"kind": "desktop"}
@@ -91,7 +121,8 @@ def exercise(browser, home, platform):
                 page.unroute("**/api/service/plan", desktop_preview)
                 click("Agent")
             click("Manage")
-            expect(detail).to_contain_text("Reinstall")
+            expect(detail.get_by_text("Reinstall", exact=True)).to_have_count(0)
+            expect(detail.get_by_text("Update", exact=True)).to_have_count(0)
             click("Back")
             click("Support")
             select("Spawn agent")
@@ -188,6 +219,21 @@ def exercise(browser, home, platform):
             assert json.loads(report)["operations"] and "never-render" not in report
             page.set_viewport_size({"width": 360, "height": 760})
             click("Components")
+            if native:
+                select("LM Studio & llmster")
+                for label in ("Installed 0.4.21-2", "Installed 0.4.30-2 · Newest installed", "Running — 0.4.21-2",
+                              "Running — version unknown", "Both LM Studio and llmster were detected running.",
+                              "System units: watchdog is active without an active service.", "Manager unreachable"):
+                    expect(detail).to_contain_text(label)
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                detail.get_by_role("button", name="Components", exact=True).click()
+                click("Support")
+                select("libatomic1")
+                for label in ("1:12-1ubuntu1", "1:12-1ubuntu2", "comparison only", "Local package lists may be stale"):
+                    expect(detail).to_contain_text(label)
+                expect(detail.get_by_text("Update", exact=True)).to_have_count(0)
+                detail.get_by_role("button", name="Components", exact=True).click()
+                click("Core")
             page.locator(".hc-list button").filter(has_text="Agent, Gateway & Desktop").press("Enter")
             expect(detail).to_be_visible()
             detail.get_by_role("button", name="Gateway", exact=True).press("Enter")

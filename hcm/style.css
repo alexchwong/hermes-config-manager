@@ -480,6 +480,7 @@ body {
   color: var(--dim);
   flex: none;
   max-width: 52%;
+  overflow-wrap: anywhere;
 }
 #hcm-studio .hc-kv dd {
   font-weight: 500;

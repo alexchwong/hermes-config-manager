@@ -639,8 +639,21 @@
       componentDetail(focus),
     ];
   }
+  function installEligibility(id) {
+    const presence = data.parts[id].status;
+    if (presence === "Unknown") return "rescan";
+    if (!["Not detected", "Not installed"].includes(presence)) return "none";
+    // This installer writes both assets; don't offer it as a single-component replacement.
+    if (["setup", "skill"].includes(id)) {
+      const pair = [data.parts.setup.status, data.parts.skill.status];
+      if (pair.includes("Unknown")) return "rescan";
+      if (pair.includes("Installed")) return "none";
+    }
+    if (id === "units" || (id === "desktop" && data.wsl)) return "none";
+    return "install";
+  }
   function install(id) {
-    if (id === "desktop" && data.wsl) return move(0, 0, "windesktop");
+    if (installEligibility(id) !== "install") return;
     const path = {
       hermes: ["hermes", {}],
       gateway: ["service", { kind: "gateway-install" }],
@@ -655,9 +668,45 @@
       skill: ["agents/tooling", {}],
     }[id];
     if (path) return preview("Install " + catalog[id][0], ...path);
-    if (id === "units") return move(2, 0, modelSource());
     if (id === "ssh") return move(0, 1, "connection");
     show("Install");
+  }
+  function packageRows(p) {
+    if (!p.updateState || p.status !== "Installed") return [];
+    const messages = {
+      newer: "Newer version in local lists · comparison only",
+      equal: "No newer version in local lists",
+      older: "Local candidate is older · no downgrade offered",
+      unknown: "Unavailable",
+      not_checked: "Not checked",
+    };
+    return [
+      ["Local APT candidate", esc(p.candidateVersion || "Unavailable")],
+      ["Version comparison", esc(messages[p.updateState] || "Unknown")],
+    ];
+  }
+  function processLabel(part) {
+    return part.runtime === "running"
+      ? "Running — " + (part.runningVersion || "version unknown")
+      : part.runtime === "stopped" ? "Stopped" : "Unknown";
+  }
+  function inferenceObservations() {
+    const { scopes } = data.parts.units;
+    if (!scopes) return "";
+    const { studio, llm } = data.parts;
+    let details = section(info(["LM Studio process", esc(processLabel(studio))], ["llmster process", esc(processLabel(llm))]));
+    if (studio.runtime === "running" && llm.runtime === "running")
+      details += msg("Both LM Studio and llmster were detected running.", "note");
+    for (const [scope, heading] of [["system", "System units"], ["user", "HCM user units"]]) {
+      const { managerReachable, units } = scopes[scope];
+      details += section(info([heading, esc(managerReachable ? "Manager reachable" : "Manager unreachable")],
+        ...units.map((unit) => [unit.name, esc(unit.load === "not-found" ? "Missing" :
+          [unit.state, unit.subState, unit.load, unit.startup].filter(Boolean).join(" · ") || "Unknown")])) +
+        units.map((unit) => unit.path ? labelPath(unit.name, unit.path) : "").join(""));
+      if (units[1].state === "active" && (units[0].load === "not-found" || ["inactive", "failed"].includes(units[0].state)))
+        details += msg(heading + ": watchdog is active without an active service.", "note");
+    }
+    return details;
   }
   function componentDetail(id) {
     if (["group", "linger", "legacy", "wsl", "connection", "keys", "helper"].includes(id)) return systemDetail(id);
@@ -668,8 +717,10 @@
     if (mode === "remove") return retirement(id);
     if (mode) return guidance(id, mode);
     let showManage = true;
-    let main = primary("Install", () => install(id), "download");
-    if (p.status === "Unknown" && isWindows(id)) main = primary("Check Windows", go(0, 1, "helper"), "scan");
+    const eligibility = installEligibility(id);
+    let main = eligibility === "install" ? primary("Install", () => install(id), "download") : "";
+    if (eligibility === "rescan") main = isWindows(id)
+      ? primary("Check Windows", go(0, 1, "helper"), "scan") : primary("Rescan", scan, "scan");
     else if (id === "gateway" && data.assets.userGateways.includes(defaultGateway)) {
       const stop = p.runtime === "active" || p.startup === "enabled";
       main = reviewBtn(
@@ -680,20 +731,19 @@
       );
     } else if (id === "gateway" && data.assets.gateways.length)
       main = primary("Review system service", go(0, 1, "legacy"), "wrench");
-    else if (id === "gateway") main = primary("Set up gateway service", () => install(id), "gateway");
+    else if (id === "gateway" && eligibility === "install") main = primary("Set up gateway service", () => install(id), "gateway");
     else if (id === "image" && installed)
       main = reviewBtn("Refresh images", "maintenance", { action: "image" }, "update");
-    else if (id === "image")
-      main = reviewBtn("Verify & pull image", ...enginePlan, "shield");
+    else if (id === "image" && eligibility === "install")
+      main = primary("Verify & pull image", () => install(id), "shield");
     else if (id === "desktop")
       main = data.wsl
         ? primary("Use Windows Desktop", go(0, 0, "windesktop"), "monitor")
-        : reviewBtn(installed ? "Launch Desktop" : "Build and launch", "service", { kind: "desktop" }, "play");
-    else if (id === "windesktop") main = primary("Windows setup", () => show("Install"), "monitor");
-    else if (id === "docker" && p.status !== "Not detected")
-      main = reviewBtn("Verify & pull image", ...enginePlan, "shield");
-    else if (id === "hermes" && installed)
-      main = reviewBtn("Review update", "maintenance", { action: "hermes-update" }, "update");
+        : installed ? reviewBtn("Launch Desktop", "service", { kind: "desktop" }, "play")
+          : primary("Build and launch", () => install(id), "play");
+    else if (id === "windesktop" && eligibility === "install") main = primary("Windows setup", () => install(id), "monitor");
+    else if (id === "docker" && installed)
+      main = primary("View sandbox image", go(0, 0, "image"), "box");
     else if (id === "units") {
       const stop = p.runtime === "active" || p.timer === "active";
       main =
@@ -708,7 +758,7 @@
     } else if (["llm", "winllm", "studio"].includes(id) && (installed || p.sharedOnly))
       main =
         id === "studio" && !data.wsl
-          ? primary("Vendor options", () => show("Update"), "link")
+          ? link("Vendor documentation", "https://lmstudio.ai/docs")
           : primary(
               "Model source",
               go(2, 0, id === "studio" ? "windows-lmstudio" : id === "winllm" ? "windows-llmster" : modelSource()),
@@ -722,11 +772,11 @@
       ["Installation", status(p.status)],
       ["Host", esc(isWindows(id) ? "Windows" : data.wsl ? "Ubuntu on WSL2" : "Ubuntu")],
     ];
-    if (p.runtime || id === "gateway" || id === "units") rows.push(["Service", status(runtime(p))]);
+    if (id === "gateway" || (id === "units" && !p.scopes)) rows.push(["Service", status(runtime(p))]);
     if (id === "gateway") {
       rows.push(["Start on sign-in", esc(p.startup || "Unknown")], ["User linger", esc(data.linger || "Unknown")]);
     }
-    if (id === "units") {
+    if (id === "units" && !p.scopes) {
       rows.push(["Watchdog timer", esc(p.timer || "Unknown")]);
     }
     if (["studio", "llm", "winllm", "units"].includes(id)) {
@@ -740,10 +790,15 @@
       rows.push(["Configured source", esc(Object.hasOwn(names, data.source) ? names[data.source] : "Unknown")]);
     }
     if (p.version) rows.push(["Version", esc(p.version)]);
+    rows.push(...packageRows(p));
+    if (installed && !p.updateState && !isWindows(id) && !["gateway", "units", "image"].includes(id))
+      rows.push(["Update availability", "Not checked"]);
     if (id === "docker" && data.assets.docker.length) rows.push(["Packages", esc(data.assets.docker.join(", "))]);
     let note = "";
     if (p.sharedOnly)
       note = msg("Only the shared lms command was found. It cannot identify the installed runtime.", "note");
+    else if (eligibility === "rescan" && !isWindows(id))
+      note = msg("Installation presence could not be confirmed. Rescan before installing.", "note");
     if (isWindows(id)) note = msg(data.windows, "info");
     if (id === "hermes")
       note += msg(
@@ -757,6 +812,7 @@
         actions(
           btn("User linger", go(0, 1, "linger"), "clock", "hc-link"),
           btn("Other services", go(0, 1, "legacy"), "server", "hc-link"),
+          btn("Hermes Agent details", go(0, 0, "hermes"), "hermes", "hc-link"),
         );
     if (id === "units") note += btn("User linger", go(0, 1, "linger"), "clock", "hc-link");
     if (id === "studio" || id === "llm" || id === "winllm")
@@ -769,16 +825,26 @@
         msg("Docker and the Hermes sandbox enforce which workspace folders agents can read and write.") +
         actions(btn("Agent workspace", go(1, 0, "@workspace"), "folder", "hc-link"));
     }
-    if (id === "image" && !installed)
-      note = msg("Detection requires access to the local Docker engine. Installing also checks the engine.");
+    if (id === "image")
+      note += msg("Image refresh is separate from upgrading Docker Engine. Detection requires access to the local engine.");
     if (id === "skill" || id === "setup")
-      note = msg("HCM installs and refreshes the setup tool and skill together. They can be removed separately.");
+      note += msg("HCM installs both tools together when neither is detected. They can be removed separately.");
+    if (id === "desktop") note += msg("Locations below identify the desktop build, not the Hermes source checkout.");
+    if (p.versionSource === "APT local package lists") note += msg("Local package lists may be stale. Rescan does not refresh them.");
     if (id === "xterm" && !installed)
       note = msg("Ubuntu requires a terminal for sudo. Use Ubuntu’s package manager to install xterm first.", "note");
     let locations = paths(
       p.paths,
       id === "image" ? "Image reference" : id === "gateway" || id === "units" ? "Unit" : "Location",
     );
+    if (p.installations?.length) {
+      locations = p.installations.map(({ path, version }) => labelPath(
+        (version ? "Installed " + version : "Installed — version unknown") +
+          (version && version === p.newestInstalledVersion ? " · Newest installed" : ""), path,
+      )).join("");
+      if (p.sharedOnly === false && id === "llm")
+        locations += paths(p.paths.filter((path) => /\/lms$/.test(path)), "Shared CLI");
+    }
     if (id === "hermes" && data.assets.hermes.length)
       locations = data.assets.hermes
         .map(
@@ -787,43 +853,26 @@
             (v.checkout ? labelPath("Source checkout", v.checkout) : small("Source checkout unverified")),
         )
         .join("");
-    if (p.paths.length > 4) locations = fold("View all " + p.paths.length + " paths", locations);
+    if (!p.installations && p.paths.length > 4) locations = fold("View all " + p.paths.length + " paths", locations);
     return (
       title(i, t, name, sub) +
       actions(main, showManage ? manage() : "") +
       section(info(...rows)) +
       note +
+      (["studio", "llm", "units"].includes(id) ? inferenceObservations() : "") +
       (locations ? section(locations) : desc("No verified location in the supported install paths."))
     );
   }
   function lifecycle(id) {
-    const p = data.parts[id],
-      name = catalog[id][0],
-      installed = p.status === "Installed";
-    const menu = [
-      option(
-        "Install",
-        () => install(id),
-        "download",
-        installed ? "Already detected. Review reinstall options below." : "Set up " + name,
-        installed,
-      ),
-    ];
-    const guide = (verb) =>
-      option(
-        verb,
-        () => show(verb),
-        verb === "Uninstall" ? "remove" : "link",
-        "Guided steps",
-        false,
-        verb === "Uninstall",
-      );
+    const name = catalog[id][0], eligibility = installEligibility(id);
+    const menu = [];
+    if (eligibility === "install") menu.push(option("Install", () => install(id), "download", "Set up " + name));
+    if (eligibility === "rescan") menu.push(isWindows(id)
+      ? option("Check Windows", go(0, 1, "helper"), "scan", "Installation presence could not be confirmed")
+      : option("Rescan", scan, "scan", "Installation presence could not be confirmed"));
+    const guide = () => option("Uninstall", () => show("Uninstall"), "remove", "Guided steps", false, true);
     const uninstall = () =>
       option("Uninstall", () => show("remove"), "remove", "Review selected assets", false, true);
-    const refresh = (key) => [
-      run("Reinstall", "prerequisite", { kind: "reinstall-" + key }, "scan", "Current Ubuntu package version"),
-      run("Update", "prerequisite", { kind: "update-" + key }, "update", "From Ubuntu package lists"),
-    ];
     let intro = "";
     if (id === "hermes") {
       const launchers = data.assets.hermes;
@@ -834,67 +883,25 @@
           launchers.map((a) => a.launcher),
           launchers[instance]?.launcher,
         );
-      const target = () => ({
-        launcher: val("launcher") || launchers[0]?.launcher,
-      });
-      menu.push(
-        maintenance(
-          "Reinstall",
-          "hermes-replace",
-          target,
-          "scan",
-          "Move the selected installation to recovery first",
-        ),
-        maintenance("Update", "hermes-update", {}, "update", "Standard launcher only · ~/.local/bin/hermes"),
-        uninstall(),
-      );
+      menu.push(uninstall());
     } else if (id === "gateway") {
       menu.push(
-        option("Reinstall", () => show("Reinstall"), "scan", "Remove the stopped default unit, then restore it"),
-        maintenance("Update", "hermes-update", {}, "update", "Gateway code ships with Hermes Agent"),
+        option("Hermes Agent details", go(0, 0, "hermes"), "hermes", "Gateway code ships with Hermes Agent"),
         maintenance("Repair missing gateway", "gateway-repair"),
         uninstall(),
       );
       if (data.assets.gateways.length) menu.push(option("System gateways", go(0, 1, "legacy"), "gateway"));
     } else if (id === "desktop") {
-      menu.push(
-        data.wsl
-          ? option("Windows Desktop setup", go(0, 0, "windesktop"), "monitor")
-          : option("Reinstall", () => show("Reinstall"), "scan", "Rebuild from the Hermes checkout"),
-        maintenance("Update", "hermes-update", {}, "update", "Desktop code ships with Hermes Agent"),
-        guide("Uninstall"),
-      );
-    } else if (id === "llm") {
-      menu.push(
-        run(
-          "Reinstall",
-          "models",
-          { action: "update", source: modelSource() },
-          "scan",
-          "Rerun the official installer on the managed source",
-        ),
-        run(
-          "Update",
-          "models",
-          { action: "update", source: modelSource() },
-          "update",
-          "Pause and restore the managed runtime",
-        ),
-        guide("Uninstall"),
-      );
+      if (data.wsl) menu.push(option("Windows Desktop", go(0, 0, "windesktop"), "monitor"));
+      menu.push(guide());
     } else if (id === "docker") {
-      if (data.assets.docker.includes("docker.io")) menu.push(...refresh("engine"));
-      else menu.push(guide("Reinstall"), guide("Update"));
       menu.push(uninstall(), option("Group membership", go(0, 0, "group"), "people"));
     } else if (id === "image") {
-      menu.push(
-        run("Reinstall", ...enginePlan, "scan", "Verify Docker and pull the standard sandbox"),
-        maintenance("Update", "image", {}, "update", "Refresh configured sandbox images"),
-        guide("Uninstall"),
-      );
+      if (data.parts.image.status === "Installed")
+        menu.push(maintenance("Refresh images", "image", {}, "update", "Refresh sandbox images, not Docker Engine"));
+      menu.push(guide());
     } else if (["libatomic", "compiler"].includes(id)) {
       menu.push(
-        ...refresh(id),
         run(
           "Uninstall",
           "prerequisite",
@@ -906,8 +913,6 @@
       );
     } else if (["skill", "setup"].includes(id)) {
       menu.push(
-        maintenance("Reinstall", "tooling", {}, "scan", "Back up and replace both tools"),
-        maintenance("Update", "tooling", {}, "update", "Install the versions bundled with this HCM build"),
         maintenance(
           "Uninstall",
           "tooling-remove",
@@ -919,17 +924,17 @@
       );
     } else if (id === "units") {
       menu.push(
-        ...["Reinstall", "Update"].map((label) =>
-          option(label, go(2, 0, modelSource()), "cpu", "Review and save the Linux source again"),
-        ),
+        option("View source", go(2, 0, modelSource()), "cpu"),
         maintenance("Uninstall", "remove-model-units", {}, "remove", "Keep the runtime and downloaded models", true),
       );
     } else if (id === "ssh") {
       menu.push(
-        ...refresh(id),
         option("Uninstall", go(0, 1, "connection"), "remove", "Review SSH configuration and package", false, true),
       );
-    } else menu.push(guide("Reinstall"), guide("Update"), guide("Uninstall"));
+    } else menu.push(guide());
+    const versions = packageRows(data.parts[id]);
+    if (versions.length) intro += section(info(["Version", esc(data.parts[id].version || "Unknown")], ...versions) +
+      small("Local package lists may be stale. Rescan does not refresh them."));
     return formHead("Manage " + name, "Choose an action to review.") + intro + options(...menu);
   }
   function retirement(id) {
@@ -980,19 +985,8 @@
     let text = "",
       extra = "",
       url = "";
-    if (id === "gateway") {
-      text =
-        "Stop and disable the default gateway. Review its removal, then install the missing default unit from Manage → Repair missing gateway.";
-      extra = options(
-        run("Stop and disable", "service", { kind: "gateway-stop" }, "stop"),
-        option("Review removal", () => show("remove"), "remove"),
-        maintenance("Restore missing unit", "gateway-repair"),
-      );
-    } else if (id === "desktop") {
-      text = remove
-        ? "Close Hermes Desktop. Move only its unpacked desktop build to the Trash using your file manager. Keep your Hermes profile and source checkout."
-        : "Close Desktop and move the unpacked build to the Trash. Build and launch a fresh copy from the current checkout.";
-      if (!remove) extra = actions(reviewBtn("Build and launch", "service", { kind: "desktop" }));
+    if (id === "desktop") {
+      text = "Close Hermes Desktop. Move only its unpacked desktop build to the Trash using your file manager. Keep your Hermes profile and source checkout.";
     } else if (id === "image") {
       text =
         "Stop containers that use the image and check for dependent profiles. Remove only this tag with Docker. Existing profiles may need it again.";
@@ -1007,8 +1001,6 @@
         "sudo apt " +
           {
             Install: "install",
-            Update: "install --only-upgrade",
-            Reinstall: "reinstall",
             Uninstall: "remove",
           }[verb] +
           " xterm",
@@ -1039,7 +1031,7 @@
           : "Run the official Windows installer, then refresh the Windows helper."
         : remove
           ? "Quit LM Studio. Move only the identified AppImage to the Trash or use the package manager that installed it. Keep .lmstudio and downloaded models."
-          : "Download the Ubuntu build. For an AppImage, allow execution in Properties and open the file. To update or reinstall, replace only the app file after closing LM Studio.";
+          : "Download the Ubuntu build. For an AppImage, allow execution in Properties and open the file.";
     }
     return (
       back("Manage", () => show("manage")) +
@@ -1072,7 +1064,7 @@
             "Agent setup & skill",
             go(0, 1, "setup"),
             "terminal",
-            "Install the default agent tools without changing mounts",
+            "Review the default agent tools without changing mounts",
           ),
         ),
       )
@@ -1449,7 +1441,7 @@
       section(
         info(
           ["Source", status(active ? "Selected" : "Not selected")],
-          ["Runtime", status(data.parts[component].status)],
+          ["Installation", status(data.parts[component].status)],
           ...(active
             ? [
                 ["Model", esc(settings.model)],
@@ -1457,9 +1449,10 @@
                 ["GPU", esc(settings.gpu)],
               ]
             : []),
-          ...(local ? [["Service", status(runtime(data.parts.units))]] : []),
+          ...(local && !data.parts.units.scopes ? [["Service", status(runtime(data.parts.units))]] : []),
         ),
       );
+    if (local) right += inferenceObservations();
     if (active) {
       right += options(
         local
@@ -1567,12 +1560,13 @@
           run("Review hardening", "wsl", {}, "shield"),
           run("Restore previous settings", "wsl-restore", {}, "archive"),
         );
-    if (id === "connection")
+    if (id === "connection") {
+      const eligibility = installEligibility("ssh");
       right += stack(
         field("Loopback SSH port", "port", 2222, 'type="number" min="1024" max="65535"'),
-        reviewBtn("Review SSH setup", "ssh", () => ({
-          port: Number(val("port")),
-        })),
+        eligibility === "install" ? reviewBtn("Review SSH setup", "ssh", () => ({ port: Number(val("port")) })) :
+          eligibility === "rescan" ? options(option("Rescan", scan, "scan", "OpenSSH presence could not be confirmed")) :
+            msg("OpenSSH Server is already installed. This setup does not replace an existing installation."),
         data.sshConfig ? labelPath("Configuration", data.sshConfig) : "",
         check("Also uninstall openssh-server", "package", false),
         btn(
@@ -1584,6 +1578,7 @@
           "remove",
         ),
       );
+    }
     if (id === "keys")
       right += stack(
         area("Ed25519 public key", "key"),
