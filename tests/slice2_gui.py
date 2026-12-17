@@ -71,14 +71,14 @@ def qualify_agents(call):
         fixture = threading.Thread(target=endpoint.serve_forever, daemon=True)
         fixture.start()
         try:
-            operation(call, "create", {"mode": "host", "name": "local-host", "role": role})
+            operation(call, "create", {"mode": "docker", "name": "local-brief", "role": role})
             operation(call, "create", {"mode": "docker", "name": "local-docker", "role": role})
             state = home / ".local/state/hermes-config-manager"
             request = state / "requests" / (secrets.token_hex(16) + ".json")
-            request.write_text(json.dumps({"mode": "host", "name": "skill-host", "role": role}))
+            request.write_text(json.dumps({"mode": "docker", "name": "skill-test", "role": role}))
             run = subprocess.run([str(home / ".local/bin/hermes-agent-setup"), "--confirmed-request", request.name],
                                  capture_output=True, text=True, timeout=120)
-            assert run.returncode == 0 and run.stdout.startswith("RESULT: skill-host"), run.stdout
+            assert run.returncode == 0 and run.stdout.startswith("RESULT: skill-test"), run.stdout
             assert not request.exists(), "The skill request was not consumed."
         finally:
             endpoint.shutdown()
@@ -99,21 +99,21 @@ def qualify_agents(call):
         else:
             shared_store.write_bytes(original)
     operation(call, "create", {"mode": "cloud", "name": "cloud-test", "role": role}, success="login pending")
-    for name in ("local-host", "local-docker", "cloud-test", "skill-host"):
+    for name in ("local-brief", "local-docker", "cloud-test", "skill-test"):
         assert (agents / name / "SOUL.md").read_text() == role + "\n"
         assert not (agents / name / "skills/agent-admin/spawn-agent").exists()
-    print("PASS: local host, confined Docker and detached cloud provisioning through the GUI")
+    print("PASS: local Docker, setup tool and detached cloud provisioning through the GUI")
 
     (agents / "cloud-test/.env").write_text("# Synthetic credential\nFIXTURE_KEY=temporary\n")
     operation(call, "credentials", {"name": "cloud-test", "keys": ["FIXTURE_KEY"]})
     assert (agents / "cloud-test/.env").read_text() == "# Synthetic credential\n"
-    operation(call, "dispatch", {"names": ["local-host", "local-docker"]})
+    operation(call, "dispatch", {"names": ["local-brief", "local-docker"]})
     print("PASS: copied-key removal and real Hermes dispatch list read-back")
-    operation(call, "modify", {"name": "local-host", "mode": "host", "role": "Updated role.", "rules": None})
-    assert (agents / "local-host/SOUL.md").read_text() == "Updated role.\n"
-    operation(call, "delete", {"name": "skill-host", "workspace": False}, confirmed="skill-host")
-    assert (workspace / "local-agents/skill-host").is_dir()
-    assert not (agents / "skill-host").exists()
+    operation(call, "modify", {"name": "local-brief", "mode": "docker", "role": "Updated role.", "rules": None})
+    assert (agents / "local-brief/SOUL.md").read_text() == "Updated role.\n"
+    operation(call, "delete", {"name": "skill-test", "workspace": False}, confirmed="skill-test")
+    assert (workspace / "local-agents/skill-test").is_dir()
+    assert not (agents / "skill-test").exists()
     print("PASS: profile editing and scoped vendor deletion preserve unrelated workspace data")
 
 
@@ -123,7 +123,7 @@ def qualify_profile_removal(call):
         fixture = threading.Thread(target=endpoint.serve_forever, daemon=True)
         fixture.start()
         try:
-            operation(call, "create", {"mode": "host", "name": "remove-test", "role": "Disposable profile."})
+            operation(call, "create", {"mode": "docker", "name": "remove-test", "role": "Disposable profile."})
         finally:
             endpoint.shutdown()
     plan = call("/api/agents/delete/plan", {"name": "remove-test", "workspace": False})

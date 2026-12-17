@@ -2,7 +2,6 @@
 import argparse
 import ctypes
 import fcntl
-import grp
 import hashlib
 import json
 import os
@@ -70,6 +69,8 @@ def select_workspace(home, state):
             continue
         if isinstance(record, dict) and record.get("status") == "verified":
             target = record.get("path")
+            if target != str(home / "hermes-work"):
+                raise ValueError("Configure ~/hermes-work first. Existing data stays in its original location.")
             if ws.preview(target)["actions"]:
                 raise ValueError("Repair the configured workspace before creating a profile.")
             return Path(target)
@@ -118,17 +119,24 @@ def cloud_credential_sources(home):
     return sorted(names)
 
 
+def sandbox_image_id(name):
+    image = query([*ENGINE, "image", "inspect", "--format", "{{.Id}}", name])
+    if not image or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise ValueError("Verify the local Docker engine and pull the Hermes sandbox image first.")
+    return image
+
+
 def profile_plan(home, state, data):
     name, mode, role = (data.get(key) for key in ("name", "mode", "role"))
     if not confinement.valid_name(name) or name in RESERVED:
         raise ValueError("Choose a lowercase profile name with at most one dash and up to 32 characters.")
-    if mode not in ("host", "docker", "cloud") or not isinstance(role, str) or len(role) > 1024 or "\x00" in role:
-        raise ValueError("Select an execution mode and provide a short role.")
+    if mode not in ("docker", "cloud") or not isinstance(role, str) or len(role) > 1024 or "\x00" in role:
+        raise ValueError("Use Docker for local or cloud agents and provide a short role. Host mode cannot enforce folder access.")
     if len([sentence for sentence in re.split(r"(?<=[.!?])\s+", role.strip()) if sentence]) > 2:
         raise ValueError("Describe the requested role in at most two sentences.")
     confinement.verify_global_policy(home)
     workspace = select_workspace(home, state)
-    group = workspace / ("cloud-agents" if mode == "cloud" else "local-agents")
+    group = confinement.agent_directory(workspace, name, mode).parent
     profile_root = home / ".hermes/profiles"
     if profile_root.resolve() != profile_root or not profile_root.parent.is_dir():
         raise ValueError("The standard profile root is unavailable or uses a symlink.")
@@ -138,26 +146,16 @@ def profile_plan(home, state, data):
     trusted_hermes(home)
     checkout, interpreter = vendor_python(home)
     template = model_template(home, mode)
+    confinement.require_provider({"model": template}, mode)
     expected = confinement.settings(name, mode, workspace)
-    image = None
-    if mode != "host":
-        image = query([*ENGINE, "image", "inspect", "--format", "{{.Id}}", confinement.IMAGE])
-        if not image or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
-            raise ValueError("Verify the local Docker engine and pull the Hermes sandbox image first.")
+    image = sandbox_image_id(confinement.IMAGE)
     if mode == "cloud":
         shared = cloud_credential_sources(home)
         if shared:
             raise ValueError("Cloud profile creation would have access to shared logins: " + ", ".join(shared))
-    try:
-        docker_group = grp.getgrnam("docker").gr_gid in (*os.getgroups(), os.getgid())
-    except KeyError:
-        docker_group = False
-    exposure = {
-        "host": "Host access follows the Linux account. Workspace rules are instructions only."
-                + (" Active Docker-group membership grants root-equivalent access." if docker_group else ""),
-        "docker": "Write to its own folder and read the shared workspace through a dedicated Docker container.",
-        "cloud": "Write to its own folder and read the shared cloud folders. Cloud login and first contact are yours.",
-    }[mode]
+    exposure = ("Write only in your own agent folder under /workspace/work. "
+                + ("Read only cloud-agents under /workspace/shared. Cloud login and first contact are yours."
+                   if mode == "cloud" else "Read local-agents and cloud-agents under /workspace/shared."))
     return {
         "name": name, "mode": mode, "role": role, "workspace": str(workspace),
         "input": str(group / name / "input"), "output": str(group / name / "output"),
@@ -212,7 +210,7 @@ def verify_staging_root(home, stage):
 
 def check_docker_probe(home, stage, plan):
     checkout, interpreter = vendor_python(home)
-    profile = stage / "profiles" / plan["name"]
+    profile = stage if plan["name"] == "default" else stage / "profiles" / plan["name"]
     confinement.verify_bind_sources(plan["terminal"])
     args = ["/usr/bin/setpriv", "--no-new-privs", str(interpreter), "-c",
             CONTROLLED_DOCKER, json.dumps(plan["terminal"])]
@@ -303,8 +301,7 @@ def provision(home, state, approved):
             if os.path.lexists(staged / "auth.json"):
                 raise ValueError("The staged profile unexpectedly has a login file.")
             confinement.check_declared(config, environment, approved["terminal"])
-            if mode != "host":
-                check_docker_probe(home, stage, approved)
+            check_docker_probe(home, stage, approved)
             if mode == "cloud" and cloud_credential_sources(home):
                 raise ValueError("The shared credential state changed before publishing the profile.")
             target = Path(approved["profile"])

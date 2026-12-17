@@ -59,9 +59,18 @@ For a user gateway, enable **System → User linger**, install the default unit 
 
 ### Profiles and models
 
-Choose **Agents → Workspace** and review a directory inside your Linux home. Install the setup tool and default-only skill under **Components → Support**. Local profiles use a working loopback LM Studio template from the default profile. Cloud profiles use the `openai-codex` template in the `cloud` profile and require separate sign-in.
+Choose **Agents → Workspace** to prepare `~/hermes-work`. All profiles, including `default`, use a writable directory named after the agent. The input and output directories live inside that directory. Docker provides the following access to the workspace.
 
-New managed profiles get private `input` and `output` directories in their existing host or Docker workspace. For existing profiles, **Edit folders** previews and records an HCM assignment without moving files, rewriting instructions or extending Docker mounts. Profiles created outside HCM use a separate `agent-folders/<profile>` directory under the configured workspace. Check their access before sharing data. Changing the workspace does not move existing directories.
+| Inference | Writable directory | Read-only groups |
+| --- | --- | --- |
+| Cloud | `~/hermes-work/cloud-agents/<name>/` | `cloud-agents` |
+| Local | `~/hermes-work/local-agents/<name>/` | `local-agents` and `cloud-agents` |
+
+Inside the sandbox, the agent writes in `/workspace/work` and reads shared groups under `/workspace/shared/`. Other files at the root of `~/hermes-work` stay outside the sandbox. Anything placed under `cloud-agents` is visible to every cloud and local agent. Keep secrets outside the shared trees.
+
+**New profiles** use Docker. Install the sandbox image first, then create an agent in **Agents → Add agent**. Local creation uses the default loopback LM Studio template. Cloud creation uses the `openai-codex` template in the `cloud` profile and requires separate sign-in. Install the setup tool and default-only skill under **Components → Support**. Run host setup from HCM if the sandbox cannot reach the tool.
+
+**Existing profiles** retain their settings until you review them. Choose **Edit folders** to create the new directories, then **Review Docker access** to replace the terminal settings. Close Hermes and stop its services before applying. HCM backs up the profile and verifies the Docker mounts in a temporary container. No files are moved from older workspaces. Host execution shares the Linux account’s access and cannot enforce the rules. A configured policy describes the saved settings. Use **Checks → Agent confinement** to verify a running container. Review the policy again after changing providers outside HCM. Unknown providers are left unassigned.
 
 The Local or Cloud badge is inferred from the model provider and endpoint. It is separate from the execution backend. Check unknown providers before giving them work. **Kanban** distinguishes unrestricted dispatch from an explicit list. **Privacy** displays key names and supports selective removal of copied credentials.
 

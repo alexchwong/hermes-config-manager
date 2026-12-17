@@ -15,6 +15,8 @@ PYTHONPATH=. python3 tests/browser_actions.py
 
 The first exercises a loopback server and disposable home in both platform layouts. It tests confirmations, folder creation, copied-key removal, model-source selection, reload, reports and narrow screens. The second intercepts change previews to check the route and options sent by each control without invoking software installers or administrative actions. Use the Ubuntu popup fixture for actual sudo authentication.
 
+With the local Docker engine and the `ubuntu:24.04` image available, run `PYTHONPATH=. python3 tests/workspace_mounts.py` as a regular user. It mounts only a disposable workspace and checks both allowed and refused file operations for each provider group.
+
 ## Test cadence
 
 Run the full offline checks locally before each commit. Use `./tests/offline.sh` with PowerShell 7 available as `pwsh` or set `HCM_TEST_PWSH` to its executable. For the current candidate, set `HCM_SKIP_MODEL_TESTS=1` to apply the owner’s llmster and GGUF testing waiver, as routine CI does. Native Windows CI also exercises the helper logic under Windows PowerShell 5.1.

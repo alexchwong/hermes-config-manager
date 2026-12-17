@@ -7,6 +7,7 @@ import stat
 
 from hcm.discovery import query, safe_load, YAMLError
 from hcm.services import ENGINE
+from hcm.providers import inference
 
 IMAGE = "nousresearch/hermes-sandbox:desktop"
 NAME = re.compile(r"[a-z][a-z0-9]+(?:-[a-z0-9]{2,})?")
@@ -48,23 +49,43 @@ def supported_image(image):
     ) is not None
 
 
+def agent_directory(workspace, name, mode):
+    if mode not in ("docker", "cloud", "host") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", name):
+        raise ValueError("A known provider and a safe agent name are required.")
+    return workspace / ("cloud-agents" if mode == "cloud" else "local-agents") / name
+
+
+def provider_mode(config):
+    locality = inference(config.get("model"))[1]
+    return {"Local": "docker", "Cloud": "cloud"}.get(locality)
+
+
+def require_provider(config, mode):
+    expected = provider_mode(config)
+    if expected is None or expected != mode:
+        raise ValueError("The inference provider and configured workspace access do not match. Review agent access.")
+
+
 def settings(name, mode, workspace, image=IMAGE):
-    group = workspace / ("cloud-agents" if mode == "cloud" else "local-agents")
-    own = group / name
+    own = agent_directory(workspace, name, mode)
     if mode == "host":
         return {"backend": "local", "cwd": str(own)}
     if mode not in {"cloud", "docker"}:
         raise ValueError("Unknown agent execution mode.")
     if not supported_image(image):
         raise ValueError("The sandbox image is outside the reviewed Hermes image repositories.")
-    shared = group if mode == "cloud" else workspace
-    if any(":" in str(path) or "\n" in str(path) for path in (own, shared)):
+    # A writable bind is an alias only for this profile's directory. Never
+    # expose other files at the workspace root through the read-only views.
+    groups = ["cloud-agents"] if mode == "cloud" else ["local-agents", "cloud-agents"]
+    if ":" in str(own) or "\n" in str(own):
         raise ValueError("The workspace path cannot be represented as a Docker bind mount.")
+    volumes = [f"{own}:{WORK}:rw"]
+    volumes.extend(f"{workspace / group}:{SHARED}/{group}:ro" for group in groups)
     return {
         "backend": "docker",
         "cwd": WORK,
         "docker_image": image,
-        "docker_volumes": [f"{own}:{WORK}:rw", f"{shared}:{SHARED}:ro"],
+        "docker_volumes": volumes,
         "container_persistent": False,
         "docker_mount_cwd_to_workspace": False,
         "docker_run_as_host_user": True,
@@ -199,7 +220,10 @@ def check_profile(home, profile, name, mode, workspace, docker=ENGINE, expected_
         environment = ""
     check_declared(configured, environment, expected)
     if mode == "host":
-        return "NOT RUN", "Host-mode configuration matches. Host commands are not isolated."
+        return "FAIL", "Host execution cannot enforce workspace access. Apply the agent's Docker policy."
+    if workspace != home / "hermes-work":
+        raise ValueError("The profile still uses a nonstandard workspace. Review agent access.")
+    require_provider(configured, mode)
     verify_bind_sources(expected)
     identifiers = query([*docker, "ps", "--no-trunc", "--filter", "label=hermes-agent=1",
                          "--filter", f"label=hermes-profile={name}", "--format", "{{.ID}}"])
@@ -233,8 +257,11 @@ def check_profile(home, profile, name, mode, workspace, docker=ENGINE, expected_
 
 def inventory(home, state):
     findings = []
-    for profile in sorted((home / ".hermes/profiles").glob("*"))[:128]:
-        name = profile.name
+    default = home / ".hermes"
+    profiles = [default] if (default / "config.yaml").is_file() else []
+    profiles.extend(sorted((default / "profiles").glob("*"))[:128])
+    for profile in profiles:
+        name = "default" if profile == default else profile.name
         if not valid_name(name) or not profile.is_dir():
             continue
         try:

@@ -13,7 +13,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from hcm import folders, inventory
+from hcm import access, folders, inventory
 from hcm import agent_tooling, agents, confinement, dispatch, maintenance, models, privacy, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
@@ -223,13 +223,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.vendor_job = (worker, pending)
                 worker.start()
                 self.reply(202, {"status": "pending"})
-            elif self.path in ("/api/agents/create/plan", "/api/agents/tooling/plan",
+            elif self.path in ("/api/agents/access/plan", "/api/agents/create/plan", "/api/agents/tooling/plan",
                                "/api/agents/credentials/plan", "/api/agents/dispatch/plan",
                                "/api/agents/modify/plan", "/api/agents/delete/plan",
                                "/api/agents/sandbox-prepare/plan"):
                 kind = self.path.split("/")[3]
                 home, state = self.server.workspace.home, self.server.workspace.state
-                if kind == "create":
+                if kind == "access":
+                    plan = access.preview(home, state, request)
+                elif kind == "create":
                     plan = agents.profile_plan(home, state, request)
                 elif kind == "tooling":
                     plan = agent_tooling.preview(home, state)
@@ -243,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.clear()
                 self.server.plans[kind] = (code, plan)
                 self.reply(200, {"code": code, **plan})
-            elif self.path in ("/api/agents/create/apply", "/api/agents/tooling/apply",
+            elif self.path in ("/api/agents/access/apply", "/api/agents/create/apply", "/api/agents/tooling/apply",
                                "/api/agents/credentials/apply", "/api/agents/dispatch/apply",
                                "/api/agents/modify/apply", "/api/agents/delete/apply",
                                "/api/agents/sandbox-prepare/apply"):
@@ -258,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
                 home, state = self.server.workspace.home, self.server.workspace.state
                 pending = state / f"agent-operation-{code}.json"
                 write_record(pending, {"status": "pending", "plan": plan})
-                task = {"create": agents.run, "tooling": agent_tooling.run,
+                task = {"access": access.run, "create": agents.run, "tooling": agent_tooling.run,
                         "credentials": privacy.run, "dispatch": dispatch.run,
                         "modify": profile_management.run, "delete": profile_management.run,
                         "sandbox-prepare": profile_management.run}[kind]

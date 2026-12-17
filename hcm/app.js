@@ -924,14 +924,14 @@
         "folder",
         "accent",
         "Agent workspace",
-        data.workspace ? "Configured" : "Choose a directory inside your Linux home.",
+        data.workspace ? "Configured" : "Configure the shared agent directories.",
       ) +
       stack(
-        field("Workspace directory", "path", data.workspace || data.defaultPath),
+        labelPath("Workspace directory", data.defaultPath),
         desc(
-          "HCM checks ownership and creates local-agents and cloud-agents. Existing agents keep their recorded workspace.",
+          "Cloud agents read cloud-agents. Local agents read both groups. Each agent can write only in its own directory. Existing files stay in place.",
         ),
-        reviewBtn("Review workspace", "workspace", () => ({ path: val("path") }), "folder"),
+        reviewBtn("Review workspace", "workspace", { path: data.defaultPath }, "folder"),
       ) +
       section(
         options(
@@ -939,20 +939,20 @@
             "Agent setup & skill",
             go(0, 1, "setup"),
             "terminal",
-            "Set the default working directory and install both tools",
+            "Install the default agent tools without changing mounts",
           ),
         ),
       )
     );
   }
   function agentForm(a) {
-    const modes = { docker: "Local · Docker", host: "Local · Host", cloud: "Cloud · Docker" };
-    const choices = a ? (a.managedMode === "cloud" ? ["cloud"] : ["docker", "host"]) : Object.keys(modes);
+    const modes = { docker: "Local · Docker", cloud: "Cloud · Docker" };
+    const choices = a ? [a.managedMode] : Object.keys(modes);
     return (
       formHead(
         a ? "Edit " + a.name : "Add agent",
         a
-          ? "Leave text blank to keep the current value. Switching execution modes requires new rules."
+          ? "Leave text blank to keep the current value. Folder access follows the inference provider."
           : "Local agents use the default LM Studio model. Cloud agents require an openai-codex template in the cloud profile.",
       ) +
       stack(
@@ -966,7 +966,7 @@
         area(a ? "Replacement role" : "Role · up to two sentences", "role"),
         a
           ? area("Replacement workspace rules", "rules")
-          : small("HCM creates private input and output folders for this agent."),
+          : small("HCM creates input and output folders. Only this agent’s own folder is writable."),
         formEnd(a ? "Review changes" : "Review agent", () => {
           const execution = choices.find((k) => modes[k] === val("execution"));
           return preview(
@@ -1028,12 +1028,21 @@
           managedMode ? "Managed by HCM" : "Existing profile · execution policy managed outside HCM",
         ) +
         options(
-          managedMode
-            ? option("Edit role & rules", () => show("edit"), "edit", "Change execution mode for local agents")
+          name !== "default" && ["docker", "cloud"].includes(managedMode)
+            ? option("Edit role & rules", () => show("edit"), "edit")
             : "",
           name === "default" ? option("Default model", go(2), "cpu") : "",
           option("Check confinement", go(4, 0, "confine"), "shield"),
-          ["docker", "cloud"].includes(managedMode)
+          a.supported && a.folder
+            ? run(
+                "Review Docker access",
+                "agents/access",
+                { name },
+                "lock",
+                "Verify and apply provider-specific mounts",
+              )
+            : "",
+          name !== "default" && ["docker", "cloud"].includes(managedMode)
             ? run("Repair mounts", "agents/modify", { name, repair: true }, "wrench")
             : "",
           option("Privacy & credentials", go(1, 2, name), "key"),
@@ -1059,7 +1068,9 @@
     return (
       title("", tone(a), name, a.provider + " · " + a.execution, name.slice(0, 2).toUpperCase()) +
       actions(
-        primary("Edit folders", () => show("io"), "folder"),
+        a.folder
+          ? primary("Edit folders", () => show("io"), "folder")
+          : primary("Check provider", go(1, 2, name), "shield"),
         manage(),
       ) +
       section(
@@ -1068,17 +1079,32 @@
       (!a.readable && !data.yaml
         ? msg("For YAML profiles, install python3-yaml in Ubuntu and restart HCM.", "note")
         : "") +
-      (a.locality === "Unknown"
-        ? msg("Couldn't establish where this provider runs. Check the model settings before sharing data.", "note")
-        : "") +
-      section(
-        split("<h3>Input & output</h3>", status(a.ready ? "Ready" : "Proposed")) +
-          labelPath("Input", a.folder + "/" + a.input) +
-          labelPath("Output", a.folder + "/" + a.output),
-      ) +
-      (!managedMode
-        ? msg("HCM tracks these directories separately. Verify the profile can reach them before use.")
-        : "") +
+      (!a.folder
+        ? msg("Access is unassigned. Identify the inference provider in the profile and rescan.", "note")
+        : section(
+            split("<h3>Input & output</h3>", status(a.ready ? "Created" : "Proposed", a.ready ? "good" : "dim")) +
+              labelPath("Input", a.folder + "/" + a.input) +
+              labelPath("Output", a.folder + "/" + a.output),
+          ) +
+          section(
+            split("<h3>Docker access</h3>", status(a.access, a.access === "Configured" ? "good" : "warn")) +
+              desc(
+                a.locality === "Cloud"
+                  ? "Read cloud-agents only. Write inside this agent’s folder."
+                  : "Read both agent groups. Write inside this agent’s folder.",
+              ) +
+              (a.access === "Configured"
+                ? btn("Check running container", go(4, 0, "confine"), "shield", "hc-link")
+                : msg(
+                    a.access === "Unconfined"
+                      ? "Host execution can access other folders. Switch to Docker to enforce these limits."
+                      : "The required mounts have not been verified.",
+                    "note",
+                  ) +
+                  (a.ready && a.supported
+                    ? actions(reviewBtn("Review Docker access", "agents/access", { name }, "lock"))
+                    : "")),
+          )) +
       section(labelPath("Profile", a.profile))
     );
   }

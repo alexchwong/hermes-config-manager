@@ -83,9 +83,9 @@ class InventoryTest(unittest.TestCase):
         self.assertTrue(next(p for p in config if p["name"] == "remote")["cloud"])
 
     def test_managed_folder_mapping_is_confined_and_revalidated(self):
-        workspace = self.home / "work"
+        workspace = self.home / "hermes-work"
         self.ws.apply(self.ws.preview(str(workspace)), "fixture")
-        self.file(".hermes/profiles/agent/config.yaml", "{}")
+        self.file(".hermes/profiles/agent/config.yaml", '{"model":{"provider":"openai-codex"}}')
         self.file(
             "state/agent-agent.json",
             json.dumps({"name": "agent", "mode": "cloud", "status": "verified", "workspace": str(workspace)}),
@@ -105,7 +105,7 @@ class InventoryTest(unittest.TestCase):
         folders.apply(self.home, self.state, plan)
         self.assertEqual((target / "out").stat().st_mode & 0o777, 0o700)
         self.assertEqual(folders.inventory(self.home, self.state)["agents"][0]["input"], "in")
-        self.file("work/cloud-agents/agent/in/keep.txt", "retained")
+        self.file("hermes-work/cloud-agents/agent/in/keep.txt", "retained")
         folders.apply(
             self.home, self.state, folders.preview(self.home, self.state, {**request, "input": "other"})
         )

@@ -90,11 +90,7 @@ def snapshot(path):
 def preview(home, state, replace=False):
     workspace = select_workspace(home, state)
     config_path = home / ".hermes/config.yaml"
-    config = load_config(config_path)
-    raw = snapshot(config_path)
-    current = config.get("terminal")
-    if not isinstance(current, dict) or current.get("cwd") != str(workspace):
-        edit_default_cwd(raw.decode(), config, workspace)
+    load_config(config_path)
     targets = assets_for(home, state)
     files = [config_path, home / ".hermes/skills/.usage.json", *targets]
     checksums = {}
@@ -105,7 +101,7 @@ def preview(home, state, replace=False):
             raise ValueError("Existing tooling differs from the reviewed assets. Inspect it before replacement.")
     return {"workspace": str(workspace), "files": list(map(str, files)), "digests": checksums, "replace": replace,
             "argv": [trusted_hermes(home), "-p", "default", "curator", "lock", "spawn-agent"],
-            "effect": "Set the default profile's workspace, install its agent setup tool and lock the default-only skill."}
+            "effect": "Install the agent setup tool and lock the default-only skill. Keep the default profile’s workspace policy unchanged."}
 
 
 def write_file(path, data, mode):
@@ -146,13 +142,6 @@ def run(home, state, plan, record):
         for path, (contents, mode) in assets_for(home, state).items():
             edits.append(path)
             write_file(path, contents.encode(), mode)
-        configuration = load_config(config)
-        if configuration.get("terminal", {}).get("cwd") != plan["workspace"]:
-            output = edit_default_cwd(previous[config].decode(), configuration, Path(plan["workspace"]))
-            edits.append(config)
-            write_file(config, output.encode(), 0o600)
-            if snapshot(config) != output.encode():
-                raise ValueError("The default workspace change could not be read back.")
         private_directory(state / "requests")
         edits.append(usage)
         status, _ = run_bounded(

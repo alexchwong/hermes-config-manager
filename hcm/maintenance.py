@@ -77,7 +77,7 @@ def recorded_docker_profiles(home, state):
             continue
         if item.get("name") != name or item.get("status") not in {"verified", "login pending"}:
             raise ValueError("An incomplete agent operation needs review before updating images.")
-        profile = home / ".hermes/profiles" / name
+        profile = home / ".hermes" if name == "default" else home / ".hermes/profiles" / name
         configured = confinement.load_config(profile / "config.yaml")
         image = (configured.get("terminal") or {}).get("docker_image")
         terminal = confinement.settings(name, item["mode"], Path(item["workspace"]), image=image)

@@ -48,17 +48,27 @@ def profile(home, state, name, root):
     mode = record.get("mode")
     managed = (
         record.get("name") == name
-        and name != "default"
         and mode in ("host", "docker", "cloud")
         and isinstance(record.get("workspace"), str)
         and record.get("status") in ("verified", "login pending")
     )
-    if managed:
-        workspace = Path(record["workspace"])
-        folder = workspace / ("cloud-agents" if mode == "cloud" else "local-agents") / name
-    else:
-        workspace = root or home / "hermes-work"
-        folder = workspace / "agent-folders" / name
+    policy = confinement.provider_mode(config)
+    workspace = home / "hermes-work"
+    folder = confinement.agent_directory(workspace, name, policy) if policy else None
+    access = "Unknown" if not policy else "Unconfined" if execution == "Host" else "Review"
+    if managed and mode == policy and policy and root == workspace and record["workspace"] == str(workspace):
+        try:
+            expected = confinement.settings(name, mode, workspace, record.get("image", confinement.IMAGE))
+            try:
+                environment = confinement.private_text(directory / ".env", 262144)
+            except FileNotFoundError:
+                environment = ""
+            confinement.verify_global_policy(home)
+            confinement.check_declared(config, environment, expected)
+            confinement.verify_bind_sources(expected)
+            access = "Configured"
+        except (ValueError, OSError, RuntimeError):
+            access = "Review"
     saved = read_map(state / f"folders-{name}.json")
     leaves = [saved.get("input"), saved.get("output")]
     if (
@@ -70,7 +80,8 @@ def profile(home, state, name, root):
     ready = False
     try:
         ready = (
-            (managed or bool(root))
+            folder is not None
+            and root == workspace
             and home in folder.parents
             and folder.resolve() == folder
             and all(
@@ -91,11 +102,12 @@ def profile(home, state, name, root):
         "execution": execution,
         "managedMode": mode if managed else None,
         "workspace": str(workspace),
-        "folder": str(folder),
+        "folder": str(folder) if folder else None,
+        "access": access,
         "input": leaves[0],
         "output": leaves[1],
         "ready": ready,
-        "configured": managed or bool(root),
+        "configured": root == workspace,
         "readable": bool(config),
     }
 
@@ -133,6 +145,8 @@ def preview(home, state, request):
         raise ValueError("Private app state cannot contain the workspace.")
     if not entry["configured"] or Workspace(home, state).preview(str(workspace))["actions"]:
         raise ValueError("Configure or repair the agent workspace first.")
+    if not entry["folder"]:
+        raise ValueError("Identify the profile's inference provider before assigning workspace access.")
     folder = Path(entry["folder"])
     targets = [workspace, folder.parent, folder, *(folder / leaf for leaf in leaves)]
     mounts = set(confinement.mount_paths())
@@ -143,7 +157,7 @@ def preview(home, state, request):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            if entry["managedMode"] and path in targets[:3]:
+            if path in targets[:2]:
                 raise ValueError("Restore the managed profile workspace first.")
             entries[str(path)] = None
             actions.append(f"Create {path} (mode 700)")
@@ -164,7 +178,7 @@ def preview(home, state, request):
         "files": [str(folder / leaf) for leaf in leaves],
         "entries": entries,
         "actions": actions,
-        "effect": "Assign these directories in HCM. Existing files, agent instructions and mounts stay unchanged.",
+        "effect": "Assign these directories under the provider group. Existing data is not moved. Review Docker access separately.",
     }
 
 

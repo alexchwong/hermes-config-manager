@@ -110,20 +110,20 @@ class LocalSessionTest(unittest.TestCase):
         profile.mkdir()
         (profile / "config.yaml").write_text('{"model":{"provider":"ollama"}}')
         self.assertEqual(self.request("/api/inventory")[0], 403)
-        workspace = self.home / "work"
+        workspace = self.home / "hermes-work"
         _, plan = self.plan(workspace)
         self.apply(plan)
         body = {"name": "default", "input": "incoming", "output": "outgoing"}
         path = "/api/agents/folders/"
         status, first = self.request(path + "plan", "POST", body, **self.auth())
         self.assertEqual(status, 200)
-        self.assertFalse((workspace / "agent-folders").exists())
+        self.assertFalse((workspace / "local-agents/default").exists())
         self.plan(workspace)
         self.assertEqual(self.request(path + "apply", "POST", {"code": first["code"]}, **self.auth())[0], 409)
         _, plan = self.request(path + "plan", "POST", body, **self.auth())
         for status in (200, 409):
             self.assertEqual(self.request(path + "apply", "POST", {"code": plan["code"]}, **self.auth())[0], status)
-        self.assertTrue((workspace / "agent-folders/default/incoming").is_dir())
+        self.assertTrue((workspace / "local-agents/default/incoming").is_dir())
         self.assertEqual(self.plan(self.server.workspace.state / "other")[0], 409)
 
     def test_report_exports_only_sanitized_operation_status(self):

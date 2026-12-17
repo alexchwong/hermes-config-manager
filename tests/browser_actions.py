@@ -156,6 +156,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.locator("[name=name]").fill("brief")
             test("Review agent", "agents/create", name="brief", mode="docker")
             manage("worker")
+            test("Review Docker access", "agents/access", name="worker")
             test("Repair mounts", "agents/modify", name="worker", repair=True)
             click("Edit role & rules")
             p.locator("[name=role]").fill("A test")

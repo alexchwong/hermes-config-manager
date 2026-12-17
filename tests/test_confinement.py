@@ -61,18 +61,19 @@ class ConfinementTest(unittest.TestCase):
     def test_stopped_docker_config_and_host_drift_have_different_outcomes(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            workspace = home / "work"
+            workspace = home / "hermes-work"
             (workspace / "local-agents/briefing").mkdir(parents=True)
+            (workspace / "cloud-agents").mkdir()
             profile = home / ".hermes/profiles/briefing"
             profile.mkdir(parents=True)
             profile_config = profile / "config.yaml"
             terminal = confinement.settings("briefing", "docker", workspace)
-            profile_config.write_text(json.dumps({"terminal": terminal}))
+            profile_config.write_text(json.dumps({"terminal": terminal, "model":{"provider":"lmstudio"}}))
             with patch("hcm.confinement.query", return_value=""):
                 result, _ = confinement.check_profile(home, profile, "briefing", "docker", workspace)
                 self.assertEqual(result, "NOT RUN")
             terminal["backend"] = "local"
-            profile_config.write_text(json.dumps({"terminal": terminal}))
+            profile_config.write_text(json.dumps({"terminal": terminal, "model":{"provider":"lmstudio"}}))
             with self.assertRaisesRegex(ValueError, "backend"):
                 confinement.check_profile(home, profile, "briefing", "docker", workspace)
 
@@ -113,7 +114,7 @@ class ConfinementTest(unittest.TestCase):
             home = Path(directory)
             state = home / ".state"
             workspace = Workspace(home, state)
-            target = home / "work"
+            target = home / "hermes-work"
             workspace.apply(workspace.preview(str(target)), "fixture")
             profile_root = home / ".hermes"
             profile_root.mkdir()
@@ -131,12 +132,19 @@ class ConfinementTest(unittest.TestCase):
 
             with patch("hcm.agents.trusted_hermes", return_value="/fixture/hermes"), \
                  patch("hcm.agents.vendor_python", return_value=(profile_root, Path("/usr/bin/python3"))), \
+                 patch("hcm.agents.query", return_value="sha256:" + "a" * 64), \
+                 patch("hcm.agents.check_docker_probe") as probe, \
                  patch("hcm.agents.verify_local_generation"), \
                  patch("hcm.agents.verify_staging_root") as check, \
                  patch("hcm.agents.run_bounded", side_effect=fake_create):
-                plan = profile_plan(home, state, {"name": "briefing", "mode": "host", "role": role})
+                with self.assertRaisesRegex(ValueError, "Host mode"):
+                    profile_plan(home, state, {"name": "briefing", "mode": "host", "role": role})
+                plan = profile_plan(home, state, {"name": "briefing", "mode": "docker", "role": role})
                 result = provision(home, state, plan)
             check.assert_called_once()
+            probe.assert_called_once()
+            for leaf in ("input", "output"):
+                self.assertTrue((target / "local-agents/briefing" / leaf).is_dir())
             self.assertEqual(result["status"], "verified")
             final = profile_root / "profiles/briefing"
             self.assertEqual((final / "SOUL.md").read_text(), role + "\n")

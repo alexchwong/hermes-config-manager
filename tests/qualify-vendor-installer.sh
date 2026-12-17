@@ -15,7 +15,7 @@ if [ "$agents" = 1 ] || [ "$removal" = 1 ]; then
     sudo usermod -aG docker hcmvendor
     sudo -u hcmvendor /usr/bin/docker --host unix:///var/run/docker.sock ps --quiet >/dev/null
 fi
-if [ "$agents" = 1 ]; then
+if [ "$agents" = 1 ] || [ "$removal" = 1 ]; then
     sudo -u hcmvendor /usr/bin/docker --host unix:///var/run/docker.sock pull nousresearch/hermes-sandbox:desktop
 fi
 sudo install -d -o hcmvendor -g hcmvendor /home/hcmvendor/fixture

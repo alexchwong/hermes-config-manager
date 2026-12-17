@@ -12,6 +12,7 @@ import subprocess
 import time
 
 from hcm import confinement, dispatch
+from hcm.access import replace_terminal
 from hcm.agent_tooling import write_file
 from hcm.agents import check_docker_probe, vendor_environment
 from hcm.discovery import query
@@ -69,22 +70,6 @@ def container_targets(name, expected, profile=None, image=None):
     return [{"id": matches[0], "running": bool(inspected["State"]["Running"])}]
 
 
-def rewrite_terminal(raw, terminal, previous):
-    configured = json.loads(raw)
-    opening = list(re.finditer(r'"terminal"\s*:\s*', raw))
-    if len(opening) != 1 or configured.get("terminal") != previous:
-        raise ValueError("The terminal settings cannot be edited while preserving unrelated configuration.")
-    position = opening[0].end()
-    old, stop = json.JSONDecoder().raw_decode(raw, position)
-    if old != previous:
-        raise ValueError("The terminal configuration is ambiguous.")
-    output = raw[:position] + json.dumps(terminal) + raw[stop:]
-    configured["terminal"] = terminal
-    if json.loads(output) != configured:
-        raise ValueError("The proposed terminal edit changes unrelated configuration.")
-    return output
-
-
 def safe_profile(home, state, name):
     if not confinement.valid_name(name) or name == "default":
         raise ValueError("Choose an existing named profile.")
@@ -120,7 +105,7 @@ def preview(home, state, action, data):
             raise ValueError("The recorded workspace path is outside the supported boundary.")
         mode = entry["mode"]
         expected = confinement.settings(name, mode, workspace, image=entry.get("image", confinement.IMAGE))
-        own = workspace / ("cloud-agents" if mode == "cloud" else "local-agents") / name
+        own = confinement.agent_directory(workspace, name, mode)
     containers = container_targets(name, expected, profile, entry.get("imageId") if entry else None)
     config_file = profile / "config.yaml"
     config = confinement.load_config(config_file)
@@ -139,17 +124,20 @@ def preview(home, state, action, data):
             data.get("mode"), data.get("role"), data.get("rules"))
         if repair and mode not in ("docker", "cloud"):
             raise ValueError("Mount repair requires a confined Docker profile.")
-        if (new_mode not in ("docker", "host", "cloud")
+        if (new_mode not in ("docker", "cloud")
                 or (new_mode == "cloud") != (mode == "cloud")
                 or any(text is not None and (not isinstance(text, str) or len(text) > 4096 or "\x00" in text)
                        for text in (role, rules))):
             raise ValueError("Keep the profile kind and choose a supported execution mode, role and rules.")
+        if workspace != home / "hermes-work":
+            raise ValueError("Apply the standard workspace policy before editing this agent.")
+        confinement.require_provider(config, new_mode)
         safe_tree(home, own)
         selected_image = entry.get("image", confinement.IMAGE) if new_mode == mode else confinement.IMAGE
         terminal = confinement.settings(name, new_mode, workspace, image=selected_image)
         image = entry.get("imageId")
         if repair or new_mode != mode:
-            rewrite_terminal(raw, terminal, config.get("terminal"))
+            replace_terminal(raw, config, terminal)
         if new_mode != mode:
             if rules is None:
                 raise ValueError("Enter the workspace rules to apply with the new execution mode.")
@@ -166,9 +154,7 @@ def preview(home, state, action, data):
         plan.update(mode=new_mode, role=role, rules=rules, files=files, repair=repair,
                     terminal=terminal, workspace=str(workspace), priorMode=mode, imageId=image,
                     effect=("Pause the profile, restore its recorded Docker policy, and verify the mounts."
-                            if repair else "Pause profile execution, update the selected role and rules, and verify the execution mode."
-                            + (" Host mode uses the Linux account's access, including any active Docker group."
-                               if new_mode == "host" else "")))
+                            if repair else "Pause profile execution, update the selected role and rules, and verify the execution mode."))
     elif action == "sandbox-prepare":
         sandbox = profile / "sandboxes"
         plan.update(workspace=False, sandbox=str(sandbox), identity=safe_tree(home, sandbox),
@@ -337,7 +323,7 @@ def run(home, state, plan, operation):
                 entry = json.loads(confinement.private_text(record, 32768))
                 replacement = raw
                 if plan["repair"] or plan["mode"] != plan["priorMode"]:
-                    replacement = rewrite_terminal(raw, plan["terminal"], confinement.load_config(config)["terminal"])
+                    replacement = replace_terminal(raw, confinement.load_config(config), plan["terminal"])
                 files = list(map(Path, plan["files"]))
                 updates = {}
                 if raw != replacement:
