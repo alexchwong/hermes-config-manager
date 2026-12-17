@@ -1,9 +1,11 @@
 """Exercise owner reporting on hosted runners without installing vendor apps."""
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,10 +17,14 @@ OWNER = ROOT / "tools/owner"
 REPORT = ROOT / "report/owner-ci"
 
 
-def candidate(work):
+def candidate_identity():
     checker = (OWNER / "check-linux.py").read_text()
     revision = re.search(r'^REVISION = "([a-f0-9]{40})"$', checker, re.M)[1]
     expected = re.search(r'^DIGEST = "([a-f0-9]{64})"$', checker, re.M)[1]
+    return revision, expected
+
+
+def build_candidate(work, revision):
     tree = work / "source"
     tree.mkdir()
     tar = work / "source.tar"
@@ -28,10 +34,7 @@ def candidate(work):
         archive.extractall(tree, filter="data")
     zip_path = work / "hermes-config-manager.zip"
     subprocess.run([sys.executable, tree / "tools/build-zip.py", zip_path], check=True, timeout=20)
-    with zip_path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-            raise AssertionError("Rebuilt candidate digest differs from owner guide.")
-    return revision, zip_path
+    return zip_path
 
 
 def read_report(revision, directory):
@@ -96,9 +99,20 @@ def check_windows(revision, zip_path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--save-candidate", type=Path)
+    args = parser.parse_args()
+    revision, expected = candidate_identity()
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
-        revision, archive = candidate(work)
+        archive = args.archive if args.archive is not None else build_candidate(work, revision)
+        with archive.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                raise AssertionError("Candidate digest differs from owner guide.")
+        if args.save_candidate is not None:
+            args.save_candidate.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(archive, args.save_candidate)
         if os.name == "nt":
             check_windows(revision, archive)
         else:

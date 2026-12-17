@@ -249,4 +249,4 @@ If `undefine` reports a missing inactive firmware or an unsupported TPM flag, ch
 
 ## GitHub Actions smoke checks
 
-The **Owner checker smoke** workflow builds the same pinned ZIP on Ubuntu 24.04 and Windows Server 2025. Ubuntu exercises the real packaged loopback app with a display environment fixture. Windows Server exercises the PowerShell checker and expects the report to flag the OS as outside the Windows 11 owner target. Each job uploads its JSON and text reports as an artifact. These jobs perform no vendor installs or model inference.
+The **Owner checker smoke** workflow builds the pinned ZIP on Ubuntu 24.04 and passes those exact bytes to Windows Server 2025. Ubuntu exercises the real packaged loopback app with a display environment fixture. Windows Server exercises the PowerShell checker and expects the report to flag the OS as outside the Windows 11 owner target. Each job uploads its JSON and text reports as an artifact. These jobs perform no vendor installs or model inference.

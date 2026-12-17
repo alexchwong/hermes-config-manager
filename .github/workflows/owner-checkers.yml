@@ -13,18 +13,10 @@ permissions:
   contents: read
 
 jobs:
-  checker:
-    name: ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
+  ubuntu:
+    name: Ubuntu 24.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: Ubuntu 24.04
-          - runner: windows-2025
-            platform: Windows Server 2025
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,10 +24,37 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python tests/owner-checkers-ci.py
+      - run: python tests/owner-checkers-ci.py --save-candidate report/owner-ci-candidate.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owner-smoke-candidate
+          path: report/owner-ci-candidate.zip
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: owner-checks-${{ matrix.runner }}
+          name: owner-checks-ubuntu-24.04
+          path: report/owner-ci/
+          if-no-files-found: warn
+
+  windows:
+    name: Windows Server 2025
+    needs: ubuntu
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: owner-smoke-candidate
+          path: report/
+      - run: python tests/owner-checkers-ci.py --archive report/owner-ci-candidate.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owner-checks-windows-2025
           path: report/owner-ci/
           if-no-files-found: warn
