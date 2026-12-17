@@ -247,6 +247,13 @@ sudo rm -i -- /var/lib/libvirt/images/hcm-owner-ubuntu.qcow2 \
 
 If `undefine` reports a missing inactive firmware or an unsupported TPM flag, check `virsh help undefine` and inspect the VM definition before proceeding. These commands preserve the shared installer ISOs and your exported reports.
 
-## GitHub Actions smoke checks
+## GitHub Actions owner validation
 
-The **Owner checker smoke** workflow builds the pinned ZIP on Ubuntu 24.04 and passes those exact bytes to Windows Server 2025. Ubuntu exercises the real packaged loopback app with a display environment fixture. Windows Server exercises the PowerShell checker and expects the report to flag the OS as outside the Windows 11 owner target. Each job uploads its JSON and text reports as an artifact. These jobs perform no vendor installs or model inference.
+The **Owner validation automation** workflow checks the pinned Git revision directly from source. It performs no ZIP build, package installation, vendor install or model inference.
+
+| Runner | Automated part of the guide |
+| --- | --- |
+| Ubuntu 24.04 | Launch the source app, verify loopback and token boundaries, exercise workspace preview, apply and replay rejection, and export diagnostics. Run offline fixtures for sudo policy, SSH and WSL config, confinement, and maintenance recovery. |
+| Windows Server 2025 | Run the Windows owner checker against the same source revision, inventory WSL where available, and exercise the PowerShell helper's preserving configuration merge. Windows Server is expected to be flagged outside the Windows 11 target. |
+
+The run uploads the normal owner reports and a hosted coverage report for each runner. WSLg, real sign-in and reboot, vendor installs, Desktop, credentials and inference stay in the owner pass. The Windows Server workflow does not enable WSL or modify its host settings.

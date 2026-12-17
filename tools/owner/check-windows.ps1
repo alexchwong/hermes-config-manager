@@ -1,6 +1,7 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName="Archive")]
 param(
-    [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory, ParameterSetName='Archive')][string]$Archive,
+    [Parameter(Mandatory, ParameterSetName='Source')][string]$Source,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro = 'Ubuntu-24.04',
     [ValidateSet('preflight', 'ready')][string]$Phase = 'preflight',
     [ValidateRange(0, 65535)][int]$SshPort = 0,
@@ -36,19 +37,31 @@ try {
     Add-Check 'Windows version' 'AC1.1' 'BLOCKED' 'The Windows version or installation type could not be read.'
 }
 
-$stage = 'candidate hashing'
+$stage = 'candidate identity'
 try {
-    $path = (Get-Item -LiteralPath $Archive).FullName
-    $stream = [IO.File]::OpenRead($path)
-    try {
-        $sha256 = [Security.Cryptography.SHA256]::Create()
-        try { $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
-        finally { $sha256.Dispose() }
-    } finally { $stream.Dispose() }
-    if ($actual -ne $expected) {
-        Add-Check 'Candidate ZIP' 'AC1.6' 'FAIL' "Observed SHA-256 $actual. Expected $expected. Further checks skipped."
+    if ($Source) {
+        $path = (Get-Item -LiteralPath $Source).FullName
+        $observedRevision = & git -C $path rev-parse HEAD 2>$null
+        $verifiedRevision = $LASTEXITCODE -eq 0 -and $observedRevision -eq $revision
+        & git -C $path diff --quiet HEAD -- 2>$null
+        $candidateVerified = $verifiedRevision -and $LASTEXITCODE -eq 0
+        Add-Check 'Candidate source revision' 'AC1.6' $(if ($candidateVerified) { 'PASS' } else { 'FAIL' }) "Expected clean tracked source at ${revision}."
     } else {
-        Add-Check 'Candidate ZIP' 'AC1.6' 'PASS' "SHA-256 $actual."
+        $path = (Get-Item -LiteralPath $Archive).FullName
+        $stream = [IO.File]::OpenRead($path)
+        try {
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            try { $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+            finally { $sha256.Dispose() }
+        } finally { $stream.Dispose() }
+        $candidateVerified = $actual -eq $expected
+        if ($candidateVerified) {
+            Add-Check 'Candidate ZIP' 'AC1.6' 'PASS' "SHA-256 $actual."
+        } else {
+            Add-Check 'Candidate ZIP' 'AC1.6' 'FAIL' "Observed SHA-256 $actual. Expected $expected. Further checks skipped."
+        }
+    }
+    if ($candidateVerified) {
         $stage = 'WSL inventory'
         $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
         if (-not (Test-Path -LiteralPath $wsl -PathType Leaf)) {
@@ -134,7 +147,7 @@ try {
     Add-Check 'Windows Desktop and WSLg' 'AC1.2 / AC1.8' 'NOT RUN' 'Observe the sudo popup, password refusal and native Desktop connection using the approved SSH key.'
     Add-Check 'Real Windows sign-in' 'AC1.7' 'NOT RUN' 'Record observed gateway status after real Windows sign-in and the specified interval.'
     Add-Check 'Model, agent and destructive workflows' 'AC2–AC4' 'NOT RUN' 'Record applicable owner observations separately. The Windows checker never installs software or invokes models.'
-    $report = [ordered]@{ schema = 1; candidate = $revision; expectedSha256 = $expected; platform = 'windows'
+    $report = [ordered]@{ schema = 1; candidate = $revision; expectedSha256 = $(if ($Archive) { $expected } else { $null }); input = $(if ($Source) { "source" } else { "archive" }); platform = 'windows'
                           phase = $Phase; distro = $Distro; startedUtc = $started
                           finishedUtc = [DateTimeOffset]::UtcNow.ToString('o'); results = $rows.ToArray() }
     $directory = Join-Path $Output ('windows-' + $Phase + '-' + [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffffff'Z'"))

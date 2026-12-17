@@ -81,12 +81,21 @@ def examine(args, add):
     supported = release.get("ID") == "ubuntu" and tuple(map(int, release.get("VERSION_ID", "0").split("."))) >= (24, 4)
     add("Ubuntu version", "AC1.1", "PASS" if supported else "FAIL",
         release.get("PRETTY_NAME", "OS version unavailable."))
-    with args.archive.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if digest != DIGEST:
-        add("Candidate ZIP", "AC1.6", "FAIL", f"Observed SHA-256 {digest}. Expected {DIGEST}. Further checks skipped.")
-        return
-    add("Candidate ZIP", "AC1.6", "PASS", f"SHA-256 {digest}.")
+    if args.source:
+        status, revision = command("git", "-C", str(args.source), "rev-parse", "HEAD")
+        clean = command("git", "-C", str(args.source), "diff", "--quiet", "HEAD", "--")[0] == 0
+        valid = status == 0 and revision == REVISION and clean
+        add("Candidate source revision", "AC1.6", "PASS" if valid else "FAIL",
+            f"Expected clean tracked source at {REVISION}.")
+        if not valid:
+            return
+    else:
+        with args.archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != DIGEST:
+            add("Candidate ZIP", "AC1.6", "FAIL", f"Observed SHA-256 {digest}. Expected {DIGEST}. Further checks skipped.")
+            return
+        add("Candidate ZIP", "AC1.6", "PASS", f"SHA-256 {digest}.")
     systemd = Path("/proc/1/comm").read_text().strip() == "systemd"
     add("PID 1", "AC1.5", "PASS" if systemd else "FAIL", "systemd" if systemd else "PID 1 is not systemd.")
     popup = bool(shutil.which("xterm") and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")))
@@ -183,7 +192,9 @@ def examine(args, add):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=("native", "wsl"), required=True)
-    parser.add_argument("--archive", type=Path, required=True)
+    package = parser.add_mutually_exclusive_group(required=True)
+    package.add_argument("--archive", type=Path)
+    package.add_argument("--source", type=Path, help="Verify and check a pinned source checkout.")
     parser.add_argument("--phase", choices=("preflight", "ready"), default="preflight")
     parser.add_argument("--app", action="store_true", help="Prompt for the running app's URL without recording its token.")
     parser.add_argument("--ssh-port", type=int, choices=range(1024, 65536), metavar="PORT")
@@ -206,7 +217,8 @@ def main():
     finally:
         for criterion, instruction in MANUAL.items():
             add("Owner observation", criterion, "NOT RUN", instruction)
-        report = {"schema": 1, "candidate": REVISION, "expectedSha256": DIGEST, "platform": args.platform,
+        report = {"schema": 1, "candidate": REVISION, "expectedSha256": DIGEST if args.archive else None,
+                  "input": "archive" if args.archive else "source", "platform": args.platform,
                   "phase": args.phase, "kernel": platform.release(), "startedUtc": started, "finishedUtc": now(),
                   "results": entries}
         directory = args.output / f"{args.platform}-{args.phase}-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}"
