@@ -27,14 +27,29 @@ function Test-LoopbackPort([int]$Port) {
 }
 
 try {
-    $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    $supported = $version.InstallationType -eq 'Client' -and [int]$version.CurrentBuildNumber -ge 22621
-    Add-Check 'Windows version' 'AC1.1' $(if ($supported) { 'PASS' } else { 'FAIL' }) "Windows build $([int]$version.CurrentBuildNumber)."
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash.ToLowerInvariant()
+    $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $build = [string]$version.CurrentBuildNumber
+    if ($build -notmatch '^[0-9]+$') { throw 'Windows build number unavailable.' }
+    $supported = $version.InstallationType -eq 'Client' -and [int]$build -ge 22621
+    Add-Check 'Windows version' 'AC1.1' $(if ($supported) { 'PASS' } else { 'FAIL' }) "Windows build ${build}."
+} catch {
+    Add-Check 'Windows version' 'AC1.1' 'BLOCKED' 'The Windows version or installation type could not be read.'
+}
+
+$stage = 'candidate hashing'
+try {
+    $path = (Get-Item -LiteralPath $Archive).FullName
+    $stream = [IO.File]::OpenRead($path)
+    try {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try { $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+        finally { $sha256.Dispose() }
+    } finally { $stream.Dispose() }
     if ($actual -ne $expected) {
         Add-Check 'Candidate ZIP' 'AC1.6' 'FAIL' "Observed SHA-256 $actual. Expected $expected. Further checks skipped."
     } else {
         Add-Check 'Candidate ZIP' 'AC1.6' 'PASS' "SHA-256 $actual."
+        $stage = 'WSL inventory'
         $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
         if (-not (Test-Path -LiteralPath $wsl -PathType Leaf)) {
             Add-Check 'WSL installation' 'AC1.5' 'BLOCKED' 'wsl.exe was not found.'
@@ -56,6 +71,7 @@ try {
                 Add-Check 'Selected Ubuntu distro' 'AC1.5' 'FAIL' "$Distro did not report WSL version 2."
             }
         }
+        $stage = 'Windows helper status'
         if ($Phase -eq 'ready') {
             $config = Join-Path $env:USERPROFILE '.wslconfig'
             $mirrored = $false
@@ -112,7 +128,8 @@ try {
         }
     }
 } catch {
-    Add-Check 'Check stopped' 'Runner' 'BLOCKED' 'An input file, platform query or local prerequisite could not be read. Review the command and rerun.'
+    $reason = $_.Exception.GetType().Name
+    Add-Check 'Check stopped' 'Runner' 'BLOCKED' "Could not complete ${stage} (${reason})."
 } finally {
     Add-Check 'Windows Desktop and WSLg' 'AC1.2 / AC1.8' 'NOT RUN' 'Observe the sudo popup, password refusal and native Desktop connection using the approved SSH key.'
     Add-Check 'Real Windows sign-in' 'AC1.7' 'NOT RUN' 'Record observed gateway status after real Windows sign-in and the specified interval.'

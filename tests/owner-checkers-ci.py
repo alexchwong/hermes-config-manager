@@ -46,6 +46,8 @@ def read_report(revision, directory):
         raise AssertionError("The owner report does not identify the candidate and run.")
     rows = {row["name"]: row["status"] for row in report["results"]}
     if rows.get("Candidate ZIP") != "PASS" or "NOT RUN" not in rows.values():
+        for row in report["results"]:
+            print(f"{row['status']} | {row['name']} | {row['evidence']}", flush=True)
         raise AssertionError("Candidate verification or manual-check disposition is missing.")
     return rows
 
@@ -89,7 +91,7 @@ def check_ubuntu(work, revision, zip_path):
 
 def check_windows(revision, zip_path):
     run = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                          "-File", OWNER / "check-windows.ps1", "-Archive", zip_path, "-Output", REPORT],
+                          "-File", OWNER / "check-windows.ps1", "-Archive", zip_path.resolve(), "-Output", REPORT],
                          timeout=30)
     rows = read_report(revision, REPORT)
     if rows.get("Windows version") != "FAIL" or run.returncode != 1:
