@@ -52,11 +52,12 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                         {"launcher": "/home/dev/.local/bin/hermes", "checkout": "/home/dev/src2"},
                     ],
                     docker=["docker.io", "docker-ce"],
-                    gateways=["hermes.service"],
+                    gateways=["hermes.service", "hermes-gateway-legacy.service"],
                     userGateways=["hermes-gateway.service", "hermes-gateway-foo.service"],
                     recoveries=["copy"],
                 )
                 j["parts"]["gateway"]["runtime"] = "active"
+                j["parts"]["desktop"].update(status="Installed", paths=["/home/dev/legacy-linux/Hermes"])
                 j["parts"]["units"]["runtime"] = "active"
                 j["source"] = "wsl"
                 j["parts"]["helper"]["status"] = "Installed"
@@ -89,7 +90,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
         def select(label):
             p.locator(".hc-list button").filter(has_text=label).first.click()
 
-        def test(btn, path, **details):
+        def test(btn, path, *, check_lock=False, **details):
             count = len(actions)
             click(btn)
             p.wait_for_selector(".hc-review")
@@ -98,6 +99,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 and actions[-1][0] == path
                 and details.items() <= actions[-1][1].items()
             ), (btn, path, details, actions[-1])
+            if check_lock:
+                assert p.get_by_role("button", name="Support", exact=True).is_disabled()
+                assert not p.locator(".hc-parts").count()
             click("Cancel")
 
         def manage(name):
@@ -106,27 +110,60 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
 
         try:
             test("Install", "hermes")
-            manage("Hermes Agent")
+            click("Manage")
             p.locator("[name=launcher]").select_option(index=1)
             test("Reinstall", "maintenance", action="hermes-replace", launcher="/home/dev/.local/bin/hermes")
             test("Update", "maintenance", action="hermes-update")
             click("Uninstall")
             test(
-                "Review removal", "maintenance", action="hermes-remove", launcher="/home/dev/.local/bin/hermes"
+                "Review removal",
+                "maintenance",
+                check_lock=True,
+                action="hermes-remove",
+                launcher="/home/dev/.local/bin/hermes",
+                ids=["launcher"],
             )
-            select("Hermes Gateway")
-            test("Stop gateway", "service", kind="gateway-stop")
+            p.locator("[name=checkout]").check()
+            test(
+                "Review removal",
+                "maintenance",
+                action="hermes-remove",
+                launcher="/home/dev/.local/bin/hermes",
+                ids=["launcher", "checkout"],
+            )
+            click("Back")
+            click("Gateway")
+            test("Stop and disable", "service", kind="gateway-stop")
             click("Manage")
             test("Repair missing gateway", "maintenance", action="gateway-repair")
             click("Uninstall")
-            test("Review removal", "maintenance", action="gateway-remove")
-            select("Hermes Desktop")
-            test("Install", "service", kind="desktop")
-            manage("llmster")
+            test("Review removal", "maintenance", action="gateway-remove", unit="hermes-gateway.service")
+            click("Back")
+            count = len(actions)
+            click("Linux Desktop")
+            assert "/home/dev/legacy-linux/Hermes" in p.locator(".hc-detail").inner_text()
+            click("Windows Desktop")
+            click("Windows setup")
+            p.get_by_text("Download and run the Windows Desktop installer on the Windows host.", exact=True).wait_for()
+            assert len(actions) == count
+            select("LM Studio & llmster")
+            click("llmster (WSL)")
+            click("Manage")
             test("Update", "models", action="update", source="wsl")
-            manage("Windows inference")
+            count = len(actions)
+            click("Uninstall")
+            p.get_by_text("Follow the vendor", exact=False).wait_for()
+            assert len(actions) == count
+            click("Model services")
+            test("Stop service", "models", action="stop")
+            click("Manage")
+            test("Uninstall", "maintenance", action="remove-model-units")
+            click("Back")
+            click("llmster (Windows)")
+            click("Manage")
             test("Install", "models", source="windows-llmster")
-            manage("Docker Engine")
+            select("Docker & sandbox")
+            click("Manage")
             test("Install", "docker")
             test("Reinstall", "prerequisite", kind="reinstall-engine")
             test("Update", "prerequisite", kind="update-engine")
@@ -134,7 +171,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.locator("[name=package]").select_option("docker-ce")
             p.locator("[name=replace]").check()
             test("Review change", "docker-remove", package="docker-ce", replace=True)
-            manage("Hermes sandbox")
+            click("Back")
+            click("Hermes sandbox")
+            click("Manage")
             test("Reinstall", "service", kind="engine")
             test("Update", "maintenance", action="image")
             click("Support")
@@ -149,8 +188,6 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             manage("Spawn agent")
             test("Reinstall", "maintenance", action="tooling")
             test("Uninstall", "maintenance", ids=["SKILL.md"])
-            manage("Model services")
-            test("Uninstall", "maintenance", action="remove-model-units")
             click("Agents")
             click("Add agent")
             p.locator("[name=name]").fill("brief")
@@ -178,18 +215,18 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 ("Test default agent", "verify-profile"),
             ]:
                 test(btn, "models", action=action)
-            click("System")
-            test("Stop and disable", "service", kind="gateway-stop")
-            select("watchdog")
-            test("Stop service", "models", action="stop")
-            select("Docker group")
+            click("Components")
+            select("Docker & sandbox")
+            click("Docker group")
             test("Enable", "prerequisite", kind="group")
+            click("Support")
             select("User linger")
             test("Enable", "prerequisite", kind="linger")
             select("System services")
-            test("Remove user gateway", "maintenance", unit="hermes-gateway-foo.service")
-            test("Migrate to user service", "legacy-gateway-migrate", remove=False)
-            test("Remove system gateway", "legacy-gateway-migrate", remove=True)
+            test("Remove user gateway", "maintenance", action="gateway-remove", unit="hermes-gateway-foo.service")
+            for label, remove in [("Migrate to user service", False), ("Remove system gateway", True)]:
+                p.locator("[name=unit]").select_option("hermes-gateway-legacy.service")
+                test(label, "legacy-gateway-migrate", unit="hermes-gateway-legacy.service", remove=remove)
             test("Migrate model service", "legacy-model-migrate")
             select("WSL settings")
             test("Review hardening", "wsl")

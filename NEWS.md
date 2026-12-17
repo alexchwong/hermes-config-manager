@@ -1,5 +1,7 @@
 # Development
 
+- Grouped Hermes, local inference and Docker in Components, with service and host controls in the same tab.
+
 - Added the loopback browser session, workspace preview and confirmation, basic discovery and the initial terminal-only Docker package path.
 
 - Added agent setup, confinement checks, Kanban dispatch, and copied credential removal.

@@ -41,10 +41,9 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 
 | Tab | What you can do |
 | --- | --- |
-| **Components** | Inspect install paths, compare launchers, and install, update, reinstall or remove supported assets. **Support** includes prerequisites, agent tooling and model services. |
+| **Components** | Inspect and maintain **Hermes**, **LM Studio & llmster**, and **Docker & sandbox**. Select a part to see its status, paths and actions. **Support** includes prerequisites, agent tooling, linger, legacy services and WSL setup. |
 | **Agents** | Configure the workspace, add or manage profiles, assign folders and review Kanban dispatch and privacy. |
 | **Inference** | Select a model source, configure context and GPU use, test generation and update the default profile. |
-| **System** | Inspect the default gateway and watchdog, control startup, manage Docker access and migrate older services. WSL2 includes SSH, hardening and the Windows helper. |
 | **Checks** | Inspect host and agent confinement, review unfinished operations, restore a Hermes recovery copy, retire selected backups and download a sanitized activity report. |
 
 ### Installation evidence and maintenance
@@ -55,7 +54,9 @@ Actions marked **Guided steps** open instructions for software managed outside H
 
 A recognized owner-installed Hermes checkout can be moved to private recovery storage and replaced in the standard layout. Stop gateways and close Hermes before changing installed code. The installer verifies the script digest first. Run `hermes doctor` for details if the installation reports findings.
 
-For a user gateway, enable **System → User linger**, install the default unit in **Components**, then start it separately. HCM verifies its listeners before enabling startup. For Docker, install the in-distro engine, then review **System → Docker group**. Membership grants root-equivalent access. Sign out and back in before running **Verify & pull image**. Disable Docker Desktop integration for this distro before switching to the Linux engine.
+Hermes Agent supplies the core runtime. For optional messaging, enable **Components → Support → User linger**, then use **Components → Hermes → Gateway** to set up the default unit and start it. HCM verifies its listeners before enabling startup. For the graphical interface, choose **Desktop** on native Ubuntu or **Windows Desktop** on WSL2.
+
+For agent isolation, install the in-distro engine under **Components → Docker & sandbox**, then review **Docker group**. Membership grants root-equivalent access. Sign out and back in before running **Verify & pull image**. Disable Docker Desktop integration for this distro before switching to the Linux engine.
 
 ### Profiles and models
 
@@ -74,7 +75,7 @@ Inside the sandbox, the agent writes in `/workspace/work` and reads shared group
 
 The Local or Cloud badge is inferred from the model provider and endpoint. It is separate from the execution backend. Check unknown providers before giving them work. **Kanban** distinguishes unrestricted dispatch from an explicit list. **Privacy** displays key names and supports selective removal of copied credentials.
 
-For a Linux model, install llmster under **Components**. In **Inference**, enter the key from `lms ls` and review the settings. Starting the service and applying settings to the default profile are separate actions. Reinstall and update rerun the official installer after pausing the managed Linux source and restore its prior running state. Windows commands run in PowerShell using the helper. Generation checks send a fixed prompt to the endpoint or through the default Hermes agent.
+For managed Linux inference, install llmster under **Components → LM Studio & llmster**. On native Ubuntu, use the separate LM Studio app to tune models loaded in that app. In **Inference**, enter the key from `lms ls` and review the settings. Starting the service and applying settings to the default profile are separate actions. **Model services** under **LM Studio & llmster** shows the Linux service and watchdog and offers removal of their unit files. Reinstall and update rerun the official installer after pausing the managed Linux source and restore its prior running state. Windows commands run in PowerShell using the helper. Generation checks send a fixed prompt to the endpoint or through the default Hermes agent.
 
 ## Windows 11 and WSL2
 
@@ -87,7 +88,7 @@ Run the Linux app inside the Ubuntu distro you want to manage. The Windows helpe
 
 Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
 
-For native Windows Hermes Desktop, **System → Desktop connection** previews the same-machine, key-only SSH service. Paste the Windows public key in **System → Desktop keys**. Use the host, port and Linux username shown in the browser. If port 2222 is occupied, select another free port in the SSH preview. Cloud administration and remote access are outside this build.
+For native Windows Hermes Desktop, **Components → Support → Desktop connection** previews the same-machine, key-only SSH service. Paste the Windows public key in **Components → Support → Desktop keys**. Use the host, port and Linux username shown in the browser. If port 2222 is occupied, select another free port in the SSH preview. Cloud administration and remote access are outside this build.
 
 ## Troubleshooting
 

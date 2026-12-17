@@ -28,6 +28,10 @@ def exercise(browser, home, platform):
         json.dumps({"model": {"provider": "openai-codex"}, "terminal": {"backend": "docker"}})
     )
     (profile / ".env").write_text("TEST_KEY=never-render-this-value\n")
+    shared_cli = home / ".lmstudio/bin/lms"
+    shared_cli.parent.mkdir(parents=True)
+    shared_cli.write_text("#!/bin/sh\nexit 0\n")
+    shared_cli.chmod(0o700)
     with LocalServer(home, state, platform) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -61,6 +65,31 @@ def exercise(browser, home, platform):
 
             expect(detail).to_contain_text("Hermes Agent")
             assert not page.evaluate("location.hash")
+            expect(page.locator(".hc-nav button")).to_have_text(["Components", "Agents", "Inference", "Checks"])
+            expect(page.locator(".hc-list button")).to_have_count(3)
+            select("LM Studio & llmster")
+            click("llmster (WSL)" if "WSL2" in platform else "llmster")
+            expect(detail).to_contain_text("Only the shared lms command was found.")
+            expect(detail).to_contain_text(str(shared_cli))
+            expect(detail).to_contain_text("Unknown")
+            select("Hermes")
+            if "WSL2" in platform:
+                click("Windows Desktop")
+                click("Check Windows")
+                expect(detail).to_contain_text("Download Windows helper")
+                click("Core")
+            else:
+                def desktop_preview(route):
+                    assert route.request.post_data_json == {"kind": "desktop"}
+                    route.fulfill(json={"kind": "desktop", "code": "fixture", "effect": "Desktop preview"})
+
+                page.route("**/api/service/plan", desktop_preview)
+                click("Desktop")
+                click("Build and launch")
+                expect(detail).to_contain_text("Desktop preview")
+                click("Cancel")
+                page.unroute("**/api/service/plan", desktop_preview)
+                click("Agent")
             click("Manage")
             expect(detail).to_contain_text("Reinstall")
             click("Back")
@@ -81,7 +110,16 @@ def exercise(browser, home, platform):
             click("Cancel")
             assert not (home / "hermes-work").exists()
             click("Review workspace")
+            workspace_applies = []
+
+            def watch_workspace_apply(route):
+                workspace_applies.append(button("Components").is_disabled())
+                route.continue_()
+
+            page.route("**/api/workspace/apply", watch_workspace_apply)
             confirm()
+            assert workspace_applies == [True]
+            assert (home / "hermes-work/local-agents").is_dir()
             select("atlas")
             click("Edit folders")
             page.locator("[name=input]").fill("../unsafe")
@@ -120,10 +158,12 @@ def exercise(browser, home, platform):
             click("Use cloud only")
             confirm()
             assert json.loads((state / "model-source.json").read_text()) == {"source": "cloud"}
-            click("System")
-            select("watchdog")
-            expect(detail).to_contain_text("cloud")
+            click("Components")
+            select("LM Studio & llmster")
+            click("Model services")
+            expect(detail).to_contain_text("Cloud only")
             if "WSL2" in platform:
+                click("Support")
                 select("Windows helper")
                 with page.expect_download() as file:
                     page.get_by_text("Download Windows helper", exact=True).click()
@@ -148,9 +188,13 @@ def exercise(browser, home, platform):
             assert json.loads(report)["operations"] and "never-render" not in report
             page.set_viewport_size({"width": 360, "height": 760})
             click("Components")
-            select("Hermes Agent")
+            page.locator(".hc-list button").filter(has_text="Agent, Gateway & Desktop").press("Enter")
             expect(detail).to_be_visible()
+            detail.get_by_role("button", name="Gateway", exact=True).press("Enter")
+            expect(detail.get_by_role("button", name="Gateway", exact=True)).to_be_focused()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            click("Rescan")
+            expect(detail).to_contain_text("Hermes Gateway")
             detail.get_by_role("button", name="Components", exact=True).click()
             expect(detail).not_to_be_visible()
             assert not errors, errors

@@ -61,15 +61,9 @@
           ? `<svg class="hc-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[i] || icons.box}"/></svg>`
           : "";
   const art = `<svg class="hc-art" viewBox="0 0 300 100" preserveAspectRatio="none" fill="none" aria-hidden="true">${Array.from({ length: 32 }, (_, i) => `<path d="M-15 ${66 + i * 0.9} C94 ${-33 + i * 0.7} 99 ${140 - i * 2.5} 202 ${44 - i * 1.2} S309 ${76 - i * 2} 365 ${52 - i * 1.5}" stroke="currentColor" stroke-width=".85" opacity="${0.26 - i * 0.0076}"/>`).join("")}</svg>`;
-  const tabs = ["Components", "Agents", "Inference", "System", "Checks"],
-    tabIcons = ["box", "people", "cpu", "sliders", "shield"];
-  const groupNames = [
-    ["Core", "Support"],
-    ["Profiles", "Kanban", "Privacy"],
-    [],
-    [],
-    ["Health", "Recovery", "Activity"],
-  ];
+  const tabs = ["Components", "Agents", "Inference", "Checks"],
+    tabIcons = ["box", "people", "cpu", "shield"];
+  const groupNames = [["Core", "Support"], ["Profiles", "Kanban", "Privacy"], [], ["Health", "Recovery", "Activity"]];
   const statusTone = (s) =>
     [
       "Installed",
@@ -239,9 +233,13 @@
   const manage = () => btn("Manage", () => show("manage"), "down");
   const modelSource = () => (data.wsl ? "wsl" : "native");
   const runtime = (p) =>
-    ({ active: "Running", inactive: "Stopped", failed: "Failed", activating: "Starting", deactivating: "Stopping" })[
-      p.runtime
-    ] || "Unknown";
+    ({
+      active: "Running",
+      inactive: "Stopped",
+      failed: "Failed",
+      activating: "Starting",
+      deactivating: "Stopping",
+    })[p.runtime] || "Unknown";
   const defaultGateway = "hermes-gateway.service";
 
   function setBusy(message) {
@@ -282,7 +280,11 @@
 
   async function readInventory() {
     const [overview, inventory] = await Promise.all([api("overview"), api("inventory")]);
-    data = { ...overview, ...inventory, wsl: overview.platform.includes("WSL2") };
+    data = {
+      ...overview,
+      ...inventory,
+      wsl: overview.platform.includes("WSL2"),
+    };
     detailCache = {};
   }
   function sectionRoute() {
@@ -290,7 +292,7 @@
       ? ["", "agents/dispatch", "agents/privacy"][group]
       : tab === 2
         ? "models"
-        : tab === 4
+        : tab === 3
           ? ["", "maintenance", "report"][group]
           : "";
   }
@@ -353,7 +355,13 @@
     const plan = await api(route + "/plan", body);
     result = null;
     opened = true;
-    review = { label, route, plan, draft, confirmation: confirmText(route, plan) };
+    review = {
+      label,
+      route,
+      plan,
+      draft,
+      confirmation: confirmText(route, plan),
+    };
     render();
   }
   function cancelReview() {
@@ -483,7 +491,11 @@
       progress().textContent = plan.diagnostics
         ? "Waiting for the terminal. Enter your password there."
         : "Applying changes…";
-      response = await api(route + "/apply", { code: plan.code, id: plan.id, confirmation: typed });
+      response = await api(route + "/apply", {
+        code: plan.code,
+        id: plan.id,
+        confirmation: typed,
+      });
       while (response.status === "pending") {
         await new Promise((resolve) => setTimeout(resolve, 750));
         response = await api((route.startsWith("agents/") ? "agents" : route) + "/result");
@@ -501,7 +513,11 @@
       (response.host
         ? `Connect as ${response.user} at ${response.host} on port ${response.port}.`
         : "Workspace saved at " + response.path + ".");
-    result = { status: response.status, message, command: response.status === "verified" ? command : null };
+    result = {
+      status: response.status,
+      message,
+      command: response.status === "verified" ? command : null,
+    };
     if (typeof response.remainingCount === "number")
       result.message += ` ${response.completedCount} completed, ${response.remainingCount} remaining.`;
     mode = "";
@@ -521,9 +537,9 @@
 
   const catalog = {
     hermes: ["Hermes Agent", "hermes", "accent", "Runtime & command line"],
-    gateway: ["Hermes Gateway", "gateway", "blue", "Messaging service"],
-    desktop: ["Hermes Desktop", "monitor", "purple", "Linux application"],
-    windesktop: ["Hermes Desktop", "monitor", "purple", "Windows application"],
+    gateway: ["Hermes Gateway", "gateway", "blue", "Optional messaging service"],
+    desktop: ["Hermes Desktop", "monitor", "purple", "Optional Linux graphical interface"],
+    windesktop: ["Hermes Desktop", "monitor", "purple", "Optional Windows graphical interface"],
     studio: ["LM Studio", "wave", "purple", "Desktop inference"],
     llm: ["llmster", "server", "accent", "Headless inference"],
     winllm: ["llmster", "server", "blue", "Windows inference"],
@@ -534,27 +550,89 @@
     setup: ["Agent setup", "terminal", "accent", "hermes-agent-setup"],
     skill: ["Spawn agent", "bolt", "purple", "Default profile skill"],
     units: ["Model services", "clock", "blue", "Service & watchdog"],
-    legacy: ["Legacy model service", "server", "warn", "System unit"],
+    group: ["Docker group", "people", "blue", "Linux account access"],
+    linger: ["User linger", "clock", "purple", "Services after sign-out"],
+    legacy: ["System services", "server", "warn", "Legacy gateways & model service"],
     xterm: ["xterm", "terminal", "dim", "Password prompt"],
     ssh: ["OpenSSH Server", "lock", "accent", "Windows to WSL"],
+    wsl: ["WSL settings", "shield", "blue", "Hardening & restore"],
+    connection: ["Desktop connection", "lock", "accent", "Loopback SSH server"],
+    keys: ["Desktop keys", "key", "purple", "Windows public key"],
     helper: ["Windows helper", "monitor", "blue", "Startup shortcut"],
   };
-  const core = ["hermes", "gateway", "desktop", "windesktop", "studio", "llm", "winllm", "docker", "image"];
+  const core = [
+    ["Hermes", "Agent, Gateway & Desktop", "hermes", "accent", ["hermes", "gateway", "windesktop", "desktop"]],
+    ["LM Studio & llmster", "Local inference", "wave", "purple", ["studio", "llm", "winllm", "units"]],
+    ["Docker & sandbox", "Agent isolation", "docker", "blue", ["docker", "image", "group"]],
+  ];
   const isWindows = (id) => data.wsl && ["studio", "windesktop", "winllm", "helper"].includes(id);
+  const enginePlan = ["service", { kind: "engine" }];
+  function partLabel(id) {
+    const names = {
+      hermes: "Agent",
+      gateway: "Gateway",
+      desktop: data.wsl ? "Linux Desktop" : "Desktop",
+      windesktop: "Windows Desktop",
+      studio: data.wsl ? "LM Studio (Windows)" : "LM Studio",
+      llm: data.wsl ? "llmster (WSL)" : "llmster",
+      winllm: "llmster (Windows)",
+    };
+    return names[id] || catalog[id][0];
+  }
   function components() {
-    const ids = Object.keys(catalog).filter((id) => data.parts[id] && core.includes(id) === (group === 0));
+    if (group === 0) {
+      const groups = core.map(([name, sub, icon, tone, ids]) => [
+        name,
+        sub,
+        icon,
+        tone,
+        ids.filter(
+          (id) => id === "group" || (data.parts[id] && (id !== "desktop" || !data.wsl || data.parts[id].paths.length)),
+        ),
+      ]);
+      const selected = groups.find((entry) => entry[4].includes(focus)) || groups[0];
+      const parts = selected[4];
+      if (!parts.includes(focus)) focus = parts[0];
+      const rows = groups.map(([name, sub, icon, tone, ids]) =>
+        item(ids.includes(focus) ? focus : ids[0], name, sub, icon, tone, "", "", () => choose(ids[0])),
+      );
+      const selectors = parts.map((id) =>
+        btn(
+          partLabel(id),
+          () => {
+            choose(id);
+            view.querySelector('.hc-parts [aria-pressed="true"]')?.focus({ preventScroll: true });
+          },
+          "",
+          "",
+          `aria-pressed="${id === focus}"`,
+        ),
+      );
+      return [
+        list(rows.join("")),
+        (mode
+          ? ""
+          : `<div class="hc-segment hc-mininav hc-parts" role="group" aria-label="${esc(selected[0])} components">${selectors.join("")}</div>`) +
+          componentDetail(focus),
+      ];
+    }
+    const ids = [
+      "libatomic",
+      "compiler",
+      "setup",
+      "skill",
+      "xterm",
+      "linger",
+      "legacy",
+      ...(data.wsl ? ["wsl", "connection", "keys", "helper", "ssh"] : []),
+    ];
     if (!ids.includes(focus)) focus = ids[0];
     return [
       list(
         ids
           .map((id) => {
-            const [name, i, t, sub] = catalog[id],
-              p = data.parts[id];
-            let details = id === "studio" ? (data.wsl ? "Windows" : "Linux") + " · " + sub : sub;
-            if (p.runtime) details += " · " + runtime(p);
-            if (id === "hermes" && data.assets.hermes.length > 1)
-              details += " · " + data.assets.hermes.length + " launchers";
-            return item(id, name, details, i, t, p.status);
+            const [name, i, t, sub] = catalog[id];
+            return item(id, name, sub, i, t, data.parts[id]?.status);
           })
           .join(""),
       ),
@@ -562,6 +640,7 @@
     ];
   }
   function install(id) {
+    if (id === "desktop" && data.wsl) return move(0, 0, "windesktop");
     const path = {
       hermes: ["hermes", {}],
       gateway: ["service", { kind: "gateway-install" }],
@@ -569,7 +648,7 @@
       llm: ["models", { action: "install", source: modelSource() }],
       winllm: ["models", { action: "install", source: "windows-llmster" }],
       docker: ["docker", {}],
-      image: ["service", { kind: "engine" }],
+      image: enginePlan,
       libatomic: ["prerequisite", { kind: id }],
       compiler: ["prerequisite", { kind: id }],
       setup: ["agents/tooling", {}],
@@ -577,10 +656,11 @@
     }[id];
     if (path) return preview("Install " + catalog[id][0], ...path);
     if (id === "units") return move(2, 0, modelSource());
-    if (id === "ssh" || id === "helper") return move(3, 0, id);
+    if (id === "ssh") return move(0, 1, "connection");
     show("Install");
   }
   function componentDetail(id) {
+    if (["group", "linger", "legacy", "wsl", "connection", "keys", "helper"].includes(id)) return systemDetail(id);
     const p = data.parts[id],
       [name, i, t, sub] = catalog[id],
       installed = p.status === "Installed";
@@ -589,30 +669,43 @@
     if (mode) return guidance(id, mode);
     let showManage = true;
     let main = primary("Install", () => install(id), "download");
-    if (p.status === "Unknown" && isWindows(id)) main = primary("Check Windows", go(3, 0, "helper"), "scan");
+    if (p.status === "Unknown" && isWindows(id)) main = primary("Check Windows", go(0, 1, "helper"), "scan");
     else if (id === "gateway" && data.assets.userGateways.includes(defaultGateway)) {
       const stop = p.runtime === "active" || p.startup === "enabled";
       main = reviewBtn(
-        stop ? "Stop gateway" : "Start gateway",
+        stop ? "Stop and disable" : "Start and enable",
         "service",
         { kind: stop ? "gateway-stop" : "gateway-start" },
         stop ? "stop" : "play",
       );
     } else if (id === "gateway" && data.assets.gateways.length)
-      main = primary("Review system service", go(3, 0, "legacy"), "wrench");
-    else if (id === "legacy")
-      main = installed
-        ? reviewBtn("Migrate service", "legacy-model-migrate", {}, "wrench")
-        : primary("Set up model services", go(2, 0, modelSource()), "right");
+      main = primary("Review system service", go(0, 1, "legacy"), "wrench");
+    else if (id === "gateway") main = primary("Set up gateway service", () => install(id), "gateway");
     else if (id === "image" && installed)
       main = reviewBtn("Refresh images", "maintenance", { action: "image" }, "update");
-    else if (id === "desktop" && installed)
-      main = reviewBtn("Launch Desktop", "service", { kind: "desktop" }, "play");
+    else if (id === "image")
+      main = reviewBtn("Verify & pull image", ...enginePlan, "shield");
+    else if (id === "desktop")
+      main = data.wsl
+        ? primary("Use Windows Desktop", go(0, 0, "windesktop"), "monitor")
+        : reviewBtn(installed ? "Launch Desktop" : "Build and launch", "service", { kind: "desktop" }, "play");
+    else if (id === "windesktop") main = primary("Windows setup", () => show("Install"), "monitor");
     else if (id === "docker" && p.status !== "Not detected")
-      main = reviewBtn("Verify & pull image", "service", { kind: "engine" }, "shield");
+      main = reviewBtn("Verify & pull image", ...enginePlan, "shield");
     else if (id === "hermes" && installed)
       main = reviewBtn("Review update", "maintenance", { action: "hermes-update" }, "update");
-    else if (id === "units" || (["llm", "winllm", "studio"].includes(id) && (installed || p.sharedOnly)))
+    else if (id === "units") {
+      const stop = p.runtime === "active" || p.timer === "active";
+      main =
+        data.source === modelSource()
+          ? reviewBtn(
+              stop ? "Stop service" : "Start service",
+              "models",
+              { action: stop ? "stop" : "start" },
+              stop ? "stop" : "play",
+            )
+          : primary("View source", go(2, 0, modelSource()), "cpu");
+    } else if (["llm", "winllm", "studio"].includes(id) && (installed || p.sharedOnly))
       main =
         id === "studio" && !data.wsl
           ? primary("Vendor options", () => show("Update"), "link")
@@ -629,27 +722,63 @@
       ["Installation", status(p.status)],
       ["Host", esc(isWindows(id) ? "Windows" : data.wsl ? "Ubuntu on WSL2" : "Ubuntu")],
     ];
-    if (p.runtime) rows.push(["Service", status(runtime(p))]);
+    if (p.runtime || id === "gateway" || id === "units") rows.push(["Service", status(runtime(p))]);
+    if (id === "gateway") {
+      rows.push(["Start on sign-in", esc(p.startup || "Unknown")], ["User linger", esc(data.linger || "Unknown")]);
+    }
+    if (id === "units") {
+      rows.push(["Watchdog timer", esc(p.timer || "Unknown")]);
+    }
+    if (["studio", "llm", "winllm", "units"].includes(id)) {
+      const names = {
+        native: "llmster (Ubuntu)",
+        wsl: "llmster (WSL Ubuntu)",
+        "windows-lmstudio": "LM Studio (Windows)",
+        "windows-llmster": "llmster (Windows)",
+        cloud: "Cloud only",
+      };
+      rows.push(["Configured source", esc(Object.hasOwn(names, data.source) ? names[data.source] : "Unknown")]);
+    }
     if (p.version) rows.push(["Version", esc(p.version)]);
     if (id === "docker" && data.assets.docker.length) rows.push(["Packages", esc(data.assets.docker.join(", "))]);
     let note = "";
     if (p.sharedOnly)
       note = msg("Only the shared lms command was found. It cannot identify the installed runtime.", "note");
     if (isWindows(id)) note = msg(data.windows, "info");
-    if (id === "gateway" && data.linger !== "yes")
-      note = btn("Review user linger", go(3, 0, "linger"), "clock", "hc-link");
-    if (id === "gateway")
-      note += actions(
-        btn("Startup settings", go(3, 0, "gateway"), "clock", "hc-link"),
-        btn("Other services", go(3, 0, "legacy"), "server", "hc-link"),
+    if (id === "hermes")
+      note += msg(
+        "Install Hermes Agent for the runtime and CLI. It includes Gateway and Linux Desktop code. Set up the optional messaging service or build the graphical app when you need them.",
       );
+    if (id === "gateway")
+      note +=
+        msg(
+          "Hermes Agent installs without the gateway service. Start and enable verifies the gateway listeners before enabling startup.",
+        ) +
+        actions(
+          btn("User linger", go(0, 1, "linger"), "clock", "hc-link"),
+          btn("Other services", go(0, 1, "legacy"), "server", "hc-link"),
+        );
+    if (id === "units") note += btn("User linger", go(0, 1, "linger"), "clock", "hc-link");
+    if (id === "studio" || id === "llm" || id === "winllm")
+      note += msg(
+        "Choose one server for local inference. Cloud providers need neither." +
+          (!data.wsl ? " Use LM Studio to tune models loaded there. HCM manages local inference through llmster." : ""),
+      );
+    if (id === "docker" || id === "image") {
+      note +=
+        msg("Docker and the Hermes sandbox enforce which workspace folders agents can read and write.") +
+        actions(btn("Agent workspace", go(1, 0, "@workspace"), "folder", "hc-link"));
+    }
     if (id === "image" && !installed)
       note = msg("Detection requires access to the local Docker engine. Installing also checks the engine.");
     if (id === "skill" || id === "setup")
       note = msg("HCM installs and refreshes the setup tool and skill together. They can be removed separately.");
     if (id === "xterm" && !installed)
       note = msg("Ubuntu requires a terminal for sudo. Use Ubuntu’s package manager to install xterm first.", "note");
-    let locations = paths(p.paths, id === "image" ? "Image reference" : "Location");
+    let locations = paths(
+      p.paths,
+      id === "image" ? "Image reference" : id === "gateway" || id === "units" ? "Unit" : "Location",
+    );
     if (id === "hermes" && data.assets.hermes.length)
       locations = data.assets.hermes
         .map(
@@ -661,7 +790,7 @@
     if (p.paths.length > 4) locations = fold("View all " + p.paths.length + " paths", locations);
     return (
       title(i, t, name, sub) +
-      actions(main, !showManage || id === "legacy" ? "" : manage()) +
+      actions(main, showManage ? manage() : "") +
       section(info(...rows)) +
       note +
       (locations ? section(locations) : desc("No verified location in the supported install paths."))
@@ -705,7 +834,9 @@
           launchers.map((a) => a.launcher),
           launchers[instance]?.launcher,
         );
-      const target = () => ({ launcher: val("launcher") || launchers[0]?.launcher });
+      const target = () => ({
+        launcher: val("launcher") || launchers[0]?.launcher,
+      });
       menu.push(
         maintenance(
           "Reinstall",
@@ -724,10 +855,12 @@
         maintenance("Repair missing gateway", "gateway-repair"),
         uninstall(),
       );
-      if (data.assets.gateways.length) menu.push(option("System gateways", go(3, 0, "legacy"), "gateway"));
+      if (data.assets.gateways.length) menu.push(option("System gateways", go(0, 1, "legacy"), "gateway"));
     } else if (id === "desktop") {
       menu.push(
-        option("Reinstall", () => show("Reinstall"), "scan", "Rebuild from the Hermes checkout"),
+        data.wsl
+          ? option("Windows Desktop setup", go(0, 0, "windesktop"), "monitor")
+          : option("Reinstall", () => show("Reinstall"), "scan", "Rebuild from the Hermes checkout"),
         maintenance("Update", "hermes-update", {}, "update", "Desktop code ships with Hermes Agent"),
         guide("Uninstall"),
       );
@@ -752,10 +885,10 @@
     } else if (id === "docker") {
       if (data.assets.docker.includes("docker.io")) menu.push(...refresh("engine"));
       else menu.push(guide("Reinstall"), guide("Update"));
-      menu.push(uninstall(), option("Group membership", go(3, 0, "group"), "people"));
+      menu.push(uninstall(), option("Group membership", go(0, 0, "group"), "people"));
     } else if (id === "image") {
       menu.push(
-        run("Reinstall", "service", { kind: "engine" }, "scan", "Verify Docker and pull the standard sandbox"),
+        run("Reinstall", ...enginePlan, "scan", "Verify Docker and pull the standard sandbox"),
         maintenance("Update", "image", {}, "update", "Refresh configured sandbox images"),
         guide("Uninstall"),
       );
@@ -794,13 +927,7 @@
     } else if (id === "ssh") {
       menu.push(
         ...refresh(id),
-        option("Uninstall", go(3, 0, "ssh"), "remove", "Review SSH configuration and package", false, true),
-      );
-    } else if (id === "helper") {
-      menu.push(
-        ...["Reinstall", "Update", "Uninstall"].map((v) =>
-          option(v, go(3, 0, "helper"), "monitor", "Run the Windows helper"),
-        ),
+        option("Uninstall", go(0, 1, "connection"), "remove", "Review SSH configuration and package", false, true),
       );
     } else menu.push(guide("Reinstall"), guide("Update"), guide("Uninstall"));
     return formHead("Manage " + name, "Choose an action to review.") + intro + options(...menu);
@@ -825,10 +952,13 @@
       body = units.length
         ? grid(
             select("Stopped user service", "unit", units, units[0]),
-            reviewBtn("Review removal", "maintenance", () => ({ action: "gateway-remove", unit: val("unit") })),
+            reviewBtn("Review removal", "maintenance", () => ({
+              action: "gateway-remove",
+              unit: val("unit"),
+            })),
           )
         : msg("No user gateway was detected.");
-      if (data.assets.gateways.length) body += actions(btn("System gateways", go(3, 0, "legacy"), "gateway"));
+      if (data.assets.gateways.length) body += actions(btn("System gateways", go(0, 1, "legacy"), "gateway"));
     } else {
       const pkgs = data.assets.docker;
       body = pkgs.length
@@ -875,9 +1005,12 @@
       extra = labelPath(
         "Terminal command",
         "sudo apt " +
-          { Install: "install", Update: "install --only-upgrade", Reinstall: "reinstall", Uninstall: "remove" }[
-            verb
-          ] +
+          {
+            Install: "install",
+            Update: "install --only-upgrade",
+            Reinstall: "reinstall",
+            Uninstall: "remove",
+          }[verb] +
           " xterm",
       );
     } else if (id === "docker") {
@@ -896,8 +1029,8 @@
       url = "https://lmstudio.ai/docs/cli";
       extra =
         id === "llm"
-          ? actions(btn("Model services", go(0, 1, "units"), "clock"))
-          : actions(btn("Windows helper", go(3, 0, "helper"), "monitor"));
+          ? actions(btn("Model services", go(0, 0, "units"), "clock"))
+          : actions(btn("Windows helper", go(0, 1, "helper"), "monitor"));
     } else {
       url = "https://lmstudio.ai/download";
       text = isWindows(id)
@@ -1002,7 +1135,11 @@
           field("Input folder", "input", a.input),
           field("Output folder", "output", a.output),
           formEnd("Review folders", () =>
-            preview("Assign agent folders", "agents/folders", { name, input: val("input"), output: val("output") }),
+            preview("Assign agent folders", "agents/folders", {
+              name,
+              input: val("input"),
+              output: val("output"),
+            }),
           ),
         )
       );
@@ -1017,7 +1154,10 @@
           managedMode ? check("Also delete this workspace and its contents", "destroy", false) : "",
           labelPath("Profile", a.profile),
           formEnd("Review deletion", () =>
-            preview("Delete " + name, "agents/delete", { name, workspace: checked("destroy") }),
+            preview("Delete " + name, "agents/delete", {
+              name,
+              workspace: checked("destroy"),
+            }),
           ),
         )
       );
@@ -1032,7 +1172,7 @@
             ? option("Edit role & rules", () => show("edit"), "edit")
             : "",
           name === "default" ? option("Default model", go(2), "cpu") : "",
-          option("Check confinement", go(4, 0, "confine"), "shield"),
+          option("Check confinement", go(3, 0, "confine"), "shield"),
           a.supported && a.folder
             ? run(
                 "Review Docker access",
@@ -1094,7 +1234,7 @@
                   : "Read both agent groups. Write inside this agent’s folder.",
               ) +
               (a.access === "Configured"
-                ? btn("Check running container", go(4, 0, "confine"), "shield", "hc-link")
+                ? btn("Check running container", go(3, 0, "confine"), "shield", "hc-link")
                 : msg(
                     a.access === "Unconfined"
                       ? "Host execution can access other folders. Switch to Docker to enforce these limits."
@@ -1329,7 +1469,7 @@
               { action: running ? "stop" : "start" },
               running ? "stop" : "play",
             )
-          : option("Windows helper", go(3, 0, "helper"), "monitor"),
+          : option("Windows helper", go(0, 1, "helper"), "monitor"),
         run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt to the model endpoint"),
         run(
           "Apply to default agent",
@@ -1348,98 +1488,16 @@
     return [left, right];
   }
 
-  function systems() {
+  function systemDetail(id) {
     const { linger, member, assets } = data;
-    const rows = [
-      ["gateway", "Hermes Gateway", "Default user service", "gateway", "blue", runtime(data.parts.gateway)],
-      ["watch", "llmster & watchdog", "Managed Linux services", "clock", "accent", runtime(data.parts.units)],
-      ["workspace", "Workspace", "Agent directories", "folder", "accent", data.workspace ? "Ready" : "Unset"],
-      ["group", "Docker group", "Linux account access", "people", "blue", member ? "Enabled" : "Off"],
-      [
-        "linger",
-        "User linger",
-        "Services after sign-out",
-        "clock",
-        "purple",
-        linger === "yes" ? "Enabled" : linger === "no" ? "Off" : "Unknown",
-      ],
-      [
-        "legacy",
-        "System services",
-        "Legacy gateways & model service",
-        "server",
-        "warn",
-        assets.gateways.length || data.parts.legacy.paths.length ? "Review" : "",
-      ],
-      ...(data.wsl
-        ? [
-            ["wsl", "WSL settings", "Hardening & restore", "shield", "blue", ""],
-            ["ssh", "Desktop connection", "Loopback SSH server", "lock", "accent", data.sshConfig ? "Ready" : ""],
-            ["keys", "Desktop keys", "Windows public key", "key", "purple", ""],
-            ["helper", "Windows helper", "Setup & startup", "monitor", "blue", data.parts.helper.status],
-          ]
-        : []),
-    ];
-    const [id, name, iText, i, t] = rows.find((r) => r[0] === focus) || rows[0];
-    focus = id;
-    const left = list(rows.map((r) => item(...r)).join(""));
-    let right = title(i, t, name, iText);
-    if (id === "workspace") right = workspace();
-    if (id === "gateway") {
-      const p = data.parts.gateway,
-        installed = assets.userGateways.includes(defaultGateway);
-      const stop = p.runtime === "active" || p.startup === "enabled";
-      right +=
-        section(
-          info(
-            ["Service", status(runtime(p))],
-            ["Start on sign-in", esc(p.startup || "Unknown")],
-            ["User linger", esc(linger || "Unknown")],
-          ),
-        ) +
-        actions(
-          installed
-            ? reviewBtn(
-                stop ? "Stop and disable" : "Start and enable",
-                "service",
-                { kind: stop ? "gateway-stop" : "gateway-start" },
-                stop ? "stop" : "play",
-              )
-            : primary("View installation", go(0, 0, "gateway"), "box"),
-          installed ? btn("View component", go(0, 0, "gateway"), "box") : "",
-        ) +
-        msg("HCM verifies the gateway listeners before enabling startup.") +
-        paths(p.paths, "Gateway unit");
-    }
-    if (id === "watch") {
-      const p = data.parts.units,
-        stop = p.runtime === "active" || p.timer === "active";
-      right +=
-        section(
-          info(
-            ["Service", status(runtime(p))],
-            ["Watchdog timer", esc(p.timer || "Unknown")],
-            ["Source", esc(data.source)],
-          ),
-        ) +
-        actions(
-          data.source === modelSource()
-            ? reviewBtn(
-                stop ? "Stop service" : "Start service",
-                "models",
-                { action: stop ? "stop" : "start" },
-                stop ? "stop" : "play",
-              )
-            : primary("View source", go(2, 0, modelSource()), "cpu"),
-          btn("View component", go(0, 1, "units"), "box"),
-        ) +
-        paths(p.paths, "Unit");
-    }
+    const [name, i, t, sub] = catalog[id];
+    let right = title(i, t, name, sub);
     if (id === "group" || id === "linger") {
       const docker = id === "group";
       const enabled = docker ? member : linger === "yes";
       const unknown = !docker && linger == null;
       right +=
+        section(info(["Status", status(unknown ? "Unknown" : enabled ? "Enabled" : "Off")])) +
         msg(
           docker
             ? "Docker group membership grants root-equivalent access. Sign out and back in after changing membership."
@@ -1447,8 +1505,16 @@
           docker ? "note" : "info",
         ) +
         actions(
-          reviewBtn(enabled ? "Disable" : "Enable", "prerequisite", { kind: (enabled ? "remove-" : "") + id }),
-          unknown ? btn("Disable", () => preview("Disable linger", "prerequisite", { kind: "remove-linger" })) : "",
+          reviewBtn(enabled ? "Disable" : "Enable", "prerequisite", {
+            kind: (enabled ? "remove-" : "") + id,
+          }),
+          unknown
+            ? btn("Disable", () =>
+                preview("Disable linger", "prerequisite", {
+                  kind: "remove-linger",
+                }),
+              )
+            : "",
           docker ? btn("Docker Engine", go(0, 0, "docker"), "docker") : "",
         );
     }
@@ -1487,7 +1553,10 @@
         : msg("No system gateway identified.");
       right += section(
         paths(data.parts.legacy.paths) +
-          actions(reviewBtn("Migrate model service", "legacy-model-migrate", {}, "server")),
+          actions(
+            reviewBtn("Migrate model service", "legacy-model-migrate", {}, "server"),
+            btn("Model services", go(0, 0, "units"), "clock"),
+          ),
       );
     }
     if (id === "wsl")
@@ -1498,15 +1567,20 @@
           run("Review hardening", "wsl", {}, "shield"),
           run("Restore previous settings", "wsl-restore", {}, "archive"),
         );
-    if (id === "ssh")
+    if (id === "connection")
       right += stack(
         field("Loopback SSH port", "port", 2222, 'type="number" min="1024" max="65535"'),
-        reviewBtn("Review SSH setup", "ssh", () => ({ port: Number(val("port")) })),
+        reviewBtn("Review SSH setup", "ssh", () => ({
+          port: Number(val("port")),
+        })),
         data.sshConfig ? labelPath("Configuration", data.sshConfig) : "",
         check("Also uninstall openssh-server", "package", false),
         btn(
           "Review SSH removal",
-          () => preview("Remove SSH configuration", "ssh-remove", { package: checked("package") }),
+          () =>
+            preview("Remove SSH configuration", "ssh-remove", {
+              package: checked("package"),
+            }),
           "remove",
         ),
       );
@@ -1518,7 +1592,11 @@
           reviewBtn("Authorize key", "ssh-key", () => ({ key: val("key") }), "key"),
           btn(
             "Remove key",
-            () => preview("Remove key", "maintenance", { action: "windows-key-remove", key: val("key") }),
+            () =>
+              preview("Remove key", "maintenance", {
+                action: "windows-key-remove",
+                key: val("key"),
+              }),
             "remove",
           ),
         ),
@@ -1527,6 +1605,7 @@
       const command = (action) =>
         ".\\hermes-config-manager-windows.ps1 -" + action + ' -Distro "' + (data.distro || "YOUR-DISTRO") + '"';
       right +=
+        section(info(["Installation", status(data.parts.helper.status)]) + paths(data.parts.helper.paths)) +
         msg(data.windows) +
         stack(
           helper(),
@@ -1539,7 +1618,7 @@
           btn("Rescan", scan, "scan"),
         );
     }
-    return [left, right];
+    return right;
   }
   async function examine(id) {
     setBusy("Inspecting local state…");
@@ -1640,7 +1719,10 @@
               reviewBtn(
                 "Review removal",
                 "maintenance",
-                () => ({ action: "backups", ids: selected(backups, "file").map((b) => b.id) }),
+                () => ({
+                  action: "backups",
+                  ids: selected(backups, "file").map((b) => b.id),
+                }),
                 "remove",
               ),
             )
@@ -1658,7 +1740,7 @@
       );
       return;
     }
-    const views = [components, agents, inference, systems, checks];
+    const views = [components, agents, inference, checks];
     const error = detailCache[sectionRoute()]?.error;
     let [left, right] = error ? [msg(error, "note") + actions(btn("Retry", scan, "scan")), ""] : views[tab]();
     if (error) opened = false;
@@ -1701,7 +1783,7 @@
   <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
  </div>` +
       split(
-        `<div class="hc-row"><span class="hc-indicator"></span>${data.agents.length} agents · ${total} of ${Object.keys(data.parts).length} components installed</div>`,
+        `<div class="hc-row"><span class="hc-indicator"></span>${data.agents.length} agents · ${total} components installed</div>`,
         btn("Rescan", scan, "scan", "hc-link"),
         "hc-footer",
       );
