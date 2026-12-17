@@ -23,7 +23,7 @@ This is a development build of foundation v7. The available workflows are listed
 | Browser | A browser on the same machine |
 | Privileged changes | An xterm popup and a supported, password-required sudo policy |
 
-Run the app as your regular Linux user. To enable the popup on Ubuntu, install xterm from your Linux terminal with `sudo apt-get install xterm`.
+Run the app as your regular Linux user. For terminal authentication and reading YAML profiles, install the Ubuntu packages with `sudo apt-get install xterm python3-yaml`.
 
 ## Launch the app
 
@@ -37,24 +37,35 @@ The app prints a loopback URL and opens your browser where available. On Windows
 
 ## Use the app
 
-1. Select **Inspect components** to see what the app detects and where evidence is missing.
-2. Choose a workspace under your Linux home. Select **Preview changes** and review the paths and permission changes.
-3. Preview the Hermes or Docker operation you want. Confirm the displayed plan when you are ready.
-4. If a terminal opens, enter your Linux password directly into sudo. Review the result in the browser.
+HCM scans on launch. Use **Rescan** after changing software outside HCM. Select an item to see its evidence, then open **Manage** for additional actions. Review the exact target and commands before confirming. Enter your Linux password only in the separate terminal. The browser tab keeps the session token in session storage so you can reload the page.
 
-Installing the Docker package and joining the Docker group are separate actions. Docker group membership grants root-equivalent access. After adding it, sign out and back in before running the engine and sandbox check.
+| Tab | What you can do |
+| --- | --- |
+| **Components** | Inspect install paths, compare launchers, and install, update, reinstall or remove supported assets. **Support** includes prerequisites, agent tooling and model services. |
+| **Agents** | Configure the workspace, add or manage profiles, assign folders and review Kanban dispatch and privacy. |
+| **Inference** | Select a model source, configure context and GPU use, test generation and update the default profile. |
+| **System** | Inspect the default gateway and watchdog, control startup, manage Docker access and migrate older services. WSL2 includes SSH, hardening and the Windows helper. |
+| **Checks** | Inspect host and agent confinement, review unfinished operations, restore a Hermes recovery copy, retire selected backups and download a sanitized activity report. |
 
-The Hermes installer verifies the vendor script's digest first. If Hermes Doctor reports findings after install, the page shows the count. Run `hermes doctor` in your terminal for the details.
+### Installation evidence and maintenance
 
-To set up the gateway, enable linger with the terminal prompt, then preview and install the user gateway. Preview **Start the installed Hermes user gateway** separately. The app checks its listeners before enabling the service for future sessions.
+**Not detected** means the supported locations had no matching files. **Unknown** means the available evidence was inconclusive. The shared `lms` command alone cannot verify llmster. Windows paths require a recent status update from the bundled helper for the current distro. Detection does not grant HCM permission to modify an unrecognized installation.
 
-Under **Agents**, install the default agent tooling after you have created a workspace. Choose local Docker, local host or ChatGPT in Docker when previewing a new profile. Local profiles need a working loopback model configured in Hermes. Cloud profiles use an `openai-codex` model template from the `cloud` profile and leave sign-in to you.
+Actions marked **Guided steps** open instructions for software managed outside HCM. Examples include the LM Studio AppImage, removing a vendor runtime and removing a Docker image tag. Keep your model files. HCM can remove its own model service definitions separately. The Ubuntu refresh actions use the current package lists and refuse transactions involving other packages.
 
-Use **Check confinement** to compare a managed profile's configuration and running container with its recorded policy. Use **Kanban** to review which profiles can receive tasks. **Privacy** shows credential key names and lets you preview removal of copied keys from a cloud profile.
+A recognized owner-installed Hermes checkout can be moved to private recovery storage and replaced in the standard layout. Stop gateways and close Hermes before changing installed code. The installer verifies the script digest first. Run `hermes doctor` for details if the installation reports findings.
 
-Under **Model source**, select cloud only or a local source. Enter the model key reported by `lms ls`, choose the context length, and preview the settings. For Ubuntu and WSL2, select the local llmster source and preview the official installation before configuring a model. The update preview runs the same installer after pausing the managed service and watchdog, then restores their prior running state. For Windows llmster, the installation preview provides a PowerShell command that runs the official installer from Windows. The Linux and Windows actions use the current vendor downloads. Download the helper in the app or use the copy in the candidate ZIP. The generation checks send a fixed prompt to the model endpoint or through the default Hermes agent and report the loaded context when available. Use the vendor’s `hermes model` command to choose a model directly in Hermes.
+For a user gateway, enable **System → User linger**, install the default unit in **Components**, then start it separately. HCM verifies its listeners before enabling startup. For Docker, install the in-distro engine, then review **System → Docker group**. Membership grants root-equivalent access. Sign out and back in before running **Verify & pull image**. Disable Docker Desktop integration for this distro before switching to the Linux engine.
 
-Under **Maintenance and backups**, preview Hermes and sandbox image updates, repair the default tooling, or select private backups to remove. To repair the recorded Docker mounts for an existing confined profile, use **Agents → Modify or delete a named profile**. Select **Detect installed assets** before replacing or removing an existing component. The preview shows which assets the app can safely identify. A recognized owner-installed Hermes checkout can be moved to private recovery storage and replaced in the standard layout. Preview system gateway removal by service name. To replace Docker Desktop integration with the in-distro engine, turn off integration for this distro in Docker Desktop first, then rerun discovery. The in-distro engine uses a separate data directory.
+### Profiles and models
+
+Choose **Agents → Workspace** and review a directory inside your Linux home. Install the setup tool and default-only skill under **Components → Support**. Local profiles use a working loopback LM Studio template from the default profile. Cloud profiles use the `openai-codex` template in the `cloud` profile and require separate sign-in.
+
+New managed profiles get private `input` and `output` directories in their existing host or Docker workspace. For existing profiles, **Edit folders** previews and records an HCM assignment without moving files, rewriting instructions or extending Docker mounts. Profiles created outside HCM use a separate `agent-folders/<profile>` directory under the configured workspace. Check their access before sharing data. Changing the workspace does not move existing directories.
+
+The Local or Cloud badge is inferred from the model provider and endpoint. It is separate from the execution backend. Check unknown providers before giving them work. **Kanban** distinguishes unrestricted dispatch from an explicit list. **Privacy** displays key names and supports selective removal of copied credentials.
+
+For a Linux model, install llmster under **Components**. In **Inference**, enter the key from `lms ls` and review the settings. Starting the service and applying settings to the default profile are separate actions. Reinstall and update rerun the official installer after pausing the managed Linux source and restore its prior running state. Windows commands run in PowerShell using the helper. Generation checks send a fixed prompt to the endpoint or through the default Hermes agent.
 
 ## Windows 11 and WSL2
 
@@ -67,7 +78,7 @@ Run the Linux app inside the Ubuntu distro you want to manage. The Windows helpe
 
 Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
 
-For native Windows Hermes Desktop, the **Windows Desktop connection** section previews the same-machine, key-only SSH service and accepts the Windows public key. Use the host, port and Linux username shown in the browser. If port 2222 is occupied, select another free port in the SSH preview. Cloud administration and remote access are outside this build.
+For native Windows Hermes Desktop, **System → Desktop connection** previews the same-machine, key-only SSH service. Paste the Windows public key in **System → Desktop keys**. Use the host, port and Linux username shown in the browser. If port 2222 is occupied, select another free port in the SSH preview. Cloud administration and remote access are outside this build.
 
 ## Troubleshooting
 
@@ -79,7 +90,7 @@ For native Windows Hermes Desktop, the **Windows Desktop connection** section pr
 | Docker group inactive | Sign out and in again, then retry the engine check. |
 | Hermes installer digest changed | The current installer needs qualification before the app can execute it. |
 
-Use **Download diagnostic report** to export operation status without command arguments or configuration contents. From the installation directory, `./hermes-config-manager --report` writes the same report under `report/`.
+Use **Checks → Activity → Download report** to export operation status without command arguments or configuration contents. From the installation directory, `./hermes-config-manager --report` writes the same report under `report/`.
 
 ## Development
 

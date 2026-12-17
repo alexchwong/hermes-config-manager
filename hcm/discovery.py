@@ -326,7 +326,7 @@ def discover(home, platform, state=None):
     ] + gateway_assets + profile_assets(home, state)
 
 
-def windows_status(state):
+def windows_payload(state):
     path = state / "windows-status.json"
     try:
         info = path.lstat()
@@ -338,6 +338,16 @@ def windows_status(state):
         age = time.time() - payload["recordedAt"]
         if not 0 <= age <= 3600:
             return "Unknown. Windows helper status is stale."
+        return payload
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Unknown. No valid Windows helper status."
+
+
+def windows_status(state):
+    payload = windows_payload(state)
+    if not isinstance(payload, dict):
+        return payload
+    try:
         mode = "mirrored" if payload["configuredMode"] == "mirrored" else "unknown"
         source = payload.get("source")
         binding = payload.get("sourceBinding")

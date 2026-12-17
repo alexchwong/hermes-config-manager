@@ -160,6 +160,7 @@ def profile_plan(home, state, data):
     }[mode]
     return {
         "name": name, "mode": mode, "role": role, "workspace": str(workspace),
+        "input": str(group / name / "input"), "output": str(group / name / "output"),
         "folder": str(group / name), "profile": str(profile_root / name), "model": template,
         "terminal": expected, "imageId": image, "exposure": exposure,
         "disabled": CLOUD_DISABLED if mode == "cloud" else [],
@@ -274,6 +275,8 @@ def provision(home, state, approved):
             verify_staging_root(home, stage)
             workspace = Path(approved["folder"])
             workspace.mkdir(mode=0o700)
+            for leaf in ("input", "output"):
+                (workspace / leaf).mkdir(mode=0o700)
             (workspace / "AGENTS.md").write_text(
                 f"# Workspace rules\n\n{approved['exposure']} Put new work in this agent's own folder.\n")
             try:

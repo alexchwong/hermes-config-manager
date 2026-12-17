@@ -61,9 +61,14 @@ def edit_default_cwd(contents, original, workspace):
     return output
 
 
-def assets_for(home, state):
+def asset_paths(home):
     skill = home / ".hermes/skills/agent-admin/spawn-agent/SKILL.md"
     setup = home / ".local/bin/hermes-agent-setup"
+    return setup, skill
+
+
+def assets_for(home, state):
+    setup, skill = asset_paths(home)
     launcher = (SOURCE / "assets/hermes-agent-setup").read_text()
     for marker, value in (("@HCM_SOURCE@", SOURCE), ("@HCM_STATE_HOME@", state.parent),
                           ("@HCM_PYTHON@", sys.executable)):

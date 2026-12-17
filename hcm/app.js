@@ -1,812 +1,1707 @@
-"use strict";
+(() => {
+  "use strict";
+  const box = document.getElementById("hcm-studio"),
+    view = box.querySelector("#hc-app"),
+    feedback = box.querySelector("#hc-feedback");
+  const esc = (v) =>
+    String(v ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  const icons = {
+    box: "M3 7 12 2l9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4",
+    people:
+      "M14 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M8 3a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M15 3.5a3.5 3.5 0 0 1 0 6.5M21.5 20v-2a5 5 0 0 0-4.5-5",
+    cpu: "M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
+    sliders: "M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+    shield: "M12 2 3.5 5v6c0 5 3 8.3 8.5 11 5.5-2.7 8.5-6 8.5-11V5zM8.5 12l2.5 2.5 5-5",
+    monitor: "M4 3.5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2v-10q0-2 2-2M12 17.5V21m-4 0h8",
+    gateway:
+      "M12 13v8m-3 0h6M10 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7.5 5.5a6.36 6.36 0 0 0 0 9m9-9a6.36 6.36 0 0 1 0 9M4.8 2.7a10 10 0 0 0 0 14.6M19.2 2.7a10 10 0 0 1 0 14.6",
+    wave: "M2 10v4m4-7v10m4-14v18m4-14v10m4-12v14m4-9v4",
+    server:
+      "M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M4 14h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1M6 6.5h1M6 17.5h1",
+    terminal: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M6 9l3 3-3 3m6 0h5",
+    copy: "M8 10q0-2 2-2h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2zM4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 1",
+    down: "m6 9 6 6 6-6",
+    right: "m9 5 7 7-7 7",
+    back: "M20 12H4m7-7-7 7 7 7",
+    plus: "M12 4v16M4 12h16",
+    up: "M12 20V4m-6 6 6-6 6 6",
+    download: "M12 2v13m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4",
+    update: "M12 15V3m-5 5 5-5 5 5M4 16v3q0 2 2 2h12q2 0 2-2v-3",
+    scan: "M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0 1 14-3l3 4M3 14l3 4a8.5 8.5 0 0 0 14-3",
+    check: "M4 12l5 5L20 6",
+    x: "M6 6l12 12M18 6 6 18",
+    remove: "M3 6h18m-12 0V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+    folder: "M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
+    clock: "M12 2a10 10 0 1 0 .01 0M12 6v6l4 2",
+    play: "M6 3l14 9-14 9z",
+    stop: "M5 5h14v14H5z",
+    edit: "M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4",
+    key: "M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3zM16 7h.1",
+    cloud: "M7 18h12a4 4 0 0 0 0-8 7 7 0 0 0-13.5-1A4.6 4.6 0 0 0 7 18z",
+    archive: "M4 8h16v13H4zM2 3h20v5H2zm7 10h6",
+    link: "M10 14l4-4M9 7l3-3a5.6 5.6 0 1 1 8 8l-3 3M15 17l-3 3a5.6 5.6 0 1 1-8-8l3-3",
+    wrench: "M21 5l-5 5-3-3 5-5a6 6 0 0 0-8 7L3 16a3.5 3.5 0 0 0 5 5l7-7a6 6 0 0 0 6-9",
+    layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+    bolt: "M13 2 4 14h7l-1 8 10-13h-8z",
+    lock: "M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
+  };
+  const logo = `<svg class="hc-logo" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M1 5h13l-2.5 6H6zM5 13h15l-2.5 6H9zM11 21h6l-3 7H8z"/><path d="M22 5h9l-9.5 22H15z" opacity=".82"/></svg>`;
+  const docker = `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M1 12.8h16c1.8 0 2.7-1.5 2.7-1.5s-1.4-1.9-.4-4c1.5.7 2.1 2.3 2.1 2.3s1.6-.5 2.6.5c-.5 1.6-2.5 2.1-3.3 2.2C19.1 18.7 14.9 21 9 21c-5.2 0-8-3.5-8-8.2M2 9h3v3H2zm3.7 0h3v3h-3zm3.7 0h3v3h-3zm3.7 0h3v3h-3zM5.7 5.5h3v2.8h-3zm3.7 0h3v2.8h-3zm0-3.5h3v2.8h-3z"/></svg>`;
+  const icon = (i) =>
+    i === "hermes"
+      ? logo
+      : i === "docker"
+        ? docker
+        : i
+          ? `<svg class="hc-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[i] || icons.box}"/></svg>`
+          : "";
+  const art = `<svg class="hc-art" viewBox="0 0 300 100" preserveAspectRatio="none" fill="none" aria-hidden="true">${Array.from({ length: 32 }, (_, i) => `<path d="M-15 ${66 + i * 0.9} C94 ${-33 + i * 0.7} 99 ${140 - i * 2.5} 202 ${44 - i * 1.2} S309 ${76 - i * 2} 365 ${52 - i * 1.5}" stroke="currentColor" stroke-width=".85" opacity="${0.26 - i * 0.0076}"/>`).join("")}</svg>`;
+  const tabs = ["Components", "Agents", "Inference", "System", "Checks"],
+    tabIcons = ["box", "people", "cpu", "sliders", "shield"];
+  const groupNames = [
+    ["Core", "Support"],
+    ["Profiles", "Kanban", "Privacy"],
+    [],
+    [],
+    ["Health", "Recovery", "Activity"],
+  ];
+  const statusTone = (s) =>
+    [
+      "Installed",
+      "Local",
+      "Running",
+      "Ready",
+      "Passed",
+      "Verified",
+      "Active",
+      "On",
+      "Connected",
+      "Selected",
+      "Locked",
+      "Listening",
+      "Enabled",
+    ].includes(s)
+      ? "good"
+      : s === "Cloud"
+        ? "purple"
+        : ["Unknown", "Review", "Unset", "Pending", "Unchecked", "Needs review", "Stopped", "Check"].includes(s)
+          ? "warn"
+          : "dim";
+  const status = (s, t) =>
+    `<span class="hc-stat ${s === "Update" ? "hc-new" : ""} tone-${t || statusTone(s)}">${s === "Update" ? icon("up") : ""}${esc(s)}</span>`;
+  const symbol = (i, t = "accent", initial = "", big = false) =>
+    `<span class="hc-symbol ${big ? "hc-big" : ""} tone-${t}">${initial ? esc(initial) : icon(i)}</span>`;
+  const act = (fn) => jobs.push(fn) - 1;
+  const btn = (text, fn, i = "", cls = "hc-btn", attrs = "") =>
+    `<button type="button" class="${cls}" data-job="${act(fn)}" ${attrs}>${icon(i)}${esc(text)}</button>`;
+  const primary = (label, fn, i = "") => btn(label, fn, i, "hc-btn hc-primary");
+  const actions = (...c) => `<div class="hc-actions">${c.join("")}</div>`;
+  const split = (a, b, cls = "") => `<div class="hc-split ${cls}">${a}${b}</div>`;
+  const section = (content) => `<div class="hc-section">${content}</div>`;
+  const desc = (msg) => `<p class="hc-desc">${esc(msg)}</p>`;
+  const small = (msg) => `<span class="hc-small">${esc(msg)}</span>`;
+  const msg = (text, cls = "info") => `<div class="hc-${cls}">${esc(text)}</div>`;
+  const kv = (k, v) => `<div class="hc-kv"><dt>${esc(k)}</dt><dd>${v}</dd></div>`;
+  const info = (...pairs) => `<dl>${pairs.map(([k, v]) => kv(k, v)).join("")}</dl>`;
+  const nameValue = (name, sub) =>
+    `<span class="hc-grow"><span class="hc-name">${esc(name)}</span>${sub ? `<span class="hc-sub">${esc(sub)}</span>` : ""}</span>`;
+  const labelPath = (k, v) =>
+    `<div class="hc-pathlabel">${esc(k)}</div><div class="hc-path"><samp>${esc(v)}</samp>${btn("", (el) => copy(el, v), "copy", "", 'aria-label="Copy ' + esc(k) + '"')}</div>`;
+  const stack = (...items) => `<div class="hc-block hc-space">${items.join("")}</div>`;
+  const title = (i, t, name, sub = "", initial = "") =>
+    `${art}${symbol(i, t, initial, true)}<h2 class="hc-title">${esc(name)}</h2>${sub ? desc(sub) : ""}`;
+  const textblock = (s) => `<pre class="hc-text">${esc(s)}</pre>`;
+  const item = (id, label, sub, i, t, s, initial = "", fn) =>
+    `<button type="button" data-job="${act(fn || (() => choose(id)))}" aria-pressed="${focus === id}">${symbol(i, t, initial)}${nameValue(label, sub)}${s ? status(s) : ""}${icon("right")}</button>`;
+  const option = (name, fn, i, sub = "", blocked = false, red = false) =>
+    `<button type="button" data-job="${act(fn)}" ${blocked ? "disabled" : ""} class="${red ? "hc-danger" : ""}">${icon(i)}${nameValue(name, sub)}${!blocked ? icon("right") : ""}</button>`;
+  const options = (...rows) => `<div class="hc-choice">${rows.join("")}</div>`;
+  const field = (label, id, value, attrs = "") =>
+    `<label class="hc-field">${esc(label)}<input name="${id}" autocomplete="off" value="${esc(value)}" ${attrs}></label>`;
+  const select = (label, id, values, value, attrs = "") =>
+    `<label class="hc-field">${esc(label)}<select name="${id}" ${attrs}>${values.map((v) => `<option ${v === value ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`;
+  const check = (label, id, on, tail = "") =>
+    `<label class="hc-check"><input type="checkbox" name="${esc(id)}" ${on ? "checked" : ""}><span>${esc(label)}</span>${tail}</label>`;
+  const val = (id) => view.querySelector('[name="' + id + '"]')?.value.trim() || "";
+  const checked = (id) => !!view.querySelector('[name="' + id + '"]')?.checked;
 
-const token = window.location.hash.slice(1);
-window.history.replaceState(null, "", window.location.pathname);
-const byId = (id) => document.getElementById(id);
-const status = byId("status");
-let currentPlan = null;
-
-async function api(path, data) {
-    const headers = {"X-HCM-Token": token};
-    const request = {headers};
-    if (data !== undefined) {
-        headers["Content-Type"] = "application/json";
-        request.method = "POST";
-        request.body = JSON.stringify(data);
-    }
-    const response = await fetch(path, request);
-    const result = await response.json();
-    if (!response.ok) {
-        throw new Error(result.error || "Request failed.");
-    }
-    return result;
-}
-
-function clearPlan() {
-    currentPlan = null;
-    byId("preview").hidden = true;
-}
-
-function outcomeMessage(result) {
-    if (typeof result.completedCount !== "number") return result.message;
-    return result.message + " Steps completed: " + result.completedCount + ". Steps remaining: " + result.remainingCount + ".";
-}
-
-function report(error) {
-    status.textContent = error.message;
-}
-
-byId("download-report").addEventListener("click", async () => {
+  function toast(s) {
+    feedback.textContent = s;
+    clearTimeout(toastId);
+    toastId = setTimeout(() => (feedback.textContent = ""), 2600);
+  }
+  async function copy(el, v) {
     try {
-        const reportData = await api("/api/report");
-        const url = URL.createObjectURL(new Blob([JSON.stringify(reportData, null, 2)], {type: "application/json"}));
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "hermes-config-manager-diagnostics.json";
-        link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-        report(error);
-    }
-});
-
-api("/api/overview").then((overview) => {
-    byId("platform").textContent = overview.platform;
-    byId("wsl-controls").hidden = !overview.platform.includes("WSL2");
-    byId("ssh-controls").hidden = !overview.platform.includes("WSL2");
-    for (const id of ["ssh-remove-control", "ssh-remove-package-control", "maintenance-key", "maintenance-key-label",
-        "maintenance-key-remove", "windows-removal"]) {
-        byId(id).hidden = !overview.platform.includes("WSL2");
-    }
-    const modelHost = overview.platform.includes("WSL2") ? "wsl" : "native";
-    byId("model-source").querySelectorAll("option[data-host]").forEach((option) => {
-        if (option.dataset.host !== modelHost) option.remove();
-    });
-    byId("path").value = overview.defaultPath;
-    for (const [name, path] of Object.entries(overview.commands)) {
-        const term = document.createElement("dt");
-        const definition = document.createElement("dd");
-        term.textContent = name;
-        definition.textContent = path || "Unavailable on PATH";
-        byId("commands").append(term, definition);
-    }
-    if (overview.pending.length) {
-        status.textContent = "Incomplete operations or workspace changes: " + overview.pending.join(", ");
-    }
-}).catch(report);
-
-let selectedModelPlan = null;
-const modelStatus = byId("model-status");
-api("/api/models").then((result) => {
-    modelStatus.textContent = result.message;
-    if (result.settings.source !== "unconfigured") {
-        byId("model-source").value = result.settings.source;
-        byId("model-name").value = result.settings.model || "";
-        byId("model-context").value = result.settings.context || 2048;
-    }
-}).catch(report);
-
-function clearModelPlan() {
-    selectedModelPlan = null;
-    byId("model-preview").hidden = true;
-}
-
-byId("model-cancel").addEventListener("click", clearModelPlan);
-byId("model-form").addEventListener("input", clearModelPlan);
-byId("model-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    clearModelPlan();
-    try {
-        const plan = await api("/api/models/plan", {
-            action: event.submitter.name, source: byId("model-source").value, model: byId("model-name").value,
-            context: Number(byId("model-context").value), gpu: byId("model-gpu").value,
-        });
-        byId("model-detail").textContent = [plan.effect, plan.entry.source, plan.entry.model,
-            plan.url, plan.windowsCommand, ...(plan.files || []), ...(plan.argv || []).map((args) => args.join(" ")),
-            ...(plan.lms || []).map((args) => args.join(" ")), "Plan " + plan.code.slice(0, 12)].filter(Boolean).join("\n");
-        selectedModelPlan = plan;
-        byId("model-preview").hidden = false;
-    } catch (error) {
-        modelStatus.textContent = error.message;
-    }
-});
-byId("model-confirm").addEventListener("click", async () => {
-    if (!selectedModelPlan) return;
-    const plan = selectedModelPlan;
-    clearModelPlan();
-    try {
-        await api("/api/models/apply", {code: plan.code});
-        modelStatus.textContent = "Applying the model plan.";
-        const timer = window.setInterval(async () => {
-            try {
-                const result = await api("/api/models/result");
-                if (result.status !== "pending") {
-                    window.clearInterval(timer);
-                    modelStatus.textContent = [result.message, plan.windowsCommand].filter(Boolean).join("\n");
-                }
-            } catch (error) {
-                window.clearInterval(timer);
-                modelStatus.textContent = error.message;
-            }
-        }, 1000);
-    } catch (error) {
-        modelStatus.textContent = error.message;
-    }
-});
-
-let pendingAgentPlan = null;
-function clearAgentPlan() {
-    pendingAgentPlan = null;
-    byId("agent-plan").hidden = true;
-}
-
-async function previewAgentPlan(action, request) {
-    clearAgentPlan();
-    try {
-        const root = action === "agent-sandbox";
-        const endpoint = root ? "/api/agent-sandbox" : "/api/agents/" + action;
-        const plan = await api(endpoint + "/plan", request);
-        let details;
-        switch (action) {
-        case "create":
-            details = [plan.name, plan.exposure, plan.role, plan.profile, plan.folder,
-                "Model: " + plan.model.default, ...(plan.terminal.docker_volumes || []),
-                ...(plan.disabled.length ? ["Disabled toolsets: " + plan.disabled.join(", ")] : [])];
-            break;
-        case "dispatch":
-            details = ["Eligible profiles: " + (plan.names.join(", ") || "None"),
-                ...plan.warnings, ...Object.keys(plan.files), ...plan.actions.map((argv) => argv.join(" "))];
-            break;
-        case "credentials":
-            details = [plan.effect, plan.path, "Keys: " + plan.keys.join(", "),
-                "Matching keys in the default profile: " + (plan.defaultKeysPresent.join(", ") || "None")];
-            break;
-        case "modify":
-        case "delete":
-            details = [plan.effect, plan.profile, plan.workspacePath || plan.workspace,
-                ...plan.gateway, ...plan.containers.map((item) => "Container " + item.id)];
-            if (action === "modify") details.push(plan.mode, plan.role, plan.rules);
-            if (plan.gatewayActions) details.push(...plan.gatewayActions.map((argv) => argv.join(" ")));
-            break;
-        case "sandbox-prepare":
-            details = [plan.effect, plan.sandbox, ...plan.containers.map((item) => "Container " + item.id)];
-            break;
-        case "agent-sandbox":
-            details = [plan.effect, plan.target, ...plan.diagnostics.map((argv) => argv.join(" "))];
-            break;
-        default:
-            details = [plan.effect, plan.workspace, ...plan.files];
+      await navigator.clipboard.writeText(v);
+      toast("Copied");
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(el.previousElementSibling);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try {
+        if (document.execCommand("copy")) {
+          toast("Copied");
+          return;
         }
-        if (plan.argv) details.push(...(root ? plan.argv.map((argv) => argv.join(" ")) : [plan.argv.join(" ")]));
-        byId("agent-plan-details").textContent = [...details, "Plan " + plan.code.slice(0, 12)].join("\n");
-        pendingAgentPlan = {action, code: plan.code, name: plan.name, endpoint, root};
-        byId("agent-plan").hidden = false;
-        byId("agent-confirm").focus();
-    } catch (error) {
-        report(error);
+      } catch {}
+      toast("Selected · Use Copy on your device");
     }
-}
+  }
+  function back(label, fn = () => show("")) {
+    return btn(label, fn, "back", "hc-back");
+  }
+  function formHead(name, help = "") {
+    return back("Back") + `<h2>${esc(name)}</h2>` + desc(help);
+  }
+  function formEnd(label, fn) {
+    return actions(
+      primary(label, fn),
+      btn("Cancel", () => show("")),
+    );
+  }
+  const list = (html) => `<div class="hc-card hc-list">${html}</div>`;
+  const footer = (html) => `<div class="hc-listfoot">${html}</div>`;
 
-byId("agent-tooling").addEventListener("click", () => previewAgentPlan("tooling", {}));
-byId("agent-create").addEventListener("input", clearAgentPlan);
-byId("agent-create").addEventListener("submit", (event) => {
-    event.preventDefault();
-    previewAgentPlan("create", {name: byId("agent-name").value,
-        mode: byId("agent-mode").value, role: byId("agent-role").value});
-});
-byId("agent-cancel").addEventListener("click", clearAgentPlan);
-byId("agent-confirm").addEventListener("click", async () => {
-    if (!pendingAgentPlan) return;
-    const {action, code, name, endpoint, root} = pendingAgentPlan;
-    const destructive = ["delete", "sandbox-prepare", "agent-sandbox"].includes(action);
-    const confirmation = destructive ? window.prompt("Type " + name + " to confirm this profile operation.") : undefined;
-    if (destructive && confirmation !== name) return;
-    clearAgentPlan();
+  let data,
+    jobs = [],
+    toastId,
+    tab = 0,
+    group = 0,
+    focus = "",
+    opened = false,
+    mode = "",
+    review = null,
+    busy = false;
+  let detailCache = {},
+    result = null,
+    instance = 0;
+  const tabKey = "hcm-session";
+  let token = location.hash.slice(1);
+  try {
+    if (token) sessionStorage.setItem(tabKey, token);
+    else token = sessionStorage.getItem(tabKey) || "";
+  } catch {
+    /* Private browser storage may be unavailable. */
+  }
+  history.replaceState(null, "", location.pathname);
+
+  async function api(path, body) {
+    const headers = { "X-HCM-Token": token };
+    const request = { headers };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      request.method = "POST";
+      request.body = JSON.stringify(body);
+    }
+    let response;
     try {
-        await api(endpoint + "/apply", {code, confirmation});
-        status.textContent = "Applying the confirmed agent plan.";
-        const timer = window.setInterval(async () => {
-            try {
-                const result = await api(root ? endpoint + "/result" : "/api/agents/result");
-                if (result.status !== "pending") {
-                    window.clearInterval(timer);
-                    status.textContent = outcomeMessage(result);
-                }
-            } catch (error) {
-                window.clearInterval(timer);
-                report(error);
-            }
-        }, 1000);
-    } catch (error) {
-        report(error);
+      response = await fetch("/api/" + path, request);
+    } catch {
+      throw Error(
+        "HCM is unreachable. Check the terminal and reopen the launch URL. Check Activity before retrying a change.",
+      );
     }
-});
+    if (response.status === 403)
+      throw Error("Session disconnected. Open the private launch URL from the running HCM terminal.");
+    const payload = await response.json();
+    if (!response.ok) throw Error(payload.error || "Request refused.");
+    return payload;
+  }
 
-byId("agent-maintenance").addEventListener("input", clearAgentPlan);
-byId("agent-maintenance").addEventListener("submit", (event) => {
-    event.preventDefault();
-    const repair = event.submitter.name === "repair-mounts";
-    previewAgentPlan(repair ? "modify" : event.submitter.name, {
-        repair, name: byId("maintenance-name").value, mode: byId("maintenance-mode").value,
-        role: byId("maintenance-role").value || null, rules: byId("maintenance-rules").value || null,
-        workspace: byId("maintenance-workspace").checked,
-    });
-});
+  const grid = (...rows) => `<div class="hc-grid">${rows.join("")}</div>`;
+  const fold = (name, content) => `<details><summary>${esc(name)}</summary>${content}</details>`;
+  const area = (label, id) =>
+    `<label class="hc-field">${esc(label)}<textarea name="${id}" maxlength="1024" rows="3"></textarea></label>`;
+  const link = (text, url) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)} ↗</a>`;
+  const helper = () => '<a href="/hermes-config-manager-windows.ps1" download>Download Windows helper</a>';
+  const paths = (values, label = "Location") =>
+    values.map((p, i) => labelPath(values.length > 1 ? label + " " + (i + 1) : label, p)).join("");
+  const selected = (entries, prefix) => entries.filter((e, i) => checked(prefix + i));
+  const tone = (a) => (a.locality === "Local" ? "accent" : a.locality === "Cloud" ? "purple" : "warn");
+  const go =
+    (t, g = 0, id = "") =>
+    () =>
+      move(t, g, id);
+  const heading = (name, text) => "<h2>" + esc(name) + "</h2>" + desc(text);
+  const reviewBtn = (label, path, body, i = "") =>
+    primary(label, () => preview(label, path, typeof body === "function" ? body() : body), i);
+  const run = (label, path, body = {}, i = "right", sub = "", danger = false) =>
+    option(label, () => preview(label, path, typeof body === "function" ? body() : body), i, sub, false, danger);
+  const maintenance = (label, action, opts = {}, i = "wrench", sub = "", danger = false) =>
+    run(label, "maintenance", () => ({ action, ...(typeof opts === "function" ? opts() : opts) }), i, sub, danger);
+  const manage = () => btn("Manage", () => show("manage"), "down");
+  const modelSource = () => (data.wsl ? "wsl" : "native");
+  const runtime = (p) =>
+    ({ active: "Running", inactive: "Stopped", failed: "Failed", activating: "Starting", deactivating: "Stopping" })[
+      p.runtime
+    ] || "Unknown";
+  const defaultGateway = "hermes-gateway.service";
 
-function checkbox(value, text, checked = false) {
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.value = value;
-    input.checked = checked;
-    label.append(input, document.createTextNode(" " + text));
-    return label;
-}
-
-const selectedValues = (id) => Array.from(byId(id).querySelectorAll("input:checked"), (input) => input.value);
-
-byId("dispatch-load").addEventListener("click", async () => {
+  function setBusy(message) {
+    busy = !!message;
+    const area = view.querySelector(".hc-progress");
+    if (area) area.textContent = message;
+    view.setAttribute("aria-busy", String(busy));
+    for (const el of view.querySelectorAll("button,input,select,textarea")) {
+      if (busy && !el.disabled) {
+        el.dataset.locked = "";
+        el.disabled = true;
+      } else if (!busy && el.hasAttribute("data-locked")) {
+        el.disabled = false;
+        delete el.dataset.locked;
+      }
+    }
+  }
+  async function task(fn, message = "Checking prerequisites…") {
+    if (busy) return;
+    const error = view.querySelector(".hc-error");
+    if (error) error.textContent = "";
+    setBusy(message);
     try {
-        const {profiles} = await api("/api/agents/dispatch");
-        const fields = byId("dispatch-profiles");
-        fields.querySelectorAll("label").forEach((item) => item.remove());
-        if (!profiles.length || profiles.some((profile) => profile.unknown)) {
-            status.textContent = "One or more gateway homes have unavailable dispatch settings.";
-            byId("dispatch-form").hidden = true;
-            return;
-        }
-        const selected = profiles.find((profile) => profile.name === "default").selected;
-        for (const profile of profiles) {
-            fields.append(checkbox(profile.name, profile.name + (profile.cloud ? " · cloud" : ""),
-                selected === null || selected.includes(profile.name)));
-        }
-        byId("dispatch-form").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-});
-byId("dispatch-form").addEventListener("input", clearAgentPlan);
-byId("dispatch-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    previewAgentPlan("dispatch", {names: selectedValues("dispatch-profiles")});
-});
-
-let credentialProfiles = [];
-function showCredentialKeys() {
-    clearAgentPlan();
-    const target = byId("credential-keys");
-    target.querySelectorAll("label").forEach((item) => item.remove());
-    const selected = credentialProfiles.find((profile) => profile.name === byId("credential-profile").value);
-    if (selected) {
-        for (const key of selected.keys) target.append(checkbox(key, key));
-    }
-}
-
-byId("privacy-load").addEventListener("click", async () => {
-    try {
-        const {profiles, checks} = await api("/api/agents/privacy");
-        const list = byId("privacy-results");
-        list.replaceChildren();
-        const entries = [...checks.map((item) => [item.name, item.result + " · " + item.detail]),
-            ...profiles.map((item) => [item.name, item.keys === null ? "Keys unavailable" : item.keys.join(", ") || "No keys"])];
-        for (const [name, detail] of entries) {
-            const term = document.createElement("dt");
-            const description = document.createElement("dd");
-            term.textContent = name;
-            description.textContent = detail;
-            list.append(term, description);
-        }
-        credentialProfiles = profiles.filter((item) => (item.mode === "cloud" || item.provider === "openai-codex") && item.keys?.length);
-        byId("credential-profile").replaceChildren(...credentialProfiles.map((profile) => {
-            const option = document.createElement("option");
-            option.value = option.textContent = profile.name;
-            return option;
-        }));
-        byId("credential-form").hidden = !credentialProfiles.length;
-        showCredentialKeys();
-    } catch (error) {
-        report(error);
-    }
-});
-byId("credential-profile").addEventListener("change", showCredentialKeys);
-byId("credential-keys").addEventListener("input", clearAgentPlan);
-byId("credential-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    previewAgentPlan("credentials", {name: byId("credential-profile").value, keys: selectedValues("credential-keys")});
-});
-
-byId("agents-check").addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    const results = byId("agent-check-results");
-    button.disabled = true;
-    try {
-        const {profiles} = await api("/api/agents/confinement");
-        results.replaceChildren();
-        for (const profile of profiles) {
-            const term = document.createElement("dt");
-            const detail = document.createElement("dd");
-            term.textContent = profile.name;
-            detail.textContent = profile.result + " · " + profile.detail;
-            results.append(term, detail);
-        }
-        if (!profiles.length) {
-            const detail = document.createElement("dd");
-            detail.textContent = "No named profiles found.";
-            results.append(detail);
-        }
-    } catch (error) {
-        report(error);
+      await fn();
+    } catch (e) {
+      const target = view.querySelector(".hc-error");
+      if (target && target.parentElement.getClientRects().length) {
+        target.textContent = e.message;
+        target.scrollIntoView({ block: "nearest" });
+      } else {
+        result = { status: "failed", message: e.message };
+        render();
+      }
     } finally {
-        button.disabled = false;
+      setBusy("");
     }
-});
+  }
 
-byId("path").addEventListener("input", clearPlan);
-byId("cancel").addEventListener("click", clearPlan);
-byId("workspace-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    clearPlan();
-    status.textContent = "";
-    const path = byId("path").value;
-    const button = event.submitter;
-    button.disabled = true;
-    try {
-        const plan = await api("/api/workspace/plan", {path});
-        if (byId("path").value !== path) {
-            return;
-        }
-        currentPlan = plan;
-        byId("actions").replaceChildren(...plan.actions.map((action) => {
-            const item = document.createElement("li");
-            item.textContent = action;
-            return item;
-        }));
-        byId("code").textContent = plan.code.slice(0, 12);
-        byId("apply").disabled = plan.actions.length === 0;
-        byId("preview").hidden = plan.actions.length === 0;
-        if (plan.actions.length === 0) {
-            status.textContent = "Workspace already configured.";
-        }
-    } catch (error) {
-        report(error);
-    } finally {
-        button.disabled = false;
+  async function readInventory() {
+    const [overview, inventory] = await Promise.all([api("overview"), api("inventory")]);
+    data = { ...overview, ...inventory, wsl: overview.platform.includes("WSL2") };
+    detailCache = {};
+  }
+  function sectionRoute() {
+    return tab === 1
+      ? ["", "agents/dispatch", "agents/privacy"][group]
+      : tab === 2
+        ? "models"
+        : tab === 4
+          ? ["", "maintenance", "report"][group]
+          : "";
+  }
+  async function loadSection() {
+    const route = sectionRoute();
+    if (route && !detailCache[route]) {
+      try {
+        detailCache[route] = await api(route);
+      } catch (e) {
+        detailCache[route] = { error: e.message };
+      }
     }
-});
+  }
+  async function scan() {
+    await readInventory();
+    await loadSection();
+    review = null;
+    mode = "";
+    instance = 0;
+    result = { status: "verified", message: "Local inventory refreshed." };
+    render();
+  }
+  async function move(t, g = 0, id = "") {
+    tab = t;
+    group = g;
+    focus = id;
+    opened = !!id;
+    review = null;
+    mode = "";
+    result = null;
+    instance = 0;
+    await loadSection();
+    render();
+  }
+  function choose(id, open = true) {
+    focus = id;
+    opened = open;
+    mode = "";
+    result = null;
+    review = null;
+    instance = 0;
+    render();
+  }
+  function show(next = "") {
+    mode = next;
+    opened = true;
+    result = null;
+    review = null;
+    render();
+  }
+  function confirmText(route, plan) {
+    if (["agents/delete", "agents/sandbox-prepare", "agent-sandbox"].includes(route)) return plan.name;
+    if (route === "docker-remove") return plan.package;
+    if (route === "ssh-remove" && plan.package) return "openssh-server";
+    if (route === "maintenance" && plan.action === "backups") return "REMOVE BACKUPS";
+    return "";
+  }
+  async function preview(label, route, body = {}) {
+    const draft = Array.from(view.querySelectorAll(".hc-detail [name]"), (el) => [el.name, el.value, el.checked]);
+    const plan = await api(route + "/plan", body);
+    result = null;
+    opened = true;
+    review = { label, route, plan, draft, confirmation: confirmText(route, plan) };
+    render();
+  }
+  function cancelReview() {
+    const draft = review.draft;
+    review = null;
+    render();
+    for (const [name, value, on] of draft) {
+      const el = view.querySelector(`.hc-detail [name="${name}"]`);
+      if (el) {
+        el.value = value;
+        el.checked = on;
+      }
+    }
+  }
+  const shellArg = (word) =>
+    /^[a-z0-9./:=_+@-]+$/i.test(word) ? word : "'" + String(word).replaceAll("'", "'\\''") + "'";
+  function commands(arr) {
+    if (!arr?.length) return "";
+    return (Array.isArray(arr[0]) ? arr : [arr]).map((row) => row.map(shellArg).join(" ")).join("\n");
+  }
+  function planDetails(plan) {
+    const lines = [];
+    for (const k of ["effect", "exposure", "warning", "warnings", "changes"]) {
+      const v = plan[k];
+      if (v?.length) lines.push(k === "effect" || k === "exposure" ? desc(v) : msg([v].flat().join(" "), "note"));
+    }
+    if (Array.isArray(plan.settings)) lines.push(textblock(plan.settings.join("\n")));
+    const targets = [
+      ...new Set(
+        [
+          plan.path,
+          plan.target,
+          plan.workspace,
+          plan.folder,
+          plan.profile,
+          plan.backup,
+          plan.workspacePath,
+          plan.sandbox,
+          plan.source,
+          ...(plan.paths || []),
+          ...(Array.isArray(plan.files) ? plan.files : Object.keys(plan.files || {})),
+        ].filter((v) => typeof v === "string"),
+      ),
+    ];
+    if (targets.length) lines.push(textblock(targets.join("\n")));
+    for (const k of [
+      "configuration",
+      "transaction",
+      "name",
+      "mode",
+      "role",
+      "rules",
+      "model",
+      "terminal",
+      "input",
+      "output",
+      "entry",
+      "names",
+      "keys",
+      "defaultKeysPresent",
+      "ids",
+      "images",
+      "fingerprint",
+      "port",
+      "unit",
+      "sourceUnit",
+      "userUnit",
+      "package",
+      "url",
+      "sha256",
+      "disabled",
+      "containers",
+      "units",
+    ]) {
+      const v = plan[k];
+      if (v != null && v !== "" && (!Array.isArray(v) || v.length || k === "names"))
+        lines.push(info([k, esc(typeof v === "object" ? JSON.stringify(v, null, 2) : v)]));
+    }
+    if (plan.actions?.length && !Array.isArray(plan.actions[0])) lines.push(textblock(plan.actions.join("\n")));
+    for (const [label, key] of [
+      ["Policy checks", "diagnostics"],
+      ["Commands", "argv"],
+      ["User commands", "userActions"],
+      ["Model commands", "lms"],
+      ["Gateway", "gateway"],
+      ["Gateway actions", "gatewayActions"],
+      ["Recovery", "recovery"],
+      ["Cleanup", "cleanup"],
+      ["Rollback", "rollback"],
+      ["User rollback", "userRollback"],
+    ]) {
+      const args = plan[key] || (key === "argv" && Array.isArray(plan.actions?.[0]) ? plan.actions : null);
+      if (Array.isArray(args) && args.length) lines.push(grid(small(label), textblock(commands(args))));
+    }
+    for (const child of ["tooling", "installer", "repair"])
+      if (typeof plan[child] === "object" && plan[child]) lines.push(planDetails(plan[child]));
+    if (plan.userUnitContent) lines.push(fold("Replacement service definition", textblock(plan.userUnitContent)));
+    if (plan.windowsCommand) lines.push(grid(helper(), labelPath("Run in Windows PowerShell", plan.windowsCommand)));
+    return lines.join("");
+  }
+  function previewPanel() {
+    const { label, plan, confirmation } = review;
+    const guidance = plan.windowsCommand
+      ? "The Windows command runs separately in PowerShell."
+      : plan.diagnostics
+        ? "Enter your password only in the separate terminal window."
+        : "Only the reviewed operation will run.";
+    return (
+      back("Back", cancelReview) +
+      heading(label, "Review changes") +
+      `<div class="hc-review">${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
+      actions(
+        btn("Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
+        btn("Cancel", cancelReview),
+      )
+    );
+  }
+  async function apply() {
+    const { route, plan, confirmation } = review;
+    const typed = val("confirmation");
+    if (confirmation && typed !== confirmation) throw Error("Enter the exact confirmation text.");
+    const command = plan.windowsCommand;
+    review = null;
+    const progress = () => view.querySelector(".hc-progress");
+    let response;
+    try {
+      progress().textContent = plan.diagnostics
+        ? "Waiting for the terminal. Enter your password there."
+        : "Applying changes…";
+      response = await api(route + "/apply", { code: plan.code, id: plan.id, confirmation: typed });
+      while (response.status === "pending") {
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        response = await api((route.startsWith("agents/") ? "agents" : route) + "/result");
+        if (response.status === "pending")
+          progress().textContent =
+            (plan.diagnostics ? "Check the terminal window. " : "") + (response.message || "Working…");
+      }
+    } catch (e) {
+      result = { status: "failed", message: e.message };
+      render();
+      return;
+    }
+    const message =
+      response.message ||
+      (response.host
+        ? `Connect as ${response.user} at ${response.host} on port ${response.port}.`
+        : "Workspace saved at " + response.path + ".");
+    result = { status: response.status, message, command: response.status === "verified" ? command : null };
+    if (typeof response.remainingCount === "number")
+      result.message += ` ${response.completedCount} completed, ${response.remainingCount} remaining.`;
+    mode = "";
+    instance = 0;
+    if (route === "agents/create" && response.status !== "failed") focus = plan.name;
+    if (route === "agents/delete" && response.status === "verified") focus = "";
+    if (route === "agents/sandbox-prepare" && response.status === "verified") mode = "sandbox";
+    progress().textContent = "Refreshing local inventory…";
+    try {
+      await readInventory();
+      await loadSection();
+    } catch (e) {
+      result.message += " Inventory refresh failed. " + e.message;
+    }
+    render();
+  }
 
-byId("apply").addEventListener("click", async () => {
-    if (!currentPlan) {
-        return;
+  const catalog = {
+    hermes: ["Hermes Agent", "hermes", "accent", "Runtime & command line"],
+    gateway: ["Hermes Gateway", "gateway", "blue", "Messaging service"],
+    desktop: ["Hermes Desktop", "monitor", "purple", "Linux application"],
+    windesktop: ["Hermes Desktop", "monitor", "purple", "Windows application"],
+    studio: ["LM Studio", "wave", "purple", "Desktop inference"],
+    llm: ["llmster", "server", "accent", "Headless inference"],
+    winllm: ["llmster", "server", "blue", "Windows inference"],
+    docker: ["Docker Engine", "docker", "blue", "Linux containers"],
+    image: ["Hermes sandbox", "box", "accent", "Docker image"],
+    libatomic: ["libatomic1", "layers", "blue", "Runtime library"],
+    compiler: ["build-essential", "terminal", "purple", "Compiler toolchain"],
+    setup: ["Agent setup", "terminal", "accent", "hermes-agent-setup"],
+    skill: ["Spawn agent", "bolt", "purple", "Default profile skill"],
+    units: ["Model services", "clock", "blue", "Service & watchdog"],
+    legacy: ["Legacy model service", "server", "warn", "System unit"],
+    xterm: ["xterm", "terminal", "dim", "Password prompt"],
+    ssh: ["OpenSSH Server", "lock", "accent", "Windows to WSL"],
+    helper: ["Windows helper", "monitor", "blue", "Startup shortcut"],
+  };
+  const core = ["hermes", "gateway", "desktop", "windesktop", "studio", "llm", "winllm", "docker", "image"];
+  const isWindows = (id) => data.wsl && ["studio", "windesktop", "winllm", "helper"].includes(id);
+  function components() {
+    const ids = Object.keys(catalog).filter((id) => data.parts[id] && core.includes(id) === (group === 0));
+    if (!ids.includes(focus)) focus = ids[0];
+    return [
+      list(
+        ids
+          .map((id) => {
+            const [name, i, t, sub] = catalog[id],
+              p = data.parts[id];
+            let details = id === "studio" ? (data.wsl ? "Windows" : "Linux") + " · " + sub : sub;
+            if (p.runtime) details += " · " + runtime(p);
+            if (id === "hermes" && data.assets.hermes.length > 1)
+              details += " · " + data.assets.hermes.length + " launchers";
+            return item(id, name, details, i, t, p.status);
+          })
+          .join(""),
+      ),
+      componentDetail(focus),
+    ];
+  }
+  function install(id) {
+    const path = {
+      hermes: ["hermes", {}],
+      gateway: ["service", { kind: "gateway-install" }],
+      desktop: ["service", { kind: "desktop" }],
+      llm: ["models", { action: "install", source: modelSource() }],
+      winllm: ["models", { action: "install", source: "windows-llmster" }],
+      docker: ["docker", {}],
+      image: ["service", { kind: "engine" }],
+      libatomic: ["prerequisite", { kind: id }],
+      compiler: ["prerequisite", { kind: id }],
+      setup: ["agents/tooling", {}],
+      skill: ["agents/tooling", {}],
+    }[id];
+    if (path) return preview("Install " + catalog[id][0], ...path);
+    if (id === "units") return move(2, 0, modelSource());
+    if (id === "ssh" || id === "helper") return move(3, 0, id);
+    show("Install");
+  }
+  function componentDetail(id) {
+    const p = data.parts[id],
+      [name, i, t, sub] = catalog[id],
+      installed = p.status === "Installed";
+    if (mode === "manage") return lifecycle(id);
+    if (mode === "remove") return retirement(id);
+    if (mode) return guidance(id, mode);
+    let showManage = true;
+    let main = primary("Install", () => install(id), "download");
+    if (p.status === "Unknown" && isWindows(id)) main = primary("Check Windows", go(3, 0, "helper"), "scan");
+    else if (id === "gateway" && data.assets.userGateways.includes(defaultGateway)) {
+      const stop = p.runtime === "active" || p.startup === "enabled";
+      main = reviewBtn(
+        stop ? "Stop gateway" : "Start gateway",
+        "service",
+        { kind: stop ? "gateway-stop" : "gateway-start" },
+        stop ? "stop" : "play",
+      );
+    } else if (id === "gateway" && data.assets.gateways.length)
+      main = primary("Review system service", go(3, 0, "legacy"), "wrench");
+    else if (id === "legacy")
+      main = installed
+        ? reviewBtn("Migrate service", "legacy-model-migrate", {}, "wrench")
+        : primary("Set up model services", go(2, 0, modelSource()), "right");
+    else if (id === "image" && installed)
+      main = reviewBtn("Refresh images", "maintenance", { action: "image" }, "update");
+    else if (id === "desktop" && installed)
+      main = reviewBtn("Launch Desktop", "service", { kind: "desktop" }, "play");
+    else if (id === "docker" && p.status !== "Not detected")
+      main = reviewBtn("Verify & pull image", "service", { kind: "engine" }, "shield");
+    else if (id === "hermes" && installed)
+      main = reviewBtn("Review update", "maintenance", { action: "hermes-update" }, "update");
+    else if (id === "units" || (["llm", "winllm", "studio"].includes(id) && (installed || p.sharedOnly)))
+      main =
+        id === "studio" && !data.wsl
+          ? primary("Vendor options", () => show("Update"), "link")
+          : primary(
+              "Model source",
+              go(2, 0, id === "studio" ? "windows-lmstudio" : id === "winllm" ? "windows-llmster" : modelSource()),
+              "cpu",
+            );
+    else if (installed) {
+      main = primary("Manage", () => show("manage"), "down");
+      showManage = false;
     }
-    const {id, code} = currentPlan;
-    clearPlan();
-    status.textContent = "Applying confirmed changes.";
-    try {
-        const result = await api("/api/workspace/apply", {id, code});
-        status.textContent = "Workspace verified at " + result.path;
-    } catch (error) {
-        report(error);
+    const rows = [
+      ["Installation", status(p.status)],
+      ["Host", esc(isWindows(id) ? "Windows" : data.wsl ? "Ubuntu on WSL2" : "Ubuntu")],
+    ];
+    if (p.runtime) rows.push(["Service", status(runtime(p))]);
+    if (p.version) rows.push(["Version", esc(p.version)]);
+    if (id === "docker" && data.assets.docker.length) rows.push(["Packages", esc(data.assets.docker.join(", "))]);
+    let note = "";
+    if (p.sharedOnly)
+      note = msg("Only the shared lms command was found. It cannot identify the installed runtime.", "note");
+    if (isWindows(id)) note = msg(data.windows, "info");
+    if (id === "gateway" && data.linger !== "yes")
+      note = btn("Review user linger", go(3, 0, "linger"), "clock", "hc-link");
+    if (id === "gateway")
+      note += actions(
+        btn("Startup settings", go(3, 0, "gateway"), "clock", "hc-link"),
+        btn("Other services", go(3, 0, "legacy"), "server", "hc-link"),
+      );
+    if (id === "image" && !installed)
+      note = msg("Detection requires access to the local Docker engine. Installing also checks the engine.");
+    if (id === "skill" || id === "setup")
+      note = msg("HCM installs and refreshes the setup tool and skill together. They can be removed separately.");
+    if (id === "xterm" && !installed)
+      note = msg("Ubuntu requires a terminal for sudo. Use Ubuntu’s package manager to install xterm first.", "note");
+    let locations = paths(p.paths, id === "image" ? "Image reference" : "Location");
+    if (id === "hermes" && data.assets.hermes.length)
+      locations = data.assets.hermes
+        .map(
+          (v, n) =>
+            labelPath("Launcher " + (n + 1), v.launcher) +
+            (v.checkout ? labelPath("Source checkout", v.checkout) : small("Source checkout unverified")),
+        )
+        .join("");
+    if (p.paths.length > 4) locations = fold("View all " + p.paths.length + " paths", locations);
+    return (
+      title(i, t, name, sub) +
+      actions(main, !showManage || id === "legacy" ? "" : manage()) +
+      section(info(...rows)) +
+      note +
+      (locations ? section(locations) : desc("No verified location in the supported install paths."))
+    );
+  }
+  function lifecycle(id) {
+    const p = data.parts[id],
+      name = catalog[id][0],
+      installed = p.status === "Installed";
+    const menu = [
+      option(
+        "Install",
+        () => install(id),
+        "download",
+        installed ? "Already detected. Review reinstall options below." : "Set up " + name,
+        installed,
+      ),
+    ];
+    const guide = (verb) =>
+      option(
+        verb,
+        () => show(verb),
+        verb === "Uninstall" ? "remove" : "link",
+        "Guided steps",
+        false,
+        verb === "Uninstall",
+      );
+    const uninstall = () =>
+      option("Uninstall", () => show("remove"), "remove", "Review selected assets", false, true);
+    const refresh = (key) => [
+      run("Reinstall", "prerequisite", { kind: "reinstall-" + key }, "scan", "Current Ubuntu package version"),
+      run("Update", "prerequisite", { kind: "update-" + key }, "update", "From Ubuntu package lists"),
+    ];
+    let intro = "";
+    if (id === "hermes") {
+      const launchers = data.assets.hermes;
+      if (launchers.length > 1)
+        intro = select(
+          "Installation",
+          "launcher",
+          launchers.map((a) => a.launcher),
+          launchers[instance]?.launcher,
+        );
+      const target = () => ({ launcher: val("launcher") || launchers[0]?.launcher });
+      menu.push(
+        maintenance(
+          "Reinstall",
+          "hermes-replace",
+          target,
+          "scan",
+          "Move the selected installation to recovery first",
+        ),
+        maintenance("Update", "hermes-update", {}, "update", "Standard launcher only · ~/.local/bin/hermes"),
+        uninstall(),
+      );
+    } else if (id === "gateway") {
+      menu.push(
+        option("Reinstall", () => show("Reinstall"), "scan", "Remove the stopped default unit, then restore it"),
+        maintenance("Update", "hermes-update", {}, "update", "Gateway code ships with Hermes Agent"),
+        maintenance("Repair missing gateway", "gateway-repair"),
+        uninstall(),
+      );
+      if (data.assets.gateways.length) menu.push(option("System gateways", go(3, 0, "legacy"), "gateway"));
+    } else if (id === "desktop") {
+      menu.push(
+        option("Reinstall", () => show("Reinstall"), "scan", "Rebuild from the Hermes checkout"),
+        maintenance("Update", "hermes-update", {}, "update", "Desktop code ships with Hermes Agent"),
+        guide("Uninstall"),
+      );
+    } else if (id === "llm") {
+      menu.push(
+        run(
+          "Reinstall",
+          "models",
+          { action: "update", source: modelSource() },
+          "scan",
+          "Rerun the official installer on the managed source",
+        ),
+        run(
+          "Update",
+          "models",
+          { action: "update", source: modelSource() },
+          "update",
+          "Pause and restore the managed runtime",
+        ),
+        guide("Uninstall"),
+      );
+    } else if (id === "docker") {
+      if (data.assets.docker.includes("docker.io")) menu.push(...refresh("engine"));
+      else menu.push(guide("Reinstall"), guide("Update"));
+      menu.push(uninstall(), option("Group membership", go(3, 0, "group"), "people"));
+    } else if (id === "image") {
+      menu.push(
+        run("Reinstall", "service", { kind: "engine" }, "scan", "Verify Docker and pull the standard sandbox"),
+        maintenance("Update", "image", {}, "update", "Refresh configured sandbox images"),
+        guide("Uninstall"),
+      );
+    } else if (["libatomic", "compiler"].includes(id)) {
+      menu.push(
+        ...refresh(id),
+        run(
+          "Uninstall",
+          "prerequisite",
+          { kind: "remove-" + id },
+          "remove",
+          "Only if the package can be removed in isolation",
+          true,
+        ),
+      );
+    } else if (["skill", "setup"].includes(id)) {
+      menu.push(
+        maintenance("Reinstall", "tooling", {}, "scan", "Back up and replace both tools"),
+        maintenance("Update", "tooling", {}, "update", "Install the versions bundled with this HCM build"),
+        maintenance(
+          "Uninstall",
+          "tooling-remove",
+          { ids: [id === "skill" ? "SKILL.md" : "hermes-agent-setup"] },
+          "remove",
+          "Only " + name,
+          true,
+        ),
+      );
+    } else if (id === "units") {
+      menu.push(
+        ...["Reinstall", "Update"].map((label) =>
+          option(label, go(2, 0, modelSource()), "cpu", "Review and save the Linux source again"),
+        ),
+        maintenance("Uninstall", "remove-model-units", {}, "remove", "Keep the runtime and downloaded models", true),
+      );
+    } else if (id === "ssh") {
+      menu.push(
+        ...refresh(id),
+        option("Uninstall", go(3, 0, "ssh"), "remove", "Review SSH configuration and package", false, true),
+      );
+    } else if (id === "helper") {
+      menu.push(
+        ...["Reinstall", "Update", "Uninstall"].map((v) =>
+          option(v, go(3, 0, "helper"), "monitor", "Run the Windows helper"),
+        ),
+      );
+    } else menu.push(guide("Reinstall"), guide("Update"), guide("Uninstall"));
+    return formHead("Manage " + name, "Choose an action to review.") + intro + options(...menu);
+  }
+  function retirement(id) {
+    let body;
+    if (id === "hermes") {
+      const entry = data.assets.hermes[instance];
+      body = entry
+        ? grid(
+            labelPath("Launcher", entry.launcher),
+            check("Also move the source checkout to recovery", "checkout", false),
+            reviewBtn("Review removal", "maintenance", () => ({
+              action: "hermes-remove",
+              launcher: entry.launcher,
+              ids: checked("checkout") ? ["launcher", "checkout"] : ["launcher"],
+            })),
+          )
+        : msg("No launcher detected. Rescan after verifying the installation.");
+    } else if (id === "gateway") {
+      const units = data.assets.userGateways;
+      body = units.length
+        ? grid(
+            select("Stopped user service", "unit", units, units[0]),
+            reviewBtn("Review removal", "maintenance", () => ({ action: "gateway-remove", unit: val("unit") })),
+          )
+        : msg("No user gateway was detected.");
+      if (data.assets.gateways.length) body += actions(btn("System gateways", go(3, 0, "legacy"), "gateway"));
+    } else {
+      const pkgs = data.assets.docker;
+      body = pkgs.length
+        ? grid(
+            select("Package", "package", pkgs, pkgs[0]),
+            check("Replace Docker CE or Snap with docker.io", "replace", false),
+            reviewBtn("Review change", "docker-remove", () => ({
+              package: val("package"),
+              replace: checked("replace"),
+            })),
+          )
+        : msg("No supported in-distro package was detected. Check Docker Desktop integration or your installer.");
     }
-});
+    return formHead("Uninstall " + catalog[id][0], "Only explicitly selected assets are affected.") + stack(body);
+  }
+  function guidance(id, verb) {
+    const p = data.parts[id],
+      remove = verb === "Uninstall";
+    let text = "",
+      extra = "",
+      url = "";
+    if (id === "gateway") {
+      text =
+        "Stop and disable the default gateway. Review its removal, then install the missing default unit from Manage → Repair missing gateway.";
+      extra = options(
+        run("Stop and disable", "service", { kind: "gateway-stop" }, "stop"),
+        option("Review removal", () => show("remove"), "remove"),
+        maintenance("Restore missing unit", "gateway-repair"),
+      );
+    } else if (id === "desktop") {
+      text = remove
+        ? "Close Hermes Desktop. Move only its unpacked desktop build to the Trash using your file manager. Keep your Hermes profile and source checkout."
+        : "Close Desktop and move the unpacked build to the Trash. Build and launch a fresh copy from the current checkout.";
+      if (!remove) extra = actions(reviewBtn("Build and launch", "service", { kind: "desktop" }));
+    } else if (id === "image") {
+      text =
+        "Stop containers that use the image and check for dependent profiles. Remove only this tag with Docker. Existing profiles may need it again.";
+      extra = labelPath(
+        "Terminal command",
+        "docker --host unix:///var/run/docker.sock image rm nousresearch/hermes-sandbox:desktop",
+      );
+    } else if (id === "xterm") {
+      text = "Use Ubuntu’s package manager. Removing xterm will prevent HCM from opening a password prompt.";
+      extra = labelPath(
+        "Terminal command",
+        "sudo apt " +
+          { Install: "install", Update: "install --only-upgrade", Reinstall: "reinstall", Uninstall: "remove" }[
+            verb
+          ] +
+          " xterm",
+      );
+    } else if (id === "docker") {
+      text =
+        "Use the package source that installed Docker. Keep volumes and images. Docker Desktop integration is managed from Windows.";
+      url = "https://docs.docker.com/engine/install/ubuntu/";
+    } else if (id === "windesktop") {
+      text = remove
+        ? "Close Desktop and remove Hermes Desktop in Windows Settings → Apps."
+        : "Download and run the Windows Desktop installer on the Windows host.";
+      url = "https://hermes-agent.nousresearch.com/docs/";
+    } else if (id === "llm" || id === "winllm") {
+      text = remove
+        ? "Stop the daemon and any managed services. Follow the vendor’s removal steps for the runtime. Keep the shared .lmstudio folder and downloaded models."
+        : "Use the official llmster installer on Windows. Run the helper afterwards to refresh HCM.";
+      url = "https://lmstudio.ai/docs/cli";
+      extra =
+        id === "llm"
+          ? actions(btn("Model services", go(0, 1, "units"), "clock"))
+          : actions(btn("Windows helper", go(3, 0, "helper"), "monitor"));
+    } else {
+      url = "https://lmstudio.ai/download";
+      text = isWindows(id)
+        ? remove
+          ? "Close LM Studio and uninstall it in Windows Settings → Apps. Keep your model files."
+          : "Run the official Windows installer, then refresh the Windows helper."
+        : remove
+          ? "Quit LM Studio. Move only the identified AppImage to the Trash or use the package manager that installed it. Keep .lmstudio and downloaded models."
+          : "Download the Ubuntu build. For an AppImage, allow execution in Properties and open the file. To update or reinstall, replace only the app file after closing LM Studio.";
+    }
+    return (
+      back("Manage", () => show("manage")) +
+      heading(verb + " " + catalog[id][0], "Guided steps") +
+      msg(text) +
+      paths(p.paths) +
+      extra +
+      actions(url ? link("Open vendor site", url) : "", btn("Rescan", scan, "scan"))
+    );
+  }
 
-let dockerCode = null;
-function clearDockerPlan() {
-    dockerCode = null;
-    byId("docker-preview").hidden = true;
-}
-
-byId("docker-cancel").addEventListener("click", clearDockerPlan);
-byId("docker-plan").addEventListener("click", async () => {
-    clearPlan();
-    clearDockerPlan();
-    try {
-        const plan = await api("/api/docker/plan", {});
-        dockerCode = plan.code;
-        byId("docker-effect").textContent = plan.effect;
-        byId("docker-commands").textContent = [...plan.diagnostics, ...plan.argv]
-            .map((argv) => argv.join(" ")).join("\n") + "\nPlan " + plan.code.slice(0, 12);
-        byId("docker-preview").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-});
-
-byId("docker-apply").addEventListener("click", async () => {
-    if (!dockerCode) {
-        return;
-    }
-    const code = dockerCode;
-    clearDockerPlan();
-    try {
-        await api("/api/docker/apply", {code});
-        status.textContent = "Complete authentication in the terminal.";
-        let result;
-        do {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            result = await api("/api/docker/result");
-        } while (result.status === "pending");
-        status.textContent = outcomeMessage(result);
-    } catch (error) {
-        report(error);
-    }
-});
-
-byId("discover").addEventListener("click", async () => {
-    const button = byId("discover");
-    button.disabled = true;
-    try {
-        const result = await api("/api/discovery");
-        byId("assets").replaceChildren(...result.assets.flatMap((asset) => {
-            const term = document.createElement("dt");
-            const detail = document.createElement("dd");
-            term.textContent = asset.name;
-            detail.textContent = asset.status + ". " + asset.detail;
-            return [term, detail];
-        }));
-    } catch (error) {
-        report(error);
-    } finally {
-        button.disabled = false;
-    }
-});
-
-let hermesCode = null;
-function clearHermesPlan() {
-    hermesCode = null;
-    byId("hermes-preview").hidden = true;
-}
-
-byId("hermes-cancel").addEventListener("click", clearHermesPlan);
-byId("hermes-plan").addEventListener("click", async () => {
-    clearPlan();
-    clearDockerPlan();
-    clearHermesPlan();
-    try {
-        const plan = await api("/api/hermes/plan", {});
-        hermesCode = plan.code;
-        byId("hermes-effect").textContent = plan.effect;
-        byId("hermes-commands").textContent = [
-            plan.url, "SHA-256 " + plan.sha256, plan.argv.join(" "), ...plan.paths,
-        ].join("\n");
-        byId("hermes-preview").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-});
-
-byId("hermes-apply").addEventListener("click", async () => {
-    if (!hermesCode) {
-        return;
-    }
-    const code = hermesCode;
-    clearHermesPlan();
-    try {
-        await api("/api/hermes/apply", {code});
-        status.textContent = "Hermes installation is running.";
-        let result;
-        do {
-            await new Promise((resolve) => setTimeout(resolve, 2000));
-            result = await api("/api/hermes/result");
-        } while (result.status === "pending");
-        status.textContent = outcomeMessage(result);
-    } catch (error) {
-        report(error);
-    }
-});
-
-let wslCode = null;
-let wslAction = null;
-function clearWslPlan() {
-    wslCode = null;
-    byId("wsl-preview").hidden = true;
-}
-byId("wsl-cancel").addEventListener("click", clearWslPlan);
-async function previewWsl(kind) {
-    clearPlan();
-    clearDockerPlan();
-    clearHermesPlan();
-    clearWslPlan();
-    try {
-        const plan = await api("/api/" + kind + "/plan", {});
-        wslCode = plan.code;
-        wslAction = kind;
-        byId("wsl-effect").textContent = plan.effect;
-        byId("wsl-commands").textContent = [
-            plan.target, ...(plan.settings || []),
-            ...(plan.result_hash ? ["SHA-256 " + plan.result_hash] : ["Remove the app-created file"]),
-            ...[...plan.diagnostics, ...plan.argv].map((argv) => argv.join(" ")),
-            "Plan " + plan.code.slice(0, 12),
-        ].join("\n");
-        byId("wsl-preview").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-}
-byId("wsl-plan").addEventListener("click", () => previewWsl("wsl"));
-byId("wsl-restore-plan").addEventListener("click", () => previewWsl("wsl-restore"));
-byId("wsl-apply").addEventListener("click", async () => {
-    if (!wslCode) return;
-    const code = wslCode;
-    const kind = wslAction;
-    clearWslPlan();
-    try {
-        await api("/api/" + kind + "/apply", {code});
-        status.textContent = "Complete authentication in the terminal.";
-        let result;
-        do {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            result = await api("/api/" + kind + "/result");
-        } while (result.status === "pending");
-        status.textContent = outcomeMessage(result);
-    } catch (error) {
-        report(error);
-    }
-});
-
-let prerequisiteCode = null;
-function clearPrerequisitePlan() {
-    prerequisiteCode = null;
-    byId("prerequisite-preview").hidden = true;
-}
-byId("prerequisite-cancel").addEventListener("click", clearPrerequisitePlan);
-byId("prerequisite-kind").addEventListener("change", clearPrerequisitePlan);
-byId("prerequisite-plan").addEventListener("click", async () => {
-    clearPrerequisitePlan();
-    try {
-        const kind = byId("prerequisite-kind").value;
-        const plan = await api("/api/prerequisite/plan", {kind});
-        if (byId("prerequisite-kind").value !== kind) return;
-        prerequisiteCode = plan.code;
-        byId("prerequisite-effect").textContent = plan.effect;
-        byId("prerequisite-commands").textContent = [...plan.diagnostics, ...plan.argv]
-            .map((argv) => argv.join(" ")).join("\n") + "\nPlan " + plan.code.slice(0, 12);
-        byId("prerequisite-preview").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-});
-byId("prerequisite-apply").addEventListener("click", async () => {
-    if (!prerequisiteCode) return;
-    const code = prerequisiteCode;
-    clearPrerequisitePlan();
-    try {
-        await api("/api/prerequisite/apply", {code});
-        status.textContent = "Complete authentication in the terminal.";
-        let result;
-        do {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            result = await api("/api/prerequisite/result");
-        } while (result.status === "pending");
-        status.textContent = outcomeMessage(result);
-    } catch (error) {
-        report(error);
-    }
-});
-
-let serviceCode = null;
-function clearServicePlan() {
-    serviceCode = null;
-    byId("service-preview").hidden = true;
-}
-byId("service-cancel").addEventListener("click", clearServicePlan);
-byId("service-kind").addEventListener("change", clearServicePlan);
-byId("service-plan").addEventListener("click", async () => {
-    clearServicePlan();
-    try {
-        const kind = byId("service-kind").value;
-        const plan = await api("/api/service/plan", {kind});
-        if (byId("service-kind").value !== kind) return;
-        serviceCode = plan.code;
-        byId("service-effect").textContent = plan.effect;
-        byId("service-commands").textContent = [
-            ...plan.argv.map((argv) => argv.join(" ")),
-            ...(plan.recovery ? ["If verification fails: " + plan.recovery.join(" ")] : []),
-        ].join("\n");
-        byId("service-preview").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-});
-byId("service-apply").addEventListener("click", async () => {
-    if (!serviceCode) return;
-    const code = serviceCode;
-    clearServicePlan();
-    try {
-        await api("/api/service/apply", {code});
-        status.textContent = "Running confirmed operation.";
-        let result;
-        do {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-            result = await api("/api/service/result");
-        } while (result.status === "pending");
-        status.textContent = outcomeMessage(result);
-    } catch (error) {
-        report(error);
-    }
-});
-
-let sshCode = null;
-function clearSshPlan() {
-    sshCode = null;
-    byId("ssh-preview").hidden = true;
-}
-byId("ssh-cancel").addEventListener("click", clearSshPlan);
-byId("ssh-port").addEventListener("input", clearSshPlan);
-byId("ssh-plan").addEventListener("click", async () => {
-    clearSshPlan();
-    try {
-        const port = Number(byId("ssh-port").value);
-        const result = await api("/api/ssh/plan", {port});
-        if (Number(byId("ssh-port").value) !== port) return;
-        sshCode = result.code;
-        byId("ssh-commands").textContent = [
-            result.effect, result.configuration,
-            ...[...result.diagnostics, ...result.argv].map((argv) => argv.join(" ")),
-        ].join("\n");
-        byId("ssh-preview").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-});
-byId("ssh-apply").addEventListener("click", async () => {
-    if (!sshCode) return;
-    const code = sshCode;
-    clearSshPlan();
-    try {
-        await api("/api/ssh/apply", {code});
-        status.textContent = "Complete authentication in the terminal.";
-        let result;
-        do {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            result = await api("/api/ssh/result");
-        } while (result.status === "pending");
-        status.textContent = outcomeMessage(result);
-    } catch (error) {
-        report(error);
-    }
-});
-
-let keyCode = null;
-function clearKeyPlan() {
-    keyCode = null;
-    byId("ssh-key-preview").hidden = true;
-}
-byId("ssh-key").addEventListener("input", clearKeyPlan);
-byId("ssh-key-cancel").addEventListener("click", clearKeyPlan);
-byId("ssh-key-plan").addEventListener("click", async () => {
-    clearKeyPlan();
-    try {
-        const key = byId("ssh-key").value;
-        const plan = await api("/api/ssh-key/plan", {key});
-        if (byId("ssh-key").value !== key) return;
-        keyCode = plan.code;
-        byId("ssh-key-detail").textContent = "Add " + plan.fingerprint + " to " + plan.target + " for loopback connections.";
-        byId("ssh-key-preview").hidden = false;
-    } catch (error) {
-        report(error);
-    }
-});
-byId("ssh-key-apply").addEventListener("click", async () => {
-    if (!keyCode) return;
-    const code = keyCode;
-    clearKeyPlan();
-    try {
-        const result = await api("/api/ssh-key/apply", {code});
-        byId("ssh-key").value = "";
-        status.textContent = "Key verified. Connect Windows Desktop as " + result.user + " to " + result.host + ":" + result.port + ".";
-    } catch (error) {
-        report(error);
-    }
-});
-
-let maintenancePlan = null;
-const maintenanceStatus = byId("maintenance-status");
-
-function clearMaintenance() {
-    maintenancePlan = null;
-    byId("maintenance-preview").hidden = true;
-}
-
-byId("maintenance-scan").addEventListener("click", async () => {
-    clearMaintenance();
-    try {
-        const assets = await api("/api/maintenance/assets");
-        const populate = (id, entries) => {
-            const select = byId(id);
-            select.replaceChildren();
-            for (const [value, label, disabled] of entries) {
-                const option = new Option(label, value);
-                option.disabled = Boolean(disabled);
-                select.add(option);
-            }
-            if (!select.options.length) select.add(new Option("None discovered", ""));
-        };
-        populate("maintenance-hermes", assets.hermes.map(({launcher, checkout}) =>
-            [launcher, checkout ? launcher + " → " + checkout : launcher + " (unsupported layout)", !checkout]));
-        populate("docker-remove-package", assets.docker.map((name) => [name, name === "snap-docker" ? "Docker snap" : name]));
-        populate("legacy-gateway-name", assets.gateways.map((unit) => [unit, unit]));
-        populate("user-gateway-name", assets.userGateways.map((unit) => [unit, unit]));
-        populate("hermes-recovery", assets.recoveries.map((id) => [id, id.split("-")[1].slice(0, 12)]));
-        maintenanceStatus.textContent = "Installed assets refreshed.";
-    } catch (error) {
-        maintenanceStatus.textContent = error.message;
-    }
-});
-
-byId("maintenance-cancel").addEventListener("click", clearMaintenance);
-byId("maintenance-form").addEventListener("input", clearMaintenance);
-byId("backups-load").addEventListener("click", async () => {
-    clearMaintenance();
-    try {
-        const {backups} = await api("/api/maintenance");
-        const list = byId("backup-list");
-        list.querySelectorAll("label").forEach((element) => element.remove());
-        for (const item of backups) {
-            list.append(checkbox(item.id, [item.name, item.source, item.date,
-                item.credentialRisk ? "may contain credentials" : ""].filter(Boolean).join(" · ")));
-        }
-        maintenanceStatus.textContent = backups.length ? "" : "No eligible private backups found.";
-    } catch (error) {
-        maintenanceStatus.textContent = error.message;
-    }
-});
-byId("maintenance-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    clearMaintenance();
-    try {
-        const action = event.submitter.name;
-        const plan = action === "docker-remove" || action === "docker-replace"
-            ? await api("/api/docker-remove/plan", {package: byId("docker-remove-package").value, replace: action === "docker-replace"})
-            : ["legacy-gateway-remove", "legacy-gateway-migrate"].includes(action)
-                ? await api("/api/legacy-gateway-migrate/plan", {
-                    unit: byId("legacy-gateway-name").value.trim(), remove: action === "legacy-gateway-remove"
-                })
-            : action === "legacy-model-migrate" ? await api("/api/legacy-model-migrate/plan", {})
-            : action === "remove-support" ? await api("/api/prerequisite/plan", {kind: byId("maintenance-dependent").value})
-            : action === "ssh-remove" ? await api("/api/ssh-remove/plan", {package: byId("ssh-remove-package").checked})
-            : await api("/api/maintenance/plan", {action, launcher: byId("maintenance-hermes").value, recovery: byId("hermes-recovery").value, unit: byId("user-gateway-name").value, ids: action === "hermes-remove"
-                ? [["launcher", "remove-hermes-launcher"], ["checkout", "remove-hermes-checkout"]]
-                    .filter(([, id]) => byId(id).checked).map(([name]) => name)
-                : selectedValues(action === "tooling-remove" ? "tooling-remove-list" : "backup-list"), key: byId("maintenance-key").value});
-        const details = Array.isArray(plan.files) ? plan.files : plan.ids || plan.tooling?.files || plan.images || [];
-        byId("maintenance-details").textContent = [plan.effect, ...details, ...(plan.transaction || []),
-            ...(plan.argv || []).map((line) => line.join(" ")), ...(plan.userActions || []).map((line) => line.join(" ")),
-            plan.userUnitContent, ...(plan.rollback || []).map((line) => "Manual reactivation " + line.join(" ")), "Plan " + plan.code.slice(0, 12)].filter(Boolean).join("\n");
-        maintenancePlan = plan;
-        byId("maintenance-preview").hidden = false;
-    } catch (error) {
-        maintenanceStatus.textContent = error.message;
-    }
-});
-byId("maintenance-apply").addEventListener("click", async () => {
-    if (!maintenancePlan) return;
-    const {code, kind, action, package: packageName} = maintenancePlan;
-    const endpoint = ["ssh-remove", "legacy-model-migrate", "legacy-gateway-migrate"].includes(kind)
-        ? "/api/" + kind
-        : kind?.startsWith("remove-") ? "/api/prerequisite"
-        : packageName ? "/api/docker-remove" : "/api/maintenance";
-    const packageToConfirm = typeof packageName === "string" ? packageName
-        : kind === "ssh-remove" && packageName ? "openssh-server" : null;
-    const requiredText = action === "backups" ? "REMOVE BACKUPS" : packageToConfirm;
-    const confirmation = requiredText ? window.prompt("Type " + requiredText + " to confirm removal.") : undefined;
-    if (requiredText && confirmation !== requiredText) return;
-    clearMaintenance();
-    try {
-        await api(endpoint + "/apply", {code, confirmation});
-        maintenanceStatus.textContent = "Applying maintenance plan.";
-        const timer = window.setInterval(async () => {
-            try {
-                const result = await api(endpoint + "/result");
-                if (result.status !== "pending") {
-                    window.clearInterval(timer);
-                    maintenanceStatus.textContent = outcomeMessage(result);
+  function workspace() {
+    return (
+      title(
+        "folder",
+        "accent",
+        "Agent workspace",
+        data.workspace ? "Configured" : "Choose a directory inside your Linux home.",
+      ) +
+      stack(
+        field("Workspace directory", "path", data.workspace || data.defaultPath),
+        desc(
+          "HCM checks ownership and creates local-agents and cloud-agents. Existing agents keep their recorded workspace.",
+        ),
+        reviewBtn("Review workspace", "workspace", () => ({ path: val("path") }), "folder"),
+      ) +
+      section(
+        options(
+          option(
+            "Agent setup & skill",
+            go(0, 1, "setup"),
+            "terminal",
+            "Set the default working directory and install both tools",
+          ),
+        ),
+      )
+    );
+  }
+  function agentForm(a) {
+    const modes = { docker: "Local · Docker", host: "Local · Host", cloud: "Cloud · Docker" };
+    const choices = a ? (a.managedMode === "cloud" ? ["cloud"] : ["docker", "host"]) : Object.keys(modes);
+    return (
+      formHead(
+        a ? "Edit " + a.name : "Add agent",
+        a
+          ? "Leave text blank to keep the current value. Switching execution modes requires new rules."
+          : "Local agents use the default LM Studio model. Cloud agents require an openai-codex template in the cloud profile.",
+      ) +
+      stack(
+        a ? "" : field("Profile name", "name", "", 'maxlength="32" placeholder="researcher"'),
+        select(
+          "Execution",
+          "execution",
+          choices.map((k) => modes[k]),
+          modes[a?.managedMode || "docker"],
+        ),
+        area(a ? "Replacement role" : "Role · up to two sentences", "role"),
+        a
+          ? area("Replacement workspace rules", "rules")
+          : small("HCM creates private input and output folders for this agent."),
+        formEnd(a ? "Review changes" : "Review agent", () => {
+          const execution = choices.find((k) => modes[k] === val("execution"));
+          return preview(
+            a ? "Edit " + a.name : "Add agent",
+            a ? "agents/modify" : "agents/create",
+            a
+              ? {
+                  name: a.name,
+                  mode: execution,
+                  role: val("role") || null,
+                  rules: val("rules") || null,
+                  repair: false,
                 }
-            } catch (error) {
-                window.clearInterval(timer);
-                maintenanceStatus.textContent = error.message;
-            }
-        }, 1000);
-    } catch (error) {
-        maintenanceStatus.textContent = error.message;
+              : { name: val("name"), role: val("role"), mode: execution },
+          );
+        }),
+      )
+    );
+  }
+  function agentPanel(a) {
+    const { name, managedMode } = a;
+    if (mode === "edit") return agentForm(a);
+    if (mode === "io") {
+      if (!a.configured)
+        return (
+          formHead("Input & output", "Select a workspace first.") +
+          actions(primary("Configure workspace", () => choose("@workspace"), "folder"))
+        );
+      return (
+        formHead("Edit folders", "Choose two different directory names. Existing content stays where it is.") +
+        labelPath("Agent directory", a.folder) +
+        stack(
+          field("Input folder", "input", a.input),
+          field("Output folder", "output", a.output),
+          formEnd("Review folders", () =>
+            preview("Assign agent folders", "agents/folders", { name, input: val("input"), output: val("output") }),
+          ),
+        )
+      );
     }
-});
+    if (mode === "delete")
+      return (
+        formHead(
+          "Delete " + name,
+          "Remove this profile and its identified containers. A sandbox must be removed separately before deletion.",
+        ) +
+        stack(
+          managedMode ? check("Also delete this workspace and its contents", "destroy", false) : "",
+          labelPath("Profile", a.profile),
+          formEnd("Review deletion", () =>
+            preview("Delete " + name, "agents/delete", { name, workspace: checked("destroy") }),
+          ),
+        )
+      );
+    if (mode === "manage")
+      return (
+        formHead(
+          "Manage " + name,
+          managedMode ? "Managed by HCM" : "Existing profile · execution policy managed outside HCM",
+        ) +
+        options(
+          managedMode
+            ? option("Edit role & rules", () => show("edit"), "edit", "Change execution mode for local agents")
+            : "",
+          name === "default" ? option("Default model", go(2), "cpu") : "",
+          option("Check confinement", go(4, 0, "confine"), "shield"),
+          ["docker", "cloud"].includes(managedMode)
+            ? run("Repair mounts", "agents/modify", { name, repair: true }, "wrench")
+            : "",
+          option("Privacy & credentials", go(1, 2, name), "key"),
+          name === "default" || !a.supported
+            ? ""
+            : option("Sandbox removal", () => show("sandbox"), "box", "Separate preparation and terminal steps"),
+          name === "default" || !a.supported
+            ? ""
+            : option("Delete profile", () => show("delete"), "remove", "", false, true),
+        )
+      );
+    if (mode === "sandbox")
+      return (
+        formHead(
+          "Remove sandbox",
+          "Prepare the profile first. After preparation, reopen this panel to remove the verified sandbox in a separate terminal.",
+        ) +
+        options(
+          run("1. Prepare profile", "agents/sandbox-prepare", { name }, "stop"),
+          run("2. Remove sandbox", "agent-sandbox", { name }, "remove", "Requires terminal confirmation", true),
+        )
+      );
+    return (
+      title("", tone(a), name, a.provider + " · " + a.execution, name.slice(0, 2).toUpperCase()) +
+      actions(
+        primary("Edit folders", () => show("io"), "folder"),
+        manage(),
+      ) +
+      section(
+        info(["Inference", status(a.locality)], ["Provider", esc(a.provider)], ["Execution", esc(a.execution)]),
+      ) +
+      (!a.readable && !data.yaml
+        ? msg("For YAML profiles, install python3-yaml in Ubuntu and restart HCM.", "note")
+        : "") +
+      (a.locality === "Unknown"
+        ? msg("Couldn't establish where this provider runs. Check the model settings before sharing data.", "note")
+        : "") +
+      section(
+        split("<h3>Input & output</h3>", status(a.ready ? "Ready" : "Proposed")) +
+          labelPath("Input", a.folder + "/" + a.input) +
+          labelPath("Output", a.folder + "/" + a.output),
+      ) +
+      (!managedMode
+        ? msg("HCM tracks these directories separately. Verify the profile can reach them before use.")
+        : "") +
+      section(labelPath("Profile", a.profile))
+    );
+  }
+  function agents() {
+    if (group === 1) return dispatch();
+    if (group === 2) return privacy();
+    let a = data.agents.find((p) => p.name === focus);
+    if (!a && focus !== "@workspace") {
+      a = data.agents[0];
+      focus = a?.name || "@workspace";
+    }
+    const rows = data.agents
+      .map((p) =>
+        item(
+          p.name,
+          p.name,
+          p.provider + " · " + p.execution,
+          "",
+          tone(p),
+          p.locality,
+          p.name.slice(0, 2).toUpperCase(),
+        ),
+      )
+      .join("");
+    const empty = msg("No profiles detected. Configure your workspace and install Hermes to get started.");
+    return [
+      (rows ? list(rows) : empty) +
+        footer(
+          split(
+            btn("Workspace", () => choose("@workspace"), "folder", "hc-link"),
+            small(data.workspace || "Not configured"),
+          ),
+        ),
+      mode === "new" ? agentForm() : a ? agentPanel(a) : workspace(),
+    ];
+  }
+  function dispatch() {
+    const { profiles } = detailCache["agents/dispatch"];
+    const current = profiles.find((a) => a.name === "default")?.selected;
+    const locality = (name) => data.agents.find((a) => a.name === name)?.locality || "Unknown";
+    const left =
+      list(
+        item(
+          "dispatch",
+          "Dispatch list",
+          "Profiles eligible for tasks",
+          "layers",
+          "accent",
+          current == null ? "Review" : "Selected",
+        ),
+      ) + footer(desc("Each gateway reads its own list. Saving applies one explicit list across all gateway homes."));
+    const right =
+      title("layers", "accent", "Kanban dispatch", "Choose who can claim new tasks.") +
+      (current == null
+        ? msg("An unset list allows all eligible profiles. Only known local profiles are proposed below.", "note")
+        : "") +
+      stack(
+        ...profiles.map((p, i) =>
+          check(
+            p.name,
+            "agent" + i,
+            current == null ? locality(p.name) === "Local" : current.includes(p.name),
+            status(locality(p.name)),
+          ),
+        ),
+        small("Selected cloud agents may receive assigned data. Clearing every box stops new claims."),
+        reviewBtn("Review dispatch", "agents/dispatch", () => ({
+          names: selected(profiles, "agent").map((p) => p.name),
+        })),
+        fold(
+          "Current gateway settings",
+          info(
+            ...profiles.map((p) => [
+              p.name,
+              esc(
+                p.unknown
+                  ? "Unreadable"
+                  : p.selected == null
+                    ? "Any eligible profile"
+                    : p.selected.join(", ") || "None",
+              ),
+            ]),
+          ),
+        ),
+      );
+    return [left, right];
+  }
+  const findings = (entries) =>
+    grid(
+      ...entries.map((v) =>
+        grid(
+          split(
+            "<h3>" + esc(v.name) + "</h3>",
+            status(v.result || v.status, { PASS: "good", FAIL: "danger", WARN: "warn" }[v.result]),
+          ),
+          desc(v.detail),
+        ),
+      ),
+    );
+  function privacy() {
+    const { profiles, checks } = detailCache["agents/privacy"];
+    const a = profiles.find((p) => p.name === focus);
+    if (!a) focus = "@privacy";
+    const rows =
+      item("@privacy", "Privacy checks", "Access & configuration", "shield", "accent", "") +
+      profiles
+        .map((p) =>
+          item(
+            p.name,
+            p.name,
+            p.provider || "Unidentified provider",
+            "key",
+            "purple",
+            p.keys ? String(p.keys.length) + " keys" : "Unknown",
+          ),
+        )
+        .join("");
+    if (!a)
+      return [
+        list(rows),
+        title("shield", "accent", "Privacy checks", "Only credential names are shown.") + section(findings(checks)),
+      ];
+    const keys = a.keys || [];
+    return [
+      list(rows),
+      title("key", "purple", a.name, "Credential names only") +
+        (!keys.length
+          ? msg(a.keys ? "No copied credential keys detected." : "The credential file could not be read.")
+          : a.mode !== "cloud" && a.provider !== "openai-codex"
+            ? msg(keys.join(", ")) + desc("Selective key removal requires a managed cloud or OpenAI Codex profile.")
+            : stack(
+                ...keys.map((k, i) => check(k, "key" + i, false)),
+                reviewBtn("Review key removal", "agents/credentials", () => ({
+                  name: a.name,
+                  keys: selected(keys, "key"),
+                })),
+              )),
+    ];
+  }
+
+  function inference() {
+    const { settings, message } = detailCache.models;
+    const sources = {
+      [modelSource()]: ["llmster", data.wsl ? "Ubuntu on WSL2" : "Local Linux", "server", "accent"],
+      ...(data.wsl
+        ? {
+            "windows-lmstudio": ["LM Studio", "Windows", "wave", "purple"],
+            "windows-llmster": ["llmster", "Windows", "server", "blue"],
+          }
+        : {}),
+      cloud: ["Cloud only", "No local model service", "cloud", "purple"],
+    };
+    if (!Object.hasOwn(sources, focus))
+      focus = Object.hasOwn(sources, settings.source) ? settings.source : modelSource();
+    const active = focus === settings.source,
+      local = focus === modelSource(),
+      cloud = focus === "cloud";
+    const [name, host, i, t] = sources[focus],
+      component = local ? "llm" : focus === "windows-lmstudio" ? "studio" : "winllm";
+    const rows = Object.entries(sources)
+      .map(([id, [name, host, i, t]]) => item(id, name, host, i, t, id === settings.source ? "Selected" : ""))
+      .join("");
+    const left = list(rows) + footer(small(message));
+    const configure = () =>
+      preview("Save model source", "models", {
+        action: "configure",
+        source: focus,
+        model: val("model"),
+        context: Number(val("context")),
+        gpu: val("gpu"),
+      });
+    if (mode === "configure")
+      return [
+        left,
+        formHead("Configure " + name, "Use the exact model key from lms ls. Save before starting the source.") +
+          stack(
+            field("Model key", "model", active ? settings.model : ""),
+            field(
+              "Context length",
+              "context",
+              active ? settings.context : 2048,
+              'type="number" min="1" max="262144"',
+            ),
+            select("GPU offload", "gpu", ["off", "max"], active ? settings.gpu : "off"),
+            formEnd("Review source", configure),
+          ),
+      ];
+    const sourceButton = primary(active ? "Edit settings" : "Configure", () => show("configure"), "sliders");
+    let right = title(i, t, name, host);
+    if (cloud)
+      return [
+        left,
+        right +
+          msg(
+            "Use cloud providers configured in each agent profile. Stop the managed Linux service before switching.",
+          ) +
+          actions(active ? btn("View agents", go(1), "people") : primary("Use cloud only", configure, "cloud")),
+      ];
+    const running = data.parts.units.runtime === "active" || data.parts.units.timer === "active";
+    right +=
+      actions(sourceButton, btn("Component", go(0, 0, component), "box")) +
+      section(
+        info(
+          ["Source", status(active ? "Selected" : "Not selected")],
+          ["Runtime", status(data.parts[component].status)],
+          ...(active
+            ? [
+                ["Model", esc(settings.model)],
+                ["Context", esc(settings.context) + " tokens"],
+                ["GPU", esc(settings.gpu)],
+              ]
+            : []),
+          ...(local ? [["Service", status(runtime(data.parts.units))]] : []),
+        ),
+      );
+    if (active) {
+      right += options(
+        local
+          ? run(
+              running ? "Stop source" : "Start source",
+              "models",
+              { action: running ? "stop" : "start" },
+              running ? "stop" : "play",
+            )
+          : option("Windows helper", go(3, 0, "helper"), "monitor"),
+        run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt to the model endpoint"),
+        run(
+          "Apply to default agent",
+          "models",
+          { action: "configure-profile" },
+          "people",
+          "Back up and update the default profile",
+        ),
+        run("Test default agent", "models", { action: "verify-profile" }, "shield", "Run one turn through Hermes"),
+      );
+      if (local && !running && !["active", "inactive"].includes(data.parts.units.runtime))
+        right += actions(
+          btn("Stop managed services", () => preview("Stop source", "models", { action: "stop" }), "stop"),
+        );
+    } else right += desc("Save this source to enable generation tests and default agent settings.");
+    return [left, right];
+  }
+
+  function systems() {
+    const { linger, member, assets } = data;
+    const rows = [
+      ["gateway", "Hermes Gateway", "Default user service", "gateway", "blue", runtime(data.parts.gateway)],
+      ["watch", "llmster & watchdog", "Managed Linux services", "clock", "accent", runtime(data.parts.units)],
+      ["workspace", "Workspace", "Agent directories", "folder", "accent", data.workspace ? "Ready" : "Unset"],
+      ["group", "Docker group", "Linux account access", "people", "blue", member ? "Enabled" : "Off"],
+      [
+        "linger",
+        "User linger",
+        "Services after sign-out",
+        "clock",
+        "purple",
+        linger === "yes" ? "Enabled" : linger === "no" ? "Off" : "Unknown",
+      ],
+      [
+        "legacy",
+        "System services",
+        "Legacy gateways & model service",
+        "server",
+        "warn",
+        assets.gateways.length || data.parts.legacy.paths.length ? "Review" : "",
+      ],
+      ...(data.wsl
+        ? [
+            ["wsl", "WSL settings", "Hardening & restore", "shield", "blue", ""],
+            ["ssh", "Desktop connection", "Loopback SSH server", "lock", "accent", data.sshConfig ? "Ready" : ""],
+            ["keys", "Desktop keys", "Windows public key", "key", "purple", ""],
+            ["helper", "Windows helper", "Setup & startup", "monitor", "blue", data.parts.helper.status],
+          ]
+        : []),
+    ];
+    const [id, name, iText, i, t] = rows.find((r) => r[0] === focus) || rows[0];
+    focus = id;
+    const left = list(rows.map((r) => item(...r)).join(""));
+    let right = title(i, t, name, iText);
+    if (id === "workspace") right = workspace();
+    if (id === "gateway") {
+      const p = data.parts.gateway,
+        installed = assets.userGateways.includes(defaultGateway);
+      const stop = p.runtime === "active" || p.startup === "enabled";
+      right +=
+        section(
+          info(
+            ["Service", status(runtime(p))],
+            ["Start on sign-in", esc(p.startup || "Unknown")],
+            ["User linger", esc(linger || "Unknown")],
+          ),
+        ) +
+        actions(
+          installed
+            ? reviewBtn(
+                stop ? "Stop and disable" : "Start and enable",
+                "service",
+                { kind: stop ? "gateway-stop" : "gateway-start" },
+                stop ? "stop" : "play",
+              )
+            : primary("View installation", go(0, 0, "gateway"), "box"),
+          installed ? btn("View component", go(0, 0, "gateway"), "box") : "",
+        ) +
+        msg("HCM verifies the gateway listeners before enabling startup.") +
+        paths(p.paths, "Gateway unit");
+    }
+    if (id === "watch") {
+      const p = data.parts.units,
+        stop = p.runtime === "active" || p.timer === "active";
+      right +=
+        section(
+          info(
+            ["Service", status(runtime(p))],
+            ["Watchdog timer", esc(p.timer || "Unknown")],
+            ["Source", esc(data.source)],
+          ),
+        ) +
+        actions(
+          data.source === modelSource()
+            ? reviewBtn(
+                stop ? "Stop service" : "Start service",
+                "models",
+                { action: stop ? "stop" : "start" },
+                stop ? "stop" : "play",
+              )
+            : primary("View source", go(2, 0, modelSource()), "cpu"),
+          btn("View component", go(0, 1, "units"), "box"),
+        ) +
+        paths(p.paths, "Unit");
+    }
+    if (id === "group" || id === "linger") {
+      const docker = id === "group";
+      const enabled = docker ? member : linger === "yes";
+      const unknown = !docker && linger == null;
+      right +=
+        msg(
+          docker
+            ? "Docker group membership grants root-equivalent access. Sign out and back in after changing membership."
+            : "Linger keeps the user service manager running after sign-out. The gateway and model service depend on it.",
+          docker ? "note" : "info",
+        ) +
+        actions(
+          reviewBtn(enabled ? "Disable" : "Enable", "prerequisite", { kind: (enabled ? "remove-" : "") + id }),
+          unknown ? btn("Disable", () => preview("Disable linger", "prerequisite", { kind: "remove-linger" })) : "",
+          docker ? btn("Docker Engine", go(0, 0, "docker"), "docker") : "",
+        );
+    }
+    if (id === "legacy") {
+      const named = assets.userGateways.filter((n) => n !== defaultGateway);
+      if (named.length)
+        right += stack(
+          select("Named user gateway", "named", named, named[0]),
+          reviewBtn(
+            "Remove user gateway",
+            "maintenance",
+            () => ({ action: "gateway-remove", unit: val("named") }),
+            "remove",
+          ),
+        );
+      right += assets.gateways.length
+        ? stack(
+            select("System gateway", "unit", assets.gateways, assets.gateways[0]),
+            options(
+              run(
+                "Migrate to user service",
+                "legacy-gateway-migrate",
+                () => ({ unit: val("unit"), remove: false }),
+                "gateway",
+              ),
+              run(
+                "Remove system gateway",
+                "legacy-gateway-migrate",
+                () => ({ unit: val("unit"), remove: true }),
+                "remove",
+                "Preserve user service",
+                true,
+              ),
+            ),
+          )
+        : msg("No system gateway identified.");
+      right += section(
+        paths(data.parts.legacy.paths) +
+          actions(reviewBtn("Migrate model service", "legacy-model-migrate", {}, "server")),
+      );
+    }
+    if (id === "wsl")
+      right +=
+        section(findings(data.hardening)) +
+        msg("Enable systemd and disable drive automount and Windows interop. Restart WSL after applying.", "note") +
+        options(
+          run("Review hardening", "wsl", {}, "shield"),
+          run("Restore previous settings", "wsl-restore", {}, "archive"),
+        );
+    if (id === "ssh")
+      right += stack(
+        field("Loopback SSH port", "port", 2222, 'type="number" min="1024" max="65535"'),
+        reviewBtn("Review SSH setup", "ssh", () => ({ port: Number(val("port")) })),
+        data.sshConfig ? labelPath("Configuration", data.sshConfig) : "",
+        check("Also uninstall openssh-server", "package", false),
+        btn(
+          "Review SSH removal",
+          () => preview("Remove SSH configuration", "ssh-remove", { package: checked("package") }),
+          "remove",
+        ),
+      );
+    if (id === "keys")
+      right += stack(
+        area("Ed25519 public key", "key"),
+        small("Paste only the public key copied by the Windows helper."),
+        actions(
+          reviewBtn("Authorize key", "ssh-key", () => ({ key: val("key") }), "key"),
+          btn(
+            "Remove key",
+            () => preview("Remove key", "maintenance", { action: "windows-key-remove", key: val("key") }),
+            "remove",
+          ),
+        ),
+      );
+    if (id === "helper") {
+      const command = (action) =>
+        ".\\hermes-config-manager-windows.ps1 -" + action + ' -Distro "' + (data.distro || "YOUR-DISTRO") + '"';
+      right +=
+        msg(data.windows) +
+        stack(
+          helper(),
+          desc(
+            "Save the helper in a permanent folder. Run the selected command there in Windows PowerShell. Setup configures mirrored networking and a startup shortcut.",
+          ),
+          labelPath("Install or refresh", command("Setup")),
+          labelPath("Start helper", command("Run")),
+          labelPath("Uninstall", command("Uninstall")),
+          btn("Rescan", scan, "scan"),
+        );
+    }
+    return [left, right];
+  }
+  async function examine(id) {
+    setBusy("Inspecting local state…");
+    detailCache[id] = id === "confine" ? (await api("agents/confinement")).profiles : (await api("discovery")).assets;
+    render();
+  }
+  async function download() {
+    const report = await api("report");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "hcm-report.json";
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  function checks() {
+    if (group === 1) return recovery();
+    if (group === 2) {
+      const { operations, appVersion } = detailCache.report;
+      const row = operations.find((a) => a.id === focus) || operations[0];
+      focus = row?.id || "@report";
+      const left = list(
+        operations.map((a) => item(a.id, a.category, a.id.slice(0, 12), "clock", "accent", a.status)).join("") ||
+          item("@report", "Diagnostic report", "No operations recorded", "archive", "accent", ""),
+      );
+      const right =
+        title("clock", "accent", "Activity", "HCM " + appVersion + " · " + data.platform) +
+        (row
+          ? section(
+              info(
+                ["Operation", esc(row.category)],
+                ["Status", esc(row.status)],
+                ["Completed", esc(row.completed ?? "—")],
+                ["Remaining", esc(row.remaining ?? "—")],
+              ),
+            ) + labelPath("Record ID", row.id)
+          : "") +
+        section(
+          desc("Reports include operation IDs and outcomes. Credential values and configuration files are excluded."),
+        ) +
+        actions(primary("Download report", download, "download"));
+      return [left, right];
+    }
+    const entries = [
+      ["discover", "System health", "Components, services & models", "sliders", "blue", ""],
+      ["confine", "Agent confinement", "Declared & observed access", "shield", "accent", ""],
+      ["privacy", "Privacy", "Access & credentials", "key", "purple", ""],
+      ["pending", "Unfinished changes", "Private operation records", "clock", "warn", String(data.pending.length)],
+    ];
+    const [id, name, sub, i, t] = entries.find((a) => a[0] === focus) || entries[0];
+    focus = id;
+    let right = title(i, t, name, sub);
+    if (id === "privacy") right += actions(primary("View privacy checks", go(1, 2, "@privacy"), "shield"));
+    else if (id === "pending")
+      right += data.pending.map((v) => msg(v, "note")).join("") || msg("No unfinished operations found.");
+    else
+      right +=
+        actions(primary("Run checks", () => examine(id), "scan")) +
+        (detailCache[id]
+          ? section(detailCache[id].length ? findings(detailCache[id]) : msg("No named profiles found."))
+          : "");
+    return [list(entries.map((e) => item(...e)).join("")), right];
+  }
+  function recovery() {
+    const { backups } = detailCache.maintenance;
+    const copies = data.assets.recoveries;
+    if (focus !== "copies") focus = "backups";
+    const left = list(
+      item("backups", "Private backups", "Review before removing", "archive", "blue", String(backups.length)) +
+        item("copies", "Hermes recovery", "Restore an installation", "folder", "accent", String(copies.length)),
+    );
+    if (focus === "copies")
+      return [
+        left,
+        title("folder", "accent", "Hermes recovery", "Restore the selected code to its original paths.") +
+          (copies.length
+            ? stack(
+                select("Recovery copy", "recovery", copies, copies[0]),
+                reviewBtn("Review restore", "maintenance", () => ({
+                  action: "hermes-restore",
+                  recovery: val("recovery"),
+                })),
+              )
+            : msg("No recovery copies were identified.")),
+      ];
+    return [
+      left,
+      title("archive", "blue", "Private backups", "Choose individual files to permanently delete.") +
+        (backups.length
+          ? stack(
+              ...backups.map((b, i) =>
+                grid(
+                  check(b.name, "file" + i, false, b.credentialRisk ? status("Review") : ""),
+                  small(b.source + " · " + b.date + " · " + b.size + " bytes"),
+                  small(b.id),
+                ),
+              ),
+              reviewBtn(
+                "Review removal",
+                "maintenance",
+                () => ({ action: "backups", ids: selected(backups, "file").map((b) => b.id) }),
+                "remove",
+              ),
+            )
+          : msg("No removable private backups.")),
+    ];
+  }
+
+  function render() {
+    jobs = [];
+    if (!data) {
+      view.innerHTML = grid(
+        heading("Hermes Config Manager", "Unable to load local inventory."),
+        msg(result?.message || "Reconnect to the running session.", "note"),
+        actions(primary("Retry", scan, "scan")),
+      );
+      return;
+    }
+    const views = [components, agents, inference, systems, checks];
+    const error = detailCache[sectionRoute()]?.error;
+    let [left, right] = error ? [msg(error, "note") + actions(btn("Retry", scan, "scan")), ""] : views[tab]();
+    if (error) opened = false;
+    const groups = groupNames[tab];
+    const nav = tabs
+      .map((label, i) =>
+        btn(label, go(i), tabIcons[i], "", `data-tab="${i}" ${tab === i ? 'aria-current="page"' : ""}`),
+      )
+      .join("");
+    const segments = groups.length
+      ? `<div class="hc-segment" role="group" aria-label="${tabs[tab]} views">${groups.map((g, i) => btn(g, go(tab, i), "", "", `aria-pressed="${i === group}"`)).join("")}</div>`
+      : "";
+    const profiles = tab === 1 && group === 0;
+    const tools = profiles ? btn("Add agent", () => show("new"), "plus", "hc-btn") : segments;
+    const header = `<header class="hc-header"><div class="hc-top hc-split"><div class="hc-row hc-brand">${logo}<div>Hermes <span>Config Manager</span></div></div><div class="hc-row hc-host">${icon("monitor")}${esc(data.platform)}</div></div><nav class="hc-nav" aria-label="HCM sections">${nav}</nav></header>`;
+    const failed = ["failed", "interrupted"].includes(result?.status);
+    const notice = result
+      ? split(
+          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · ${esc(result.message)}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
+          btn(
+            "",
+            () => {
+              result = null;
+              render();
+            },
+            "x",
+            "",
+            'aria-label="Dismiss"',
+          ),
+          "hc-banner" + (failed ? " hc-danger" : ""),
+        )
+      : "";
+    const name = tab === 2 ? "Model source" : tabs[tab];
+    const total = Object.values(data.parts).filter((p) => p.status === "Installed").length;
+    view.innerHTML =
+      header +
+      notice +
+      `<div class="hc-main ${opened ? "hc-open" : ""}">
+  <div class="hc-master">${split("<h1>" + name + "</h1>", tools, "hc-head")}${profiles ? `<div class="hc-mininav hc-flex">${segments}</div>` : ""}${left}</div>
+  <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
+ </div>` +
+      split(
+        `<div class="hc-row"><span class="hc-indicator"></span>${data.agents.length} agents · ${total} of ${Object.keys(data.parts).length} components installed</div>`,
+        btn("Rescan", scan, "scan", "hc-link"),
+        "hc-footer",
+      );
+    if (review)
+      for (const el of view.querySelectorAll("button,input,select,textarea"))
+        if (!el.closest(".hc-detail")) el.disabled = true;
+    if (review || opened || result) window.scrollTo(0, 0);
+  }
+  view.addEventListener("click", (event) => {
+    const el = event.target.closest("button[data-job]");
+    if (!el || el.disabled) return;
+    const fn = jobs[Number(el.dataset.job)];
+    task(() => fn(el));
+  });
+  view.addEventListener("input", (event) => {
+    if (review?.confirmation && event.target.name === "confirmation")
+      view.querySelector(".hc-detail .hc-primary").disabled = event.target.value !== review.confirmation;
+    if (event.target.name === "launcher") instance = event.target.selectedIndex;
+  });
+  async function start() {
+    try {
+      await readInventory();
+    } catch (e) {
+      result = { status: "failed", message: e.message };
+    }
+    render();
+  }
+  start();
+})();

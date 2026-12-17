@@ -10,7 +10,8 @@ MANIFEST = (
     "hermes-config-manager", "hermes-config-manager-windows.ps1",
     "assets/hermes-agent-setup", "assets/spawn-agent/SKILL.md",
     "hcm/agents.py", "hcm/agent_tooling.py", "hcm/app.js", "hcm/confinement.py",
-    "hcm/discovery.py", "hcm/dispatch.py", "hcm/hermes_assets.py", "hcm/index.html", "hcm/ini.py", "hcm/maintenance.py", "hcm/models.py", "hcm/privacy.py",
+    "hcm/discovery.py", "hcm/dispatch.py", "hcm/folders.py", "hcm/hermes_assets.py", "hcm/index.html",
+    "hcm/ini.py", "hcm/inventory.py", "hcm/maintenance.py", "hcm/models.py", "hcm/privacy.py", "hcm/providers.py",
     "hcm/privilege.py", "hcm/profile_management.py", "hcm/server.py", "hcm/services.py", "hcm/ssh_setup.py",
     "hcm/style.css", "hcm/vendor.py", "hcm/workspace.py",
 ) + (("LICENSE",) if (ROOT / "LICENSE").exists() else ())

@@ -13,6 +13,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from hcm import folders, inventory
 from hcm import agent_tooling, agents, confinement, dispatch, maintenance, models, privacy, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
@@ -106,6 +107,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"assets": entries})
         elif self.path == "/api/agents/confinement":
             self.reply(200, {"profiles": confinement.inventory(self.server.workspace.home, self.server.workspace.state)})
+        elif self.path == "/api/inventory":
+            try:
+                self.reply(200, inventory.scan(self.server.workspace.home, self.server.workspace.state,
+                                               self.server.platform))
+            except (OSError, ValueError, RuntimeError):
+                self.reply(409, {"error": "The installation inventory could not be read. Check directory permissions."})
         elif self.path == "/api/maintenance/assets":
             self.reply(200, maintenance.detected_assets(self.server.workspace.home, self.server.workspace.state))
         elif self.path == "/api/maintenance":
@@ -164,6 +171,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.clear()
                 self.server.plans[plan_id] = (code, plan)
                 self.reply(200, {"id": plan_id, "code": code, **plan})
+            elif self.path == "/api/agents/folders/plan":
+                plan = folders.preview(self.server.workspace.home, self.server.workspace.state, request)
+                code = code_for(plan)
+                self.server.plans.clear()
+                self.server.plans["folders"] = (code, plan)
+                self.reply(200, {"code": code, **plan})
+            elif self.path == "/api/agents/folders/apply":
+                approved = self.server.plans.pop("folders", None)
+                if not approved or request.get("code") != approved[0]:
+                    raise ValueError("Review the folder assignments before confirming.")
+                self.reply(200, folders.apply(self.server.workspace.home, self.server.workspace.state, approved[1]))
             elif self.path == "/api/maintenance/plan":
                 plan = maintenance.preview(self.server.workspace.home, self.server.workspace.state, request)
                 code = code_for(plan)
@@ -375,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(202, {"status": "pending"})
             else:
                 self.reply(404, {"error": "Unknown route."})
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
             message = str(error) if isinstance(error, ValueError) else "Filesystem operation failed. Check pending changes."
             self.reply(409, {"error": message})
         finally:

@@ -13,6 +13,7 @@ from hcm.agents import vendor_environment, vendor_python
 from hcm.confinement import load_config, private_text, valid_name
 from hcm.discovery import query, safe_load
 from hcm.privilege import write_record
+from hcm.providers import inference
 from hcm.services import USER_SYSTEMCTL
 from hcm.workspace import private_directory
 
@@ -101,7 +102,7 @@ def configuration(home):
         try:
             config = load_config(path)
             selected = list_from(config)
-            cloud = isinstance(config.get("model"), dict) and config["model"].get("provider") == "openai-codex"
+            cloud = inference(config.get("model"))[1] == "Cloud"
             agent = config.get("agent", {})
             enabled = not isinstance(agent, dict) or "kanban" not in (agent.get("disabled_toolsets") or [])
             entries.append({"name": name, "selected": selected, "cloud": cloud, "kanbanTool": enabled})

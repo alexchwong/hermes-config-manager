@@ -1,0 +1,220 @@
+"""Verify component and agent buttons against expected plan requests.
+
+Playwright intercepts every plan and refuses every apply. Use browser_ui.py
+for real loopback changes in a disposable home.
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from playwright.sync_api import sync_playwright
+
+from hcm.server import LocalServer
+
+os.environ["WSL_DISTRO_NAME"] = "Ubuntu"
+with TemporaryDirectory() as d, sync_playwright() as pw:
+    home = Path(d)
+    profile = home / ".hermes/profiles/worker"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text('{"model":{"provider":"lmstudio"},"terminal":{"backend":"docker"}}')
+    (home / ".hermes/config.yaml").write_text('{"model":{"provider":"lmstudio"}}')
+    state = home / "state"
+    with LocalServer(home, state, "Windows 11 / WSL2 Ubuntu") as srv:
+        (state / "agent-worker.json").write_text(
+            json.dumps(dict(name="worker", status="verified", mode="docker", workspace=str(home / "work")))
+        )
+        t = Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        b = pw.chromium.launch(executable_path=shutil.which("chromium"))
+        p = b.new_page()
+        errors = []
+        actions = []
+        p.on("pageerror", lambda e: errors.append(str(e)))
+        p.set_default_timeout(7000)
+
+        def intercept(route):
+            req = route.request
+            path = req.url.split("/api/")[1]
+            if path == "inventory":
+                response = route.fetch()
+                j = response.json()
+                for part in j["parts"].values():
+                    part["status"] = "Not detected"
+                j["member"] = False
+                j["linger"] = "no"
+                j["assets"].update(
+                    hermes=[
+                        {"launcher": "/home/dev/bin/hermes", "checkout": "/home/dev/src"},
+                        {"launcher": "/home/dev/.local/bin/hermes", "checkout": "/home/dev/src2"},
+                    ],
+                    docker=["docker.io", "docker-ce"],
+                    gateways=["hermes.service"],
+                    userGateways=["hermes-gateway.service", "hermes-gateway-foo.service"],
+                    recoveries=["copy"],
+                )
+                j["parts"]["gateway"]["runtime"] = "active"
+                j["parts"]["units"]["runtime"] = "active"
+                j["source"] = "wsl"
+                j["parts"]["helper"]["status"] = "Installed"
+                j["parts"]["libatomic"]["status"] = "Installed"
+                j["parts"]["compiler"]["status"] = "Not installed"
+                return route.fulfill(json=j)
+            if path == "models":
+                return route.fulfill(
+                    json=dict(
+                        settings=dict(source="wsl", context=2048, model="test", gpu="off"), message="Test"
+                    )
+                )
+            if path.endswith("/plan"):
+                payload = req.post_data_json
+                actions.append((path[:-5], payload))
+                return route.fulfill(json={**payload, "code": "x", "effect": "Test plan", "argv": [["a", "b"]]})
+            if path.endswith("/apply"):
+                errors.append("Apply not allowed")
+                return route.abort()
+            return route.continue_()
+
+        p.route("**/api/**", intercept)
+        p.goto("http://" + srv.authority + "/#" + srv.token)
+
+        def click(s):
+            p.get_by_role("button", name=s, exact=True).or_(
+                p.locator(".hc-detail button").filter(has=p.get_by_text(s, exact=True))
+            ).first.click()
+
+        def select(label):
+            p.locator(".hc-list button").filter(has_text=label).first.click()
+
+        def test(btn, path, **details):
+            count = len(actions)
+            click(btn)
+            p.wait_for_selector(".hc-review")
+            assert (
+                len(actions) == count + 1
+                and actions[-1][0] == path
+                and details.items() <= actions[-1][1].items()
+            ), (btn, path, details, actions[-1])
+            click("Cancel")
+
+        def manage(name):
+            select(name)
+            click("Manage")
+
+        try:
+            test("Install", "hermes")
+            manage("Hermes Agent")
+            p.locator("[name=launcher]").select_option(index=1)
+            test("Reinstall", "maintenance", action="hermes-replace", launcher="/home/dev/.local/bin/hermes")
+            test("Update", "maintenance", action="hermes-update")
+            click("Uninstall")
+            test(
+                "Review removal", "maintenance", action="hermes-remove", launcher="/home/dev/.local/bin/hermes"
+            )
+            select("Hermes Gateway")
+            test("Stop gateway", "service", kind="gateway-stop")
+            click("Manage")
+            test("Repair missing gateway", "maintenance", action="gateway-repair")
+            click("Uninstall")
+            test("Review removal", "maintenance", action="gateway-remove")
+            select("Hermes Desktop")
+            test("Install", "service", kind="desktop")
+            manage("llmster")
+            test("Update", "models", action="update", source="wsl")
+            manage("Windows inference")
+            test("Install", "models", source="windows-llmster")
+            manage("Docker Engine")
+            test("Install", "docker")
+            test("Reinstall", "prerequisite", kind="reinstall-engine")
+            test("Update", "prerequisite", kind="update-engine")
+            click("Uninstall")
+            p.locator("[name=package]").select_option("docker-ce")
+            p.locator("[name=replace]").check()
+            test("Review change", "docker-remove", package="docker-ce", replace=True)
+            manage("Hermes sandbox")
+            test("Reinstall", "service", kind="engine")
+            test("Update", "maintenance", action="image")
+            click("Support")
+            manage("libatomic1")
+            test("Update", "prerequisite", kind="update-libatomic")
+            test("Uninstall", "prerequisite", kind="remove-libatomic")
+            manage("build-essential")
+            test("Install", "prerequisite", kind="compiler")
+            manage("Agent setup")
+            test("Install", "agents/tooling")
+            test("Uninstall", "maintenance", ids=["hermes-agent-setup"])
+            manage("Spawn agent")
+            test("Reinstall", "maintenance", action="tooling")
+            test("Uninstall", "maintenance", ids=["SKILL.md"])
+            manage("Model services")
+            test("Uninstall", "maintenance", action="remove-model-units")
+            click("Agents")
+            click("Add agent")
+            p.locator("[name=name]").fill("brief")
+            test("Review agent", "agents/create", name="brief", mode="docker")
+            manage("worker")
+            test("Repair mounts", "agents/modify", name="worker", repair=True)
+            click("Edit role & rules")
+            p.locator("[name=role]").fill("A test")
+            test("Review changes", "agents/modify", role="A test", mode="docker")
+            manage("worker")
+            click("Sandbox removal")
+            test("1. Prepare profile", "agents/sandbox-prepare", name="worker")
+            test("2. Remove sandbox", "agent-sandbox", name="worker")
+            manage("worker")
+            click("Delete profile")
+            test("Review deletion", "agents/delete", name="worker", workspace=False)
+            click("Kanban")
+            test("Review dispatch", "agents/dispatch", names=["default", "worker"])
+            click("Inference")
+            for btn, action in [
+                ("Stop source", "stop"),
+                ("Test generation", "verify"),
+                ("Apply to default agent", "configure-profile"),
+                ("Test default agent", "verify-profile"),
+            ]:
+                test(btn, "models", action=action)
+            click("System")
+            test("Stop and disable", "service", kind="gateway-stop")
+            select("watchdog")
+            test("Stop service", "models", action="stop")
+            select("Docker group")
+            test("Enable", "prerequisite", kind="group")
+            select("User linger")
+            test("Enable", "prerequisite", kind="linger")
+            select("System services")
+            test("Remove user gateway", "maintenance", unit="hermes-gateway-foo.service")
+            test("Migrate to user service", "legacy-gateway-migrate", remove=False)
+            test("Remove system gateway", "legacy-gateway-migrate", remove=True)
+            test("Migrate model service", "legacy-model-migrate")
+            select("WSL settings")
+            test("Review hardening", "wsl")
+            test("Restore previous settings", "wsl-restore")
+            select("Desktop connection")
+            test("Review SSH setup", "ssh", port=2222)
+            test("Review SSH removal", "ssh-remove", package=False)
+            select("Desktop keys")
+            p.locator("[name=key]").fill("public-key")
+            test("Authorize key", "ssh-key", key="public-key")
+            test("Remove key", "maintenance", action="windows-key-remove", key="public-key")
+            click("Checks")
+            click("Recovery")
+            select("Hermes recovery")
+            test("Review restore", "maintenance", recovery="copy")
+            click("Components")
+            click("Support")
+            manage("OpenSSH Server")
+            test("Update", "prerequisite", kind="update-ssh")
+            test("Reinstall", "prerequisite", kind="reinstall-ssh")
+            assert not errors, errors
+            print("PASS", len(actions), "action mappings")
+        except:
+            print("Last action", actions[-1] if actions else None, "errors", errors)
+            print(p.locator(".hc-detail").inner_text()[:500])
+            raise
+        finally:
+            b.close()
+            srv.shutdown()

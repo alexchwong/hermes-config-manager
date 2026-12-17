@@ -174,6 +174,17 @@ function Send-Status([string]$configured) {
     $status = @{ schema = 1; distro = $Distro; configuredMode = $configured
                  recordedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                  observedMode = $null }
+    $programs = Join-Path $env:LOCALAPPDATA 'Programs'
+    $runtime = Join-Path $env:USERPROFILE '.lmstudio\llmster'
+    $status.apps = @{
+        studio = @("$programs\LM Studio\LM Studio.exe", "$env:ProgramFiles\LM Studio\LM Studio.exe" |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+        windesktop = @("$programs\Hermes\Hermes.exe", "$programs\Hermes Desktop\Hermes Desktop.exe",
+            "$env:ProgramFiles\Hermes\Hermes.exe" | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+        winllm = @(Get-ChildItem -Path "$runtime\llmster.exe","$runtime\*\llmster.exe","$runtime\*\*\llmster.exe" -File -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName })
+        helper = @($link | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    }
     $activeModel = Read-ModelSettings
     if ($activeModel) {
         $bindings = @(Get-ModelBindings)

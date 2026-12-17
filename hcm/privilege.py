@@ -93,7 +93,30 @@ def docker_plan():
     return {**result, "kind": "docker"}
 
 
+PACKAGE_REFRESH = {f"{verb}-{key}": (verb, package)
+                   for verb in ("update", "reinstall")
+                   for key, package in (("compiler", "build-essential"), ("libatomic", "libatomic1"),
+                                        ("engine", "docker.io"), ("ssh", "openssh-server"))}
+
+
 def prerequisite_plan(kind):
+    if kind in PACKAGE_REFRESH:
+        verb, package = PACKAGE_REFRESH[kind]
+        installed = invoke([DPKG, "--show", "--showformat=${db:Status-Status} ${Version}", package], capture=True)
+        status, _, version = installed.stdout.strip().partition(" ")
+        if installed.returncode or status != "installed" or not version:
+            raise ValueError(f"Install {package} before attempting to {verb} it.")
+        flags = ["--reinstall", f"{package}={version}"] if verb == "reinstall" else ["--only-upgrade", package]
+        args = ["install", "-y", "--no-remove", *flags]
+        simulation = invoke([APT, "-s", *args], capture=True)
+        changes = [line for line in simulation.stdout.splitlines() if line.startswith(("Inst ", "Remv ", "Purg "))]
+        if simulation.returncode or any(not line.startswith("Inst " + package + " ") for line in changes):
+            raise ValueError("The package manager cannot isolate this operation. Review dependencies in Ubuntu.")
+        if not changes:
+            raise ValueError(f"No {verb} is available for {package} from the current package lists.")
+        effect = f"{verb.capitalize()} {package} from Ubuntu package lists. Dependent services may restart."
+        return {**with_sudo([[APT, *args]], effect), "kind": kind, "target": package, "changes": changes}
+
     removal = {
         "remove-libatomic": "libatomic1",
         "remove-compiler": "build-essential",
@@ -306,8 +329,10 @@ def current_plan(state, plan):
         return wsl_restore_plan(state, plan.get("nonce"), plan.get("source_code"))
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"), plan.get("port", ssh_setup.PORT))
-    if plan.get("kind") in {"group", "linger", "libatomic", "compiler",
-                              "remove-group", "remove-linger", "remove-libatomic", "remove-compiler"}:
+    if plan.get("kind") in PACKAGE_REFRESH or plan.get("kind") in {
+        "group", "linger", "libatomic", "compiler", "remove-group", "remove-linger",
+        "remove-libatomic", "remove-compiler",
+    }:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
     if plan.get("kind") == "legacy-gateway-migrate":
         return legacy_gateway_plan(state, plan.get("nonce"), plan.get("sourceUnit"), plan.get("removeOnly", False))
@@ -845,7 +870,7 @@ def run(state, code):
                 raise ValueError("The profile sandbox still exists.")
             result.update(status="verified", message="The selected profile sandbox was removed.")
         else:
-            name = {"libatomic": "libatomic1", "compiler": "build-essential"}[plan["kind"]]
+            name = plan.get("target") or {"libatomic": "libatomic1", "compiler": "build-essential"}[plan["kind"]]
             response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
             if response.returncode or response.stdout.strip() != "installed":
                 raise ValueError("The prerequisite package could not be verified.")

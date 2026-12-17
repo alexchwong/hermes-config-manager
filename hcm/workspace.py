@@ -31,7 +31,7 @@ class Workspace:
         target = Path(value)
         if str(target) != value or self.home not in target.parents or ".." in target.parts:
             raise ValueError("Use an absolute canonical subdirectory of your Linux home.")
-        if self.state.resolve() == target or target in self.state.resolve().parents:
+        if self.state.resolve() in (target, *target.parents) or target in self.state.resolve().parents:
             raise ValueError("The workspace cannot contain the app state directory.")
         root_device = self.home.stat().st_dev
         parent = target.parent.resolve(strict=True)
