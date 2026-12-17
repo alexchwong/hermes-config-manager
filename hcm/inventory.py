@@ -293,6 +293,21 @@ def windows(state):
     return result
 
 
+def studio_paths(home):
+    candidates = [Path("/opt/LM Studio/lm-studio"), Path("/opt/lm-studio/lm-studio"), home / ".local/bin/lm-studio"]
+    for root in (home, home / "Applications", home / "Downloads", home / ".local/bin", Path("/opt")):
+        candidates.extend(p for p in root.glob("*.AppImage") if re.match(r"lm[ _-]?studio", p.name, re.I))
+    return binaries(["lm-studio", "lmstudio"], candidates)
+
+
+def docker_compatibility(api):
+    # Conservative supported baseline: Docker Engine 25 / API 1.44 (Ubuntu 24.04 era).
+    # This comparison is not a socket permissions or sandbox runtime test.
+    if not api or not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}", api):
+        return "Cannot verify"
+    return "Meets API baseline" if tuple(map(int, api.split("."))) >= (1, 44) else "Below API baseline"
+
+
 def scan(home, state, platform):
     assets = maintenance.detected_assets(home, state)
     native = "WSL2" not in platform
@@ -378,10 +393,7 @@ def scan(home, state, platform):
         "Installed" if runtimes else "Unknown" if cli else "Not detected",
         sharedOnly=bool(cli and not runtimes),
     )
-    studio = [Path("/opt/LM Studio/lm-studio"), Path("/opt/lm-studio/lm-studio"), home / ".local/bin/lm-studio"]
-    for root in (home, home / "Applications", home / "Downloads", home / ".local/bin", Path("/opt")):
-        studio.extend(p for p in root.glob("*.AppImage") if re.match(r"lm[ _-]?studio", p.name, re.I))
-    parts["studio"] = component(binaries(["lm-studio", "lmstudio"], studio))
+    parts["studio"] = component(studio_paths(home))
     if native:
         studio_installs = installation_details(parts["studio"]["paths"])
         llm_installs = installation_details(runtimes, directory / "llmster")
@@ -397,13 +409,13 @@ def scan(home, state, platform):
     docker = binaries(
         ["docker", "dockerd"], [Path("/usr/bin/docker"), Path("/usr/sbin/dockerd"), Path("/snap/bin/docker")]
     )
-    engine = (
-        discovery.query([*services.ENGINE, "version", "--format", "{{.Server.Version}}"]) if docker else None
-    )
+    engine_info = discovery.query([*services.ENGINE, "version", "--format",
+                                   "{{.Server.Version}} {{.Server.APIVersion}}"]) if docker else None
+    engine, _, api = (engine_info or "").partition(" ")
     parts["docker"] = component(
         docker,
         "Installed" if assets["docker"] or engine else "Unknown" if docker else "Not detected",
-        version=engine,
+        version=engine or None, compatibility=docker_compatibility(api), engineApi=api or None,
     )
     image = (
         discovery.query([*services.ENGINE, "image", "inspect", "--format", "{{.Id}}", confinement.IMAGE])

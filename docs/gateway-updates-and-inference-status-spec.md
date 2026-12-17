@@ -1,6 +1,13 @@
 # Gateway startup, update offers and local inference status
 
-**Status:** First pass and read-only second phase implemented · **Date:** 2026-12-18 · **Target:** HCM on native Ubuntu
+**Status:** First pass, second phase and confirmed upgrade follow-up implemented · **Date:** 2026-12-18 · **Target:** HCM on native Ubuntu
+
+## Upgrade follow-up
+
+- Native Linux Desktop and Gateway share Hermes Agent's source release result. This does not verify a compiled Desktop build or a running Gateway. HCM links to the official Hermes updater rather than promising an exact release its channel-based updater cannot pin.
+- A newer LM Studio release can be installed alongside existing AppImages. Confirmation binds the architecture-specific URL and the publisher's SHA-512. The download is verified before publication without overwriting any existing file.
+- A newer llmster release can be reviewed for an HCM-managed native layout. Confirmation binds the installer version and SHA-256; changed bytes or local state invalidate the plan before pausing services. Restore the managed service and watchdog state after success or failure. Independently managed installations use the vendor instructions.
+- Docker Engine reports the local server version and API 1.44 compatibility baseline, separately from connection availability. No Engine release check or upgrade action; sandbox image refresh is independent.
 
 ## Second phase — explicit checks and llmster configuration
 

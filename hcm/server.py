@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
                              "remainingCount": len(result.get("remaining", initial_steps))})
-        elif self.path in ("/api/hermes/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result"):
+        elif self.path in ("/api/hermes/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result"):
             job = self.server.vendor_job
             if job is None:
                 self.reply(404, {"error": "No user operation started in this session."})
@@ -168,9 +168,37 @@ class Handler(BaseHTTPRequestHandler):
                 if "WSL2" in self.server.platform:
                     raise ValueError("Available on native Ubuntu only.")
                 if self.path == "/api/versions/check":
-                    self.reply(200, versions.check(request.get("app"), request.get("installed")))
+                    app = request.get("app")
+                    release = versions.check(app, request.get("installed"))
+                    if app == "llm" and release["status"] == "Newer version available":
+                        try:
+                            models.upgrade_layout(self.server.workspace.home, self.server.workspace.state)
+                        except (OSError, ValueError) as error:
+                            release["upgradeReason"] = str(error) if isinstance(error, ValueError) else "HCM could not verify the managed llmster layout."
+                    self.reply(200, release)
                 else:
                     self.reply(200, models.detect(self.server.workspace.home))
+            elif self.path in ("/api/studio-upgrade/plan", "/api/studio-upgrade/apply"):
+                if "WSL2" in self.server.platform:
+                    raise ValueError("Available on native Ubuntu only.")
+                home, state = self.server.workspace.home, self.server.workspace.state
+                if self.path.endswith("/plan"):
+                    plan = versions.studio_plan(home, request.get("targetVersion"))
+                    code = code_for(plan)
+                    self.server.plans.clear()
+                    self.server.plans["studio-upgrade"] = (code, plan)
+                    self.reply(200, {"code": code, **plan})
+                else:
+                    approved = self.server.plans.get("studio-upgrade")
+                    if approved is None or request.get("code") != approved[0]:
+                        raise ValueError("Review the AppImage plan before confirming.")
+                    code, plan = self.server.plans.pop("studio-upgrade")
+                    record = state / f"vendor-{code}.json"
+                    write_record(record, {"status": "pending", "plan": plan})
+                    worker = threading.Thread(target=versions.apply_studio, args=(home, plan, record))
+                    self.server.vendor_job = (worker, record)
+                    worker.start()
+                    self.reply(202, {"status": "pending"})
             elif self.path == "/api/workspace/plan":
                 plan = self.server.workspace.preview(request.get("path"))
                 plan_id = secrets.token_urlsafe(24)

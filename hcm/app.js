@@ -432,6 +432,9 @@
       "package",
       "url",
       "sha256",
+      "sha512",
+      "installedVersion",
+      "targetVersion",
       "disabled",
       "containers",
       "units",
@@ -708,6 +711,21 @@
     }
     return details;
   }
+  function releaseAction(id) {
+    if (data.wsl || !["studio", "llm", "hermes"].includes(id)) return "";
+    const part = data.parts[id], release = part.release;
+    if (part.status !== "Installed" || release?.status !== "Newer version available" || !release.latest) return "";
+    const targetVersion = release.latest;
+    if (id === "hermes")
+      return link("Official Hermes upgrade instructions", "https://hermesagent.com/docs/getting-started/updating");
+    if (id === "studio")
+      return reviewBtn("Upgrade to " + targetVersion, "studio-upgrade", { targetVersion }, "update") +
+        link("Official LM Studio download", "https://lmstudio.ai/download");
+    const guide = link("Official llmster upgrade instructions", "https://lmstudio.ai/docs/cli/daemon/daemon-update");
+    return release.upgradeReason ? guide :
+      reviewBtn("Upgrade to " + targetVersion, "models", { action: "update", source: "native", targetVersion }, "update") + guide;
+  }
+
   function componentDetail(id) {
     if (["group", "linger", "legacy", "wsl", "connection", "keys", "helper"].includes(id)) return systemDetail(id);
     const p = data.parts[id],
@@ -798,13 +816,29 @@
         rows.push([id === "hermes" ? "Version" : "Newest installed version", esc(version || "Unknown")]);
       if (p.release) rows.push(["Latest stable", esc(p.release.latest || "Unavailable")]);
       rows.push(["Update availability", esc(p.release?.status || "Not checked")]);
-      main += btn("Check for updates", async () => {
+      main += releaseAction(id) + btn(p.release ? "Check again" : "Check for updates", async () => {
         p.release = await api("versions/check", { app: id, installed: version });
         render();
       }, "scan");
-    } else if (installed && !p.updateState && !isWindows(id) && !["gateway", "units", "image"].includes(id))
-      rows.push(["Update availability", "Not checked"]);
-    if (id === "docker" && data.assets.docker.length) rows.push(["Packages", esc(data.assets.docker.join(", "))]);
+    }
+    if (!data.wsl && ["desktop", "gateway"].includes(id)) {
+      const agent = data.parts.hermes;
+      const release = agent.release;
+      const inherited = agent.status !== "Installed" ? "Hermes Agent installation not verified" :
+        release?.status === "Newer version available" ? "Update available through Hermes Agent" :
+        release?.status === "Up to date" ? "Hermes Agent source is up to date" : release?.status || "Managed through Hermes Agent";
+      rows.push(["Hermes Agent version", esc(agent.version || "Unknown")]);
+      if (release?.latest) rows.push(["Latest stable (Agent)", esc(release.latest)]);
+      rows.push(["Source update status", esc(inherited)]);
+      main += btn("Hermes Agent details", go(0, 0, "hermes"), "hermes");
+    }
+    if (id === "docker") {
+      if (!p.version) rows.push(["Engine version", "Unknown"]);
+      rows.push(["Engine connection", p.version ? "Available" : "Unavailable"],
+        ["Server API", esc(p.engineApi || "Unknown")],
+        ["HCM compatibility (API 1.44+)", esc(p.compatibility || "Cannot verify")]);
+      if (data.assets.docker.length) rows.push(["Packages", esc(data.assets.docker.join(", "))]);
+    }
     let note = "";
     if (p.sharedOnly)
       note = msg("Only the shared lms command was found. It cannot identify the installed runtime.", "note");
@@ -815,6 +849,9 @@
       note += msg(
         "Install Hermes Agent for the runtime and CLI. It includes Gateway and Linux Desktop code. Set up the optional messaging service or build the graphical app when you need them.",
       );
+    if (id === "hermes" && p.release?.status === "Newer version available")
+      note += msg("Use the vendor updater. HCM cannot pin its release channel to the version shown here.");
+    if (id === "llm" && p.release?.upgradeReason) note += msg(p.release.upgradeReason, "note");
     if (id === "gateway")
       note +=
         msg(
@@ -823,7 +860,7 @@
         actions(
           btn("User linger", go(0, 1, "linger"), "clock", "hc-link"),
           btn("Other services", go(0, 1, "legacy"), "server", "hc-link"),
-          btn("Hermes Agent details", go(0, 0, "hermes"), "hermes", "hc-link"),
+          data.wsl ? btn("Hermes Agent details", go(0, 0, "hermes"), "hermes", "hc-link") : "",
         );
     if (id === "units") note += btn("User linger", go(0, 1, "linger"), "clock", "hc-link");
     if (id === "studio" || id === "llm" || id === "winllm")
@@ -840,7 +877,7 @@
       note += msg("Image refresh is separate from upgrading Docker Engine. Detection requires access to the local engine.");
     if (id === "skill" || id === "setup")
       note += msg("HCM installs both tools together when neither is detected. They can be removed separately.");
-    if (id === "desktop") note += msg("Locations below identify the desktop build, not the Hermes source checkout.");
+    if (id === "desktop") note += msg("Locations below identify the desktop build. Updating Hermes Agent source does not verify that this build has been refreshed.");
     if (p.versionSource === "APT local package lists") note += msg("Local package lists may be stale. Rescan does not refresh them.");
     if (id === "xterm" && !installed)
       note = msg("Ubuntu requires a terminal for sudo. Use Ubuntu’s package manager to install xterm first.", "note");
@@ -946,7 +983,8 @@
     const versions = packageRows(data.parts[id]);
     if (versions.length) intro += section(info(["Version", esc(data.parts[id].version || "Unknown")], ...versions) +
       small("Local package lists may be stale. Rescan does not refresh them."));
-    return formHead("Manage " + name, "Choose an action to review.") + intro + options(...menu);
+    const upgrade = releaseAction(id);
+    return formHead("Manage " + name, "Choose an action to review.") + intro + (upgrade ? actions(upgrade) : "") + options(...menu);
   }
   function retirement(id) {
     let body;

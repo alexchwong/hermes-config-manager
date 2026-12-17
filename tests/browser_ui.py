@@ -45,6 +45,8 @@ def exercise(browser, home, platform):
         result = original_scan(*args)
         parts = result["parts"]
         if native:
+            parts["hermes"].update(status="Installed", version="1.0.4")
+            parts["docker"].update(status="Installed", version="25.0.5", engineApi="1.44", compatibility="Meets API baseline")
             parts["studio"].update(runtime="running", runningVersion="0.4.21-2")
             parts["llm"].update(runtime="running", runningVersion=None)
             system, user = (parts["units"]["scopes"][scope] for scope in ("system", "user"))
@@ -96,14 +98,28 @@ def exercise(browser, home, platform):
             select("LM Studio & llmster")
             if native:
                 def version_check(route):
-                    assert route.request.post_data_json == {"app": "studio", "installed": "0.4.30-2"}
-                    route.fulfill(json={"latest": "0.4.31-1", "status": "Newer version available"})
+                    app = route.request.post_data_json["app"]
+                    installed, latest = {"studio": ("0.4.30-2", "0.4.31-1"), "hermes": ("1.0.4", "1.0.6")}[app]
+                    assert route.request.post_data_json["installed"] == installed
+                    route.fulfill(json={"latest": latest, "status": "Newer version available"})
 
                 page.route("**/api/versions/check", version_check)
                 click("Check for updates")
                 expect(detail).to_contain_text("Newer version available")
                 expect(detail).to_contain_text("0.4.31-1")
-                expect(button("Update")).to_have_count(0)
+                def studio_preview(route):
+                    assert route.request.post_data_json == {"targetVersion": "0.4.31-1"}
+                    route.fulfill(json={"code": "fixture", "targetVersion": "0.4.31-1", "effect": "Keep existing AppImages"})
+
+                page.route("**/api/studio-upgrade/plan", studio_preview)
+                click("Upgrade to 0.4.31-1")
+                expect(detail).to_contain_text("Keep existing AppImages")
+                click("Cancel")
+                select("Docker & sandbox")
+                expect(detail).to_contain_text("Meets API baseline")
+                expect(detail).not_to_contain_text("Update availability")
+                expect(button("Check for updates")).to_have_count(0)
+                select("LM Studio & llmster")
             else:
                 expect(button("Check for updates")).to_have_count(0)
             click("llmster (WSL)" if "WSL2" in platform else "llmster")
@@ -121,12 +137,18 @@ def exercise(browser, home, platform):
                 expect(detail).not_to_contain_text("Newest installed")
                 select("Hermes")
             else:
+                click("Check for updates")
+                expect(detail.get_by_role("link", name="Official Hermes upgrade instructions")).to_be_visible()
+                click("Gateway")
+                expect(detail).to_contain_text("Update available through Hermes Agent")
                 def desktop_preview(route):
                     assert route.request.post_data_json == {"kind": "desktop"}
                     route.fulfill(json={"kind": "desktop", "code": "fixture", "effect": "Desktop preview"})
 
                 page.route("**/api/service/plan", desktop_preview)
                 click("Desktop")
+                expect(detail).to_contain_text("Update available through Hermes Agent")
+                expect(detail).to_contain_text("1.0.6")
                 click("Build and launch")
                 expect(detail).to_contain_text("Desktop preview")
                 click("Cancel")

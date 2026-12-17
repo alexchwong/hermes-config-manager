@@ -2,10 +2,12 @@
 import argparse
 from copy import deepcopy
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+from hcm import versions
 from hcm.agent_tooling import write_file
 from hcm.agents import vendor_environment
 from hcm.confinement import load_config, private_text
@@ -299,7 +302,69 @@ def windows_distro():
     return distro
 
 
-def installer_plan(home, state, platform, action, source):
+def upgrade_layout(home, state):
+    root = home / ".lmstudio"
+    if os.path.lexists(home / ".lmstudio-home-pointer"):
+        raise ValueError("A custom LM Studio home is outside the managed upgrade path.")
+    binary = Path(cli(home))
+    runtime_root = root / "llmster"
+    for path in (root, binary.parent, binary, runtime_root):
+        info = path.lstat()
+        if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError("The llmster installation is not in an owner-controlled layout.")
+    if current(state)["source"] != "native":
+        raise ValueError("HCM can upgrade only its configured native llmster source.")
+    for name, contents in unit_files(state).items():
+        path = unit_path(home, name)
+        if private_text(path, 16384) != contents:
+            raise ValueError("The model units do not match HCM's managed definitions.")
+        raw = query([*USER_SYSTEMCTL, "show", "--property=LoadState,FragmentPath,DropInPaths,NeedDaemonReload", name])
+        fields = dict(line.split("=", 1) for line in (raw or "").splitlines() if "=" in line)
+        if fields != {"LoadState": "loaded", "FragmentPath": str(path), "DropInPaths": "", "NeedDaemonReload": "no"}:
+            raise ValueError("A managed llmster unit has overrides, pending changes, or an unverified definition.")
+    for name in ("lmstudio.service", "lms-watchdog.timer"):
+        active = query(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", name], returncodes=(0, 1, 4))
+        if active != "inactive":
+            raise ValueError("An independent system service or watchdog is active or could not be checked.")
+    return str(binary)
+
+
+def managed_runtime(home):
+    root = home / ".lmstudio/llmster"
+    if any(os.path.lexists(path) for path in (root / "llmster", root.parent / "bin/llmster", *root.glob("*/*/llmster"))):
+        raise ValueError("A nonstandard llmster runtime makes the upgrade target ambiguous.")
+    entries = []
+    for directory in root.iterdir():
+        binary = directory / "llmster"
+        if not os.path.lexists(binary):
+            continue
+        for path in (directory, binary):
+            info = path.lstat()
+            expected_type = stat.S_ISDIR if path == directory else stat.S_ISREG
+            if not expected_type(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError("A llmster runtime is not in a verified owner-controlled layout.")
+        if not re.fullmatch(versions.BUILD, directory.name):
+            raise ValueError("The installed llmster version cannot be verified.")
+        entries.append(directory.name)
+    if not entries:
+        raise ValueError("No versioned llmster runtime could be verified.")
+    newest = max(entries, key=lambda value: tuple(map(int, re.split(r"[.-]", value))))
+    if any(versions.comparison("llm", value, newest) == "Comparison unavailable" for value in entries):
+        raise ValueError("Installed llmster versions could not be ordered.")
+    return newest
+
+
+def update_script():
+    try:
+        text = versions.fetch("lmstudio.ai", "/install.sh")
+    except (OSError, http.client.HTTPException) as error:
+        raise ValueError("The official llmster installer could not be verified.") from error
+    if not text.startswith("#!") or not versions.llmster_release(text):
+        raise ValueError("The official llmster installer did not declare a supported version.")
+    return text.encode("utf-8")
+
+
+def installer_plan(home, state, platform, action, source, target=None, script=None):
     allowed = {"wsl", "windows-llmster"} if "WSL2" in platform else {"native"}
     if not isinstance(source, str) or source not in allowed:
         raise ValueError("Choose the llmster source on the host where you want to install it.")
@@ -319,20 +384,22 @@ def installer_plan(home, state, platform, action, source):
         if os.path.lexists(home / ".lmstudio/bin/lms"):
             raise ValueError("An lms command already exists in the vendor location. Use the update preview for an existing managed Linux source.")
         return plan
-    if current(state)["source"] != source:
-        raise ValueError("Configure this Linux source before updating it.")
-    binary = cli(home)
-    for name, contents in unit_files(state).items():
-        if private_text(unit_path(home, name), 16384) != contents:
-            raise ValueError("Repair the managed model units before updating.")
-    if query(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", "lmstudio.service"]) != "inactive":
-        raise ValueError("Resolve the system llmster service state before updating the managed source.")
+    if source != "native":
+        raise ValueError("Use the official upgrade instructions on this host.")
+    binary = upgrade_layout(home, state)
+    installed = managed_runtime(home)
+    script = update_script() if script is None else script
+    release = versions.llmster_release(script.decode("utf-8"))
+    if release != target or versions.comparison("llm", installed, release) != "Newer version available":
+        raise ValueError("The installed or offered llmster version changed. Rescan and check again.")
     before = {}
-    for unit in (TIMER, SERVICE):
+    for unit in (TIMER, WATCHDOG, SERVICE):
         active = query([*USER_SYSTEMCTL, "show", "-p", "ActiveState", "--value", unit])
         if active not in {"active", "inactive"}:
             raise ValueError(f"Inspect the uncertain state of {unit} before updating.")
         before[unit] = active
+    if before[WATCHDOG] != "inactive":
+        raise ValueError("The watchdog is running a check. Retry when it is idle.")
     daemon = daemon_identity(binary)
     if daemon is not None:
         try:
@@ -343,8 +410,9 @@ def installer_plan(home, state, platform, action, source):
             raise ValueError("Stop the unmanaged llmster daemon before updating.")
     pause = [[*USER_SYSTEMCTL, "stop", unit] for unit in (TIMER, WATCHDOG, SERVICE)]
     restore = [[*USER_SYSTEMCTL, "start", unit] for unit in (SERVICE, TIMER) if before[unit] == "active"]
-    plan.update(binary=binary, before=before, pause=pause, restore=restore, argv=[*pause, INSTALLER_COMMAND, *restore],
-                effect="Pause the managed watchdog and service, run the official installer, then restore the prior running state.")
+    plan.update(binary=binary, daemon=daemon, before=before, pause=pause, restore=restore, argv=[*pause, INSTALLER_COMMAND, *restore],
+                installedVersion=installed, targetVersion=release, sha256=hashlib.sha256(script).hexdigest(),
+                effect="Pause the managed watchdog and service, run the confirmed versioned vendor installer, then restore the prior running state.")
     return plan
 
 
@@ -356,14 +424,15 @@ class InstallerRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, response, code, message, headers, destination)
 
 
-def run_installer(home, state):
+def run_installer(home, state, source=None):
     with tempfile.TemporaryDirectory(prefix="hcm-llmster-", dir=state) as directory:
         root = Path(directory)
         tools = root / "tools"
         tool_path(tools)
-        opener = urllib.request.build_opener(InstallerRedirect())
-        with opener.open(INSTALLER_URL, timeout=30) as response:
-            source = response.read(1024 * 1024 + 1)
+        if source is None:
+            opener = urllib.request.build_opener(InstallerRedirect())
+            with opener.open(INSTALLER_URL, timeout=30) as response:
+                source = response.read(1024 * 1024 + 1)
         if not source.startswith(b"#!") or len(source) > 1024 * 1024:
             raise ValueError("The official installer did not return a supported shell script.")
         script = root / "install.sh"
@@ -379,7 +448,8 @@ def run_installer(home, state):
 
 
 def apply_installer(home, state, platform, plan):
-    if installer_plan(home, state, platform, plan["action"], plan["entry"]["source"]) != plan:
+    script = update_script() if plan["action"] == "update" else None
+    if installer_plan(home, state, platform, plan["action"], plan["entry"]["source"], plan.get("targetVersion"), script) != plan:
         raise ValueError("The installer or service state changed after preview. Review a new plan.")
     if "windowsCommand" in plan:
         return "Run the displayed PowerShell command to install llmster on Windows."
@@ -392,13 +462,24 @@ def apply_installer(home, state, platform, plan):
             call(argv, timeout=160)
         if daemon_identity(plan["binary"]) is not None:
             raise ValueError("An llmster daemon is still running. The installer was not started.")
-        run_installer(home, state)
+        upgrade_layout(home, state)
+        run_installer(home, state, script)
+        if managed_runtime(home) != plan["targetVersion"]:
+            raise ValueError("The confirmed llmster version could not be verified after installation.")
     except (ValueError, OSError, subprocess.SubprocessError) as failure:
         error = failure
     try:
+        problems = []
         for argv in plan["restore"]:
-            call(argv, timeout=165)
+            try:
+                call(argv, timeout=165)
+            except (ValueError, OSError, subprocess.SubprocessError) as failure:
+                problems.append(failure)
+        if problems:
+            raise ValueError("A managed service or watchdog could not be restarted.") from problems[0]
         for unit, expected in plan["before"].items():
+            if unit == WATCHDOG and plan["before"][TIMER] == "active":
+                continue  # A restored timer may already be running a check.
             if query([*USER_SYSTEMCTL, "show", "-p", "ActiveState", "--value", unit]) != expected:
                 raise ValueError("The previous service state could not be confirmed.")
         if plan["before"][SERVICE] == "active":
@@ -416,7 +497,7 @@ def apply_installer(home, state, platform, plan):
 def preview(home, state, platform, data):
     action = data.get("action")
     if action in ("install", "update"):
-        return installer_plan(home, state, platform, action, data.get("source"))
+        return installer_plan(home, state, platform, action, data.get("source"), data.get("targetVersion"))
     active = current(state)
     if action == "configure-profile":
         if active["source"] in {"unconfigured", "cloud"}:
@@ -517,13 +598,18 @@ def call(argv, timeout=45):
 def daemon_identity(binary):
     raw = query([binary, "daemon", "status", "--json"])
     status = json.loads(raw or "{}")
+    if not isinstance(status, dict):
+        raise ValueError("The llmster daemon identity could not be verified.")
     if status.get("status") == "not-running":
         return None
     pid = status.get("pid")
     if status.get("status") != "running" or status.get("isDaemon") is not True or type(pid) is not int or pid <= 0:
         raise ValueError("The llmster daemon identity could not be verified.")
     statline = Path(f"/proc/{pid}/stat").read_text()
-    start_time = statline.rsplit(")", 1)[1].split()[19]
+    try:
+        start_time = statline.rsplit(")", 1)[1].split()[19]
+    except IndexError:
+        raise ValueError("The llmster daemon identity could not be verified.") from None
     return {"pid": pid, "startTime": start_time}
 
 

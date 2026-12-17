@@ -77,7 +77,9 @@ The Local or Cloud badge is inferred from the model provider and endpoint. It is
 
 For managed Linux inference, install llmster under **Components → LM Studio & llmster**. On native Ubuntu, use the separate LM Studio app to tune models loaded in that app. **Rescan** refreshes installed paths and versions, observed desktop and llmster processes, and the separate system and HCM user service/watchdog states. Process observations do not verify endpoint readiness.
 
-On native Ubuntu, **Check for updates** contacts LM Studio or GitHub only when clicked. It compares the newest identifiable local installation of LM Studio or llmster, or the installed Hermes Agent version, with the vendor release. It does not install software. Rescan clears the result.
+On native Ubuntu, **Check for updates** compares LM Studio, llmster or Hermes Agent with the official stable release. Rescan stays offline and clears the result. Linux Desktop and Gateway show the Hermes Agent source result, not a claim that their built or running code is current. Use the official Hermes upgrade instructions from the Agent panel. A confirmed LM Studio upgrade verifies the publisher's checksum and adds a new AppImage without replacing or launching an existing copy. Managed llmster upgrades pause and restore HCM's services; independently managed installations use the vendor instructions instead.
+
+Docker Engine reports whether its local server API meets HCM's API 1.44 baseline and whether the connection is available. HCM does not check or offer Docker Engine upgrades. Sandbox image refresh is separate from the Engine.
 
 In **Inference → Configure** on native Ubuntu, select an available model from the verified local llmster server or enter the key manually. **Refresh models** repeats detection without starting the server or loading a model. Compare model limits, loaded settings and saved values before reviewing. GPU KV-cache placement does not indicate how many model layers run on the GPU. Unknown values are not measurements of zero. If detection is unavailable, use the exact key from `lms ls`.
 
