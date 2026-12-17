@@ -457,9 +457,11 @@ def serve(home, state, label, no_open):
             pass
         url = f"http://{server.authority}/#{server.token}"
         print(url, flush=True)
-        opener = shutil.which("xdg-open")
-        if opener and not no_open and "WSL2" not in label:
-            subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wsl = "WSL2" in label
+        opener = shutil.which("powershell.exe" if wsl else "xdg-open")
+        if opener and not no_open:
+            args = ["-NoProfile", "-Command", f"Start-Process '{url}'"] if wsl else [url]
+            subprocess.Popen([opener, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         server.serve_forever()
     return 0
 
