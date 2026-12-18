@@ -183,6 +183,21 @@ class ManagedDocker:
     def image(self):
         return self.resolve_image(IMAGE)
 
+    def compatible_platform_image(self, current):
+        if self.image() != current:
+            raise RuntimeRefused("The indexed image changed after verification.")
+        selected = self.resolve_image(platform_image())
+        original = inspect("image", IMAGE)
+        platform = inspect("image", platform_image())
+        fields = ("Os", "Architecture", "Variant", "Config", "RootFS")
+        layers = original.get("RootFS") or {}
+        if (original.get("Id") != current or platform.get("Id") != selected
+                or original.get("Os") != "linux" or not original.get("Architecture")
+                or not isinstance(original.get("Config"), dict) or not layers.get("Layers")
+                or any(original.get(key) != platform.get(key) for key in fields)):
+            raise RuntimeRefused("The platform manifest does not match the indexed image contents.")
+        return selected
+
     def volume(self, root, role):
         name = VOLUMES[role]
         volume = inspect("volume", name)
@@ -210,16 +225,21 @@ class ManagedDocker:
         container = inspect("container", policy["name"])
         host = container.get("HostConfig", {})
         config = container.get("Config", {})
+        selected = container.get("Image")
+        if selected != image:
+            if (config.get("Image", "").removeprefix("docker.io/") != platform_image().removeprefix("docker.io/")
+                    or selected != self.compatible_platform_image(image)):
+                raise RuntimeRefused("The selected runtime image differs from the reviewed image contents.")
         mounts = {(entry.get("Type"), entry.get("Name") or entry.get("Source"), entry.get("Destination"), entry.get("RW")) for entry in container.get("Mounts", [])}
         expected = {("volume", VOLUMES[key], target, write) for key, (target, write) in policy["volumes"].items()}
         expected.add(("bind", str(POLICY / role), "/etc/hermes", False))
         networks = container.get("NetworkSettings", {}).get("Networks") or {}
         cloud_id = self.network() if role == "cloud" else None
-        inherited = inspect("image", image)["Config"].get("Env") or []
+        inherited = inspect("image", selected)["Config"].get("Env") or []
         expected_env = [entry for entry in inherited if not entry.startswith(("HOME=", "HERMES_WRITE_SAFE_ROOT="))]
         if sorted(config.get("Env") or []) != sorted(expected_env + role_environment(role)):
             raise RuntimeRefused("The selected runtime inherited unapproved settings or store rights.")
-        if (container.get("Image") != image or config.get("Labels", {}).get(LABEL) != self.installation
+        if (config.get("Labels", {}).get(LABEL) != self.installation
                 or config.get("User") != f"{AGENT[0]}:{AGENT[1]}" or config.get("Cmd") != GATEWAY_ARGS
                 or config.get("Entrypoint") != [GATEWAY] or not host.get("Init") or host.get("GroupAdd")
                 or host.get("NetworkMode") != policy["network"] or set(networks) != {policy["network"]}

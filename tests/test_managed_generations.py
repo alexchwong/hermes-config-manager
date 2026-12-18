@@ -3,9 +3,9 @@ from pathlib import Path
 import secrets
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from hcm import managed_backup, managed_runtime
+from hcm import managed_backup, managed_runtime, managed_service
 from hcm.privilege import current_plan, managed_plan
 
 
@@ -79,3 +79,30 @@ class GenerationTest(unittest.TestCase):
         self.assertEqual(plan["actions"][0][-2:], ["--backup", selected])
         with self.assertRaises(ValueError):
             managed_plan(self.root, "a" * 32, "restore", "b" * 64, backup="../unrelated")
+
+
+    def test_reviewed_start_resets_only_the_managed_services_rate_counter(self):
+        command = [managed_service.SYSTEMD]
+        unit = managed_service.SERVICE
+        with patch("hcm.managed_service.subprocess.run") as run:
+            managed_service.start_after_review()
+        self.assertEqual(run.call_args_list, [
+            call([*command, "reset-failed", unit], check=True, timeout=30),
+            call([*command, "start", unit], check=True, timeout=190),
+        ])
+
+    def test_platform_migration_compares_configuration_and_layers_across_engine_image_ids(self):
+        runtime = managed_runtime.ManagedDocker(1000, "a" * 32)
+        target = managed_runtime.platform_image()
+        image = {"Id": "index-id", "Os": "linux", "Architecture": "amd64",
+                 "Config": {"Env": ["EXAMPLE=1"]}, "RootFS": {"Type": "layers", "Layers": ["layer-id"]}}
+        equivalent = {**image, "Id": "manifest-id"}
+        with patch.object(runtime, "resolve_image", side_effect=lambda ref: {
+            managed_runtime.IMAGE: image["Id"], target: equivalent["Id"]
+        }[ref]), patch.object(managed_runtime, "inspect", side_effect=lambda _, ref: {
+            managed_runtime.IMAGE: image, target: equivalent
+        }[ref]):
+            self.assertEqual(runtime.compatible_platform_image("index-id"), "manifest-id")
+            equivalent["RootFS"] = {"Type": "layers", "Layers": ["different-layer"]}
+            with self.assertRaises(managed_runtime.RuntimeRefused):
+                runtime.compatible_platform_image("index-id")

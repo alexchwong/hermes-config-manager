@@ -2,7 +2,7 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
-from hcm.managed_runtime import GATEWAY, POLICY, LABEL, RuntimeRefused, ManagedDocker, ROLES, VOLUMES
+from hcm.managed_runtime import GATEWAY, POLICY, LABEL, RuntimeRefused, ManagedDocker, ROLES, VOLUMES, platform_image
 
 
 class RuntimeInspectionTest(unittest.TestCase):
@@ -28,6 +28,18 @@ class RuntimeInspectionTest(unittest.TestCase):
                                   "Destination": "/etc/hermes", "RW": False})
         with patch("hcm.managed_runtime.inspect", return_value=runtime):
             self.assertEqual(controller.role("local", image), runtime)
+
+        alternative = deepcopy(runtime)
+        manifest_id = "sha256:" + "c" * 64
+        alternative["Image"] = manifest_id
+        alternative["Config"]["Image"] = platform_image()
+        with patch("hcm.managed_runtime.inspect", return_value=alternative), \
+             patch.object(controller, "compatible_platform_image", return_value=manifest_id) as verify:
+            self.assertEqual(controller.role("local", image), alternative)
+            verify.assert_called_once_with(image)
+            alternative["Config"]["Image"] = "unapproved:latest"
+            with self.assertRaises(RuntimeRefused):
+                controller.role("local", image)
 
         wrong = []
         for section, key, value in [("Config", "User", "root"), ("Config", "Env", ["HERMES_WRITE_SAFE_ROOT=/opt/data:/library/files"]), ("HostConfig", "CapAdd", ["CAP_CHOWN"]),

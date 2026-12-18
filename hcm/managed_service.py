@@ -351,11 +351,8 @@ def replace_storage_metadata(runtime, root, source, expected, *, rebind):
 def image_migration(guard, transaction):
     runtime = guard.runtime
     name = managed_runtime.platform_image()
-    # The immutable platform manifest must resolve to the same verified image
-    # configuration and layers as the indexed image. A version change needs a
-    # separate, qualified compatibility rule before it is eligible.
-    if runtime.resolve_image(name) != guard.expected["image"]:
-        raise PermissionError("The platform manifest resolves to different image content.")
+    # Image IDs can name different OCI descriptors for identical content.
+    runtime.compatible_platform_image(guard.expected["image"])
     for role, identity in guard.expected["roles"].items():
         archived = "hcm-previous-" + transaction + "-" + role
         managed_runtime.run_engine("rename", identity, archived)
@@ -458,6 +455,13 @@ def recover_data(guard, reviewed):
     publish_data_boundary(guard, journal, record["before"])
 
 
+def start_after_review(*, restart=False):
+    # Reset the rate counter only for this explicitly reviewed start. Keep
+    # systemd's normal limits for automatic retries and failed startups.
+    subprocess.run([SYSTEMD, "reset-failed", SERVICE], check=True, timeout=30)
+    subprocess.run([SYSTEMD, "restart" if restart else "start", SERVICE], check=True, timeout=190)
+
+
 def maintain(reviewed, role=None, names=None, credential_profile=None, remove_profile=None, recheck=False,
              update=None, data_operation=None, restore=None, image=None, rollback=False):
     account = pwd.getpwuid(int(os.environ.get("SUDO_UID", "0")))
@@ -474,7 +478,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                 raise PermissionError("The interrupted transaction changed after review.")
             subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
             recover_data(guard, reviewed)
-            subprocess.run([SYSTEMD, "start", SERVICE], check=True, timeout=190)
+            start_after_review()
             return
         if pending_maintenance():
             raise PermissionError("Interrupted maintenance requires reviewed recovery.")
@@ -491,7 +495,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                 raise ValueError("Package unchanged, incompatible or outside the approved review.")
         if recheck:
             managed_guard.review_incident(guard, reviewed)
-            subprocess.run([SYSTEMD, "restart", SERVICE], check=True, timeout=190)
+            start_after_review(restart=True)
             return
         if role is not None:
             root = managed_runtime.verify_daemon(config["owner"])
@@ -520,8 +524,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                    == target.removeprefix("docker.io/") for role in managed_runtime.ROLES):
                 raise ValueError("Both verified runtimes already use the approved platform manifest.")
             managed_runtime.run_engine("image", "pull", target, timeout=900)
-            if runtime.resolve_image(target) != guard.expected["image"]:
-                raise PermissionError("The platform manifest resolves to different image content.")
+            runtime.compatible_platform_image(guard.expected["image"])
             guard.check()
         worker = guard.copier(CODE)
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
@@ -549,7 +552,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                     recover_data(guard, managed_guard.reference(managed_guard.private_record(journal)))
                 else:
                     guard.check()
-                subprocess.run([SYSTEMD, "start", SERVICE], check=True, timeout=190)
+                start_after_review()
                 raise
         elif update:
             update_service(guard, saved, update)
@@ -582,7 +585,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
             guard.check()
             journal.unlink()
             os.fsync(state)
-        subprocess.run([SYSTEMD, "start", SERVICE], check=True, timeout=190)
+        start_after_review()
 
 
 def serve():
