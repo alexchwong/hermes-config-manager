@@ -1,14 +1,10 @@
 #!/bin/sh
-# Run on an ephemeral native Ubuntu runner. Trace the product installer path.
+# Run on an ephemeral native Ubuntu runner. Trace ordinary GUI requests.
 set -eu
 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=25 update -qq
 sudo apt-get install -y -qq strace libatomic1 xauth xvfb git curl dbus-user-session iproute2 >/dev/null
-desktop="${HCM_QUALIFY_DESKTOP:-0}"
 agents="${HCM_QUALIFY_AGENTS:-0}"
 removal="${HCM_QUALIFY_PROFILE_REMOVAL:-0}"
-if [ "$desktop" = 1 ]; then
-    sudo apt-get install -y -qq build-essential xdotool libgtk-3-0t64 libnss3 libasound2t64 >/dev/null
-fi
 sudo useradd -m -s /bin/bash hcmvendor
 if [ "$agents" = 1 ] || [ "$removal" = 1 ]; then
     sudo apt-get install -y -qq python3-yaml >/dev/null
@@ -38,11 +34,11 @@ fi
 sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$manager_socket"     systemctl --user show-environment >/dev/null
 status=0
 sudo -u hcmvendor env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$manager_socket" \
-    HCM_QUALIFY_DESKTOP="$desktop" HCM_QUALIFY_AGENTS="$agents" HCM_QUALIFY_PROFILE_REMOVAL="$removal" PYTHONUNBUFFERED=1 \
+    HCM_QUALIFY_AGENTS="$agents" HCM_QUALIFY_PROFILE_REMOVAL="$removal" PYTHONUNBUFFERED=1 \
     xvfb-run -a strace -qq -f -e trace=execve,execveat \
     -o /home/hcmvendor/exec.trace python3 tests/vendor_gui.py || status=$?
 if sudo grep -Eq 'execve(at)?\([^)]*/sudo(-rs|edit)?"' /home/hcmvendor/exec.trace; then
-    echo "Refused: product installer path attempted to execute sudo."
+    echo "Refused: an ordinary GUI request attempted to execute sudo."
     exit 1
 fi
 exit "$status"

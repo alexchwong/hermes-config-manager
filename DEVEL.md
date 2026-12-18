@@ -24,7 +24,7 @@ With the local Docker engine and the `ubuntu:24.04` image available, run `PYTHON
 
 Run the full offline checks locally before each commit. Use `./tests/offline.sh` with PowerShell 7 available as `pwsh` or set `HCM_TEST_PWSH` to its executable. For the current candidate, set `HCM_SKIP_MODEL_TESTS=1` to apply the owner’s llmster and GGUF testing waiver, as routine CI does. Native Windows CI also exercises the helper logic under Windows PowerShell 5.1.
 
-Routine pushes and pull requests run offline CI. Run the heavier Ubuntu checks for the candidate slice revision only. Until the workflow reaches the default branch, include `[qualify slice 1]` in the selected `devel` commit message to run them. Use `[qualify gateway]` for the contained installer and gateway check or `[qualify sudo]` for the policy fixtures. The installer and sandbox checks download Hermes or its Docker image. Use `[qualify slice 4]` for the disposable system gateway removal and popup check on Ubuntu. That job uses a small service fixture.
+Routine pushes and pull requests run offline CI. Run the heavier Ubuntu checks for the candidate slice revision only. Until the workflow reaches the default branch, include `[qualify slice 1]` in the selected `devel` commit message to run them. Use `[qualify gateway]` for the retired host route checks and the active contained Hermes worker or `[qualify sudo]` for the policy fixtures. The contained worker and sandbox checks download their pinned images. Use `[qualify slice 4]` for the disposable system gateway removal and popup check on Ubuntu. That job uses a small service fixture.
 
 Build a local candidate with `python3 tools/build-zip.py /tmp/hermes-config-manager.zip`. The archive uses an explicit file list and excludes private inputs.
 
