@@ -19,7 +19,7 @@ if [ "$agents" = 1 ] || [ "$removal" = 1 ]; then
     sudo -u hcmvendor /usr/bin/docker --host unix:///var/run/docker.sock pull nousresearch/hermes-sandbox:desktop
 fi
 sudo install -d -o hcmvendor -g hcmvendor /home/hcmvendor/fixture
-sudo cp -R assets hcm tests hermes-config-manager /home/hcmvendor/fixture/
+sudo cp -R hcm tests hermes-config-manager /home/hcmvendor/fixture/
 sudo chown -R hcmvendor:hcmvendor /home/hcmvendor/fixture
 cd /home/hcmvendor/fixture
 sudo loginctl enable-linger hcmvendor

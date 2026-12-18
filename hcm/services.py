@@ -397,6 +397,40 @@ def restore_gateway_backup(home, record, expected, modes, profile="default"):
         raise ValueError("Restored gateway configuration did not verify.")
 
 
+def managed_desktop_environment(directory, role, port, token, display):
+    """Prepare a fresh remote-only Desktop session for a reviewed gateway."""
+    if role not in ("cloud", "local") or type(port) is not int or not 0 < port < 65536:
+        raise ValueError("Choose one verified managed gateway.")
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{24,128}", token):
+        raise ValueError("A separate Desktop gateway credential is required.")
+    directory = Path(directory)
+    found = directory.lstat()
+    if (not directory.is_absolute() or directory.resolve(strict=True) != directory
+            or os.getuid() == 0 or found.st_uid != os.getuid()
+            or not stat.S_ISDIR(found.st_mode) or stat.S_IMODE(found.st_mode) != 0o700):
+        raise PermissionError("The Desktop session must be private to the ordinary login.")
+    # A new directory prevents old per-profile gateway choices taking precedence
+    # over the environment's reviewed connection.
+    if any(directory.iterdir()):
+        raise ValueError("Use fresh Desktop client state to avoid stale gateway choices.")
+    home = directory / "home"
+    user_data = directory / role
+    for path in (home, user_data):
+        path.mkdir(mode=0o700)
+    allowed = {"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+               "LANG", "LC_ALL"}
+    url = f"http://127.0.0.1:{port}"
+    # The native roster also reads the connection registry. The environment
+    # override alone can leave profile-level requests assigned to This Device.
+    write_record(user_data / "connection.json",
+                 {"mode": "remote", "remote": {"url": url, "token": token, "authMode": "token"}, "profiles": {}})
+    return {**{key: value for key, value in display.items() if key in allowed},
+            "HOME": str(home), "PATH": HOST_TOOLS,
+            "HERMES_DESKTOP_USER_DATA_DIR": str(user_data),
+            "HERMES_DESKTOP_REMOTE_URL": url,
+            "HERMES_DESKTOP_REMOTE_TOKEN": token}
+
+
 def cleanup_desktop_tools(process, tools):
     process.wait()
     shutil.rmtree(tools, ignore_errors=True)

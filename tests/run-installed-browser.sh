@@ -146,4 +146,5 @@ browser_test --verify "$fixture/created"
 echo "PASS service identity drift revoked both stores until reviewed recovery"
 
 python3 tests/installed_maintenance.py --disposable
+python3 tests/installed_model_route.py --disposable "$owner"
 browser_test --verify "$fixture/created"

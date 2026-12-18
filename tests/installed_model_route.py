@@ -1,0 +1,153 @@
+"""Exercise each Linux vendor protocol through the installed protected service."""
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import pwd
+import select
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from hcm import managed_guard, managed_runtime
+from hcm.managed_service import CODE, MODEL_ROUTE, SERVICE, STATE, model_reference
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_vendor_model_route import MODEL, TOKEN, VENDOR
+
+
+def command(owner, *arguments):
+    return ["/usr/bin/env", f"SUDO_UID={owner.pw_uid}", "/usr/bin/python3", "-I",
+            str(CODE / "hcm/managed_service.py"), *arguments]
+
+
+def review_route():
+    previous = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
+    return model_reference(managed_guard.private_record(STATE / "boundary.json"), previous)
+
+
+def binding(owner, source, port, pid, executable):
+    review = review_route()
+    args = command(owner, "model-bind", review, "--environment", "local", "--source", source, "--pid", str(pid),
+                   "--port", str(port))
+    if source == "lmstudio":
+        with executable.open("rb") as binary:
+            args.extend(("--digest", hashlib.file_digest(binary, "sha256").hexdigest()))
+    child, terminal = pty.fork()
+    if not child:
+        os.execv(args[0], args)
+    try:
+        transcript = b""
+        deadline = time.monotonic() + 220
+        for prompt, answer in ((b"Exact loaded model ID: ", MODEL), (b"Type the environment name to approve: ", "local"),
+                               (b"Dedicated vendor API token: ", TOKEN)):
+            while prompt not in transcript:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
+                    raise AssertionError("The reviewed model binding did not prompt in time.")
+                try:
+                    transcript += os.read(terminal, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    raise AssertionError("The reviewed binding terminated before the prompt.") from error
+            os.write(terminal, (answer + "\n").encode())
+        while time.monotonic() < deadline and select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
+            try:
+                if not os.read(terminal, 4096):
+                    break
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                break
+        else:
+            raise AssertionError("The binding did not finish within the test deadline.")
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0, "The reviewed binding was refused."
+    finally:
+        os.close(terminal)
+
+
+def wait_until_stopped(identity):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if not managed_runtime.inspect("container", identity)["State"]["Running"]:
+            return
+        time.sleep(1)
+    raise AssertionError("A changed model instance did not stop the approved environment.")
+
+
+def confirm_generation(identity, port, marker):
+    interpreter = "/opt/hermes/.venv/bin/python"
+    probe = """from http.client import HTTPConnection
+import json, sys
+con = HTTPConnection("127.0.0.1", 1123, timeout=10)
+data = {"model": sys.argv[1], "messages": [{"role": "user", "content": sys.argv[2]}]}
+con.request("POST", "/v1/chat/completions", json.dumps(data), {"Content-Type": "application/json"})
+response = con.getresponse()
+assert response.status == int(sys.argv[3]), response.status
+if response.status == 200:
+    assert json.load(response)["choices"][0]["message"]["content"] == "PINE"
+"""
+    for model, expected in (("unapproved", 403), (MODEL, 200)):
+        managed_runtime.run_engine("exec", identity, interpreter, "-I", "-c", probe, model, marker,
+                                   str(expected), timeout=30)
+    # No direct host listener exists in the disconnected Local network.
+    denied = """import socket, sys
+socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2)
+"""
+    result = subprocess.run([managed_runtime.DOCKER, "exec", identity, interpreter, "-I", "-c", denied, str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    assert result.returncode
+
+
+def exercise(owner, identity, source):
+    home = Path(owner.pw_dir)
+    target = home / (".lmstudio/bin/llmster" if source == "llmster" else "lm-studio")
+    if target.parent != home:
+        subprocess.run(["runuser", "-u", owner.pw_name, "--", "mkdir", "-p", str(target.parent)], check=True)
+    shutil.copyfile("/usr/bin/python3", target)
+    settings = home / f"{source}-loaded"
+    received = home / f"{source}-received"
+    settings.write_text("2048")
+    target.chmod(0o700)
+    for path in (target, settings):
+        os.chown(path, owner.pw_uid, owner.pw_gid)
+    args = ["runuser", "-u", owner.pw_name, "--", str(target), "-c", VENDOR, "127.0.0.1", str(settings), str(received)]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
+            port, pid = map(int, process.stdout.readline().split())
+            binding(owner, source, port, pid, target)
+            marker = f"private {source} marker"
+            confirm_generation(identity, port, marker)
+            assert received.read_text() == marker + "\n"
+            control = managed_guard.private_record(STATE / "model-route.json")
+            assert control["source"] == source and control["role"] == "local"
+            assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
+            settings.write_text("4096")
+            wait_until_stopped(identity)
+            assert received.read_text() == marker + "\n"
+            subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True)
+            subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
+            print(f"PASS installed service protected {source} generation and stopped on model drift", flush=True)
+        finally:
+            process.terminate()
+
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 3 or sys.argv[1] != "--disposable":
+        raise SystemExit("Use --disposable OWNER on the disposable installed-service test host.")
+    owner = pwd.getpwnam(sys.argv[2])
+    boundary = managed_guard.private_record(STATE / "boundary.json")
+    for source in ("llmster", "lmstudio"):
+        exercise(owner, boundary["roles"]["local"], source)
+    assert not (STATE / "incident.json").exists()
+
+
+if __name__ == "__main__":
+    main()

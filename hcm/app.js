@@ -1109,12 +1109,17 @@
     const rows = roles.map(([role, name, sub]) => {
       const observed = evidence.environments?.find(({environment}) => environment === role);
       return item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn",
-        observed?.ready ? "Ready" : "Blocked");
+        observed?.ready ? "Ready" : observed?.modelReady ? "Model ready" : "Blocked");
     });
     return [
       list(rows.join("")),
       title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
         section(msg(record?.reason || "The protected system service is unavailable.")) +
+        (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
+        (evidence.modelReference && record && (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?
+          actions(reviewBtn(record.modelConfigured ? "Review model stop" : "Connect Linux model server", "managed", {
+            operation: record.modelConfigured ? "model-stop" : "model-bind", reference: evidence.modelReference, environment: selected[0],
+          }, "shield")) : "") +
         section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +
         section(desc("Owner credentials and administrator access can override ordinary access controls. Windows owners retain control of WSL. Local can act on misleading material published to the Library.")) +
         (evidence.folderIssue ? msg("A profile folder requires review. Its original files were preserved.", "note") : "") +

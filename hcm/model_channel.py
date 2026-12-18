@@ -171,7 +171,7 @@ def tcp_entry(address):
 class VerifiedLoopback:
     """Bind an approved Linux model process to the exact accepted TCP connection."""
 
-    def __init__(self, pid, executable, port):
+    def __init__(self, pid, executable, port, *, exclusive=False, binary=None):
         if type(pid) is not int or pid < 2 or type(port) is not int or not 0 < port < 65536:
             raise ModelRefused("Invalid model process identity.")
         self.process = Path("/proc") / str(pid)
@@ -179,12 +179,17 @@ class VerifiedLoopback:
         if not self.executable.is_absolute():
             raise ModelRefused("The model executable must be a verified absolute path.")
         self.port = port
-        binary = self.executable.stat()
-        self.binary = binary.st_dev, binary.st_ino
+        self.exclusive = exclusive
+        if binary is None:
+            status = self.executable.stat()
+            binary = status.st_dev, status.st_ino
+        self.binary = binary
         self.start = self.process_start()
         self.pidfd = os.pidfd_open(pid)
         try:
             self.verify()
+            if self.exclusive:
+                self.verify_binding()
         except BaseException:
             self.close()
             raise
@@ -208,6 +213,31 @@ class VerifiedLoopback:
             os.close(self.pidfd)
             self.pidfd = None
 
+    def owned_sockets(self):
+        for handle in self.process.joinpath("fd").iterdir():
+            try:
+                yield os.readlink(handle)
+            except FileNotFoundError:
+                continue
+
+    def verify_binding(self):
+        self.verify()
+        if not os.path.samefile(self.process / "ns/net", "/proc/self/ns/net"):
+            raise ModelRefused("The model is outside the protected Linux network namespace.")
+        expected = tcp_entry(("127.0.0.1", self.port))
+        listeners = []
+        for family in ("tcp", "tcp6"):
+            with (self.process / "net" / family).open() as records:
+                next(records)
+                for line in records:
+                    row = line.split()
+                    if row[3] == "0A" and row[1].endswith(f":{self.port:04X}"):
+                        listeners.append((family, row[1], f"socket:[{row[9]}]"))
+        if (len(listeners) != 1 or listeners[0][:2] != ("tcp", expected)
+                or listeners[0][2] not in self.owned_sockets()):
+            raise ModelRefused("The model must own the only listener on its port and bind to IPv4 loopback.")
+        self.verify()
+
     def verify_connection(self, sock):
         local = tcp_entry(sock.getpeername())
         remote = tcp_entry(sock.getsockname())
@@ -223,14 +253,12 @@ class VerifiedLoopback:
                     row = line.split()
                     if row[1:4] == [local, remote, "01"]:
                         inodes.add(f"socket:[{row[9]}]")
-            if inodes:
-                for handle in self.process.joinpath("fd").iterdir():
-                    try:
-                        if os.readlink(handle) in inodes:
-                            self.verify()
-                            return
-                    except FileNotFoundError:
-                        continue
+            if inodes.intersection(self.owned_sockets()):
+                if self.exclusive:
+                    self.verify_binding()
+                else:
+                    self.verify()
+                return
             time.sleep(0.025)
         raise ModelRefused("The connected socket is outside the verified model process.")
 
@@ -239,7 +267,10 @@ class VerifiedLoopback:
         # Connect explicitly before the HTTP transport may send a request.
         client = HTTPConnection("127.0.0.1", self.port, timeout=420)
         try:
-            self.verify()
+            if self.exclusive:
+                self.verify_binding()
+            else:
+                self.verify()
             client.connect()
             self.verify_connection(client.sock)
             yield client

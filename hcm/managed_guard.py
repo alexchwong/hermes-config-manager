@@ -101,6 +101,7 @@ class Guard:
         self.blocked = self.incident.exists()
         self.checked = None
         self.revoke = lambda: None
+        self.approved_running = lambda current: False
 
     def copier(self, code):
         with self.lock:
@@ -122,7 +123,8 @@ class Guard:
                     raise engine.RuntimeRefused("The verified copier changed identity.")
                 for identity in self.expected["roles"].values():
                     current = engine.inspect("container", identity)
-                    if current["Id"] != identity or current["State"]["Running"]:
+                    if (current["Id"] != identity
+                            or current["State"]["Running"] and not self.approved_running(current)):
                         raise engine.RuntimeRefused("An unapproved Hermes process was detected.")
                 self.checked = int(time.time())
             except Exception:

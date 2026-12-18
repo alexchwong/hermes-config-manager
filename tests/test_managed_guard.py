@@ -197,22 +197,26 @@ class MaintenanceTest(unittest.TestCase):
         module = installed / "managed_service.py"
         module.write_text("release = 1")
         module.chmod(0o644)
-        source = {module.name: b"release = 2"}
+        source = {module.name: b"release = 2", service.SERVICE: service.UNIT.encode()}
         digest = guard.reference(service.digests(source))
-        control = Mock(files=[module])
-        control.expected = {"files": guard.fingerprint([module])}
+        unit = self.state / service.SERVICE
+        unit.write_text(service.PREVIOUS_UNIT)
+        control = Mock(files=[module, unit])
+        control.expected = {"files": guard.fingerprint(control.files)}
         original = control.expected
         with patch("os.fchown"), patch.object(service, "CODE", package), patch.object(service, "STATE", self.state), \
-                patch.object(service, "payload", return_value=source), patch.object(service, "UNIT_PATH") as unit, \
-                patch.object(guard, "inventory") as inspect:
-            unit.read_bytes.return_value = service.UNIT.encode()
+                patch.object(service, "payload", return_value=source), patch.object(service, "UNIT_PATH", unit), \
+                patch.object(service.subprocess, "run") as systemd, patch.object(guard, "inventory") as inspect:
             inspect.return_value = {"unexpected": True}
             with self.assertRaises(PermissionError):
                 service.update_service(control, self.state / "saved", digest)
             self.assertEqual(module.read_text(), "release = 1")
+            self.assertEqual(unit.read_text(), service.PREVIOUS_UNIT)
             self.assertEqual(control.expected, original)
             inspect.side_effect = lambda runtime, files: {"files": guard.fingerprint(files)}
             service.update_service(control, self.state / "saved", digest)
             self.assertEqual(module.read_text(), "release = 2")
+            self.assertEqual(unit.read_text(), service.UNIT)
+            self.assertEqual(systemd.call_count, 3)
             self.assertEqual(guard.private_record(self.state / "boundary.json"), control.expected)
             self.assertFalse((self.state / "pending-policy.json").exists())

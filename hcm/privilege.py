@@ -343,6 +343,18 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
 
+    if operation in {"model-bind", "model-stop"}:
+        if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
+                or environment not in ("cloud", "local")):
+            raise ValueError("Rescan and choose the managed environment.")
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
+                  "--environment", environment]
+        connect = operation == "model-bind"
+        effect = f"{'Connect a Linux model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
+        settings = ["Enter the vendor process, model ID and API token in the private terminal."] if connect else []
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
+                "reference": reference, "environment": environment, "target": environment.title() + " Hermes",
+                "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}
     if operation in DATA_OPERATIONS:
         from hcm.managed_runtime import platform_image
         if not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference):
@@ -866,7 +878,7 @@ def run(state, code):
             if plan["kind"] == "ssh":
                 started = True
             timeout = 3600 if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"} else 900
-            process = invoke([SUDO, "-n", "--", *action], capture=True, timeout=timeout)
+            process = invoke([SUDO, "-n", "--", *action], capture=plan.get("operation") != "model-bind", timeout=timeout)
             if process.returncode:
                 raise ValueError("Privileged operation failed. Inspect completed steps before retrying.")
             if plan["kind"] == "ssh" and action == plan["effective_check"]:
