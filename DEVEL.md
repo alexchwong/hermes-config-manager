@@ -11,9 +11,10 @@ With Python Playwright and Chromium installed, run these from the checkout root.
 ```sh
 PYTHONPATH=. python3 tests/browser_ui.py
 PYTHONPATH=. python3 tests/browser_actions.py
+PYTHONPATH=. python3 tests/browser_files.py
 ```
 
-The first exercises a loopback server and disposable home in both platform layouts. It tests confirmations, folder creation, copied-key removal, model-source selection, reload, reports and narrow screens. The second intercepts change previews to check the route and options sent by each control without invoking software installers or administrative actions. Use the Ubuntu popup fixture for actual sudo authentication.
+The first exercises the loopback server, environment views, model-source selection, reload, reports and narrow screens. The second intercepts change previews to verify the action and its target. The File Browser fixture goes through the local HTTP and protected Unix-socket requests with disposable stores. Use the Ubuntu popup fixture for actual sudo authentication.
 
 With the local Docker engine and the `ubuntu:24.04` image available, run `PYTHONPATH=. python3 tests/workspace_mounts.py` as a regular user. It mounts only a disposable workspace and checks both allowed and refused file operations for each provider group.
 
@@ -27,10 +28,12 @@ Build a local candidate with `python3 tools/build-zip.py /tmp/hermes-config-mana
 
 ## Candidate and release
 
-A pull request from `devel` to `main` builds the installable candidate and uploads its SHA-256 with the ZIP. The job uses the short offline suite and checks the extracted launcher. Installations of vendor apps over 100 MB are owner live checks. Run them on the target disposable hosts after implementation.
+A pull request from `devel` to `main` builds the installable candidate and uploads its SHA-256 with the ZIP. The job uses the short offline suite and checks the extracted launcher. Use disposable infrastructure for vendor installation tests. Record unavailable vendor paths separately from the fixtures that exercise their security properties.
 
 Before merging a release PR, record owner acceptance against the candidate digest and set the approved release version and licence. The merge workflow compares the resulting ZIP byte for byte with the tested PR artifact and publishes it with the Windows helper only when all release checks pass.
 
-## Owner VM validation
+## Isolation validation
 
-Use the [Strix VM setup, validation and export guide](docs/owner-validation.md) for the v7 owner pass.
+See the [v3 matrix](docs/owner-validation.md#isolated-cloud-and-local-hermes-v3). Run the managed tests with `python3 -m unittest discover -s tests -p 'test_managed*.py'`. The browser action test covers both environment selections, reviewed backup, scoped key removal and dispatch, including the empty list.
+
+The optional `tests/contained_routes.py` probe runs inside a disposable Hermes container as UID 10000. It expects a disconnected network namespace, managed settings with dispatch disabled, the loopback model channel on port 1123, and an authenticated gateway on 8675. Pass the IPv4 address of the independent fixture receiver listening on 8080. Check the receiver from a connected control before and after the probe. Keep test credentials and model files outside this repository.

@@ -1,0 +1,247 @@
+"""Bounded OpenAI-compatible requests over a per-environment model channel."""
+from contextlib import contextmanager
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler
+import json
+import os
+from pathlib import Path
+import re
+import select
+import time
+from urllib.parse import urlsplit
+
+from hcm.managed_files import body_size
+from hcm.store_files import MAX_PREVIEW
+
+
+REQUEST_LIMIT = 2 * 1024**2
+DISCOVERY_LIMIT = MAX_PREVIEW
+RESPONSE_LIMIT = 32 * 1024**2
+CHUNK = 64 * 1024
+IMAGE = re.compile(r"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+\Z")
+CHAT_FIELDS = {
+    "model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature",
+    "top_p", "top_k", "seed", "stop", "frequency_penalty", "presence_penalty", "repeat_penalty", "tools",
+    "tool_choice", "parallel_tool_calls", "response_format", "reasoning_effort",
+}
+EMBEDDING_FIELDS = {"model", "input", "encoding_format", "dimensions"}
+ROUTES = {("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1/embeddings")}
+
+
+class ModelRefused(ValueError):
+    """A request or model service is outside the approved connection."""
+
+
+def restrict_request(method, path, headers, source, model):
+    route = urlsplit(path)
+    if route.scheme or route.netloc or route.query or route.fragment or (method, route.path) not in ROUTES:
+        raise ModelRefused("Unsupported model operation.")
+    if method == "GET":
+        if headers.get_all("Transfer-Encoding") or headers.get_all("Content-Length", []) not in ([], ["0"]):
+            raise ModelRefused("Model discovery does not take a request body.")
+        return None
+    if headers.get_all("Content-Type") != ["application/json"]:
+        raise ModelRefused("Model requests require JSON.")
+    length = body_size(headers, REQUEST_LIMIT)
+    raw = source.read(length)
+    if len(raw) != length:
+        raise ModelRefused("The model request ended early.")
+    body = json.loads(raw)
+    if not isinstance(body, dict) or body.get("model") != model:
+        raise ModelRefused("This connection serves only the verified model.")
+    allowed = CHAT_FIELDS if path == "/v1/chat/completions" else EMBEDDING_FIELDS
+    if body.keys() - allowed:
+        raise ModelRefused("The model request contains an unsupported option.")
+    if path == "/v1/chat/completions":
+        messages = body.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise ModelRefused("A chat request must provide messages.")
+        for message in messages:
+            verify_message(message)
+        tools = body.get("tools", [])
+        if not isinstance(tools, list) or any(
+            not isinstance(tool, dict) or tool.get("type") != "function" or
+            set(tool) != {"type", "function"} or not isinstance(tool["function"], dict)
+            for tool in tools
+        ):
+            raise ModelRefused("Only client-side function declarations are supported.")
+    return json.dumps(body, allow_nan=False).encode("utf-8")
+
+
+def verify_message(message):
+    if not isinstance(message, dict) or message.get("role") not in {"system", "developer", "user", "assistant", "tool"}:
+        raise ModelRefused("Unexpected chat message.")
+    if set(message) - {"role", "content", "name", "tool_calls", "tool_call_id", "reasoning_content"}:
+        raise ModelRefused("Unexpected chat message fields.")
+    content = message.get("content")
+    if content is None or isinstance(content, str):
+        return
+    if not isinstance(content, list):
+        raise ModelRefused("Unexpected chat message content.")
+    for part in content:
+        if not isinstance(part, dict):
+            raise ModelRefused("Unexpected chat content part.")
+        if part.get("type") == "text" and set(part) == {"type", "text"} and isinstance(part["text"], str):
+            continue
+        if part.get("type") == "image_url" and set(part) == {"type", "image_url"}:
+            image = part["image_url"]
+            if (isinstance(image, dict) and not image.keys() - {"url", "detail"}
+                    and isinstance(image.get("url"), str) and IMAGE.fullmatch(image["url"])):
+                continue
+        raise ModelRefused("Model media must be an inline image.")
+
+
+class ModelHandler(BaseHTTPRequestHandler):
+    """The deployment supplies a channel already bound to a verified process."""
+
+    def log_message(self, *_):
+        pass
+
+    def fixed_error(self, code):
+        value = b'{"error":{"message":"The selected model route is blocked or unavailable."}}'
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(value)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(value)
+
+    def dispatch(self):
+        try:
+            model = self.server.model
+            payload = restrict_request(self.command, self.path, self.headers, self.rfile, model)
+            with self.server.model_channel() as channel:
+                channel.request(self.command, self.path, payload, self.server.model_headers)
+                with channel.getresponse() as response:
+                    self.deliver(model, response)
+        except (HTTPException, OSError, ValueError, RuntimeError):
+            if not getattr(self, "started_response", False):
+                self.fixed_error(403)
+            self.close_connection = True
+
+    def deliver(self, model, response):
+        if response.status != 200:
+            raise ModelRefused("The model service did not complete the approved operation.")
+        mime = response.headers.get_content_type()
+        if mime not in {"application/json", "text/event-stream"}:
+            raise ModelRefused("Unexpected model response type.")
+        if self.command == "GET":
+            data = json.loads(response.read(DISCOVERY_LIMIT + 1))
+            if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                raise ModelRefused("The model service did not identify the verified model.")
+            if not any(isinstance(entry, dict) and entry.get("id") == model for entry in data["data"]):
+                raise ModelRefused("The verified model is unavailable.")
+            payload = json.dumps({"object": "list", "data": [{"id": model, "object": "model"}]}).encode("utf-8")
+            self.start_response("application/json", len(payload))
+            self.wfile.write(payload)
+            return
+        self.start_response(mime)
+        remaining = RESPONSE_LIMIT
+        while True:
+            block = response.read1(min(CHUNK, remaining + 1))
+            if len(block) > remaining:
+                raise ModelRefused("Model response limit exceeded.")
+            if not block:
+                return
+            self.wfile.write(block)
+            remaining -= len(block)
+
+    def start_response(self, mime, size=None):
+        self.started_response = True
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Connection", "close")
+        self.send_header("Cache-Control", "no-store")
+        if size is not None:
+            self.send_header("Content-Length", str(size))
+        self.end_headers()
+
+    do_GET = dispatch
+    do_POST = dispatch
+
+
+def tcp_entry(address):
+    # The kernel renders IPv4 addresses in host byte order in /proc/net/tcp.
+    host, port = address
+    if host != "127.0.0.1":
+        raise ModelRefused("The model endpoint is outside Linux loopback.")
+    return f"0100007F:{port:04X}"
+
+
+class VerifiedLoopback:
+    """Bind an approved Linux model process to the exact accepted TCP connection."""
+
+    def __init__(self, pid, executable, port):
+        if type(pid) is not int or pid < 2 or type(port) is not int or not 0 < port < 65536:
+            raise ModelRefused("Invalid model process identity.")
+        self.process = Path("/proc") / str(pid)
+        self.executable = Path(executable)
+        if not self.executable.is_absolute():
+            raise ModelRefused("The model executable must be a verified absolute path.")
+        self.port = port
+        binary = self.executable.stat()
+        self.binary = binary.st_dev, binary.st_ino
+        self.start = self.process_start()
+        self.pidfd = os.pidfd_open(pid)
+        try:
+            self.verify()
+        except BaseException:
+            self.close()
+            raise
+
+    def process_start(self):
+        # The command name can itself contain spaces or parentheses.
+        return self.process.joinpath("stat").read_text().rsplit(")", 1)[-1].split()[19]
+
+    def verify(self):
+        if self.pidfd is None:
+            raise ModelRefused("The verified model connection has been closed.")
+        executable = self.process.joinpath("exe").stat()
+        state = select.poll()
+        state.register(self.pidfd, select.POLLIN)
+        if (state.poll(0) or self.process_start() != self.start
+                or (executable.st_dev, executable.st_ino) != self.binary):
+            raise ModelRefused("The verified model process changed.")
+
+    def close(self):
+        if self.pidfd is not None:
+            os.close(self.pidfd)
+            self.pidfd = None
+
+    def verify_connection(self, sock):
+        local = tcp_entry(sock.getpeername())
+        remote = tcp_entry(sock.getsockname())
+        if local != tcp_entry(("127.0.0.1", self.port)):
+            raise ModelRefused("The approved model address changed.")
+        limit = time.monotonic() + 1.5
+        while time.monotonic() < limit:
+            self.verify()
+            inodes = set()
+            with Path("/proc/net/tcp").open() as sockets:
+                next(sockets)
+                for line in sockets:
+                    row = line.split()
+                    if row[1:4] == [local, remote, "01"]:
+                        inodes.add(f"socket:[{row[9]}]")
+            if inodes:
+                for handle in self.process.joinpath("fd").iterdir():
+                    try:
+                        if os.readlink(handle) in inodes:
+                            self.verify()
+                            return
+                    except FileNotFoundError:
+                        continue
+            time.sleep(0.025)
+        raise ModelRefused("The connected socket is outside the verified model process.")
+
+    @contextmanager
+    def connection(self):
+        # Connect explicitly before the HTTP transport may send a request.
+        client = HTTPConnection("127.0.0.1", self.port, timeout=420)
+        try:
+            self.verify()
+            client.connect()
+            self.verify_connection(client.sock)
+            yield client
+        finally:
+            client.close()

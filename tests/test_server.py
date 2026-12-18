@@ -1,6 +1,5 @@
 import http.client
 import json
-import os
 from pathlib import Path
 import tempfile
 import threading
@@ -39,45 +38,29 @@ class LocalSessionTest(unittest.TestCase):
         self.assertEqual(self.request("/api/overview", **self.auth(Origin="http://other.test"))[0], 403)
         self.assertEqual(self.request("/api/overview", **self.auth())[0], 200)
 
-    def plan(self, path):
-        return self.request("/api/workspace/plan", "POST", {"path": str(path)}, **self.auth())
-
-    def apply(self, plan):
-        return self.request("/api/workspace/apply", "POST",
-                            {k: plan[k] for k in ("id", "code")}, **self.auth())
-
     def test_workspace_preview_confirmation_and_replay(self):
         workspace = self.home / "work"
-        status, plan = self.plan(workspace)
-        self.assertEqual(status, 200)
+        for operation in ("plan", "apply", "apply"):
+            status, _ = self.request("/api/workspace/" + operation, "POST", {"path": str(workspace)}, **self.auth())
+            self.assertEqual(status, 410)
         self.assertFalse(workspace.exists())
-        self.assertEqual(len(plan["actions"]), 3)
-        self.assertEqual(self.apply(dict(plan, code="wrong"))[0], 409)
-        self.assertEqual(self.apply(plan)[0], 200)
-        self.assertEqual(self.apply(plan)[0], 409)
-        self.assertEqual(set(os.listdir(workspace)), {"local-agents", "cloud-agents"})
-        self.assertEqual(workspace.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(self.plan(workspace)[1]["actions"], [])
 
     def test_changed_state_symlink_and_parallel_confirmation(self):
         path = self.home / "work"
-        _, plan = self.plan(path)
         path.mkdir()
-        self.assertEqual(self.apply(plan)[0], 409)
-        child = path / "local-agents"
-        child.symlink_to(self.home, target_is_directory=True)
-        self.assertEqual(self.plan(path)[0], 409)
+        (path / "local-agents").symlink_to(self.home, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.server.workspace.preview(str(path))
         with self.server.lock:
-            self.assertEqual(self.plan(self.home / "other")[0], 409)
+            self.assertEqual(self.request("/api/workspace/plan", "POST", {}, **self.auth())[0], 409)
 
-    def test_existing_permissions_change_only_after_confirmation(self):
+    def test_existing_permissions_preserved_on_retired_plan(self):
         path = self.home / "existing"
-        path.mkdir(mode=0o755)
+        path.mkdir()
         path.chmod(0o755)
-        _, plan = self.plan(path)
+        status, _ = self.request("/api/workspace/plan", "POST", {"path": str(path)}, **self.auth())
+        self.assertEqual(status, 410)
         self.assertEqual(path.stat().st_mode & 0o777, 0o755)
-        self.assertEqual(self.apply(plan)[0], 200)
-        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
 
     def test_backup_preview_cancel_and_apply_through_loopback(self):
         state = self.server.workspace.state
@@ -105,26 +88,20 @@ class LocalSessionTest(unittest.TestCase):
         self.assertEqual(self.request("/api/maintenance/result", **self.auth())[1]["status"], "verified")
         self.assertFalse(backup.exists())
 
-    def test_folder_plans_are_private_single_use_and_exclusive(self):
+    def test_old_profile_plans_are_revoked_and_independent_data_preserved(self):
         profile = self.home / ".hermes"
         profile.mkdir()
-        (profile / "config.yaml").write_text('{"model":{"provider":"ollama"}}')
+        config = profile / "config.yaml"
+        config.write_text("independent")
         self.assertEqual(self.request("/api/inventory")[0], 403)
-        workspace = self.home / "hermes-work"
-        _, plan = self.plan(workspace)
-        self.apply(plan)
-        body = {"name": "default", "input": "incoming", "output": "outgoing"}
-        path = "/api/agents/folders/"
-        status, first = self.request(path + "plan", "POST", body, **self.auth())
-        self.assertEqual(status, 200)
-        self.assertFalse((workspace / "local-agents/default").exists())
-        self.plan(workspace)
-        self.assertEqual(self.request(path + "apply", "POST", {"code": first["code"]}, **self.auth())[0], 409)
-        _, plan = self.request(path + "plan", "POST", body, **self.auth())
-        for status in (200, 409):
-            self.assertEqual(self.request(path + "apply", "POST", {"code": plan["code"]}, **self.auth())[0], status)
-        self.assertTrue((workspace / "local-agents/default/incoming").is_dir())
-        self.assertEqual(self.plan(self.server.workspace.state / "other")[0], 409)
+        for kind in ("access", "folders", "credentials", "delete", "modify", "dispatch"):
+            self.server.plans[kind] = ("old", {})
+            for operation in ("apply", "plan"):
+                status, _ = self.request(f"/api/agents/{kind}/{operation}", "POST", {"code": "old"}, **self.auth())
+                self.assertEqual(status, 410)
+                self.assertNotIn(kind, self.server.plans)
+        self.assertEqual(config.read_text(), "independent")
+        self.assertFalse((self.home / "hermes-work").exists())
 
     def test_report_exports_only_sanitized_operation_status(self):
         state = self.server.workspace.state
@@ -138,3 +115,24 @@ class LocalSessionTest(unittest.TestCase):
         self.assertEqual(payload["operations"], [{"category": "privilege", "id": "cccccccccccc",
                                                   "status": "failed", "completed": 1, "remaining": 1}])
         self.assertNotIn("synthetic-private", json.dumps(payload))
+
+    def test_retired_setup_endpoints_refuse_old_plans(self):
+        state = self.server.workspace.state
+        for kind in ("create", "tooling"):
+            self.server.plans[kind] = ("old-approval", {"name": "retired-fixture"})
+            path = f"/api/agents/{kind}"
+            self.assertEqual(self.request(path + "/apply", "POST", {"code": "old-approval"}, **self.auth())[0], 410)
+            self.assertNotIn(kind, self.server.plans)
+            self.assertEqual(self.request(path + "/plan", "POST", {}, **self.auth())[0], 410)
+        self.assertEqual(list(state.glob("agent-operation-*")), [])
+        self.assertEqual(self.request("/api/prerequisite/plan", "POST", {"kind": "group"}, **self.auth())[0], 410)
+
+    def test_retired_gateway_migration_and_repair_leave_independent_gateway_alone(self):
+        for path, payload, result in [
+            ("legacy-gateway-migrate", {"remove": False}, 410),
+            ("service", {"kind": "gateway-repair"}, 409),
+            ("maintenance", {"action": "gateway-repair"}, 409),
+        ]:
+            status, _ = self.request("/api/" + path + "/plan", "POST", payload, **self.auth())
+            self.assertEqual(status, result)
+            self.assertNotIn(path, self.server.plans)

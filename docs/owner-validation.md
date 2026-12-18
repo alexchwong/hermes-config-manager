@@ -1,4 +1,6 @@
-# Owner VM validation
+# Validation archive
+
+The Foundation v7 instructions below are historical. See [the v3 qualification matrix](#isolated-cloud-and-local-hermes-v3) for current scope.
 
 Use Strix as the Linux KVM host. Keep the Ubuntu and Windows VMs disposable. The Windows VM runs WSL2 inside it. If nested WSL2 or WSLg fails on Strix, use the physical Windows 11 laptop with a throwaway Ubuntu distro for Windows acceptance and record the VM limitation.
 
@@ -257,3 +259,19 @@ The **Owner validation automation** workflow checks the pinned Git revision dire
 | Windows Server 2025 | Run the Windows owner checker against the same source revision, inventory WSL where available, and exercise the PowerShell helper's preserving configuration merge. Windows Server is expected to be flagged outside the Windows 11 target. |
 
 The run uploads the normal owner reports and a hosted coverage report for each runner. WSLg, real sign-in and reboot, vendor installs, Desktop, credentials and inference stay in the owner pass. The Windows Server workflow does not enable WSL or modify its host settings.
+
+## Isolated Cloud and Local Hermes v3
+
+The implementation team runs these checks on disposable infrastructure. No owner installation, credential entry or manual test is assigned. Use synthetic files, disposable profiles and test-only credentials. Record the source revision and ZIP SHA-256, platform, image and model identities, and redacted evidence. Report each case as PASS, FAIL, BLOCKED or NOT RUN.
+
+The automated equivalents use a booted Ubuntu systemd guest, an independent connected receiver, a network-disconnected Hermes runtime, a local CPU model and the Desktop HTTP and WebSocket protocol. Exercise WSL layout and helper behavior in Chromium and PowerShell. Keep evidence specific to the layer exercised. Native OS, vendor authentication, GPU and hardware-specific conclusions require direct observations.
+
+| Case | Ubuntu and Windows 11 with WSL2 |
+| --- | --- |
+| A1, A4 · Access | Check the password-required setup popup and the engine-privilege refusal with an ordinary login. With Cloud online, verify ordinary Library access, Local Safe access, and denial of Safe bytes and administration from Cloud. Repeat with Local running and stopped, HCM closed and after reboot. On Windows, include Windows Desktop connectivity and verify that managed Linux runtimes lack Windows drive mounts and interop. |
+| A2 · Inference | Generate through the approved LM Studio and llmster routes on their applicable hosts. Confirm the loaded Qwen2.5-1.5B-Instruct GGUF Q4_K_M model, actual CPU or GPU execution and an independently observed zero count at the connected receiver for Local. Test failure, saved and explicit override, fallback and cross-environment requests. Check distinct server state or a clear refusal of concurrent use. |
+| A3 · Clients and workers | Use native Hermes Desktop, CLI and gateways on both targets. In each environment exercise the default and a matching named profile, a scheduled job, a subagent and a Kanban worker. Check an empty dispatch list and reconnection after reboot. Confirm execution ancestry and the intended file and inference route. |
+| A5 · One-way files | With HCM closed, publish a synthetic Markdown file in Cloud and use Local's Hermes file tools to copy the published bytes from its read-only copy into the Safe. Compare hashes and confirm no return traffic. Check stale status and recovery after interrupting refresh. |
+| A6, A7 · Owner workflow | Use the installed File Browser in both stores, including keyboard operation, interrupted transfers and identical filenames with different contents. Create a profile only in Hermes and check discovery and credential review in the correct environment. Confirm the old helper is absent from the candidate and independent host files stay intact through reviewed operations. |
+| A8 · Recovery | On disposable data, test upgrade, restore, interruption and an effective boundary change. Confirm affected execution stops, the intact volumes and backups remain available for recovery, and revalidation precedes reuse. |
+| A9 · Delivery | Record the tested commit, archive hash, vendor installation versions, runtime and driver versions, and both platforms' results. Record live gaps as BLOCKED or NOT RUN. |

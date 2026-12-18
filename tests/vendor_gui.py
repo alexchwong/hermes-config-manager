@@ -29,6 +29,14 @@ def main():
                 finally:
                     connection.close()
 
+            if os.environ.get("HCM_QUALIFY_AGENTS") == "1":
+                from slice2_gui import qualify_agents
+                qualify_agents(call)
+            if os.environ.get("HCM_QUALIFY_PROFILE_REMOVAL") == "1":
+                from slice2_gui import qualify_profile_removal
+                qualify_profile_removal(call)
+            if any(os.environ.get(key) == "1" for key in ("HCM_QUALIFY_AGENTS", "HCM_QUALIFY_PROFILE_REMOVAL")):
+                return
             plan = call("/api/hermes/plan", {})
             assert call("/api/hermes/apply", {"code": plan["code"]})["status"] == "pending"
             deadline = time.monotonic() + 1050
@@ -75,12 +83,6 @@ def main():
                 raise AssertionError("The gateway did not serve its loopback health endpoint.")
             print("PASS: real Hermes user gateway installed, enabled and serving on loopback under systemd")
 
-            if os.environ.get("HCM_QUALIFY_AGENTS") == "1":
-                from slice2_gui import qualify_agents
-                qualify_agents(call)
-            if os.environ.get("HCM_QUALIFY_PROFILE_REMOVAL") == "1":
-                from slice2_gui import qualify_profile_removal
-                qualify_profile_removal(call)
 
             if os.environ.get("HCM_QUALIFY_DESKTOP") == "1":
                 desktop = call("/api/service/plan", {"kind": "desktop"})

@@ -1,0 +1,176 @@
+"""Durable boundary identity and fail-closed supervision for managed resources."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import threading
+import time
+
+from hcm import managed_runtime as engine
+from hcm.publication import descriptor
+from hcm.store_files import DIRECTORY
+
+
+def durable_record(path, record, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        try:
+            output.write(json.dumps(record, sort_keys=True, allow_nan=False).encode())
+            output.flush()
+            os.fchmod(output.fileno(), mode)
+            os.fsync(output.fileno())
+            os.replace(output.name, path)
+            with descriptor(path.parent, DIRECTORY) as parent:
+                os.fsync(parent)
+        finally:
+            Path(output.name).unlink(missing_ok=True)
+
+
+def private_record(path):
+    with descriptor(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK) as source:
+        info = os.fstat(source)
+        if (info.st_uid != os.geteuid() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 512 * 1024):
+            raise PermissionError("The protected identity record is unsafe.")
+        result = json.loads(os.read(source, info.st_size + 1))
+        if not isinstance(result, dict):
+            raise ValueError("The protected identity record is invalid.")
+        return result
+
+
+def fingerprint(files):
+    result = {}
+    for path in files:
+        with descriptor(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK) as source:
+            info = os.fstat(source)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022
+                    or info.st_nlink != 1 or info.st_size > 1024 * 1024):
+                raise PermissionError("The installed service identity cannot be verified.")
+            result[str(path)] = hashlib.sha256(os.read(source, info.st_size + 1)).hexdigest()
+    return result
+
+
+def inventory(runtime, files):
+    root = engine.verify_daemon(runtime.owner)
+    image = runtime.image()
+    stores = {}
+    for key in engine.VOLUMES:
+        path = runtime.volume(root, key)
+        with descriptor(path, DIRECTORY) as fd:
+            stores[key] = engine.directory_identity(fd)
+    roles = {}
+    for name in engine.ROLES:
+        found = runtime.role(name, image)
+        roles[name] = found["Id"]
+    return {"schema": 1, "installation": runtime.installation, "owner": runtime.owner,
+            "image": image, "network": runtime.network(), "volumes": stores,
+            "roles": roles, "files": fingerprint(files)}
+
+
+def halt(identities):
+    # Never address a replacement by the old resource name.
+    failed = False
+    for identity in identities:
+        try:
+            if len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity):
+                raise ValueError("Invalid container identity.")
+            state = engine.inspect("container", identity)
+            if state["Id"] != identity:
+                raise engine.RuntimeRefused("The container identity changed.")
+            if state["State"]["Running"]:
+                engine.run_engine("kill", identity)
+                stopped = engine.inspect("container", identity)
+                if stopped["Id"] != identity or stopped["State"]["Running"]:
+                    failed = True
+        except (OSError, RuntimeError, ValueError, KeyError):
+            failed = True
+    return not failed
+
+
+class Guard:
+    def __init__(self, runtime, state, files):
+        self.runtime = runtime
+        self.state = state
+        self.files = files
+        self.expected = private_record(state / "boundary.json")
+        self.incident = state / "incident.json"
+        self.lock = threading.RLock()
+        self.worker_path = state / "copier.json"
+        self.worker = private_record(self.worker_path)["id"] if self.worker_path.exists() else None
+        self.blocked = self.incident.exists()
+        self.checked = None
+        self.revoke = lambda: None
+
+    def copier(self, code):
+        with self.lock:
+            self.check()
+            worker = self.runtime.copier(code, expected_id=self.worker)
+            if self.worker is None:
+                durable_record(self.worker_path, {"id": worker})
+                self.worker = worker
+            return worker
+
+    def check(self):
+        with self.lock:
+            if self.blocked:
+                raise engine.RuntimeRefused("Possible prior exposure. Review both environments and stores.")
+            try:
+                if inventory(self.runtime, self.files) != self.expected:
+                    raise engine.RuntimeRefused("Installation identity changed.")
+                if self.worker and engine.inspect("container", engine.COPIER)["Id"] != self.worker:
+                    raise engine.RuntimeRefused("The verified copier changed identity.")
+                for identity in self.expected["roles"].values():
+                    current = engine.inspect("container", identity)
+                    if current["Id"] != identity or current["State"]["Running"]:
+                        raise engine.RuntimeRefused("An unapproved Hermes process was detected.")
+                self.checked = int(time.time())
+            except Exception:
+                self.trip()
+                raise
+
+    def trip(self):
+        with self.lock:
+            self.blocked = True
+            self.checked = None
+            self.revoke()
+            ids = list(self.expected["roles"].values())
+            if self.worker:
+                ids.append(self.worker)
+            record = {"time": int(time.time()), "scope": "both", "stopVerified": False}
+            try:
+                durable_record(self.incident, record)
+            finally:
+                record["stopVerified"] = halt(ids)
+            durable_record(self.incident, record)
+
+
+def reference(boundary):
+    return hashlib.sha256(json.dumps(boundary, sort_keys=True).encode()).hexdigest()
+
+
+def incident_reference(guard):
+    return reference([guard.expected, private_record(guard.incident)])
+
+
+def review_incident(guard, reviewed):
+    """Archive the reviewed incident only when the exact original boundary is restored."""
+    if not guard.blocked or incident_reference(guard) != reviewed:
+        raise PermissionError("The installation or incident changed since review.")
+    if (guard.state / "pending-policy.json").exists():
+        raise PermissionError("Interrupted maintenance must be resolved separately.")
+    if inventory(guard.runtime, guard.files) != guard.expected:
+        raise PermissionError("The original installation has not been restored.")
+    ids = list(guard.expected["roles"].values())
+    if guard.worker:
+        ids.append(guard.worker)
+    if not halt(ids):
+        raise PermissionError("An affected process could not be stopped.")
+    if incident_reference(guard) != reviewed or inventory(guard.runtime, guard.files) != guard.expected:
+        raise PermissionError("The boundary changed while stopping affected work.")
+    archive = guard.state / ("incident-" + reviewed + ".json")
+    if archive.exists():
+        raise PermissionError("The incident was already reviewed.")
+    os.rename(guard.incident, archive)
+    with descriptor(guard.state, DIRECTORY) as directory:
+        os.fsync(directory)

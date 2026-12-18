@@ -8,7 +8,7 @@ import re
 import shutil
 import stat
 
-from hcm import agent_tooling, confinement, discovery, folders, maintenance, models, services, ssh_setup, versions
+from hcm import confinement, discovery, folders, maintenance, models, services, ssh_setup, versions
 
 
 def binaries(commands, candidates):
@@ -428,8 +428,6 @@ def scan(home, state, platform):
         [confinement.IMAGE, image] if image else [],
         "Installed" if image else "Not detected" if engine else "Unknown",
     )
-    for key, path in zip(("setup", "skill"), agent_tooling.asset_paths(home)):
-        parts[key] = component([path] if path.is_file() else [])
     parts["xterm"] = component(binaries(["xterm"], []))
     try:
         group = grp.getgrnam("docker")

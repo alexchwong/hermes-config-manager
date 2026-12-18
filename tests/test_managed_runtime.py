@@ -1,0 +1,107 @@
+from copy import deepcopy
+import unittest
+from unittest.mock import patch
+
+from hcm.managed_runtime import GATEWAY, POLICY, LABEL, RuntimeRefused, ManagedDocker, ROLES, VOLUMES
+
+
+class RuntimeInspectionTest(unittest.TestCase):
+    def test_exact_volume_scope_and_network_policy(self):
+        controller = ManagedDocker(1000, "a" * 32)
+        image = "sha256:" + "b" * 64
+        local = ROLES["local"]
+        runtime = {
+            "Image": image,
+            "Config": {"User": "10000:10000", "Env": ["HOME=/opt/data", "HERMES_WRITE_SAFE_ROOT=/opt/data:/safe/files"], "Entrypoint": [GATEWAY], "Cmd": ["gateway", "run"], "Labels": {LABEL: controller.installation}},
+            "NetworkSettings": {"Networks": {"none": {}}},
+            "HostConfig": {
+                "NetworkMode": "none", "ReadonlyRootfs": True, "IpcMode": "private",
+                "CapDrop": ["ALL"], "CapAdd": [], "Init": True,
+                "SecurityOpt": ["no-new-privileges"], "RestartPolicy": {"Name": "no"},
+                "Tmpfs": {"/run": "rw,noexec,nosuid,nodev", "/tmp": "rw,noexec,nosuid,nodev"},
+                "Sysctls": {"net.ipv4.ip_unprivileged_port_start": "1024"},
+            },
+            "Mounts": [{"Type": "volume", "Name": VOLUMES[name], "Destination": destination,
+                        "RW": write} for name, (destination, write) in local["volumes"].items()],
+        }
+        runtime["Mounts"].append({"Type": "bind", "Source": str(POLICY / "local"),
+                                  "Destination": "/etc/hermes", "RW": False})
+        with patch("hcm.managed_runtime.inspect", return_value=runtime):
+            self.assertEqual(controller.role("local", image), runtime)
+
+        wrong = []
+        for section, key, value in [("Config", "User", "root"), ("Config", "Env", ["HERMES_WRITE_SAFE_ROOT=/opt/data:/library/files"]), ("HostConfig", "CapAdd", ["CAP_CHOWN"]),
+                                    ("Config", "Entrypoint", ["/bin/sh"]), ("HostConfig", "Init", False)]:
+            modified = deepcopy(runtime)
+            modified[section][key] = value
+            wrong.append(modified)
+        writable_copy = deepcopy(runtime)
+        next(mount for mount in writable_copy["Mounts"] if mount["Destination"] == "/copy")["RW"] = True
+        wrong.append(writable_copy)
+        extra_network = deepcopy(runtime)
+        extra_network["NetworkSettings"]["Networks"]["bridge"] = {}
+        wrong.append(extra_network)
+        socket_mount = deepcopy(runtime)
+        socket_mount["Mounts"].append({"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/engine"})
+        wrong.append(socket_mount)
+        agent_socket = deepcopy(runtime)
+        agent_socket["HostConfig"]["Sysctls"]["net.ipv4.ip_unprivileged_port_start"] = "0"
+        wrong.append(agent_socket)
+        for changed in wrong:
+            with patch("hcm.managed_runtime.inspect", return_value=changed), self.assertRaises(RuntimeRefused):
+                controller.role("local", image)
+
+
+class FolderAssignmentTest(unittest.TestCase):
+    def test_starter_guides_are_identical_once_and_never_reassign_on_profile_reuse(self):
+        from contextlib import nullcontext
+        import os
+        from pathlib import Path
+        import tempfile
+        from hcm.store_files import DIRECTORY, StoreFiles
+
+        runtime = ManagedDocker(1000, "a" * 32)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            homes = {}
+            for role in ("cloud", "local"):
+                home = root / (role + "-home")
+                homes[role + "-home"] = home
+                for name in ("one", "two"):
+                    (home / "profiles" / name).mkdir(parents=True, exist_ok=True)
+            stores = {}
+            opened = []
+            for key in ("library", "safe"):
+                files, stage = root / key, root / (key + "-stage")
+                files.mkdir(mode=0o700)
+                stage.mkdir(mode=0o700)
+                handles = os.open(files, DIRECTORY), os.open(stage, DIRECTORY)
+                opened.extend(handles)
+                stores[key] = StoreFiles(*handles)
+            records = {}
+            try:
+                with patch("hcm.managed_runtime.verify_daemon", return_value=root), \
+                     patch("hcm.managed_runtime.AGENT", (os.getuid(), os.getgid())), \
+                     patch.object(runtime, "image"), patch.object(runtime, "role"), \
+                     patch.object(runtime, "volume", side_effect=lambda _, key: homes[key]), \
+                     patch.object(runtime, "stores", side_effect=lambda: nullcontext(stores)):
+                    runtime.assign_folders(records.__setitem__, records)
+                    one = root / "library/one/README.md"
+                    two = root / "library/two/README.md"
+                    self.assertEqual(one.read_bytes(), two.read_bytes())
+                    self.assertTrue((root / "safe/one").is_dir())
+                    self.assertFalse((root / "safe/one/README.md").exists())
+                    one.write_text("owner edit")
+                    two.unlink()
+                    runtime.assign_folders(records.__setitem__, records)
+                    self.assertEqual(one.read_text(), "owner edit")
+                    self.assertFalse(two.exists())
+                    old = homes["cloud-home"] / "profiles/one"
+                    old.rename(old.parent / "retired")
+                    old.mkdir()
+                    with self.assertRaisesRegex(RuntimeRefused, "identity changed"):
+                        runtime.assign_folders(records.__setitem__, records)
+                    self.assertEqual(one.read_text(), "owner edit")
+            finally:
+                for handle in opened:
+                    os.close(handle)

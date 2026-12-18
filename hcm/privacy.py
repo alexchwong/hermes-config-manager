@@ -1,7 +1,6 @@
 """Profile credential inventory, preserving key removal, and local privacy checks."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import stat
@@ -14,13 +13,9 @@ from hcm.discovery import query, wsl_hardening
 from hcm.privilege import write_record
 from hcm.workspace import private_directory
 
-ENV_LINE = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
-SINGLE_VALUE = re.compile(r"""^[ \t]*(?:"(?:\\.|[^"\\])*"|'[^']*'|[^'"\\#]*)(?:[ \t]+#.*)?[ \t]*$""")
+from hcm.managed_profiles import keys_in, remove_keys
+
 PORTS = {1234, 9119, 8642}
-
-
-def keys_in(text):
-    return sorted({match[1] for line in text.splitlines() if (match := ENV_LINE.match(line))})
 
 
 def read_env(path):
@@ -60,28 +55,6 @@ def profiles(home, state):
             pass
         items.append({"name": name, "mode": mode, "provider": provider, "keys": names})
     return items
-
-
-def remove_keys(contents, names):
-    output = []
-    found = set()
-    for line in contents.splitlines(keepends=True):
-        match = ENV_LINE.match(line)
-        if not match:
-            if line.strip() and not line.lstrip().startswith("#"):
-                raise ValueError("The credential file contains a multiline or unsupported entry.")
-            output.append(line)
-            continue
-        value = line[match.end():].rstrip("\r\n")
-        if not SINGLE_VALUE.fullmatch(value):
-            raise ValueError("The credential file contains a multiline or unsupported entry.")
-        if match[1] in names:
-            found.add(match[1])
-        else:
-            output.append(line)
-    if found != names:
-        raise ValueError("A selected credential key is absent from the profile.")
-    return "".join(output)
 
 
 def credential_plan(home, state, request):

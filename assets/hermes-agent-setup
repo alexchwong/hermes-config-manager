@@ -1,5 +1,0 @@
-#!/bin/sh
-set -eu
-cd -- @HCM_SOURCE@
-export XDG_STATE_HOME=@HCM_STATE_HOME@
-exec @HCM_PYTHON@ -m hcm.agents "$@"

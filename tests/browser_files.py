@@ -1,0 +1,87 @@
+"""Playwright check of the real File Browser and its protected service transport."""
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+
+from playwright.sync_api import expect, sync_playwright
+
+from test_managed_files import FilesFixture
+
+
+def exercise(browser, fixture, width):
+    page = browser.new_page(viewport={"width": width, "height": 760}, accept_downloads=True)
+    requests = []
+    mark = threading.Event()
+    release = threading.Event()
+    previous = fixture.broker.preflight
+
+    def delay_library(store):
+        if store == "library" and not mark.is_set():
+            mark.set()
+            release.wait(10)
+
+    page.on("request", lambda request: requests.append(request.url))
+    page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
+    try:
+        fixture.broker.preflight = delay_library
+        page.get_by_role("button", name="File Browser", exact=True).click()
+        library = page.get_by_role("button", name="Cloud Library", exact=True)
+        safe = page.get_by_role("button", name="Local Safe", exact=True)
+        expect(library).to_have_attribute("aria-pressed", "true")
+        assert mark.wait(5)
+        expect(page.locator('input[name="hcmFile"]')).to_have_count(0)
+        release.set()
+        expect(page.get_by_text("This folder is empty.")).to_be_visible()
+        fixture.broker.preflight = previous
+        mark.clear()
+        release.clear()
+
+        page.locator('input[name="hcmFile"]').set_input_files({
+            "name": "note.md",
+            "mimeType": "text/markdown",
+            "buffer": b"# Synthetic heading\n\n- First\n\n<img src=https://example.test/no>\n",
+        })
+        page.get_by_role("button", name="Confirm upload", exact=True).click()
+        page.get_by_role("button", name="Preview note.md").click()
+        expect(page.get_by_role("heading", name="Synthetic heading")).to_be_visible()
+        expect(page.get_by_text("<img src=https://example.test/no>", exact=True)).to_be_visible()
+        assert not any("example.test" in request for request in requests)
+
+        fixture.broker.preflight = delay_library
+        page.get_by_role("button", name="Preview note.md").click()
+        assert mark.wait(5)
+        safe.focus()
+        safe.press("Enter")
+        release.set()
+        expect(safe).to_have_attribute("aria-pressed", "true")
+        expect(page.get_by_role("heading", name="Synthetic heading")).to_have_count(0)
+        expect(page.get_by_text("This folder is empty.")).to_be_visible()
+
+        page.locator('input[name="hcmFile"]').set_input_files({
+            "name": "note.md", "mimeType": "text/markdown", "buffer": b"# In the Safe\n",
+        })
+        page.get_by_role("button", name="Confirm upload", exact=True).click()
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Download note.md").click()
+        assert Path(download.value.path()).read_bytes() == b"# In the Safe\n"
+        assert (fixture.directory / "library/note.md").read_bytes().startswith(b"# Synthetic heading")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        release.set()
+        fixture.broker.preflight = previous
+        page.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
+        for width in (1340, 420):
+            with tempfile.TemporaryDirectory() as directory:
+                fixture = FilesFixture(Path(directory))
+                try:
+                    exercise(browser, fixture, width)
+                finally:
+                    fixture.close()
+        browser.close()
+    print("PASS: separate stores, inert Markdown, streaming transfers and keyboard tab switching")

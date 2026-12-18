@@ -315,7 +315,7 @@ def run(home, state, plan, operation):
                         raise ValueError("The workspace changed and was kept.")
                     shutil.rmtree(workspace)
                 record.unlink(missing_ok=True)
-                (state / f"folders-{name}.json").unlink(missing_ok=True)
+                (state / f"folders-{plan['name']}.json").unlink(missing_ok=True)
                 result = {"status": "verified", "message": "The selected profile and assets were removed."}
             else:
                 config = profile / "config.yaml"

@@ -171,18 +171,6 @@ def prerequisite_plan(kind):
             message += " Enabled user units: " + ", ".join(units) + "."
         return {**with_sudo([["/usr/bin/loginctl", "disable-linger", owner]], message),
                 "kind": kind, "owner": owner}
-    if kind == "group":
-        if not Path("/usr/bin/docker").is_file() or not Path("/usr/sbin/dockerd").is_file():
-            raise ValueError("A Linux Docker Engine installation is required.")
-        try:
-            group = grp.getgrnam("docker")
-        except KeyError:
-            raise ValueError("The Docker group does not exist.") from None
-        if owner in group.gr_mem or group.gr_gid in (*os.getgroups(), os.getgid()):
-            raise ValueError("Docker group membership already exists. Sign out and sign in again if needed.")
-        return {**with_sudo([["/usr/sbin/usermod", "-aG", "docker", owner]],
-                            "The Docker group grants root-equivalent access. Sign out and back in after this change."),
-                "kind": kind, "owner": owner, "gid": group.gr_gid}
     if kind == "linger":
         status = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner], capture=True)
         if status.returncode or status.stdout.strip() not in {"yes", "no"}:
@@ -321,6 +309,8 @@ def wsl_restore_plan(state, nonce, source_code=None):
 
 
 def current_plan(state, plan):
+    if plan.get("kind") == "managed":
+        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"))
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
@@ -330,7 +320,7 @@ def current_plan(state, plan):
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"), plan.get("port", ssh_setup.PORT))
     if plan.get("kind") in PACKAGE_REFRESH or plan.get("kind") in {
-        "group", "linger", "libatomic", "compiler", "remove-group", "remove-linger",
+        "linger", "libatomic", "compiler", "remove-group", "remove-linger",
         "remove-libatomic", "remove-compiler",
     }:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
@@ -346,6 +336,100 @@ def current_plan(state, plan):
         return agent_sandbox_plan(state, plan.get("name"), plan.get("nonce"))
 
     raise ValueError("Unknown privileged operation.")
+
+
+def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None, profile=None, keys=None):
+    from hcm.managed_runtime import IMAGE, VOLUMES
+    from hcm.managed_service import CODE, MODULES, SERVICE
+
+    if operation == "update":
+        from hcm.managed_guard import reference as package_reference
+        from hcm.managed_service import digests, payload
+        if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):
+            raise ValueError("Rescan the installation before an update.")
+        files = digests(payload())
+        digest = package_reference(files)
+        entry = Path(__file__).resolve().with_name("managed_service.py")
+        action = ["/usr/bin/python3", "-I", str(entry), operation, reference, "--digest", digest]
+        effect = "Pause file access, back up both environments and replace compatible protected service code."
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                "reference": reference, "nonce": nonce, "target": str(CODE), "sourceDigests": files,
+                "settings": ["Package " + digest, "Preserve the installed image, policies and five volumes"],
+                "warnings": ["An incompatible or interrupted change can leave service access blocked for recovery."]}
+    if operation == "recheck":
+        if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):
+            raise ValueError("Review the protected incident before rechecking.")
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference]
+        effect = "Recheck both stopped environments and archive this incident only if the original boundary is restored."
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                "reference": reference, "nonce": nonce, "target": "Both environments",
+                "settings": ["Restore file access and copying. Agent execution stays blocked."],
+                "warnings": ["Confirm only after reviewing exposed authorisations for both environments. Recovery cannot recall disclosures."]}
+    if operation == "remove-profile":
+        if (environment not in ("cloud", "local") or not isinstance(profile, str) or profile == "default"
+                or not re.fullmatch("[a-z][a-z0-9-]{0,63}", profile)
+                or not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)):
+            raise ValueError("Choose the exact non-default profile.")
+        target = environment.title() + " Hermes / " + profile
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "remove-profile", reference,
+                  "--environment", environment, "--profile", profile]
+        effect = f"Back up both environments and delete only the contained profile {target}."
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                "reference": reference, "nonce": nonce, "target": target, "profile": profile,
+                "environment": environment, "settings": ["Keep shared folders, stores and containers"],
+                "warnings": ["The profile's configuration and private sessions will be removed from the runtime."]}
+    if operation == "credentials":
+        if (environment not in ("cloud", "local") or not isinstance(profile, str)
+                or not re.fullmatch("[a-z][a-z0-9-]{0,63}", profile)
+                or not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
+                or not isinstance(keys, list) or not 0 < len(keys) <= 128
+                or any(not isinstance(key, str) or not re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]{0,127}", key) for key in keys)):
+            raise ValueError("Review the exact environment, profile and credential names.")
+        target = environment.title() + " Hermes / " + profile
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "credentials", reference,
+                  "--environment", environment, "--profile", profile, "--keys", json.dumps(keys)]
+        effect = f"Back up both environments and remove the selected .env entries from {target}."
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                "reference": reference, "nonce": nonce, "target": target, "profile": profile,
+                "keys": keys, "environment": environment, "settings": keys,
+                "warnings": ["Removing saved keys cannot revoke shared logins or previously exported secrets."]}
+    if operation == "dispatch":
+        from hcm.managed_inference import policy
+        if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
+                or not isinstance(profiles, list) or not all(isinstance(name, str) for name in profiles)
+                or len(profiles) > 500):
+            raise ValueError("Rescan profiles before reviewing dispatch.")
+        policy(environment, "unbound", profiles, profiles)
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "dispatch", reference,
+                  "--environment", environment, "--profiles", json.dumps(profiles)]
+        effect = f"Back up both environments and set the {environment.title()} Kanban dispatch list."
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                "reference": reference, "nonce": nonce, "target": environment.title() + " Hermes",
+                "profiles": profiles, "environment": environment,
+                "settings": profiles or ["Disable all dispatch in this environment"],
+                "warnings": ["File access and copying pause for backup. This does not start any agent."]}
+    if operation == "backup":
+        if not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference):
+            raise ValueError("Rescan the protected installation before backing it up.")
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "backup", reference]
+        effect = "Stop file access and copying, back up both Hermes homes, all three stores and protected configuration, then resume file access."
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                "reference": reference, "nonce": nonce, "target": str(CODE),
+                "settings": ["Installation " + reference, *VOLUMES.values()],
+                "warnings": ["A failed backup can leave file access stopped. Earlier backups and live files are preserved."]}
+    if operation != "install" or reference is not None:
+        raise ValueError("Unknown managed operation.")
+    source = Path(__file__).resolve().parent
+    fingerprints = {name: hashlib.sha256((source / (name + ".py")).read_bytes()).hexdigest() for name in MODULES}
+    action = ["/usr/bin/python3", "-I", str(source / "managed_service.py"), "install", str(state)]
+    effect = "Prepare the protected Cloud and Local containers, persistent stores and owner file service."
+    return {
+        **with_sudo([action], effect),
+        "kind": "managed", "nonce": nonce, "sourceDigests": fingerprints, "target": str(CODE),
+        "settings": ["Image " + IMAGE, "Service " + SERVICE, *VOLUMES.values()],
+        "warnings": ["Both runtimes remain stopped until their model and client routes are verified.",
+                     "The ordinary login must lack Docker access. Existing Hermes installations are preserved."],
+    }
 
 
 def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
@@ -766,7 +850,21 @@ def run(state, code):
             result["completed"].append(action)
             result["remaining"].pop(0)
             write_record(record, {**result, "status": "pending"})
-        if plan["kind"] == "docker":
+        if plan["kind"] == "managed":
+            message = ("Private backup verified. Earlier copies are preserved." if plan.get("operation") == "backup"
+                       else "Protected stores and file service are prepared. Agent execution still requires verification.")
+            if plan.get("operation") == "update":
+                message = "Compatible service package verified. Both agents remain stopped."
+            if plan.get("operation") == "recheck":
+                message = "Original boundary verified and incident archived. Previous disclosure remains possible."
+            if plan.get("operation") == "remove-profile":
+                message = "Profile removal verified for " + plan["target"] + ". Shared files were preserved."
+            if plan.get("operation") == "credentials":
+                message = "Credential removal verified for " + plan["target"] + "."
+            if plan.get("operation") == "dispatch":
+                message = "Protected dispatch policy saved for " + plan["target"] + "."
+            result.update(status="verified", message=message)
+        elif plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
             if verification.returncode or verification.stdout != "installed":
                 raise ValueError("Docker package installation could not be verified.")

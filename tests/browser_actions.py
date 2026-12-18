@@ -11,7 +11,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from hcm.server import LocalServer
 
@@ -70,6 +70,13 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j["parts"]["libatomic"]["status"] = "Installed"
                 j["parts"]["compiler"]["status"] = "Not installed"
                 return route.fulfill(json=j)
+            if path.startswith("files/status?"):
+                return route.fulfill(json={"reference": "c" * 64, "environments": [
+                    {"environment": role, "profiles": ["default", "research"], "dispatch": [],
+                     "dispatchReference": mark * 64, "removable": [{"name": "research", "reference": "d" * 64}],
+                     "credentials": [{"name": "research", "keys": ["TEST_KEY"], "reference": "e" * 64}]}
+                    for role, mark in (("cloud", "a"), ("local", "b"))
+                ]})
             if path == "models":
                 return route.fulfill(
                     json=dict(
@@ -147,7 +154,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Stop and disable", "service", kind="gateway-stop")
             click("Manage")
             no_replacement()
-            test("Repair missing gateway", "maintenance", action="gateway-repair")
+            expect(p.get_by_role("button", name="Repair missing gateway")).to_have_count(0)
             click("Uninstall")
             test("Review removal", "maintenance", action="gateway-remove", unit="hermes-gateway.service")
             click("Back")
@@ -194,31 +201,22 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Uninstall", "prerequisite", kind="remove-libatomic")
             manage("build-essential")
             test("Install", "prerequisite", kind="compiler")
-            manage("Agent setup")
-            test("Install", "agents/tooling")
-            test("Uninstall", "maintenance", ids=["hermes-agent-setup"])
-            manage("Spawn agent")
-            no_replacement(install=True)
-            test("Uninstall", "maintenance", ids=["SKILL.md"])
             click("Agents")
-            click("Add agent")
-            p.locator("[name=name]").fill("brief")
-            test("Review agent", "agents/create", name="brief", mode="docker")
-            manage("worker")
-            test("Review Docker access", "agents/access", name="worker")
-            test("Repair mounts", "agents/modify", name="worker", repair=True)
-            click("Edit role & rules")
-            p.locator("[name=role]").fill("A test")
-            test("Review changes", "agents/modify", role="A test", mode="docker")
-            manage("worker")
-            click("Sandbox removal")
-            test("1. Prepare profile", "agents/sandbox-prepare", name="worker")
-            test("2. Remove sandbox", "agent-sandbox", name="worker")
-            manage("worker")
-            click("Delete profile")
-            test("Review deletion", "agents/delete", name="worker", workspace=False)
-            click("Kanban")
-            test("Review dispatch", "agents/dispatch", names=["default", "worker"])
+            test("Review protected setup", "managed")
+            test("Back up both environments", "managed", operation="backup", reference="c" * 64)
+            test("Review service update", "managed", operation="update", reference="c" * 64)
+            test("Review Cloud Hermes dispatch", "managed", operation="dispatch", profiles=[],
+                 environment="cloud", reference="a" * 64)
+            select("Local Hermes")
+            p.locator("[name=dispatch1]").check()
+            test("Review Local Hermes dispatch", "managed", operation="dispatch", profiles=["research"],
+                 environment="local", reference="b" * 64)
+            p.locator("[name=credential0-0]").check()
+            test("Review key removal", "managed", operation="credentials", profile="research",
+                 environment="local", keys=["TEST_KEY"], reference="e" * 64)
+            test("Remove research", "managed", operation="remove-profile", environment="local", profile="research")
+            p.locator(".hc-list button").filter(has_text="Local Hermes").click()
+            expect(p.get_by_text("Library copy read only and Safe read and write.", exact=False).first).to_be_visible()
             click("Inference")
             for btn, action in [
                 ("Stop source", "stop"),
@@ -230,15 +228,15 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Components")
             select("Docker & sandbox")
             click("Docker group")
-            test("Enable", "prerequisite", kind="group")
+            expect(p.get_by_role("button", name="Enable", exact=True)).to_have_count(0)
             click("Support")
             select("User linger")
             test("Enable", "prerequisite", kind="linger")
             select("System services")
             test("Remove user gateway", "maintenance", action="gateway-remove", unit="hermes-gateway-foo.service")
-            for label, remove in [("Migrate to user service", False), ("Remove system gateway", True)]:
-                p.locator("[name=unit]").select_option("hermes-gateway-legacy.service")
-                test(label, "legacy-gateway-migrate", unit="hermes-gateway-legacy.service", remove=remove)
+            expect(p.get_by_role("button", name="Migrate to user service")).to_have_count(0)
+            p.locator("[name=unit]").select_option("hermes-gateway-legacy.service")
+            test("Remove system gateway", "legacy-gateway-migrate", unit="hermes-gateway-legacy.service", remove=True)
             test("Migrate model service", "legacy-model-migrate")
             select("WSL settings")
             test("Review hardening", "wsl")

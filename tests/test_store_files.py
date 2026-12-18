@@ -1,0 +1,73 @@
+import io
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+from hcm.store_files import DIRECTORY, MAX_UPLOAD, StoreFiles
+
+
+class StoreFilesTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / "root"
+        self.root.mkdir()
+        self.stage = Path(scratch.name) / "private"
+        self.stage.mkdir(mode=0o700)
+        root = os.open(self.root, DIRECTORY)
+        self.addCleanup(os.close, root)
+        stage = os.open(self.stage, DIRECTORY)
+        self.addCleanup(os.close, stage)
+        self.files = StoreFiles(root, stage)
+        self.owner = os.getuid(), os.getgid()
+
+    def upload(self, path, content, expected=None):
+        if expected is None:
+            expected = self.files.review_upload(path)
+        with self.files.stage_upload(io.BytesIO(content), len(content)) as staged:
+            self.files.commit_upload(path, staged, expected, self.owner)
+
+    def test_list_preview_download_and_atomic_overwrite(self):
+        (self.root / "folder").mkdir()
+        self.upload("folder/note.md", b"# Synthetic data")
+        self.assertEqual(self.files.list(), [{"name": "folder", "directory": True}])
+        self.assertEqual(self.files.preview("folder/note.md"), "# Synthetic data")
+        self.upload("folder/note.md", b"revised")
+        with self.files.download("folder/note.md") as (stream, size):
+            self.assertEqual(size, len(b"revised"))
+            self.assertEqual(stream.read(), b"revised")
+        self.assertEqual(list(self.stage.iterdir()), [])
+
+    def test_stale_target_and_switched_path_leave_files_intact(self):
+        self.upload("note.md", b"first")
+        review = self.files.review_upload("note.md")
+        (self.root / "note.md").write_bytes(b"intervening change")
+        with self.assertRaisesRegex(ValueError, "destination changed"):
+            self.upload("note.md", b"replacement", review)
+        with self.assertRaisesRegex(ValueError, "destination changed"):
+            self.upload("switched.md", b"replacement", self.files.review_upload("missing.md"))
+        self.assertFalse((self.root / "switched.md").exists())
+        self.assertEqual((self.root / "note.md").read_bytes(), b"intervening change")
+        self.assertEqual(list(self.stage.iterdir()), [])
+
+    def test_aliases_special_files_and_interrupted_transfers(self):
+        outside = self.root.parent / "private-note.md"
+        outside.write_bytes(b"private")
+        (self.root / "alias.md").symlink_to(outside)
+        (self.root / "folder").symlink_to(outside.parent, target_is_directory=True)
+        os.mkfifo(self.root / "pipe.md")
+        os.link(outside, self.root / "linked.md")
+        self.assertEqual(self.files.list(), [])
+        for request in ("alias.md", "pipe.md", "linked.md", "../private-note.md", "folder/private-note.md"):
+            with self.subTest(request=request), self.assertRaises((OSError, ValueError)):
+                self.files.preview(request)
+
+        with self.assertRaisesRegex(ValueError, "ended before"):
+            with self.files.stage_upload(io.BytesIO(b"x"), 2):
+                self.fail("An incomplete upload must not be staged.")
+        with self.assertRaisesRegex(ValueError, "limit"):
+            with self.files.stage_upload(io.BytesIO(), MAX_UPLOAD + 1):
+                self.fail("An oversized upload must not be staged.")
+        self.assertEqual(list(self.stage.iterdir()), [])
+        self.assertEqual(outside.read_bytes(), b"private")

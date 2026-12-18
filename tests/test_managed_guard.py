@@ -1,0 +1,218 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from hcm import managed_backup as backup, managed_guard as guard
+from hcm.managed_inference import policy
+from hcm.managed_runtime import RuntimeRefused, VOLUMES
+from hcm.privilege import managed_plan, current_plan
+
+
+class MaintenanceTest(unittest.TestCase):
+    def setUp(self):
+        context = TemporaryDirectory()
+        self.addCleanup(context.cleanup)
+        self.state = Path(context.name)
+        self.boundary = {"schema": 1, "roles": {"cloud": "a" * 64, "local": "b" * 64}}
+        guard.durable_record(self.state / "boundary.json", self.boundary)
+
+    def test_stop_and_revoke_on_drift_survives_restart(self):
+        for key in ("image", "network", "roles", "volumes", "files", "owner"):
+            with self.subTest(key=key), patch.object(guard, "inventory") as inventory, \
+                    patch.object(guard, "halt", return_value=True) as stop:
+                active = guard.Guard(None, self.state, [])
+                revoked = []
+                active.revoke = lambda: revoked.append(True)
+                inventory.return_value = {**self.boundary, key: "changed"}
+                with self.assertRaises(RuntimeRefused):
+                    active.check()
+                self.assertEqual(revoked, [True])
+                stop.assert_called_once_with(["a" * 64, "b" * 64])
+                self.assertTrue(guard.Guard(None, self.state, []).blocked)
+                self.assertTrue(guard.private_record(active.incident)["stopVerified"])
+                active.incident.unlink()
+
+    def test_unavailable_engine_stays_blocked_without_claiming_stop(self):
+        with patch.object(guard, "inventory", side_effect=RuntimeRefused()), \
+                patch.object(guard.engine, "inspect", side_effect=RuntimeRefused()):
+            active = guard.Guard(None, self.state, [])
+            with self.assertRaises(RuntimeRefused):
+                active.check()
+            self.assertFalse(guard.private_record(active.incident)["stopVerified"])
+            self.assertIsNone(active.checked)
+
+    def test_snapshot_staged_without_touching_live_files_or_following_links(self):
+        roots = {name: self.state / name for name in VOLUMES}
+        for name, root in roots.items():
+            root.mkdir()
+            (root / "same").write_text(name)
+        (roots["library"] / "link").symlink_to("/does-not-exist")
+        saved = backup.snapshot(self.state, roots, self.boundary)
+        (roots["safe"] / "same").write_text("newer")
+        later = backup.snapshot(self.state, roots, self.boundary)
+        self.assertNotEqual(saved, later)
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o700)
+        stages = {name: self.state / ("stage-" + name) for name in roots}
+        with self.assertRaises(ValueError):
+            backup.stage_recovery(saved, {"schema": 2}, stages)
+        backup.stage_recovery(saved, self.boundary, stages)
+        for name, root in stages.items():
+            self.assertEqual((root / "same").read_text(), name)
+        self.assertEqual((roots["safe"] / "same").read_text(), "newer")
+        self.assertTrue((stages["library"] / "link").is_symlink())
+        (later / "local-home/same").write_text("broken")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            backup.stage_recovery(later, self.boundary, stages)
+
+    def test_incomplete_snapshot_is_never_restorable(self):
+        source = self.state / "store"
+        source.mkdir()
+        os.mkfifo(source / "pipe")
+        with self.assertRaises(ValueError):
+            backup.snapshot(self.state, {"safe": source}, self.boundary)
+        self.assertEqual(list(self.state.rglob("complete.json")), [])
+
+    def test_review_uses_fixed_installed_entry_point(self):
+        ref = guard.reference(self.boundary)
+        plan = managed_plan(self.state, "a" * 32, "backup", ref)
+        self.assertEqual(plan, current_plan(self.state, plan))
+        for unsafe in ("../path", None, "3" * 65):
+            with self.assertRaises(ValueError):
+                managed_plan(self.state, "a" * 32, "backup", unsafe)
+
+    def test_dispatch_never_defaults_to_another_environment(self):
+        config = policy("local", "fixed", {"default", "research"}, [])
+        self.assertEqual(config["kanban"]["dispatch_profiles"], [])
+        self.assertEqual(config["fallback_providers"], [])
+        self.assertEqual(config["terminal"]["backend"], "local")
+        with self.assertRaises(ValueError):
+            policy("local", "fixed", {"default"}, ["cloud/research"])
+        with self.assertRaises(ValueError):
+            policy("local", "https://remote", {"default"}, [])
+
+    def test_policy_edit_bound_to_exact_environment_and_profile_generation(self):
+        from unittest.mock import Mock
+        from hcm.managed_service import dispatch_policy, dispatch_target
+        runtime = Mock()
+        runtime.profiles.return_value = {"default": [1], "research": [2]}
+        target = self.state / "local/config.yaml"
+        target.parent.mkdir()
+        target.write_text('{"terminal":{"backend":"local"},"kanban":{"dispatch_profiles":[]}}')
+        _, ref = dispatch_target(runtime, self.state, "local", self.boundary)
+        plan = managed_plan(self.state, "a" * 32, "dispatch", ref, "local", ["research"])
+        self.assertEqual(plan, current_plan(self.state, plan))
+        with patch.object(guard.engine, "POLICY", self.state):
+            def review(role, names):
+                return dispatch_policy(runtime, self.state, role, ref, names, self.boundary)
+            path, result = review("local", ["research"])
+            self.assertEqual(path, target)
+            self.assertEqual(result["kanban"]["dispatch_profiles"], ["research"])
+            self.assertEqual(result["terminal"], {"backend": "local"})
+            self.assertEqual(review("local", [])[1]["kanban"]["dispatch_profiles"], [])
+            with self.assertRaises(PermissionError):
+                review("cloud", ["research"])
+            with self.assertRaises(ValueError):
+                review("local", ["unknown"])
+            runtime.profiles.return_value["research"] = [3]
+            with self.assertRaises(PermissionError):
+                review("local", ["research"])
+
+    def test_credential_review_rejects_stale_and_same_named_foreign_targets(self):
+        from hcm import managed_profiles
+        from unittest.mock import Mock
+        runtime = Mock(installation="test")
+        identities = {"research": [1, 2]}
+        runtime.profiles.return_value = identities
+        runtime.volume.return_value = self.state
+        path = self.state / "profiles/research/.env"
+        path.parent.mkdir(parents=True)
+        path.write_text("REMOVE=synthetic\nKEEP=another\n")
+        with patch.object(managed_profiles, "AGENT", (os.getuid(), os.getgid())):
+            entry = managed_profiles.review(runtime, None, "cloud", identities, "research", "test-key")
+            self.assertEqual(entry["keys"], ["KEEP", "REMOVE"])
+            self.assertNotIn("synthetic", str(entry))
+            def clear(role):
+                managed_profiles.clear(runtime, None, role, "research", "test-key", entry["reference"], ["REMOVE"])
+            with self.assertRaises(ValueError):
+                clear("local")
+            before = path.read_text()
+            path.write_text("REMOVE=changed")
+            with self.assertRaises(ValueError):
+                clear("cloud")
+            path.write_text(before)
+            clear("cloud")
+            self.assertEqual(path.read_text(), "KEEP=another\n")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            path.unlink()
+            path.symlink_to(self.state / "boundary.json")
+            with self.assertRaises(OSError):
+                clear("cloud")
+
+    def test_remove_profile_requires_an_exact_private_copy_and_excludes_dispatch(self):
+        from unittest.mock import Mock
+        from hcm import managed_profiles
+        runtime = Mock()
+        runtime.volume.return_value = self.state / "home"
+        profile = self.state / "home/profiles/research"
+        profile.mkdir(parents=True)
+        (profile / "state").write_text("private")
+        ids = {"default": [], "research": [0, profile.stat().st_ino]}
+        runtime.profiles.return_value = ids
+        for name, allowed in (("default", []), ("research", ["research"])):
+            with self.assertRaises(ValueError):
+                managed_profiles.removable(runtime, None, "local", ids, name, self.boundary, allowed)
+        saved = backup.snapshot(self.state, {"local-home": runtime.volume.return_value}, self.boundary)
+        _, ref = managed_profiles.removable(runtime, None, "local", ids, "research", self.boundary, [])
+        with self.assertRaises(ValueError):
+            managed_profiles.remove(runtime, None, "cloud", "research", self.boundary, [], ref, saved)
+        self.assertTrue(profile.exists())
+        managed_profiles.remove(runtime, None, "local", "research", self.boundary, [], ref, saved)
+        self.assertFalse(profile.exists())
+        self.assertEqual((saved / "local-home/profiles/research/state").read_text(), "private")
+
+    def test_incident_review_needs_original_boundary_and_preserves_evidence(self):
+        active = guard.Guard(None, self.state, [])
+        with patch.object(guard, "halt", return_value=True), patch.object(guard, "inventory") as inventory:
+            active.trip()
+            reviewed = guard.incident_reference(active)
+            inventory.return_value = {**self.boundary, "changed": True}
+            with self.assertRaises(PermissionError):
+                guard.review_incident(active, reviewed)
+            self.assertTrue(active.incident.exists())
+            inventory.return_value = self.boundary
+            with self.assertRaises(PermissionError):
+                guard.review_incident(active, "stale")
+            guard.review_incident(active, reviewed)
+            self.assertFalse(guard.Guard(None, self.state, []).blocked)
+            self.assertTrue((self.state / ("incident-" + reviewed + ".json")).exists())
+
+    def test_compatible_service_upgrade_swaps_atomically_and_rolls_back_bad_identity(self):
+        from hcm import managed_service as service
+        from unittest.mock import Mock
+        package = self.state / "service"
+        installed = package / "hcm"
+        installed.mkdir(parents=True)
+        module = installed / "managed_service.py"
+        module.write_text("release = 1")
+        module.chmod(0o644)
+        source = {module.name: b"release = 2"}
+        digest = guard.reference(service.digests(source))
+        control = Mock(files=[module])
+        control.expected = {"files": guard.fingerprint([module])}
+        original = control.expected
+        with patch("os.fchown"), patch.object(service, "CODE", package), patch.object(service, "STATE", self.state), \
+                patch.object(service, "payload", return_value=source), patch.object(service, "UNIT_PATH") as unit, \
+                patch.object(guard, "inventory") as inspect:
+            unit.read_bytes.return_value = service.UNIT.encode()
+            inspect.return_value = {"unexpected": True}
+            with self.assertRaises(PermissionError):
+                service.update_service(control, self.state / "saved", digest)
+            self.assertEqual(module.read_text(), "release = 1")
+            self.assertEqual(control.expected, original)
+            inspect.side_effect = lambda runtime, files: {"files": guard.fingerprint(files)}
+            service.update_service(control, self.state / "saved", digest)
+            self.assertEqual(module.read_text(), "release = 2")
+            self.assertEqual(guard.private_record(self.state / "boundary.json"), control.expected)
+            self.assertFalse((self.state / "pending-policy.json").exists())

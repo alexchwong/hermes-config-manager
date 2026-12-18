@@ -61,9 +61,11 @@
           ? `<svg class="hc-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[i] || icons.box}"/></svg>`
           : "";
   const art = `<svg class="hc-art" viewBox="0 0 300 100" preserveAspectRatio="none" fill="none" aria-hidden="true">${Array.from({ length: 32 }, (_, i) => `<path d="M-15 ${66 + i * 0.9} C94 ${-33 + i * 0.7} 99 ${140 - i * 2.5} 202 ${44 - i * 1.2} S309 ${76 - i * 2} 365 ${52 - i * 1.5}" stroke="currentColor" stroke-width=".85" opacity="${0.26 - i * 0.0076}"/>`).join("")}</svg>`;
-  const tabs = ["Components", "Agents", "Inference", "Checks"],
-    tabIcons = ["box", "people", "cpu", "shield"];
-  const groupNames = [["Core", "Support"], ["Profiles", "Kanban", "Privacy"], [], ["Health", "Recovery", "Activity"]];
+  const tabs = ["Components", "Agents", "Inference", "Checks", "File Browser"],
+    tabIcons = ["box", "people", "cpu", "shield", "folder"];
+  const groupNames = [["Core", "Support"], [], [], ["Health", "Recovery", "Activity"], []];
+  const filesTab = tabs.indexOf("File Browser");
+  const stores = { library: "Cloud Library", safe: "Local Safe" };
   const statusTone = (s) =>
     [
       "Installed",
@@ -176,6 +178,8 @@
   let detailCache = {},
     result = null,
     instance = 0;
+  let fileView = { store: "library", path: "", entries: [], note: "" };
+  let fileRequest = null;
   const tabKey = "hcm-session";
   let token = location.hash.slice(1);
   try {
@@ -289,7 +293,7 @@
   }
   function sectionRoute() {
     return tab === 1
-      ? ["", "agents/dispatch", "agents/privacy"][group]
+      ? "files/status?store=library&path="
       : tab === 2
         ? "models"
         : tab === 3
@@ -316,6 +320,10 @@
     render();
   }
   async function move(t, g = 0, id = "") {
+    if (tab === filesTab && t !== filesTab) {
+      fileRequest?.abort();
+      fileView = { store: fileView.store, path: "", entries: [], note: "" };
+    }
     tab = t;
     group = g;
     focus = id;
@@ -326,6 +334,7 @@
     instance = 0;
     await loadSection();
     render();
+    if (tab === filesTab) void openFiles(fileView.store, fileView.path);
   }
   function choose(id, open = true) {
     focus = id;
@@ -345,6 +354,8 @@
   }
   function confirmText(route, plan) {
     if (["agents/delete", "agents/sandbox-prepare", "agent-sandbox"].includes(route)) return plan.name;
+    if (route === "managed" && plan.operation === "recheck") return "REVIEWED";
+    if (route === "managed" && plan.operation === "remove-profile") return plan.profile;
     if (route === "docker-remove") return plan.package;
     if (route === "ssh-remove" && plan.package) return "openssh-server";
     if (route === "maintenance" && plan.action === "backups") return "REMOVE BACKUPS";
@@ -463,7 +474,7 @@
       const args = plan[key] || (key === "argv" && Array.isArray(plan.actions?.[0]) ? plan.actions : null);
       if (Array.isArray(args) && args.length) lines.push(grid(small(label), textblock(commands(args))));
     }
-    for (const child of ["tooling", "installer", "repair"])
+    for (const child of ["installer", "repair"])
       if (typeof plan[child] === "object" && plan[child]) lines.push(planDetails(plan[child]));
     if (plan.userUnitContent) lines.push(fold("Replacement service definition", textblock(plan.userUnitContent)));
     if (plan.windowsCommand) lines.push(grid(helper(), labelPath("Run in Windows PowerShell", plan.windowsCommand)));
@@ -529,7 +540,6 @@
       result.message += ` ${response.completedCount} completed, ${response.remainingCount} remaining.`;
     mode = "";
     instance = 0;
-    if (route === "agents/create" && response.status !== "failed") focus = plan.name;
     if (route === "agents/delete" && response.status === "verified") focus = "";
     if (route === "agents/sandbox-prepare" && response.status === "verified") mode = "sandbox";
     progress().textContent = "Refreshing local inventory…";
@@ -554,8 +564,6 @@
     image: ["Hermes sandbox", "box", "accent", "Docker image"],
     libatomic: ["libatomic1", "layers", "blue", "Runtime library"],
     compiler: ["build-essential", "terminal", "purple", "Compiler toolchain"],
-    setup: ["Agent setup", "terminal", "accent", "hermes-agent-setup"],
-    skill: ["Spawn agent", "bolt", "purple", "Default profile skill"],
     units: ["Model services", "clock", "blue", "Service & watchdog"],
     group: ["Docker group", "people", "blue", "Linux account access"],
     linger: ["User linger", "clock", "purple", "Services after sign-out"],
@@ -626,8 +634,6 @@
     const ids = [
       "libatomic",
       "compiler",
-      "setup",
-      "skill",
       "xterm",
       "linger",
       "legacy",
@@ -650,19 +656,13 @@
     const presence = data.parts[id].status;
     if (presence === "Unknown") return "rescan";
     if (!["Not detected", "Not installed"].includes(presence)) return "none";
-    // This installer writes both assets; don't offer it as a single-component replacement.
-    if (["setup", "skill"].includes(id)) {
-      const pair = [data.parts.setup.status, data.parts.skill.status];
-      if (pair.includes("Unknown")) return "rescan";
-      if (pair.includes("Installed")) return "none";
-    }
     if (id === "units" || (id === "desktop" && data.wsl)) return "none";
     return "install";
   }
   function install(id) {
     if (installEligibility(id) !== "install") return;
     const path = {
-      hermes: ["hermes", {}],
+      hermes: ["managed", {}],
       gateway: ["service", { kind: "gateway-install" }],
       desktop: ["service", { kind: "desktop" }],
       llm: ["models", { action: "install", source: modelSource() }],
@@ -671,8 +671,6 @@
       image: enginePlan,
       libatomic: ["prerequisite", { kind: id }],
       compiler: ["prerequisite", { kind: id }],
-      setup: ["agents/tooling", {}],
-      skill: ["agents/tooling", {}],
     }[id];
     if (path) return preview("Install " + catalog[id][0], ...path);
     if (id === "ssh") return move(0, 1, "connection");
@@ -858,7 +856,7 @@
     if (isWindows(id)) note = msg(data.windows, "info");
     if (id === "hermes")
       note += msg(
-        "Install Hermes Agent for the runtime and CLI. It includes Gateway and Linux Desktop code. Set up the optional messaging service or build the graphical app when you need them.",
+        "Prepare the protected Cloud and Local runtimes from Agents. Independent host installations appear here for reviewed removal.",
       );
     if (p.release?.upgradeReason) note += msg(p.release.upgradeReason, "note");
     else if (id === "hermes" && p.release?.status === "Newer version available")
@@ -886,12 +884,10 @@
     if (id === "docker" || id === "image") {
       note +=
         msg("Docker and the Hermes sandbox enforce which workspace folders agents can read and write.") +
-        actions(btn("Agent workspace", go(1, 0, "@workspace"), "folder", "hc-link"));
+        actions(btn("Agent environments", go(1, 0, "cloud"), "people", "hc-link"));
     }
     if (id === "image")
       note += msg("Image refresh is separate from upgrading Docker Engine. Detection requires access to the local engine.");
-    if (id === "skill" || id === "setup")
-      note += msg("HCM installs both tools together when neither is detected. They can be removed separately.");
     if (id === "desktop") note += msg("Locations below identify the desktop build. Updating Hermes Agent source does not verify that this build has been refreshed.");
     if (p.versionSource === "APT local package lists") note += msg("Local package lists may be stale. Rescan does not refresh them.");
     if (id === "xterm" && !installed)
@@ -941,6 +937,8 @@
     let intro = "";
     if (id === "hermes") {
       const launchers = data.assets.hermes;
+      if (data.assets.retiredFiles?.length)
+        menu.push(maintenance("Remove verified legacy helpers", "retire-copies", {}, "remove"));
       if (launchers.length > 1)
         intro = select(
           "Installation",
@@ -952,7 +950,6 @@
     } else if (id === "gateway") {
       menu.push(
         option("Hermes Agent details", go(0, 0, "hermes"), "hermes", "Gateway code ships with Hermes Agent"),
-        maintenance("Repair missing gateway", "gateway-repair"),
         uninstall(),
       );
       if (data.assets.gateways.length) menu.push(option("System gateways", go(0, 1, "legacy"), "gateway"));
@@ -973,17 +970,6 @@
           { kind: "remove-" + id },
           "remove",
           "Only if the package can be removed in isolation",
-          true,
-        ),
-      );
-    } else if (["skill", "setup"].includes(id)) {
-      menu.push(
-        maintenance(
-          "Uninstall",
-          "tooling-remove",
-          { ids: [id === "skill" ? "SKILL.md" : "hermes-agent-setup"] },
-          "remove",
-          "Only " + name,
           true,
         ),
       );
@@ -1110,286 +1096,52 @@
     );
   }
 
-  function workspace() {
-    return (
-      title(
-        "folder",
-        "accent",
-        "Agent workspace",
-        data.workspace ? "Configured" : "Configure the shared agent directories.",
-      ) +
-      stack(
-        labelPath("Workspace directory", data.defaultPath),
-        desc(
-          "Cloud agents read cloud-agents. Local agents read both groups. Each agent can write only in its own directory. Existing files stay in place.",
-        ),
-        reviewBtn("Review workspace", "workspace", { path: data.defaultPath }, "folder"),
-      ) +
-      section(
-        options(
-          option(
-            "Agent setup & skill",
-            go(0, 1, "setup"),
-            "terminal",
-            "Review the default agent tools without changing mounts",
-          ),
-        ),
-      )
-    );
-  }
-  function agentForm(a) {
-    const modes = { docker: "Local · Docker", cloud: "Cloud · Docker" };
-    const choices = a ? [a.managedMode] : Object.keys(modes);
-    return (
-      formHead(
-        a ? "Edit " + a.name : "Add agent",
-        a
-          ? "Leave text blank to keep the current value. Folder access follows the inference provider."
-          : "Local agents use the default LM Studio model. Cloud agents require an openai-codex template in the cloud profile.",
-      ) +
-      stack(
-        a ? "" : field("Profile name", "name", "", 'maxlength="32" placeholder="researcher"'),
-        select(
-          "Execution",
-          "execution",
-          choices.map((k) => modes[k]),
-          modes[a?.managedMode || "docker"],
-        ),
-        area(a ? "Replacement role" : "Role · up to two sentences", "role"),
-        a
-          ? area("Replacement workspace rules", "rules")
-          : small("HCM creates input and output folders. Only this agent’s own folder is writable."),
-        formEnd(a ? "Review changes" : "Review agent", () => {
-          const execution = choices.find((k) => modes[k] === val("execution"));
-          return preview(
-            a ? "Edit " + a.name : "Add agent",
-            a ? "agents/modify" : "agents/create",
-            a
-              ? {
-                  name: a.name,
-                  mode: execution,
-                  role: val("role") || null,
-                  rules: val("rules") || null,
-                  repair: false,
-                }
-              : { name: val("name"), role: val("role"), mode: execution },
-          );
-        }),
-      )
-    );
-  }
-  function agentPanel(a) {
-    const { name, managedMode } = a;
-    if (mode === "edit") return agentForm(a);
-    if (mode === "io") {
-      if (!a.configured)
-        return (
-          formHead("Input & output", "Select a workspace first.") +
-          actions(primary("Configure workspace", () => choose("@workspace"), "folder"))
-        );
-      return (
-        formHead("Edit folders", "Choose two different directory names. Existing content stays where it is.") +
-        labelPath("Agent directory", a.folder) +
-        stack(
-          field("Input folder", "input", a.input),
-          field("Output folder", "output", a.output),
-          formEnd("Review folders", () =>
-            preview("Assign agent folders", "agents/folders", {
-              name,
-              input: val("input"),
-              output: val("output"),
-            }),
-          ),
-        )
-      );
-    }
-    if (mode === "delete")
-      return (
-        formHead(
-          "Delete " + name,
-          "Remove this profile and its identified containers. A sandbox must be removed separately before deletion.",
-        ) +
-        stack(
-          managedMode ? check("Also delete this workspace and its contents", "destroy", false) : "",
-          labelPath("Profile", a.profile),
-          formEnd("Review deletion", () =>
-            preview("Delete " + name, "agents/delete", {
-              name,
-              workspace: checked("destroy"),
-            }),
-          ),
-        )
-      );
-    if (mode === "manage")
-      return (
-        formHead(
-          "Manage " + name,
-          managedMode ? "Managed by HCM" : "Existing profile · execution policy managed outside HCM",
-        ) +
-        options(
-          name !== "default" && ["docker", "cloud"].includes(managedMode)
-            ? option("Edit role & rules", () => show("edit"), "edit")
-            : "",
-          name === "default" ? option("Default model", go(2), "cpu") : "",
-          option("Check confinement", go(3, 0, "confine"), "shield"),
-          a.supported && a.folder
-            ? run(
-                "Review Docker access",
-                "agents/access",
-                { name },
-                "lock",
-                "Verify and apply provider-specific mounts",
-              )
-            : "",
-          name !== "default" && ["docker", "cloud"].includes(managedMode)
-            ? run("Repair mounts", "agents/modify", { name, repair: true }, "wrench")
-            : "",
-          option("Privacy & credentials", go(1, 2, name), "key"),
-          name === "default" || !a.supported
-            ? ""
-            : option("Sandbox removal", () => show("sandbox"), "box", "Separate preparation and terminal steps"),
-          name === "default" || !a.supported
-            ? ""
-            : option("Delete profile", () => show("delete"), "remove", "", false, true),
-        )
-      );
-    if (mode === "sandbox")
-      return (
-        formHead(
-          "Remove sandbox",
-          "Prepare the profile first. After preparation, reopen this panel to remove the verified sandbox in a separate terminal.",
-        ) +
-        options(
-          run("1. Prepare profile", "agents/sandbox-prepare", { name }, "stop"),
-          run("2. Remove sandbox", "agent-sandbox", { name }, "remove", "Requires terminal confirmation", true),
-        )
-      );
-    return (
-      title("", tone(a), name, a.provider + " · " + a.execution, name.slice(0, 2).toUpperCase()) +
-      actions(
-        a.folder
-          ? primary("Edit folders", () => show("io"), "folder")
-          : primary("Check provider", go(1, 2, name), "shield"),
-        manage(),
-      ) +
-      section(
-        info(["Inference", status(a.locality)], ["Provider", esc(a.provider)], ["Execution", esc(a.execution)]),
-      ) +
-      (!a.readable && !data.yaml
-        ? msg("For YAML profiles, install python3-yaml in Ubuntu and restart HCM.", "note")
-        : "") +
-      (!a.folder
-        ? msg("Access is unassigned. Identify the inference provider in the profile and rescan.", "note")
-        : section(
-            split("<h3>Input & output</h3>", status(a.ready ? "Created" : "Proposed", a.ready ? "good" : "dim")) +
-              labelPath("Input", a.folder + "/" + a.input) +
-              labelPath("Output", a.folder + "/" + a.output),
-          ) +
-          section(
-            split("<h3>Docker access</h3>", status(a.access, a.access === "Configured" ? "good" : "warn")) +
-              desc(
-                a.locality === "Cloud"
-                  ? "Read cloud-agents only. Write inside this agent’s folder."
-                  : "Read both agent groups. Write inside this agent’s folder.",
-              ) +
-              (a.access === "Configured"
-                ? btn("Check running container", go(3, 0, "confine"), "shield", "hc-link")
-                : msg(
-                    a.access === "Unconfined"
-                      ? "Host execution can access other folders. Switch to Docker to enforce these limits."
-                      : "The required mounts have not been verified.",
-                    "note",
-                  ) +
-                  (a.ready && a.supported
-                    ? actions(reviewBtn("Review Docker access", "agents/access", { name }, "lock"))
-                    : "")),
-          )) +
-      section(labelPath("Profile", a.profile))
-    );
-  }
   function agents() {
-    if (group === 1) return dispatch();
-    if (group === 2) return privacy();
-    let a = data.agents.find((p) => p.name === focus);
-    if (!a && focus !== "@workspace") {
-      a = data.agents[0];
-      focus = a?.name || "@workspace";
-    }
-    const rows = data.agents
-      .map((p) =>
-        item(
-          p.name,
-          p.name,
-          p.provider + " · " + p.execution,
-          "",
-          tone(p),
-          p.locality,
-          p.name.slice(0, 2).toUpperCase(),
-        ),
-      )
-      .join("");
-    const empty = msg("No profiles detected. Configure your workspace and install Hermes to get started.");
-    return [
-      (rows ? list(rows) : empty) +
-        footer(
-          split(
-            btn("Workspace", () => choose("@workspace"), "folder", "hc-link"),
-            small(data.workspace || "Not configured"),
-          ),
-        ),
-      mode === "new" ? agentForm() : a ? agentPanel(a) : workspace(),
+    const evidence = detailCache[sectionRoute()] || {};
+    const roles = [
+      ["cloud", "Cloud Hermes", "Library read and write. Its agents may send Cloud data to external providers."],
+      ["local", "Local Hermes", "Library copy read only and Safe read and write. Local inference requires a verified on-device route."],
     ];
-  }
-  function dispatch() {
-    const { profiles } = detailCache["agents/dispatch"];
-    const current = profiles.find((a) => a.name === "default")?.selected;
-    const locality = (name) => data.agents.find((a) => a.name === name)?.locality || "Unknown";
-    const left =
-      list(
-        item(
-          "dispatch",
-          "Dispatch list",
-          "Profiles eligible for tasks",
-          "layers",
-          "accent",
-          current == null ? "Review" : "Selected",
-        ),
-      ) + footer(desc("Each gateway reads its own list. Saving applies one explicit list across all gateway homes."));
-    const right =
-      title("layers", "accent", "Kanban dispatch", "Choose who can claim new tasks.") +
-      (current == null
-        ? msg("An unset list allows all eligible profiles. Only known local profiles are proposed below.", "note")
-        : "") +
-      stack(
-        ...profiles.map((p, i) =>
-          check(
-            p.name,
-            "agent" + i,
-            current == null ? locality(p.name) === "Local" : current.includes(p.name),
-            status(locality(p.name)),
-          ),
-        ),
-        small("Selected cloud agents may receive assigned data. Clearing every box stops new claims."),
-        reviewBtn("Review dispatch", "agents/dispatch", () => ({
-          names: selected(profiles, "agent").map((p) => p.name),
-        })),
-        fold(
-          "Current gateway settings",
-          info(
-            ...profiles.map((p) => [
-              p.name,
-              esc(
-                p.unknown
-                  ? "Unreadable"
-                  : p.selected == null
-                    ? "Any eligible profile"
-                    : p.selected.join(", ") || "None",
-              ),
-            ]),
-          ),
-        ),
-      );
-    return [left, right];
+    const selected = roles.find(([role]) => role === focus) || roles[0];
+    const record = evidence.environments?.find(({environment}) => environment === selected[0]);
+    const rows = roles.map(([role, name, sub]) => {
+      const observed = evidence.environments?.find(({environment}) => environment === role);
+      return item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn",
+        observed?.ready ? "Ready" : "Blocked");
+    });
+    return [
+      list(rows.join("")),
+      title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+        section(msg(record?.reason || "The protected system service is unavailable.")) +
+        section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +
+        section(desc("Owner credentials and administrator access can override ordinary access controls. Windows owners retain control of WSL. Local can act on misleading material published to the Library.")) +
+        (evidence.folderIssue ? msg("A profile folder requires review. Its original files were preserved.", "note") : "") +
+        (evidence.publication ? section(info(["Library copy", esc(evidence.publication.status)])) : "") +
+        (record?.profiles.length ? section(info(["Detected profiles", esc(record.profiles.join(", "))])) : "") +
+        (record?.removable || []).map(entry => actions(btn("Remove " + entry.name,
+          () => preview("Remove " + entry.name, "managed", { operation: "remove-profile",
+            profile: entry.name, environment: selected[0], reference: entry.reference }), "remove"))).join("") +
+        (record?.credentials || []).map((entry, i) => section(
+          heading("Credentials · " + esc(entry.name), entry.keys ? "Select saved keys to remove." : "This file could not be verified.") +
+          (entry.keys ? entry.keys.map((key, j) => check(key, "credential" + i + "-" + j, false)).join("") +
+            actions(reviewBtn("Review key removal", "managed", () => ({
+              operation: "credentials", profile: entry.name, environment: selected[0], reference: entry.reference,
+              keys: entry.keys.filter((_, j) => checked("credential" + i + "-" + j)),
+            }), "remove")) : "")
+        )).join("") +
+        (record?.dispatchReference ? section(
+          heading("Kanban dispatch", "Clear all profiles to disable dispatch in " + selected[1] + ".") +
+          record.profiles.map((name, index) => check(name, "dispatch" + index, record.dispatch.includes(name))).join("") +
+          actions(reviewBtn("Review " + selected[1] + " dispatch", "managed", () => ({
+            operation: "dispatch", reference: record.dispatchReference, environment: selected[0],
+            profiles: record.profiles.filter((_, index) => checked("dispatch" + index)),
+          }), "shield"))) : "") +
+        actions(reviewBtn("Review protected setup", "managed", {}, "shield"),
+          evidence.reference ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "",
+          evidence.incident ? reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield") : "",
+          evidence.reference ? reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "shield") : "",
+          btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan")),
+    ];
   }
   const findings = (entries) =>
     grid(
@@ -1403,47 +1155,6 @@
         ),
       ),
     );
-  function privacy() {
-    const { profiles, checks } = detailCache["agents/privacy"];
-    const a = profiles.find((p) => p.name === focus);
-    if (!a) focus = "@privacy";
-    const rows =
-      item("@privacy", "Privacy checks", "Access & configuration", "shield", "accent", "") +
-      profiles
-        .map((p) =>
-          item(
-            p.name,
-            p.name,
-            p.provider || "Unidentified provider",
-            "key",
-            "purple",
-            p.keys ? String(p.keys.length) + " keys" : "Unknown",
-          ),
-        )
-        .join("");
-    if (!a)
-      return [
-        list(rows),
-        title("shield", "accent", "Privacy checks", "Only credential names are shown.") + section(findings(checks)),
-      ];
-    const keys = a.keys || [];
-    return [
-      list(rows),
-      title("key", "purple", a.name, "Credential names only") +
-        (!keys.length
-          ? msg(a.keys ? "No copied credential keys detected." : "The credential file could not be read.")
-          : a.mode !== "cloud" && a.provider !== "openai-codex"
-            ? msg(keys.join(", ")) + desc("Selective key removal requires a managed cloud or OpenAI Codex profile.")
-            : stack(
-                ...keys.map((k, i) => check(k, "key" + i, false)),
-                reviewBtn("Review key removal", "agents/credentials", () => ({
-                  name: a.name,
-                  keys: selected(keys, "key"),
-                })),
-              )),
-    ];
-  }
-
   const manualModel = "Enter manually";
   const contextCeiling = 262144;
   const tokenCount = (n) => n ? Number(n).toLocaleString("en-US") + " tokens" : "Unknown";
@@ -1732,9 +1443,9 @@
           docker ? "note" : "info",
         ) +
         actions(
-          reviewBtn(enabled ? "Disable" : "Enable", "prerequisite", {
+          (!docker || enabled) ? reviewBtn(enabled ? "Disable" : "Enable", "prerequisite", {
             kind: (enabled ? "remove-" : "") + id,
-          }),
+          }) : "",
           unknown
             ? btn("Disable", () =>
                 preview("Disable linger", "prerequisite", {
@@ -1761,12 +1472,6 @@
         ? stack(
             select("System gateway", "unit", assets.gateways, assets.gateways[0]),
             options(
-              run(
-                "Migrate to user service",
-                "legacy-gateway-migrate",
-                () => ({ unit: val("unit"), remove: false }),
-                "gateway",
-              ),
               run(
                 "Remove system gateway",
                 "legacy-gateway-migrate",
@@ -1959,6 +1664,167 @@
     ];
   }
 
+  function markdown(text) {
+    const output = [];
+    let block = [], kind = "";
+    function flush() {
+      if (kind === "code") output.push("<pre><code>" + esc(block.join("\n")) + "</code></pre>");
+      else if (kind === "ul" || kind === "ol")
+        output.push("<" + kind + ">" + block.map((line) => "<li>" + esc(line) + "</li>").join("") + "</" + kind + ">");
+      else if (block.length) output.push("<p>" + esc(block.join(" ")) + "</p>");
+      block = [];
+      kind = "";
+    }
+    for (const line of text.split(/\r?\n/)) {
+      if (/^`{3}/.test(line)) {
+        if (kind === "code") flush();
+        else {
+          flush();
+          kind = "code";
+        }
+      } else if (kind === "code") block.push(line);
+      else if (!line.trim()) flush();
+      else {
+        const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+        const listItem = /^\s*([-+*]|\d+[.)])\s+(.+)$/.exec(line);
+        if (heading) {
+          flush();
+          const level = Math.min(6, heading[1].length + 2);
+          output.push("<h" + level + ">" + esc(heading[2]) + "</h" + level + ">");
+        } else {
+          const next = listItem ? (/^\d/.test(listItem[1]) ? "ol" : "ul") : "paragraph";
+          if (kind !== next) flush();
+          kind = next;
+          block.push(listItem ? listItem[2] : line);
+        }
+      }
+    }
+    flush();
+    return output.join("");
+  }
+
+  async function withFileRequest(action) {
+    fileRequest?.abort();
+    const request = new AbortController();
+    fileRequest = request;
+    fileView.note = "";
+    try {
+      await action(request);
+    } catch (error) {
+      if (fileRequest === request && !request.signal.aborted && tab === filesTab) {
+        fileView.note = error.message;
+        render();
+      }
+    } finally {
+      if (fileRequest === request) fileRequest = null;
+    }
+  }
+
+  async function fileApi(operation, selected, path, signal, body, approval) {
+    const target = new URLSearchParams({store: selected, path});
+    const headers = {"X-HCM-Token": token};
+    if (approval) headers["X-HCM-Upload-Approval"] = approval;
+    const response = await fetch("/api/files/" + operation + "?" + target, {
+      method: body === undefined ? "GET" : "POST",
+      headers,
+      body,
+      signal,
+    });
+    if (!response.ok) throw Error((await response.json()).error || "File operation refused.");
+    return operation === "download" ? response.blob() : response.json();
+  }
+
+  function openFiles(store, path, focusStore = false) {
+    fileView = { store, path, entries: [], note: "Loading files…" };
+    render();
+    return withFileRequest(async (request) => {
+      const {entries} = await fileApi("list", store, path, request.signal);
+      if (fileRequest === request && tab === filesTab) {
+        fileView.entries = entries;
+        fileView.loaded = true;
+        render();
+        if (focusStore) view.querySelector('[aria-pressed="true"][data-store]')?.focus();
+      }
+    });
+  }
+
+  function inspectFile(store, path) {
+    return withFileRequest(async (request) => {
+      const {markdown: value} = await fileApi("preview", store, path, request.signal);
+      if (fileRequest === request && tab === filesTab) {
+        fileView.preview = {path, value};
+        render();
+      }
+    });
+  }
+
+  function saveFile(store, path) {
+    return withFileRequest(async (request) => {
+      const contents = await fileApi("download", store, path, request.signal);
+      if (fileRequest !== request || tab !== filesTab) return;
+      const address = URL.createObjectURL(contents);
+      const link = document.createElement("a");
+      link.href = address;
+      link.download = path.split("/").at(-1);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(address), 0);
+    });
+  }
+
+  function reviewFile(file) {
+    const {store, path} = fileView;
+    const target = path ? path + "/" + file.name : file.name;
+    return withFileRequest(async (request) => {
+      const ticket = await fileApi("review", store, target, request.signal, "");
+      if (fileRequest === request && tab === filesTab) {
+        fileView.upload = {file, target, ticket};
+        render();
+      }
+    });
+  }
+
+  function uploadFile() {
+    const {store, path, upload: {file, target, ticket}} = fileView;
+    fileView.upload = null;
+    fileView.note = "Uploading " + target + "…";
+    render();
+    return withFileRequest(async (request) => {
+      await fileApi("upload", store, target, request.signal, file, ticket.approval);
+      if (fileRequest === request && tab === filesTab) await openFiles(store, path);
+    });
+  }
+
+  function fileBrowser() {
+    const {store, path, entries, note, preview: current, upload} = fileView;
+    const runFile = (label, fn, iconName = "", attrs = "") =>
+      btn(label, fn, iconName, "hc-btn", "data-file-job " + attrs);
+    const storeTabs = Object.entries(stores).map(([id, label]) =>
+      runFile(label, () => openFiles(id, "", true), "", `aria-pressed="${id === store}" data-store="${id}"`));
+    const listing = entries.map(({name, directory}) => {
+      const relative = path ? path + "/" + name : name;
+      if (directory)
+        return '<li>' + runFile(name, () => openFiles(store, relative), "folder") + "</li>";
+      const preview = /\.(md|markdown)$/i.test(name)
+        ? runFile("Preview", () => inspectFile(store, relative), "", 'aria-label="Preview ' + esc(name) + '"') : "";
+      return "<li>" + nameValue(name) + actions(preview,
+        runFile("Download", () => saveFile(store, relative), "download", 'aria-label="Download ' + esc(name) + '"')) + "</li>";
+    });
+    const up = path ? runFile("Parent folder", () => openFiles(store, path.split("/").slice(0, -1).join("/")), "back") : "";
+    const review = upload ? `<section class="hc-section" aria-label="Review upload">`
+      + heading(upload.ticket.overwrite ? "Replace file" : "Upload file", stores[store] + " / " + upload.target)
+      + actions(runFile(upload.ticket.overwrite ? "Confirm replacement" : "Confirm upload", uploadFile),
+        runFile("Cancel upload", () => { fileView.upload = null; render(); })) + "</section>" : "";
+    const rendered = current ? '<section class="hc-file-preview">' + heading("Markdown preview", current.path)
+      + markdown(current.value) + "</section>" : "";
+    return `<section class="hc-card hc-files"><h1>File Browser</h1>
+      <div class="hc-file-tabs" role="group" aria-label="File stores">${storeTabs.join("")}</div>
+      <div class="hc-file-path">${esc(stores[store])} / ${esc(path)}</div>
+      <div class="hc-actions">${up}${fileView.loaded ? '<label class="hc-file-upload">Upload file <input name="hcmFile" type="file"></label>' : ""}</div>
+      ${note ? '<p role="status">' + esc(note) + '</p>' : ""}
+      ${listing.length ? '<ul class="hc-file-list">' + listing.join("") + '</ul>' : note ? "" : desc("This folder is empty.")}
+      ${review}${rendered}</section>`;
+  }
+
   function render() {
     jobs = [];
     if (!data) {
@@ -1969,8 +1835,8 @@
       );
       return;
     }
-    const views = [components, agents, inference, checks];
-    const error = detailCache[sectionRoute()]?.error;
+    const views = [components, agents, inference, checks, () => ["", ""]];
+    const error = tab === 1 ? "" : detailCache[sectionRoute()]?.error;
     let [left, right] = error ? [msg(error, "note") + actions(btn("Retry", scan, "scan")), ""] : views[tab]();
     if (error) opened = false;
     const groups = groupNames[tab];
@@ -1982,9 +1848,12 @@
     const segments = groups.length
       ? `<div class="hc-segment" role="group" aria-label="${tabs[tab]} views">${groups.map((g, i) => btn(g, go(tab, i), "", "", `aria-pressed="${i === group}"`)).join("")}</div>`
       : "";
-    const profiles = tab === 1 && group === 0;
-    const tools = profiles ? btn("Add agent", () => show("new"), "plus", "hc-btn") : segments;
+    const tools = segments;
     const header = `<header class="hc-header"><div class="hc-top hc-split"><div class="hc-row hc-brand">${logo}<div>Hermes <span>Config Manager</span></div></div><div class="hc-row hc-host">${icon("monitor")}${esc(data.platform)}</div></div><nav class="hc-nav" aria-label="HCM sections">${nav}</nav></header>`;
+    if (tab === filesTab) {
+      view.innerHTML = header + fileBrowser();
+      return;
+    }
     const failed = ["failed", "interrupted"].includes(result?.status);
     const notice = result
       ? split(
@@ -2008,7 +1877,7 @@
       header +
       notice +
       `<div class="hc-main ${opened ? "hc-open" : ""}">
-  <div class="hc-master">${split("<h1>" + name + "</h1>", tools, "hc-head")}${profiles ? `<div class="hc-mininav hc-flex">${segments}</div>` : ""}${left}</div>
+  <div class="hc-master">${split("<h1>" + name + "</h1>", tools, "hc-head")}${left}</div>
   <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
  </div>` +
       split(
@@ -2026,7 +1895,12 @@
     const el = event.target.closest("button[data-job]");
     if (!el || el.disabled) return;
     const fn = jobs[Number(el.dataset.job)];
-    task(() => fn(el));
+    if (el.hasAttribute("data-file-job")) void fn(el);
+    else task(() => fn(el));
+  });
+  view.addEventListener("change", (event) => {
+    if (tab === filesTab && event.target.name === "hcmFile" && event.target.files.length)
+      void reviewFile(event.target.files[0]);
   });
   view.addEventListener("input", (event) => {
     if (review?.confirmation && event.target.name === "confirmation")

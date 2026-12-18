@@ -1,0 +1,471 @@
+"""Provision and verify the fixed Cloud and Local Docker resources."""
+from contextlib import contextmanager, ExitStack
+from http.client import HTTPException
+from urllib.parse import quote
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import time
+
+from hcm import protected_engine
+from hcm.managed_files import UnixConnection
+from hcm.publication import descriptor, mount_identity
+from hcm.store_files import StoreFiles, DIRECTORY
+
+
+IMAGE = "docker.io/nousresearch/hermes-agent@sha256:31757ca295c4f050a47c2712bf9f2dcb5bc5d0ce3478c9709aa730d81388638b"
+DOCKER = "/usr/bin/docker"
+ENGINE_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/var/lib/hermes-config-manager", "LC_ALL": "C"}
+AGENT = (10000, 10000)
+LABEL = "io.hermes-config-manager.installation"
+VOLUMES = {
+    "library": "hcm-cloud-library",
+    "copy": "hcm-library-copy",
+    "safe": "hcm-local-safe",
+    "cloud-home": "hcm-cloud-home",
+    "local-home": "hcm-local-home",
+}
+CLOUD_NETWORK = "hcm-cloud"
+COPIER = "hcm-library-copier"
+COPIER_ENTRY = "/opt/hermes/.venv/bin/python"
+COPIER_COMMAND = [
+    "-I", "-B", "-c",
+    "import sys; sys.path.insert(0, '/app'); from hcm.publication import supervise; supervise('/library/files', '/copy')",
+]
+GATEWAY = "/opt/hermes/.venv/bin/hermes"
+GATEWAY_ARGS = ["gateway", "run"]
+POLICY = Path("/var/lib/hermes-config-manager/policy")
+ROLES = {
+    "cloud": {
+        "name": "hcm-cloud-hermes",
+        "network": CLOUD_NETWORK,
+        "volumes": {
+            "cloud-home": ("/opt/data", True),
+            "library": ("/library", True),
+        },
+    },
+    "local": {
+        "name": "hcm-local-hermes",
+        "network": "none",
+        "volumes": {
+            "local-home": ("/opt/data", True),
+            "copy": ("/copy", False),
+            "safe": ("/safe", True),
+        },
+    },
+}
+HASH = re.compile(r"sha256:[0-9a-f]{64}\Z")
+CLOUD_GUIDE = b"""# Cloud Library
+
+Publish material that another agent can use as a reference. Organise it as
+you see fit. Skills, reports, decision guides, templates, examples,
+troubleshooting notes, and checklists are possible starting points.
+
+Files may be read or edited by other Cloud agents. Safe data and credentials
+belong outside the Cloud Library. Local receives an independent read-only
+copy and does not automatically execute published material.
+"""
+
+
+class RuntimeRefused(RuntimeError):
+    """Docker resources could not be proven safe to use."""
+
+
+def role_environment(role):
+    store = {"cloud": "/library/files", "local": "/safe/files"}[role]
+    return ["HOME=/opt/data", "HERMES_WRITE_SAFE_ROOT=/opt/data:" + store]
+
+
+def run_engine(*arguments, timeout=30):
+    try:
+        result = subprocess.run([DOCKER, "--host", "unix:///run/docker.sock", *arguments],
+                                timeout=timeout, capture_output=True, check=False, env=ENGINE_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeRefused("The protected Docker engine did not respond.") from exc
+    if result.returncode or len(result.stdout) > 2 * 1024**2:
+        raise RuntimeRefused("The protected Docker operation failed.")
+    return result.stdout
+
+
+def inspect(kind, name):
+    # Use the existing root-owned engine socket for read-only inspection.
+    # The service chooses every identifier and method, including the API version.
+    paths = {"container": "/containers/{}/json", "image": "/images/{}/json",
+             "network": "/networks/{}", "volume": "/volumes/{}", "info": "/info"}
+    if kind not in paths or not isinstance(name, str) or name in {".", ".."}:
+        raise RuntimeRefused("Unknown inspection scope.")
+    path = "/v1.44" + paths[kind].format(quote(name, safe=""))
+    connection = UnixConnection(protected_engine.DOCKER_SOCKET, 0)
+    try:
+        connection.request("GET", path)
+        with connection.getresponse() as response:
+            raw = response.read(2 * 1024**2 + 1)
+            if response.status != 200 or len(raw) > 2 * 1024**2:
+                raise RuntimeRefused("Docker could not verify the requested resource.")
+            record = json.loads(raw)
+            if not isinstance(record, dict):
+                raise RuntimeRefused("Docker returned invalid inspection data.")
+            return record
+    except (OSError, HTTPException, ValueError) as exc:
+        raise RuntimeRefused("Docker inspection failed.") from exc
+    finally:
+        connection.close()
+
+
+def verify_daemon(owner):
+    with protected_engine.connect(owner):
+        pass
+    info = inspect("info", "")
+    security = info.get("SecurityOptions", [])
+    if (not any("seccomp" in item for item in security) or
+            any("rootless" in item for item in security) or info.get("LiveRestoreEnabled")):
+        raise RuntimeRefused("Docker must be rootful with seccomp and without live restore.")
+    try:
+        listeners = subprocess.run(["/usr/bin/ss", "-lntpH"], capture_output=True, check=True,
+                                   timeout=10, env=ENGINE_ENV)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeRefused("Could not verify Docker's listening endpoints.") from exc
+    if b'"dockerd"' in listeners.stdout:
+        raise RuntimeRefused("A Docker TCP listener conflicts with protected setup.")
+    root = Path(info.get("DockerRootDir", "/"))
+    if not root.is_absolute() or root == Path("/") or root.resolve(strict=True) != root:
+        raise RuntimeRefused("Docker's storage root could not be verified.")
+    for parent in (root, *root.parents):
+        found = parent.stat()
+        if found.st_uid or found.st_mode & 0o022:
+            raise RuntimeRefused("Docker storage is outside the protected owner boundary.")
+    return root
+
+
+def directory_identity(fd):
+    info = os.fstat(fd)
+    try:
+        birth = subprocess.run(["/usr/bin/stat", "--format=%w", "--dereference", f"/proc/self/fd/{fd}"],
+                               capture_output=True, text=True, timeout=3, check=True, pass_fds=(fd,), env=ENGINE_ENV)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeRefused("A managed directory identity could not be verified.") from exc
+    if not birth.stdout or birth.stdout.strip() == "-":
+        raise RuntimeRefused("This store does not expose stable directory creation identities.")
+    return [info.st_dev, info.st_ino, birth.stdout]
+
+
+class ManagedDocker:
+    def __init__(self, owner, installation):
+        if type(owner) is not int or owner <= 0 or not re.fullmatch(r"[0-9a-f]{32}", installation):
+            raise ValueError("Invalid managed installation identity.")
+        self.owner = owner
+        self.installation = installation
+
+    def label(self):
+        return f"{LABEL}={self.installation}"
+
+    def image(self):
+        image = inspect("image", IMAGE)
+        accepted = {IMAGE, IMAGE.removeprefix("docker.io/")}
+        if not accepted.intersection(image.get("RepoDigests", [])) or not HASH.fullmatch(image.get("Id", "")):
+            raise RuntimeRefused("The pinned Hermes image could not be verified.")
+        return image["Id"]
+
+    def volume(self, root, role):
+        name = VOLUMES[role]
+        volume = inspect("volume", name)
+        expected = root / "volumes" / name / "_data"
+        if (volume.get("Driver") != "local" or volume.get("Scope") != "local"
+                or volume.get("Options") or str(expected) != volume.get("Mountpoint")
+                or (volume.get("Labels") or {}).get(LABEL) != self.installation
+                or expected.resolve(strict=True) != expected):
+            raise RuntimeRefused("A Docker store is absent or has changed identity.")
+        return expected
+
+    def network(self):
+        network = inspect("network", CLOUD_NETWORK)
+        if (network.get("Driver") != "bridge" or network.get("Internal")
+                or network.get("Scope") != "local" or network.get("EnableIPv6")
+                or (network.get("Labels") or {}).get(LABEL) != self.installation):
+            raise RuntimeRefused("The Cloud network is absent or its configuration changed.")
+        endpoints = (network.get("Containers") or {}).values()
+        if any(endpoint.get("Name") != ROLES["cloud"]["name"] for endpoint in endpoints):
+            raise RuntimeRefused("An independent workload is attached to the Cloud network.")
+        return network["Id"]
+
+    def role(self, role, image):
+        policy = ROLES[role]
+        container = inspect("container", policy["name"])
+        host = container.get("HostConfig", {})
+        config = container.get("Config", {})
+        mounts = {(entry.get("Type"), entry.get("Name") or entry.get("Source"), entry.get("Destination"), entry.get("RW")) for entry in container.get("Mounts", [])}
+        expected = {("volume", VOLUMES[key], target, write) for key, (target, write) in policy["volumes"].items()}
+        expected.add(("bind", str(POLICY / role), "/etc/hermes", False))
+        networks = container.get("NetworkSettings", {}).get("Networks") or {}
+        cloud_id = self.network() if role == "cloud" else None
+        inherited = inspect("image", image)["Config"].get("Env") or []
+        expected_env = [entry for entry in inherited if not entry.startswith(("HOME=", "HERMES_WRITE_SAFE_ROOT="))]
+        if sorted(config.get("Env") or []) != sorted(expected_env + role_environment(role)):
+            raise RuntimeRefused("The selected runtime inherited unapproved settings or store rights.")
+        if (container.get("Image") != image or config.get("Labels", {}).get(LABEL) != self.installation
+                or config.get("User") != f"{AGENT[0]}:{AGENT[1]}" or config.get("Cmd") != GATEWAY_ARGS
+                or config.get("Entrypoint") != [GATEWAY] or not host.get("Init") or host.get("GroupAdd")
+                or host.get("NetworkMode") != policy["network"] or set(networks) != {policy["network"]}
+                or (cloud_id and networks[policy["network"]].get("NetworkID") not in {"", cloud_id})
+                or mounts != expected or len(container.get("Mounts", [])) != len(mounts)
+                or host.get("Privileged") or host.get("PortBindings") or host.get("PublishAllPorts")
+                or host.get("Devices") or host.get("DeviceRequests") or host.get("VolumesFrom")
+                or host.get("IpcMode") != "private" or host.get("PidMode") or host.get("UTSMode")
+                or not host.get("ReadonlyRootfs") or set(host.get("CapDrop") or []) != {"ALL"}
+                or host.get("CapAdd")
+                or set(host.get("SecurityOpt") or []) != {"no-new-privileges"}
+                or host.get("RestartPolicy", {}).get("Name") not in {"", "no"}):
+            raise RuntimeRefused("The selected Hermes runtime does not match its approved boundary.")
+        expected_tmp = {"/run": "rw,noexec,nosuid,nodev", "/tmp": "rw,noexec,nosuid,nodev"}
+        if host.get("Tmpfs") != expected_tmp or host.get("Sysctls") != {"net.ipv4.ip_unprivileged_port_start": "1024"}:
+            raise RuntimeRefused("The selected Hermes runtime's temporary mounts or socket policy changed.")
+        return container
+
+    def create_role(self, role):
+        policy = ROLES[role]
+        arguments = [
+            "create", "--name", policy["name"], "--label", self.label(), "--restart", "no",
+            "--init", "--user", f"{AGENT[0]}:{AGENT[1]}", "--entrypoint", GATEWAY,
+            "--mount", f"type=bind,src={POLICY / role},dst=/etc/hermes,readonly",
+            "--network", policy["network"], "--ipc", "private", "--read-only",
+            "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+            "--tmpfs", "/run:rw,noexec,nosuid,nodev", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev",
+            "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024",
+        ]
+        for value in role_environment(role):
+            arguments.extend(("--env", value))
+        for key, (target, write) in policy["volumes"].items():
+            mount = f"type=volume,src={VOLUMES[key]},dst={target},volume-nocopy"
+            arguments.extend(("--mount", mount if write else mount + ",readonly"))
+        run_engine(*arguments, IMAGE, *GATEWAY_ARGS)
+
+    def prepare(self):
+        root = verify_daemon(self.owner)
+        image = self.image()
+        existing = set(run_engine("volume", "ls", "--format", "{{.Name}}").decode().splitlines())
+        for key, name in VOLUMES.items():
+            if name not in existing:
+                run_engine("volume", "create", "--driver", "local", "--label", self.label(), name)
+            volume = self.volume(root, key)
+            if key in {"library", "safe"}:
+                self.prepare_file_volume(volume)
+            elif key.endswith("-home"):
+                with descriptor(volume, DIRECTORY) as home:
+                    if os.fstat(home).st_uid == 0 and not os.listdir(home):
+                        os.fchown(home, *AGENT)
+                        os.fchmod(home, 0o700)
+                    found = os.fstat(home)
+                    if (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (*AGENT, 0o700):
+                        raise RuntimeRefused("A managed Hermes home has unexpected access rights.")
+            elif key == "copy":
+                with descriptor(volume, DIRECTORY) as copy:
+                    found = os.fstat(copy)
+                    if found.st_uid == 0 and not os.listdir(copy):
+                        os.fchown(copy, *AGENT)
+                        os.fchmod(copy, 0o755)
+                    found = os.fstat(copy)
+                    if (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (*AGENT, 0o755):
+                        raise RuntimeRefused("The publication directory changed its owner or permissions.")
+        networks = set(run_engine("network", "ls", "--format", "{{.Name}}").decode().splitlines())
+        if CLOUD_NETWORK not in networks:
+            run_engine("network", "create", "--driver", "bridge", "--label", self.label(), CLOUD_NETWORK)
+        self.network()
+        containers = set(run_engine("container", "ls", "--all", "--format", "{{.Names}}").decode().splitlines())
+        for role, policy in ROLES.items():
+            if policy["name"] not in containers:
+                self.create_role(role)
+            container = self.role(role, image)
+            if container.get("State", {}).get("Running"):
+                raise RuntimeRefused("Stop the active runtime before applying a new setup.")
+        return root
+
+    def copier(self, code, expected_id=None):
+        root = verify_daemon(self.owner)
+        for store in ("library", "copy"):
+            self.volume(root, store)
+        image = self.image()
+        containers = set(run_engine("container", "ls", "--all", "--format", "{{.Names}}").decode().splitlines())
+        if COPIER not in containers:
+            if expected_id:
+                raise RuntimeRefused("The installed copier is missing.")
+            run_engine(
+                "create", "--name", COPIER, "--label", self.label(), "--network", "none",
+                "--read-only", "--user", f"{AGENT[0]}:{AGENT[1]}", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--ipc", "private", "--restart", "no",
+                "--tmpfs", "/opt/data:rw,noexec,nosuid,nodev", "--entrypoint", COPIER_ENTRY,
+                "--mount", f"type=volume,src={VOLUMES['library']},dst=/library,volume-nocopy,readonly",
+                "--mount", f"type=volume,src={VOLUMES['copy']},dst=/copy,volume-nocopy",
+                "--mount", f"type=bind,src={code},dst=/app,readonly",
+                IMAGE, *COPIER_COMMAND,
+            )
+        container = inspect("container", COPIER)
+        if expected_id and container["Id"] != expected_id:
+            raise RuntimeRefused("The installed copier was replaced.")
+        config, host = container["Config"], container["HostConfig"]
+        mounts = {(entry["Type"], entry.get("Name", entry["Source"]), entry["Destination"], entry["RW"])
+                  for entry in container.get("Mounts", [])}
+        expected = {("volume", VOLUMES["library"], "/library", False),
+                    ("volume", VOLUMES["copy"], "/copy", True), ("bind", str(code), "/app", False)}
+        if (container.get("Image") != image or config.get("Labels", {}).get(LABEL) != self.installation
+                or config.get("User") != f"{AGENT[0]}:{AGENT[1]}" or config.get("Cmd") != COPIER_COMMAND
+                or config.get("Entrypoint") != [COPIER_ENTRY] or mounts != expected
+                or len(container["Mounts"]) != len(expected)
+                or set(container["NetworkSettings"]["Networks"] or {}) != {"none"}
+                or host.get("GroupAdd") or host.get("UTSMode") or host.get("PublishAllPorts")
+                or host.get("NetworkMode") != "none" or host.get("Privileged") or host.get("Devices")
+                or host.get("DeviceRequests") or host.get("VolumesFrom") or host.get("PidMode")
+                or host.get("PortBindings") or host.get("IpcMode") != "private" or not host.get("ReadonlyRootfs")
+                or set(host.get("CapDrop") or []) != {"ALL"} or host.get("CapAdd")
+                or set(host.get("SecurityOpt") or []) != {"no-new-privileges"}
+                or host.get("Tmpfs") != {"/opt/data": "rw,noexec,nosuid,nodev"}
+                or host.get("RestartPolicy", {}).get("Name") not in {"", "no"}):
+            raise RuntimeRefused("The Library copier does not match its approved sandbox.")
+        if not container.get("State", {}).get("Running"):
+            run_engine("start", container["Id"])
+        return container["Id"]
+
+    def prepare_file_volume(self, volume):
+        with descriptor(volume, DIRECTORY) as root:
+            for name, uid, gid in (("files", *AGENT), (".staging", 0, 0)):
+                created = False
+                try:
+                    os.mkdir(name, mode=0o700, dir_fd=root)
+                    created = True
+                except FileExistsError:
+                    pass
+                with descriptor(name, DIRECTORY, root) as section:
+                    if mount_identity(section) != mount_identity(root):
+                        raise RuntimeRefused("A managed file directory crosses a mount.")
+                    found = os.fstat(section)
+                    if created:
+                        os.fchown(section, uid, gid)
+                    elif (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (uid, gid, 0o700):
+                        raise RuntimeRefused("A managed file directory changed owner or permissions.")
+
+    @contextmanager
+    def stores(self):
+        root = verify_daemon(self.owner)
+        with ExitStack() as stack:
+            stores = {}
+            for key in ("library", "safe"):
+                volume = stack.enter_context(descriptor(self.volume(root, key), DIRECTORY))
+                files = stack.enter_context(descriptor("files", DIRECTORY, volume))
+                staging = stack.enter_context(descriptor(".staging", DIRECTORY, volume))
+                if any(mount_identity(fd) != mount_identity(volume) for fd in (files, staging)):
+                    raise RuntimeRefused("A protected file directory changed mounts.")
+                stores[key] = StoreFiles(files, staging)
+            yield stores
+
+    def files_preflight(self, store):
+        root = verify_daemon(self.owner)
+        self.volume(root, store)
+        role = "cloud" if store == "library" else "local"
+        self.role(role, self.image())
+
+    def status(self):
+        root = verify_daemon(self.owner)
+        image = self.image()
+        records = []
+        for role in ROLES:
+            found = self.role(role, image)
+            profiles = self.profiles(root, role)
+            records.append({"environment": role, "profiles": sorted(profiles),
+                            "running": bool(found.get("State", {}).get("Running")),
+                            "ready": False, "reason": "Model and client execution have not been qualified."})
+        publication = {"status": "unverified", "lastVerified": None}
+        try:
+            worker = inspect("container", COPIER)
+            if worker.get("Config", {}).get("Labels", {}).get(LABEL) == self.installation:
+                lines = run_engine("logs", "--tail", "1", worker["Id"]).splitlines()
+                if lines:
+                    freshness = json.loads(lines[0])
+                    observed = freshness.get("lastVerified")
+                    if type(observed) is int and 0 <= observed <= time.time():
+                        current = worker.get("State", {}).get("Running") and time.time() - observed < 20
+                        state = "fresh" if current and freshness.get("publication") == "fresh" else "stale"
+                        publication = {"status": state, "lastVerified": observed}
+        except (RuntimeRefused, ValueError):
+            pass
+        return {"environments": records, "publication": publication}
+
+    def profiles(self, root, role):
+        home = self.volume(root, role + "-home")
+        with descriptor(home, DIRECTORY) as state:
+            profiles = {"default": directory_identity(state)}
+            try:
+                with descriptor("profiles", DIRECTORY, state) as directory:
+                    if mount_identity(state) != mount_identity(directory):
+                        raise RuntimeRefused("The profile directory crosses a mount.")
+                    with os.scandir(directory) as children:
+                        for index, child in enumerate(children):
+                            if index >= 500:
+                                raise RuntimeRefused("The protected profile list exceeds its inspection limit.")
+                            name = child.name
+                            if (name != "default" and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name)
+                                    and child.is_dir(follow_symlinks=False)):
+                                with descriptor(name, DIRECTORY, directory) as profile:
+                                    if mount_identity(profile) != mount_identity(state):
+                                        raise RuntimeRefused("A verified profile crosses a mount.")
+                                    profiles[name] = directory_identity(profile)
+            except FileNotFoundError:
+                pass
+        return profiles
+
+    def assign_folders(self, remember, records):
+        root = verify_daemon(self.owner)
+        for role in ROLES:
+            self.role(role, self.image())
+            store = "library" if role == "cloud" else "safe"
+            with self.stores() as stores:
+                directory = stores[store].root
+                for name, identity in self.profiles(root, role).items():
+                    key = f"{role}/{name}"
+                    prior = records.get(key)
+                    if prior is not None and prior["profile"] != identity:
+                        raise RuntimeRefused("A profile identity changed. Its original folder has been preserved.")
+                    if prior is None:
+                        try:
+                            os.mkdir(name, mode=0o700, dir_fd=directory)
+                        except FileExistsError as exc:
+                            raise RuntimeRefused("A profile folder exists without a verified assignment.") from exc
+                    with descriptor(name, DIRECTORY, directory) as folder:
+                        folder_id = directory_identity(folder)
+                        if mount_identity(folder) != mount_identity(directory):
+                            raise RuntimeRefused("An assigned folder crosses a mount.")
+                        if prior is not None:
+                            if prior["folder"] != folder_id:
+                                raise RuntimeRefused("A profile folder changed identity. Review it before continuing.")
+                            continue
+                        # Until ownership is granted, agents cannot alter the guide.
+                        if role == "cloud":
+                            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                            with descriptor("README.md", flags, folder) as guide:
+                                os.write(guide, CLOUD_GUIDE)
+                                os.fchown(guide, *AGENT)
+                                os.fchmod(guide, 0o600)
+                                os.fsync(guide)
+                        os.fchown(folder, *AGENT)
+                        os.fchmod(folder, 0o700)
+                        os.fsync(folder)
+                        os.fsync(directory)
+                        remember(key, {"profile": identity, "folder": folder_id})
+
+    @contextmanager
+    def stop_writers(self, store):
+        role = "cloud" if store == "library" else "local"
+        container = self.role(role, self.image())
+        paused = container.get("State", {}).get("Running") and not container["State"].get("Paused")
+        if paused:
+            run_engine("pause", container["Id"])
+        try:
+            yield
+        finally:
+            if paused:
+                self.files_preflight(store)
+                current = self.role(role, self.image())
+                if current["Id"] != container["Id"] or not current["State"].get("Paused"):
+                    raise RuntimeRefused("The original writer no longer matches the reviewed runtime.")
+                run_engine("unpause", container["Id"])

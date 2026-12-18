@@ -1,5 +1,9 @@
 # Development
 
+- Added protected backups, drift checks, and environment-specific reviews for dispatch, profile deletion and credential removal.
+
+- Added protected Cloud and Local Hermes setup and a separate File Browser for the Library and Safe.
+
 - Grouped Hermes, local inference and Docker in Components, with service and host controls in the same tab.
 
 - Added the loopback browser session, workspace preview and confirmation, basic discovery and the initial terminal-only Docker package path.

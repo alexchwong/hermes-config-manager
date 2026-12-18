@@ -60,7 +60,8 @@ def inventory(state):
 
 def detected_assets(home, state):
     launchers = hermes_assets.discovered_launchers(home)
-    return {"hermes": [{"launcher": path, "checkout": source} for path, source in launchers.items()],
+    return {"retiredFiles": list(map(str, agent_tooling.retired_files(home, state))),
+            "hermes": [{"launcher": path, "checkout": source} for path, source in launchers.items()],
             "docker": docker_packages(), "gateways": gateway_names() or [],
             "userGateways": gateway_names(user=True) or [], "recoveries": hermes_assets.recoveries(state)}
 
@@ -141,6 +142,12 @@ def preview(home, state, request):
     action = request.get("action")
     if not isinstance(action, str):
         raise ValueError("Choose a maintenance operation.")
+    if action == "retire-copies":
+        files = agent_tooling.retired_files(home, state)
+        if not files:
+            raise ValueError("There are no verified unchanged helper files to remove.")
+        return {"action": action, "files": {str(path): hashlib.sha256(data).hexdigest() for path, data in files.items()},
+                "settings": list(map(str, files)), "effect": "Back up and remove the listed HCM copies and their exact skill lock. Preserve unrelated registrations."}
     if action == "backups":
         ids = request.get("ids")
         if not isinstance(ids, list) or not ids or any(not isinstance(item, str) for item in ids):
@@ -190,27 +197,6 @@ def preview(home, state, request):
         return {"action": action, "version": version,
                 "argv": ["/usr/bin/setpriv", "--no-new-privs", launcher, "update", "--yes", "--no-gateway-restart"],
                 "effect": f"Run the vendor updater as the current user on Hermes {version}. Keep gateways stopped until confinement is checked again."}
-    if action == "tooling":
-        return {"action": action, "tooling": agent_tooling.preview(home, state, replace=True),
-                "effect": "Back up and replace the app tooling, then verify the default profile skill lock."}
-    if action == "tooling-remove":
-        choices = request.get("ids")
-        targets = {path.name: path for path in agent_tooling.assets_for(home, state)}
-        if (not isinstance(choices, list) or not choices
-                or any(not isinstance(key, str) or key not in targets for key in choices)):
-            raise ValueError("Select the setup tool or the spawn-agent skill.")
-        hermes_assets.require_paused(home)
-        files = {}
-        for key in sorted(set(choices)):
-            path = targets[key]
-            raw = agent_tooling.snapshot(path)
-            if raw is None:
-                raise ValueError("A selected tooling asset is not installed.")
-            info = path.lstat()
-            files[str(path)] = {"digest": hashlib.sha256(raw).hexdigest(),
-                                "size": info.st_size, "mode": stat.S_IMODE(info.st_mode)}
-        return {"action": action, "ids": sorted(set(choices)), "files": list(files), "before": files,
-                "effect": "Back up and remove only the selected tooling files. Preserve the workspace, agents and other skills."}
     if action in {"gateway-remove", "gateway-repair"}:
         unit = services.GATEWAY_UNIT if action == "gateway-repair" else request.get("unit")
         if not isinstance(unit, str) or not re.fullmatch(r"hermes-gateway(?:-[a-z0-9-]{1,32})?\.service", unit):
@@ -288,10 +274,27 @@ def run(home, state, plan, record):
         if preview(home, state, plan) != plan:
             raise ValueError("The selected maintenance assets changed after preview.")
         action = plan["action"]
-        if action == "tooling":
-            agent_tooling.run(home, state, plan["tooling"], record)
-            return
-        if action == "backups":
+        if action == "retire-copies":
+            files = agent_tooling.retired_files(home, state)
+            backup = record.parent / (record.stem + "-backup")
+            backup.mkdir(mode=0o700)
+            for path, data in files.items():
+                if hashlib.sha256(data).hexdigest() != plan["files"][str(path)]:
+                    raise ValueError("A helper changed before backup.")
+                agent_tooling.write_file(backup / path.name, data, 0o600)
+            if preview(home, state, plan) != plan:
+                raise ValueError("A helper changed during backup.")
+            for path, data in files.items():
+                if path.read_bytes() != data:
+                    raise ValueError("A helper changed during removal.")
+                if path.name == ".usage.json":
+                    current = json.loads(data)
+                    del current["spawn-agent"]
+                    agent_tooling.write_file(path, json.dumps(current).encode(), 0o600)
+                else:
+                    path.unlink()
+                completed.append(path.name)
+        elif action == "backups":
             for name in plan["ids"]:
                 relative = Path(name)
                 filename = relative.name
@@ -332,26 +335,6 @@ def run(home, state, plan, record):
             completed.append(hermes_assets.run(home, state, plan, record))
         elif action == "hermes-update":
             completed.append(update_hermes(home, state, plan))
-        elif action == "tooling-remove":
-            backup = record.with_name(record.stem + "-backup")
-            backup.mkdir(mode=0o700, exist_ok=True)
-            removed = {}
-            try:
-                for location, metadata in plan["before"].items():
-                    path = Path(location)
-                    raw = agent_tooling.snapshot(path)
-                    if raw is None or hashlib.sha256(raw).hexdigest() != metadata["digest"]:
-                        raise ValueError("The selected tooling file changed before removal.")
-                    agent_tooling.write_file(backup / path.name, raw, 0o600)
-                    path.unlink()
-                    removed[path] = (raw, metadata["mode"])
-            except (OSError, ValueError):
-                for path, (raw, mode) in removed.items():
-                    if os.path.lexists(path):
-                        raise ValueError("A previously removed tooling file now has a conflicting replacement.")
-                    agent_tooling.write_file(path, raw, mode)
-                raise
-            completed.extend(path.name for path in removed)
         elif action == "gateway-repair":
             services.run(home, plan["repair"], record)
             return
@@ -399,5 +382,5 @@ def run(home, state, plan, record):
         if completed:
             result["message"] += " Completed: " + ", ".join(completed)
     finally:
-        if plan["action"] not in {"tooling", "gateway-repair"} or not record.exists() or json.loads(record.read_text()).get("status") == "pending":
+        if plan["action"] != "gateway-repair" or not record.exists() or json.loads(record.read_text()).get("status") == "pending":
             write_record(record, result)
