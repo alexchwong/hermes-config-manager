@@ -356,6 +356,8 @@
     if (["agents/delete", "agents/sandbox-prepare", "agent-sandbox"].includes(route)) return plan.name;
     if (route === "managed" && plan.operation === "recheck") return "REVIEWED";
     if (route === "managed" && plan.operation === "remove-profile") return plan.profile;
+    if (route === "managed" && plan.operation === "restore") return "RESTORE";
+    if (route === "managed" && ["migrate-storage", "migrate-image"].includes(plan.operation)) return "MIGRATE";
     if (route === "docker-remove") return plan.package;
     if (route === "ssh-remove" && plan.package) return "openssh-server";
     if (route === "maintenance" && plan.action === "backups") return "REMOVE BACKUPS";
@@ -1136,7 +1138,15 @@
             operation: "dispatch", reference: record.dispatchReference, environment: selected[0],
             profiles: record.profiles.filter((_, index) => checked("dispatch" + index)),
           }), "shield"))) : "") +
+        (evidence.backups?.length ? section(
+          heading("Restore a private backup", "Review the backup before replacing both environments.") +
+          evidence.backups.map(entry => actions(reviewBtn(
+            "Restore " + new Date(entry.created * 1000).toLocaleString() + " · " + entry.backup.slice(0, 8),
+            "managed", { operation: "restore", backup: entry.backup, reference: entry.reference }, "shield"))).join("")
+        ) : "") +
         actions(reviewBtn("Review protected setup", "managed", {}, "shield"),
+          evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "",
+          evidence.reference && evidence.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: evidence.reference }, "shield") : "",
           evidence.reference ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "",
           evidence.incident ? reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield") : "",
           evidence.reference ? reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "shield") : "",

@@ -310,7 +310,7 @@ def wsl_restore_plan(state, nonce, source_code=None):
 
 def current_plan(state, plan):
     if plan.get("kind") == "managed":
-        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"))
+        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"), plan.get("backup"))
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
@@ -338,10 +338,36 @@ def current_plan(state, plan):
     raise ValueError("Unknown privileged operation.")
 
 
-def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None, profile=None, keys=None):
+def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None,
+                 profile=None, keys=None, backup=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
-    from hcm.managed_service import CODE, MODULES, SERVICE
+    from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
 
+    if operation in DATA_OPERATIONS:
+        from hcm.managed_runtime import platform_image
+        if not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference):
+            raise ValueError("Rescan before reviewing maintenance.")
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference]
+        warnings = ["Both environments remain stopped. File access and copying pause during maintenance.",
+                    "The service preserves a private backup of the current installation before changing it."]
+        if operation == "restore":
+            if not isinstance(backup, str) or not re.fullmatch("[a-f0-9]{32}", backup):
+                raise ValueError("Select a verified backup to restore.")
+            action.extend(("--backup", backup))
+            effect = "Replace the five active volumes and both dispatch policies with the selected backup."
+            settings = ["Backup " + backup, "Restore both homes, Library, publication copy and Safe"]
+            warnings.append("This replaces current files and credentials with saved versions.")
+        elif operation == "migrate-storage":
+            effect = "Copy and switch all five volumes together to verified storage generations."
+            settings = list(VOLUMES.values())
+        else:
+            effect = "Replace both stopped runtimes using the verified platform image manifest."
+            target = platform_image()
+            action.extend(("--image", target))
+            settings = [target, "Preserve both policies and all five volumes"]
+        return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                "backup": backup, "reference": reference, "nonce": nonce, "target": "Both environments",
+                "settings": settings, "warnings": warnings}
     if operation == "update":
         from hcm.managed_guard import reference as package_reference
         from hcm.managed_service import digests, payload
@@ -839,7 +865,8 @@ def run(state, code):
                 migration_started = True
             if plan["kind"] == "ssh":
                 started = True
-            process = invoke([SUDO, "-n", "--", *action], capture=True, timeout=900)
+            timeout = 3600 if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"} else 900
+            process = invoke([SUDO, "-n", "--", *action], capture=True, timeout=timeout)
             if process.returncode:
                 raise ValueError("Privileged operation failed. Inspect completed steps before retrying.")
             if plan["kind"] == "ssh" and action == plan["effective_check"]:
@@ -857,6 +884,8 @@ def run(state, code):
                 message = "Compatible service package verified. Both agents remain stopped."
             if plan.get("operation") == "recheck":
                 message = "Original boundary verified and incident archived. Previous disclosure remains possible."
+            if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"}:
+                message = "Both environments and their stores verified. The private rollback backup was preserved."
             if plan.get("operation") == "remove-profile":
                 message = "Profile removal verified for " + plan["target"] + ". Shared files were preserved."
             if plan.get("operation") == "credentials":

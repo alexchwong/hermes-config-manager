@@ -1,5 +1,7 @@
 # Development
 
+- Added coordinated restore of both homes and all three stores, reviewed storage generation and platform image migrations, and recovery after interruption.
+
 - Added protected backups, drift checks, and environment-specific reviews for dispatch, profile deletion and credential removal.
 
 - Added protected Cloud and Local Hermes setup and a separate File Browser for the Library and Safe.

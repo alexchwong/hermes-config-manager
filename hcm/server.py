@@ -411,7 +411,7 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
-                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"), request.get("reference"), request.get("environment"), request.get("profiles"), request.get("profile"), request.get("keys"))
+                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"), request.get("reference"), request.get("environment"), request.get("profiles"), request.get("profile"), request.get("keys"), request.get("backup"))
                 elif kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
                 elif kind == "wsl-restore":
@@ -451,6 +451,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Confirm that exposed authorisations have been reviewed.")
                 if kind == "managed" and plan.get("operation") == "remove-profile" and request.get("confirmation") != plan["profile"]:
                     raise ValueError("Type the exact profile name to confirm removal.")
+                if kind == "managed" and plan.get("operation") in {"restore", "migrate-storage", "migrate-image"}:
+                    confirmation = "RESTORE" if plan["operation"] == "restore" else "MIGRATE"
+                    if request.get("confirmation") != confirmation:
+                        raise ValueError("Type the exact maintenance confirmation.")
                 if kind == "docker-remove" and request.get("confirmation") != plan["package"]:
                     raise ValueError("Type the package name exactly to confirm removal.")
                 if kind == "ssh-remove" and plan["package"] and request.get("confirmation") != "openssh-server":

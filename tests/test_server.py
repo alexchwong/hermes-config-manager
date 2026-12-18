@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from hcm.server import LocalServer
 
@@ -87,6 +88,20 @@ class LocalSessionTest(unittest.TestCase):
         self.server.vendor_job[0].join(timeout=3)
         self.assertEqual(self.request("/api/maintenance/result", **self.auth())[1]["status"], "verified")
         self.assertFalse(backup.exists())
+
+    def test_managed_restore_requires_exact_confirmation_and_consumes_review(self):
+        request = {"operation": "restore", "backup": "a" * 32, "reference": "b" * 64}
+        with patch("hcm.server.subprocess.Popen") as terminal, patch("hcm.server.shutil.which", return_value="/usr/bin/xterm"):
+            status, plan = self.request("/api/managed/plan", "POST", request, **self.auth())
+            self.assertEqual(status, 200)
+            self.assertEqual(plan["actions"][0][-2:], ["--backup", request["backup"]])
+            status, _ = self.request("/api/managed/apply", "POST", {"code": plan["code"]}, **self.auth())
+            self.assertEqual(status, 409)
+            terminal.assert_not_called()
+            approved = {"code": plan["code"], "confirmation": "RESTORE"}
+            self.assertEqual(self.request("/api/managed/apply", "POST", approved, **self.auth())[0], 202)
+            terminal.assert_called_once()
+            self.assertEqual(self.request("/api/managed/apply", "POST", approved, **self.auth())[0], 409)
 
     def test_old_profile_plans_are_revoked_and_independent_data_preserved(self):
         profile = self.home / ".hermes"

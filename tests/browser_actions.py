@@ -71,7 +71,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j["parts"]["compiler"]["status"] = "Not installed"
                 return route.fulfill(json=j)
             if path.startswith("files/status?"):
-                return route.fulfill(json={"reference": "c" * 64, "environments": [
+                return route.fulfill(json={"reference": "c" * 64, "migrationImage": "synthetic",
+                                           "backups": [{"backup": "f" * 32, "reference": "1" * 64, "created": 123456}],
+                                           "environments": [
                     {"environment": role, "profiles": ["default", "research"], "dispatch": [],
                      "dispatchReference": mark * 64, "removable": [{"name": "research", "reference": "d" * 64}],
                      "credentials": [{"name": "research", "keys": ["TEST_KEY"], "reference": "e" * 64}]}
@@ -205,6 +207,10 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Review protected setup", "managed")
             test("Back up both environments", "managed", operation="backup", reference="c" * 64)
             test("Review service update", "managed", operation="update", reference="c" * 64)
+            test("Review storage migration", "managed", operation="migrate-storage", reference="c" * 64)
+            test("Review image migration", "managed", operation="migrate-image", reference="c" * 64)
+            restore_label = p.get_by_role("button", name=" · ffffffff", exact=False).inner_text()
+            test(restore_label, "managed", operation="restore", backup="f" * 32, reference="1" * 64)
             test("Review Cloud Hermes dispatch", "managed", operation="dispatch", profiles=[],
                  environment="cloud", reference="a" * 64)
             select("Local Hermes")

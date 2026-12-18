@@ -144,3 +144,6 @@ test ! -e "$protected/incident.json"
 test -f "$protected/incident-$review.json"
 browser_test --verify "$fixture/created"
 echo "PASS service identity drift revoked both stores until reviewed recovery"
+
+python3 tests/installed_maintenance.py --disposable
+browser_test --verify "$fixture/created"

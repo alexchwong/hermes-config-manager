@@ -17,6 +17,10 @@ from hcm.store_files import StoreFiles, DIRECTORY
 
 
 IMAGE = "docker.io/nousresearch/hermes-agent@sha256:31757ca295c4f050a47c2712bf9f2dcb5bc5d0ce3478c9709aa730d81388638b"
+PLATFORM_MANIFESTS = {
+    "x86_64": "sha256:0da3703087b4e8d8382b02259be16d0741dcadd8427fb0cfa7c85370a9fb0a80",
+    "aarch64": "sha256:2fd6159789d0fcd8c237b011f5c3e13dcc706b3b38ed59ee93015d40002147ba",
+}
 DOCKER = "/usr/bin/docker"
 ENGINE_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/var/lib/hermes-config-manager", "LC_ALL": "C"}
 AGENT = (10000, 10000)
@@ -72,6 +76,13 @@ copy and does not automatically execute published material.
 
 class RuntimeRefused(RuntimeError):
     """Docker resources could not be proven safe to use."""
+
+
+def platform_image():
+    digest = PLATFORM_MANIFESTS.get(os.uname().machine)
+    if digest is None:
+        raise RuntimeRefused("No compatible platform manifest is approved for this architecture.")
+    return IMAGE.split("@", 1)[0] + "@" + digest
 
 
 def role_environment(role):
@@ -162,12 +173,15 @@ class ManagedDocker:
     def label(self):
         return f"{LABEL}={self.installation}"
 
-    def image(self):
-        image = inspect("image", IMAGE)
-        accepted = {IMAGE, IMAGE.removeprefix("docker.io/")}
+    def resolve_image(self, reference):
+        image = inspect("image", reference)
+        accepted = {reference, reference.removeprefix("docker.io/")}
         if not accepted.intersection(image.get("RepoDigests", [])) or not HASH.fullmatch(image.get("Id", "")):
             raise RuntimeRefused("The pinned Hermes image could not be verified.")
         return image["Id"]
+
+    def image(self):
+        return self.resolve_image(IMAGE)
 
     def volume(self, root, role):
         name = VOLUMES[role]
@@ -224,7 +238,7 @@ class ManagedDocker:
             raise RuntimeRefused("The selected Hermes runtime's temporary mounts or socket policy changed.")
         return container
 
-    def create_role(self, role):
+    def create_role(self, role, image=None, transaction=None):
         policy = ROLES[role]
         arguments = [
             "create", "--name", policy["name"], "--label", self.label(), "--restart", "no",
@@ -240,7 +254,9 @@ class ManagedDocker:
         for key, (target, write) in policy["volumes"].items():
             mount = f"type=volume,src={VOLUMES[key]},dst={target},volume-nocopy"
             arguments.extend(("--mount", mount if write else mount + ",readonly"))
-        run_engine(*arguments, IMAGE, *GATEWAY_ARGS)
+        if transaction:
+            arguments.extend(("--label", "io.hermes-config-manager.migration=" + transaction))
+        run_engine(*arguments, image or IMAGE, *GATEWAY_ARGS)
 
     def prepare(self):
         root = verify_daemon(self.owner)

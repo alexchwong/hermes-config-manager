@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
 import secrets
 import stat
 import subprocess
@@ -90,3 +92,79 @@ def stage_recovery(backup, boundary, destinations):
             raise ValueError("The private backup has changed.")
     for name, destination in destinations.items():
         checked_copy(backup / name, destination, record["digests"][name])
+
+
+def private_directory(path):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise PermissionError("The recovery directory is outside the protected boundary.")
+    return path
+
+
+def backup_record(state, name):
+    if not isinstance(name, str) or not re.fullmatch(r"[0-9a-f]{32}", name):
+        raise ValueError("Choose an exact private backup.")
+    return private_record(private_directory(private_directory(state / "backups") / name) / "complete.json")
+
+
+def compatible(snapshot_boundary, current):
+    """Read v1 storage across service updates in the same installation."""
+    def storage_identity(boundary):
+        identity = {name: boundary[name] for name in ("schema", "installation", "owner", "image", "network")}
+        identity["files"] = {name: digest for name, digest in boundary["files"].items()
+                             if Path(name).name in {"owner.json", "hermes-config-manager.service"}}
+        return identity
+
+    return current["schema"] == 1 and storage_identity(snapshot_boundary) == storage_identity(current)
+
+
+def identity(path):
+    from hcm.managed_runtime import directory_identity
+    with descriptor(path, DIRECTORY) as fd:
+        return directory_identity(fd)
+
+
+def exchange_generation(live, held):
+    from hcm.publication import atomic_rename
+    with descriptor(live.parent, DIRECTORY) as active, descriptor(held.parent, DIRECTORY) as stage:
+        if mount_identity(active) != mount_identity(stage):
+            raise PermissionError("A storage generation must be staged on the same mount.")
+        atomic_rename(live.name, held.name, active, stage, 2)
+        os.fsync(active)
+        os.fsync(stage)
+
+
+def stage_generations(backup, record, roots, transaction):
+    """Verify the whole snapshot before creating generations beside live roots."""
+    if set(record["digests"]) != {*roots, "installation"}:
+        raise ValueError("The selected backup does not contain every protected store.")
+    for key, expected in record["digests"].items():
+        if tree_digest(backup / key) != expected:
+            raise ValueError("The private backup has changed.")
+    volumes = {}
+    for key, root in roots.items():
+        wrapper = root.parent / (".hcm-" + transaction)
+        wrapper.mkdir(mode=0o700)
+        staged = wrapper / "generation"
+        checked_copy(backup / key, staged, record["digests"][key])
+        with descriptor(root.parent, DIRECTORY) as parent:
+            os.fsync(parent)
+        volumes[key] = {"before": identity(root), "after": identity(staged)}
+    return volumes
+
+
+def activate_generations(roots, transaction, volumes, *, rollback=False):
+    """Idempotently exchange known generations, including a partially applied switch."""
+    exchanges = []
+    for key, root in roots.items():
+        held = private_directory(root.parent / (".hcm-" + transaction)) / "generation"
+        entry = volumes[key]
+        before, after = entry["before"], entry["after"]
+        current, staged = identity(root), identity(held)
+        if (current, staged) not in ((before, after), (after, before)):
+            raise PermissionError("A recovery generation changed identity.")
+        if current != (before if rollback else after):
+            exchanges.append((root, held))
+    for root, held in exchanges:
+        exchange_generation(root, held)

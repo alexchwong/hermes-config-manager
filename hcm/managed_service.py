@@ -132,6 +132,8 @@ def install(owner_state):
         root_directory(STATE, 0o700)
         state = stack.enter_context(descriptor(STATE, DIRECTORY))
         fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if pending_maintenance():
+            raise PermissionError("Interrupted maintenance requires reviewed recovery.")
         root_directory(CODE, 0o755)
         root_directory(CODE / "hcm", 0o755)
         try:
@@ -246,7 +248,218 @@ def update_service(guard, saved, reviewed):
             os.fsync(state)
 
 
-def maintain(reviewed, role=None, names=None, credential_profile=None, remove_profile=None, recheck=False, update=None):
+DATA_JOURNAL = "pending-data.json"
+DATA_OPERATIONS = {"restore", "migrate-storage", "migrate-image"}
+
+
+def pending_maintenance():
+    return any(os.path.lexists(STATE / name) for name in ("pending-policy.json", DATA_JOURNAL))
+
+
+def policy_paths():
+    return {role: managed_runtime.POLICY / role / "config.yaml" for role in managed_runtime.ROLES}
+
+
+def restore_review(current, backup, record):
+    return managed_guard.reference([current, backup, record])
+
+
+def restore_choices(current):
+    parent = STATE / "backups"
+    if not parent.exists():
+        return []
+    choices = []
+    for path in sorted(managed_backup.private_directory(parent).iterdir(),
+                       key=lambda item: item.lstat().st_mtime_ns, reverse=True)[:100]:
+        try:
+            record = managed_backup.backup_record(STATE, path.name)
+            if managed_backup.compatible(record["boundary"], current):
+                choices.append({"backup": path.name, "reference": restore_review(current, path.name, record),
+                                "created": int(path.stat().st_mtime)})
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
+    return choices[:12]
+
+
+def no_volume_writers():
+    for name in managed_runtime.VOLUMES.values():
+        if managed_runtime.run_engine("container", "ls", "--filter", "volume=" + name, "--quiet").strip():
+            raise PermissionError("A container still holds a protected storage mount.")
+
+
+def replace_private(path, data, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+        staged = Path(temporary.name)
+        try:
+            temporary.write(data)
+            temporary.flush()
+            os.fchmod(temporary.fileno(), mode)
+            os.fsync(temporary.fileno())
+            os.replace(staged, path)
+            with descriptor(path.parent, DIRECTORY) as parent:
+                os.fsync(parent)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def replace_storage_metadata(runtime, root, source, expected, *, rebind):
+    policies = policy_paths()
+    for role, path in policies.items():
+        data = (source / (role + "-config.yaml")).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected["files"][str(path)]:
+            raise PermissionError("The snapshot's policy differs from its verified boundary.")
+        profiles = runtime.profiles(root, role)
+        restored = json.loads(data)
+        names = restored["kanban"]["dispatch_profiles"]
+        expected_dispatch = managed_inference.policy(role, "unbound", profiles, names)["kanban"]
+        if rebind:
+            compatible = json.loads(path.read_bytes())
+            compatible["kanban"] = expected_dispatch
+            if compatible != restored:
+                raise PermissionError("The saved policy requires a different enforcement configuration.")
+        replace_private(path, data, 0o644)
+    assignments = STATE / "profile-folders.json"
+    original = source / assignments.name
+    if not original.exists():
+        assignments.unlink(missing_ok=True)
+        with descriptor(STATE, DIRECTORY) as parent:
+            os.fsync(parent)
+        return
+    data = original.read_bytes()
+    if not rebind:
+        replace_private(assignments, data, 0o600)
+        return
+    records = json.loads(data)
+    replacement = {}
+    with runtime.stores() as stores:
+        for role, store in (("cloud", "library"), ("local", "safe")):
+            for name, identity in runtime.profiles(root, role).items():
+                key = role + "/" + name
+                if key not in records:
+                    continue
+                files = stores[store]
+                with descriptor(name, DIRECTORY, files.root) as folder:
+                    found = os.fstat(folder)
+                    if (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (*managed_runtime.AGENT, 0o700):
+                        raise PermissionError("An assigned folder has changed owner or permissions.")
+                    if managed_runtime.mount_identity(folder) != files.mount:
+                        raise PermissionError("An assigned folder crosses a mount.")
+                    replacement[key] = {"profile": identity, "folder": managed_runtime.directory_identity(folder)}
+    managed_guard.durable_record(assignments, replacement)
+
+
+def image_migration(guard, transaction):
+    runtime = guard.runtime
+    name = managed_runtime.platform_image()
+    # The immutable platform manifest must resolve to the same verified image
+    # configuration and layers as the indexed image. A version change needs a
+    # separate, qualified compatibility rule before it is eligible.
+    if runtime.resolve_image(name) != guard.expected["image"]:
+        raise PermissionError("The platform manifest resolves to different image content.")
+    for role, identity in guard.expected["roles"].items():
+        archived = "hcm-previous-" + transaction + "-" + role
+        managed_runtime.run_engine("rename", identity, archived)
+        runtime.create_role(role, image=name, transaction=transaction)
+        candidate = runtime.role(role, guard.expected["image"])
+        if (candidate["Config"]["Image"].removeprefix("docker.io/") != name.removeprefix("docker.io/") or candidate["State"]["Running"]
+                or candidate["Config"]["Labels"].get("io.hermes-config-manager.migration") != transaction):
+            raise PermissionError("The replacement runtime does not match the reviewed manifest.")
+    return {role: runtime.role(role, guard.expected["image"])["Id"] for role in managed_runtime.ROLES}
+
+
+def rollback_images(guard, record):
+    runtime = guard.runtime
+    transaction = record["transaction"]
+    for role, original in record["before"]["roles"].items():
+        name = managed_runtime.ROLES[role]["name"]
+        archived = "hcm-previous-" + transaction + "-" + role
+        old = managed_runtime.inspect("container", original)
+        if old["Name"] not in {"/" + name, "/" + archived} or old["State"]["Running"]:
+            raise PermissionError("The original runtime identity changed.")
+        if old["Name"] == "/" + name:
+            continue
+        names = set(managed_runtime.run_engine("container", "ls", "--all", "--format", "{{.Names}}").decode().splitlines())
+        if name in names:
+            candidate = runtime.role(role, record["before"]["image"])
+            if (candidate["Config"]["Labels"].get("io.hermes-config-manager.migration") != transaction
+                    or candidate["State"]["Running"]):
+                raise PermissionError("An unrelated runtime occupies the protected name.")
+            managed_runtime.run_engine("rm", candidate["Id"])
+        managed_runtime.run_engine("rename", original, name)
+
+
+def publish_data_boundary(guard, journal, boundary):
+    if managed_guard.inventory(guard.runtime, guard.files) != boundary:
+        raise PermissionError("The complete recovered boundary does not match the reviewed installation.")
+    guard.expected = boundary
+    guard.check()
+    managed_guard.durable_record(STATE / "boundary.json", boundary)
+    journal.unlink()
+    with descriptor(STATE, DIRECTORY) as state:
+        os.fsync(state)
+
+
+def data_transition(guard, operation, saved, source, roots, root):
+    journal = STATE / DATA_JOURNAL
+    runtime = guard.runtime
+    before = guard.expected
+    transaction = secrets.token_hex(16)
+    record = {"transaction": transaction, "operation": operation, "before": before, "backup": saved.name}
+    if operation != "migrate-image":
+        snapshot = managed_backup.backup_record(STATE, source.name)
+        record["volumes"] = managed_backup.stage_generations(source, snapshot, roots, transaction)
+    guard.check()
+    no_volume_writers()
+    managed_guard.durable_record(journal, record)
+    if operation == "migrate-image":
+        boundary = {**before, "roles": image_migration(guard, transaction)}
+        verified = managed_backup.backup_record(STATE, saved.name)
+        for key, path in roots.items():
+            if managed_backup.tree_digest(path) != verified["digests"][key]:
+                raise PermissionError("An image migration changed persistent storage.")
+    else:
+        managed_backup.activate_generations(roots, transaction, record["volumes"])
+        for key, path in roots.items():
+            if managed_backup.tree_digest(path) != snapshot["digests"][key]:
+                raise PermissionError("The activated volume differs from the verified snapshot.")
+        replace_storage_metadata(runtime, root, source / "installation", snapshot["boundary"], rebind=True)
+        boundary = {**before, "volumes": {key: pair["after"] for key, pair in record["volumes"].items()},
+                    "files": {**before["files"], **{
+                        str(path): snapshot["boundary"]["files"][str(path)] for path in policy_paths().values()}}}
+    publish_data_boundary(guard, journal, boundary)
+
+
+def recover_data(guard, reviewed):
+    journal = STATE / DATA_JOURNAL
+    record = managed_guard.private_record(journal)
+    if managed_guard.reference(record) != reviewed or (STATE / "pending-policy.json").exists():
+        raise PermissionError("Review the exact interrupted transaction before recovery.")
+    if guard.blocked:
+        raise PermissionError("An independent security incident requires review.")
+    root = managed_runtime.verify_daemon(guard.runtime.owner)
+    no_volume_writers()
+    backup = managed_backup.backup_record(STATE, record["backup"])
+    saved = STATE / "backups" / record["backup"]
+    if backup["boundary"] != record["before"]:
+        raise PermissionError("The rollback snapshot does not match the previous boundary.")
+    for key, digest in backup["digests"].items():
+        if managed_backup.tree_digest(saved / key) != digest:
+            raise PermissionError("The rollback snapshot changed.")
+    roots = {key: guard.runtime.volume(root, key) for key in managed_runtime.VOLUMES}
+    if record["operation"] == "migrate-image":
+        rollback_images(guard, record)
+    else:
+        managed_backup.activate_generations(roots, record["transaction"], record["volumes"], rollback=True)
+    for key, path in roots.items():
+        if managed_backup.tree_digest(path) != backup["digests"][key]:
+            raise PermissionError("The previous volume content changed.")
+    if record["operation"] != "migrate-image":
+        replace_storage_metadata(guard.runtime, root, saved / "installation", record["before"], rebind=False)
+    publish_data_boundary(guard, journal, record["before"])
+
+
+def maintain(reviewed, role=None, names=None, credential_profile=None, remove_profile=None, recheck=False,
+             update=None, data_operation=None, restore=None, image=None, rollback=False):
     account = pwd.getpwuid(int(os.environ.get("SUDO_UID", "0")))
     config = owner_configuration()
     if (account.pw_uid != config["owner"] or account.pw_uid == 0
@@ -256,6 +469,20 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
     with descriptor(STATE, DIRECTORY) as state:
         fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
         guard = managed_guard.Guard(runtime, STATE, installed_files())
+        if rollback:
+            if managed_guard.reference(managed_guard.private_record(STATE / DATA_JOURNAL)) != reviewed:
+                raise PermissionError("The interrupted transaction changed after review.")
+            subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
+            recover_data(guard, reviewed)
+            subprocess.run([SYSTEMD, "start", SERVICE], check=True, timeout=190)
+            return
+        if pending_maintenance():
+            raise PermissionError("Interrupted maintenance requires reviewed recovery.")
+        if data_operation == "restore":
+            backup = managed_backup.backup_record(STATE, restore)
+            if (restore_review(guard.expected, restore, backup) != reviewed
+                    or not managed_backup.compatible(backup["boundary"], guard.expected)):
+                raise PermissionError("The selected backup is incompatible or has changed.")
         if update:
             proposed = digests(payload())
             if (managed_guard.reference(proposed) != update or UNIT_PATH.read_bytes() != UNIT.encode()
@@ -282,9 +509,20 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                     raise PermissionError("The selected credentials changed.")
             else:
                 dispatch_policy(runtime, root, role, reviewed, names, guard.expected)
-        elif managed_guard.reference(guard.expected) != reviewed:
+        elif data_operation != "restore" and managed_guard.reference(guard.expected) != reviewed:
             raise PermissionError("Review the changed installation before maintenance.")
         guard.check()
+        if data_operation == "migrate-image":
+            target = managed_runtime.platform_image()
+            if target != image:
+                raise PermissionError("The reviewed manifest differs from the installed migration policy.")
+            if all(runtime.role(role, guard.expected["image"])["Config"]["Image"].removeprefix("docker.io/")
+                   == target.removeprefix("docker.io/") for role in managed_runtime.ROLES):
+                raise ValueError("Both verified runtimes already use the approved platform manifest.")
+            managed_runtime.run_engine("image", "pull", target, timeout=900)
+            if runtime.resolve_image(target) != guard.expected["image"]:
+                raise PermissionError("The platform manifest resolves to different image content.")
+            guard.check()
         worker = guard.copier(CODE)
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         if not managed_guard.halt([worker]):
@@ -292,6 +530,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
         guard.check()
         root = managed_runtime.verify_daemon(config["owner"])
         roots = {key: runtime.volume(root, key) for key in managed_runtime.VOLUMES}
+        no_volume_writers()
         with tempfile.TemporaryDirectory(dir=STATE) as directory:
             metadata = Path(directory)
             for path in [*installed_files(), STATE / "boundary.json", STATE / "profile-folders.json"]:
@@ -300,7 +539,19 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                     (metadata / name).write_bytes(path.read_bytes())
             saved = managed_backup.snapshot(STATE, {**roots, "installation": metadata}, guard.expected)
         guard.check()
-        if update:
+        if data_operation in DATA_OPERATIONS:
+            source = STATE / "backups" / restore if data_operation == "restore" else saved
+            try:
+                data_transition(guard, data_operation, saved, source, roots, root)
+            except Exception:
+                journal = STATE / DATA_JOURNAL
+                if journal.exists():
+                    recover_data(guard, managed_guard.reference(managed_guard.private_record(journal)))
+                else:
+                    guard.check()
+                subprocess.run([SYSTEMD, "start", SERVICE], check=True, timeout=190)
+                raise
+        elif update:
             update_service(guard, saved, update)
         elif remove_profile:
             journal = STATE / "pending-policy.json"
@@ -337,8 +588,8 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
 def serve():
     if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
         raise PermissionError("Start the installed service copy through systemd.")
-    if (STATE / "pending-policy.json").exists():
-        raise PermissionError("Interrupted policy change. Preserve the verified backup for recovery.")
+    if pending_maintenance():
+        raise PermissionError("Interrupted maintenance. Preserve the verified backup for recovery.")
     configuration = owner_configuration()
     runtime = managed_runtime.ManagedDocker(configuration["owner"], configuration["installation"])
     guard = managed_guard.Guard(runtime, STATE, installed_files())
@@ -389,6 +640,11 @@ def serve():
         evidence["checkedAt"] = guard.checked
         evidence["reference"] = managed_guard.reference(guard.expected)
         evidence["folderIssue"] = folder_issue
+        evidence["backups"] = restore_choices(guard.expected)
+        try:
+            evidence["migrationImage"] = managed_runtime.platform_image()
+        except managed_runtime.RuntimeRefused:
+            evidence["migrationImage"] = None
         root = managed_runtime.verify_daemon(configuration["owner"])
         for row in evidence["environments"]:
             role = row["environment"]
@@ -449,13 +705,16 @@ def serve():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update"))
+    parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
+                                              "restore", "migrate-storage", "migrate-image", "review-recovery", "rollback"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
     parser.add_argument("--profiles")
     parser.add_argument("--profile")
     parser.add_argument("--keys")
     parser.add_argument("--digest")
+    parser.add_argument("--backup")
+    parser.add_argument("--image")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("The protected service operation requires the system installer.")
@@ -468,6 +727,17 @@ def main():
             maintain(str(args.owner_state), recheck=True)
         elif args.operation == "backup" and args.owner_state is not None:
             maintain(str(args.owner_state))
+        elif args.operation in DATA_OPERATIONS and args.owner_state:
+            maintain(str(args.owner_state), data_operation=args.operation, restore=args.backup, image=args.image)
+        elif args.operation == "rollback" and args.owner_state:
+            maintain(str(args.owner_state), rollback=True)
+        elif args.operation == "review-recovery" and args.owner_state is None:
+            if (Path(__file__).resolve() != CODE / "hcm/managed_service.py"
+                    or int(os.environ.get("SUDO_UID", "0")) != owner_configuration()["owner"]):
+                raise PermissionError("Use the installed service and the verified owner login.")
+            record = managed_guard.private_record(STATE / DATA_JOURNAL)
+            print(f"{record['operation']} / Private rollback backup {record['backup']}")
+            print(managed_guard.reference(record))
         elif args.operation == "dispatch" and args.owner_state and args.environment and args.profiles:
             maintain(str(args.owner_state), args.environment, json.loads(args.profiles))
         elif (args.operation == "credentials" and args.owner_state and args.environment
