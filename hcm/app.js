@@ -375,6 +375,9 @@
         el.checked = on;
       }
     }
+    if (view.querySelector('[name="contextRange"]')) syncContext();
+    syncGpu();
+    syncGenerationSliders();
   }
   const shellArg = (word) =>
     /^[a-z0-9./:=_+@-]+$/i.test(word) ? word : "'" + String(word).replaceAll("'", "'\\''") + "'";
@@ -1442,58 +1445,160 @@
   }
 
   const manualModel = "Enter manually";
+  const contextCeiling = 262144;
+  const tokenCount = (n) => n ? Number(n).toLocaleString("en-US") + " tokens" : "Unknown";
+  const generationFields = [
+    ["temperature", "Temperature", 0, 1, 0.01, "Higher values make responses less predictable."],
+    ["top_p", "Top P", 0.01, 1, 0.01, "Limits sampling to a cumulative probability."],
+    ["top_k", "Top K", 1, 200, 1, "Limits sampling to the most likely tokens."],
+    ["repeat_penalty", "Repeat penalty", 0.8, 1.5, 0.01, "Values above 1 discourage repetition."],
+    ["seed", "Seed", 0, 2147483647, 1, "A fixed seed helps compare runs; it does not guarantee identical output."],
+  ];
+
+  function contextControl(context, maximum) {
+    const limit = Math.min(maximum || contextCeiling, contextCeiling);
+    const shortcuts = [4096, 8192, 16384, 32768, 65536, 131072].filter((n) => n < limit);
+    return grid(
+      field("Context length (tokens)", "context", context, `type="number" min="1" max="${limit}" step="1"`),
+      `<input type="range" class="hc-range" name="contextRange" aria-label="Context length slider" aria-describedby="context-help" aria-valuetext="${tokenCount(Math.min(context, limit))}" min="1" max="${limit}" step="1" value="${Math.min(context, limit)}">`,
+      `<div class="hc-small" id="context-help">${!maximum ? "Model maximum unknown. " : maximum > limit ? "Model maximum: " + tokenCount(maximum) + ". " : ""}${!maximum || maximum > limit ? "HCM limit: " : "Maximum: "}${tokenCount(limit)}. Larger contexts use more memory.</div>`,
+      actions(...shortcuts.map((n) => btn(n / 1024 + "K", () => setContext(n))), btn("Max", () => setContext(limit))),
+    );
+  }
+
+  function syncContext() {
+    const slider = view.querySelector('[name="contextRange"]');
+    if (!slider) return;
+    const value = Number(val("context"));
+    if (Number.isInteger(value) && value >= 1) {
+      slider.value = value;
+      slider.setAttribute("aria-valuetext", tokenCount(slider.value));
+    }
+    const note = view.querySelector("#context-note");
+    const loaded = detailCache.models.catalog?.models.find((item) => item.key === val("model"))?.loaded;
+    if (note) note.textContent = value > Number(slider.max) ? "Requested context exceeds the limit; choose a new value to save."
+      : loaded && value > loaded ? "Requested context exceeds loaded context." : "";
+  }
+
+  function setContext(value) {
+    view.querySelector('[name="context"]').value = value;
+    syncContext();
+  }
+
+  function syncGpu() {
+    const output = view.querySelector("#gpu-value");
+    if (!output) return;
+    const gpu = view.querySelector('[name="gpu"]');
+    gpu.setAttribute("aria-valuetext", gpu.value + "%");
+    output.textContent = gpu.value + "% GPU offload requested";
+  }
+
+  function optionalNumber(label, name, value, min, max, step, help) {
+    return grid(field(label, name, value ?? "", `type="number" min="${min}" max="${max}" step="${step}" placeholder="Default"`), desc(help));
+  }
+
+  function generationControl(label, name, value, min, max, step, help) {
+    return grid(
+      optionalNumber(label, name, value, min, max, step, help),
+      name === "seed" ? "" : `<input class="hc-range" type="range" name="${name}Range" data-generation-range="${name}" aria-label="${label} slider" min="${min}" max="${max}" step="${step}">`,
+    );
+  }
+
+  function syncGenerationSliders() {
+    const custom = view.querySelector("#temperature-custom");
+    if (custom) {
+      custom.hidden = val("temperatureMode") !== "Custom";
+      const value = val("temperature");
+      const outOfRange = value && (Number(value) < 0 || Number(value) > 1);
+      custom.querySelector("#temperature-warning").textContent = outOfRange
+        ? `Temperature ${value} is outside 0–1. Choose Use default or enter a value in range.` : "";
+    }
+    for (const slider of view.querySelectorAll("[data-generation-range]")) {
+      const input = view.querySelector(`[name="${slider.dataset.generationRange}"]`);
+      slider.max = input.max;
+      const value = input.value;
+      slider.value = value || (Number(slider.min) + Number(slider.max)) / 2;
+      slider.setAttribute("aria-valuetext", value && Number(value) >= Number(slider.min) && Number(value) <= Number(slider.max)
+        ? value : (slider.dataset.generationRange === "temperature" ? "Move to choose a value" : "Default; move to override"));
+    }
+  }
+
   async function detectModels(refresh = false) {
     const cache = detailCache.models;
     const previous = refresh ? val("model") : cache.settings.source === "native" ? cache.settings.model : "";
     try {
       cache.catalog = await api("models/detect", {});
     } catch (e) {
-      cache.catalog = { models: [], message: e.message };
+      cache.catalog = { models: [], controls: {}, message: e.message };
     }
     cache.key = previous || cache.catalog.models[0]?.key || "";
     show("configure");
   }
 
   function nativeSettings(configure) {
-    const { catalog, key, settings } = detailCache.models;
+    const { catalog, key, settings, presets } = detailCache.models;
     const model = catalog.models.find((item) => item.key === key);
-    const saved = settings.source === "native" && settings.model === key ? settings : null;
-    const limit = Math.min(model?.maximum || 262144, 262144);
+    const saved = settings.source === "native" && settings.model === key ? settings
+      : presets && Object.hasOwn(presets, key) ? presets[key] : null;
+    const limit = Math.min(model?.maximum || contextCeiling, contextCeiling);
     const context = saved?.context ?? (model?.loaded && model.loaded <= limit ? model.loaded : Math.min(2048, limit));
-    const tokens = (n) => n ? n.toLocaleString("en-US") + " tokens" : "Unknown";
+    const tokens = tokenCount;
     const count = model?.instances;
-    const observedGpu = model?.gpu === "0%" ? "off" : model?.gpu === "100%" ? "max" : model?.gpu;
-    const gpu = saved?.gpu || (["off", "max"].includes(observedGpu) ? observedGpu : model ? "Choose offload" : "off");
-    const reviewSource = () => {
-      const maximum = catalog.models.find((item) => item.key === val("model"))?.maximum;
-      if (maximum && Number(val("context")) > maximum)
-        throw Error("The selected model reports a maximum context of " + tokens(maximum) + ".");
-      if (val("gpu") === "Choose offload") throw Error("Choose off or max for the next managed load.");
-      return configure();
+    const gpuPercent = (gpu) => gpu === "off" ? 0 : gpu === "max" ? 100 : Math.round(gpu * 10000) / 100;
+    const gpu = saved ? gpuPercent(saved.gpu) : Number(model?.gpu?.split("%")[0]) || 0;
+    const controls = catalog.controls || {};
+    const generation = controls.generation ? generationFields.map(([id, label, min, max, step, help]) =>
+      generationControl(label, id, saved?.generation?.[id], min, max, step, help)) : [];
+    const reset = () => {
+      setContext(Math.min(model?.loaded || 2048, limit));
+      const gpuField = view.querySelector('[name="gpu"]');
+      gpuField.value = 0;
+      gpuField.dispatchEvent(new Event("input", { bubbles: true }));
+      const temperatureMode = view.querySelector('[name="temperatureMode"]');
+      if (temperatureMode) temperatureMode.value = "Use default";
+      for (const id of ["parallel", ...generationFields.map(([id]) => id)]) {
+        const input = view.querySelector(`[name="${id}"]`);
+        if (input) input.value = "";
+      }
+      syncGenerationSliders();
     };
     return formHead("Configure llmster", "Settings apply on the next managed load. Detection does not load models.") +
       stack(
         actions(btn("Refresh models", () => detectModels(true), "scan")),
         catalog.message ? msg(catalog.message) : "",
-        catalog.models.length ? select("Available model", "availableModel",
-          [...catalog.models.map((item) => item.key), manualModel], model?.key || manualModel) : "",
+        catalog.models.length || Object.keys(presets || {}).length ? select("Available model", "availableModel",
+          [...new Set([...catalog.models.map((item) => item.key), ...Object.keys(presets || {})]), manualModel],
+          model?.key || (saved ? key : manualModel)) : "",
         saved && !model ? msg("Saved model not detected. Its settings are retained.", "note") : "",
-        field("Model key", "model", key, model ? "readonly" : ""),
+        field("Model key", "model", key, model || saved ? "readonly" : ""),
         model ? info(
           ["Model status", count == null ? "Unknown" : count === 0 ? "Not loaded" : count === 1 ? "Loaded" : "Multiple loaded instances"],
           ["Quantization", esc(model.quant || "Unknown")],
+          ...(model.format ? [["Format", esc(model.format.toUpperCase())]] : []),
           ["Model maximum", tokens(model.maximum)],
           ["Loaded context", tokens(model.loaded)],
           ...(model.profileContext ? [["Default profile context", tokens(model.profileContext)]] : []),
-          ["Default profile output cap", tokens(model.profileOutput)],
           ["Current GPU offload", esc(model.gpu || "Unknown")],
+          ["Loaded parallel predictions", esc(model.parallel ?? "Unknown")],
+          ["Flash attention", model.flash == null ? "Unknown" : model.flash ? "Enabled" : "Disabled"],
           ["GPU KV-cache offload", model.kv == null ? "Unknown" : model.kv ? "Enabled" : "Disabled"],
         ) : "",
-        saved ? info(["Saved context", tokens(saved.context)], ["Saved GPU offload", esc(saved.gpu)]) : "",
-        field("Context length", "context", context, `type="number" min="1" max="${limit}"`),
-        `<span class="hc-small" id="context-note">${model?.loaded && context > model.loaded ? "Requested context exceeds loaded context." : ""}</span>`,
-        select("Requested GPU offload", "gpu", gpu === "Choose offload" ? [gpu, "off", "max"] : ["off", "max"], gpu),
-        formEnd("Review source", reviewSource),
+        saved ? info(["Saved context", tokens(saved.context)], ["Saved GPU offload", gpuPercent(saved.gpu) + "%"]) : "",
+        contextControl(context, model?.maximum),
+        `<span class="hc-small" id="context-note">${context > limit ? "Requested context exceeds the limit; choose a new value to save." : model?.loaded && context > model.loaded ? "Requested context exceeds loaded context." : ""}</span>`,
+        field("Requested GPU offload", "gpu", gpu, `type="range" class="hc-range" min="0" max="100" step="0.01" aria-valuetext="${gpu}%"`),
+        `<span class="hc-small" id="gpu-value">${gpu}% GPU offload requested</span>`,
+        ...(controls.generation ? [select("Temperature mode", "temperatureMode", ["Use default", "Custom"],
+          saved?.generation?.temperature == null ? "Use default" : "Custom"),
+          desc("Use default sends no temperature override. Changes take effect after Apply to default agent and a session restart."),
+          `<div id="temperature-custom">${generation[0]}<span class="hc-small" id="temperature-warning"></span></div>`]
+          : [desc("Generation overrides need a compatible Hermes runtime.")]),
+        fold("Advanced performance settings", (controls.parallel ? optionalNumber("Parallel predictions", "parallel", saved?.parallel, 1, 8, 1,
+          "Maximum simultaneous requests; higher values may increase memory use.") : desc("This llmster CLI does not expose parallel predictions.")) +
+          desc("Flash attention and KV-cache offload use llmster defaults on this managed CLI load path.")),
+        controls.generation ? fold("Advanced generation settings", grid(...generation.slice(1))) : "",
+        actions(btn("Reset overrides", reset)),
+        formEnd("Review source", configure),
       );
   }
 
@@ -1520,14 +1625,38 @@
       .map(([id, [name, host, i, t]]) => item(id, name, host, i, t, id === settings.source ? "Selected" : ""))
       .join("");
     const left = list(rows) + footer(small(message));
-    const configure = () =>
-      preview("Save model source", "models", {
+    const configure = () => {
+      if (cloud) return preview("Save model source", "models", { action: "configure", source: focus });
+      const native = focus === "native";
+      const input = view.querySelector('[name="context"]');
+      const context = Number(input.value);
+      if (!Number.isInteger(context) || context < 1 || context > Number(input.max))
+        throw Error("Choose a context between 1 and " + tokenCount(input.max) + ".");
+      const previous = native && (settings.model === val("model") && settings.source === "native" ? settings
+        : Object.hasOwn(detailCache.models.presets || {}, val("model")) ? detailCache.models.presets[val("model")] : null);
+      const controls = detailCache.models.catalog?.controls || {};
+      const generation = Object.fromEntries(generationFields.flatMap(([id]) => {
+        if (!controls.generation) return Object.hasOwn(previous?.generation || {}, id) ? [[id, previous.generation[id]]] : [];
+        if (id === "temperature") {
+          if (val("temperatureMode") !== "Custom") return [];
+          const value = val(id);
+          if (!value || Number(value) < 0 || Number(value) > 1)
+            throw Error("Choose Use default or enter a temperature between 0 and 1.");
+        }
+        return val(id) ? [[id, Number(val(id))]] : [];
+      }));
+      const gpu = native ? Number(val("gpu")) : null;
+      return preview("Save model source", "models", {
         action: "configure",
         source: focus,
         model: val("model"),
-        context: Number(val("context")),
-        gpu: val("gpu"),
+        context,
+        gpu: native ? gpu === 0 ? "off" : gpu === 100 ? "max" : gpu / 100 : val("gpu"),
+        ...(native ? {generation,
+          ...(controls.parallel ? (val("parallel") ? {parallel: Number(val("parallel"))} : {})
+            : previous?.parallel != null ? {parallel: previous.parallel} : {})} : {}),
       });
+    };
     if (mode === "configure" && focus === "native") return [left, nativeSettings(configure)];
     if (mode === "configure")
       return [
@@ -1535,12 +1664,7 @@
         formHead("Configure " + name, "Use the exact model key from lms ls. Save before starting the source.") +
           stack(
             field("Model key", "model", active ? settings.model : ""),
-            field(
-              "Context length",
-              "context",
-              active ? settings.context : 2048,
-              'type="number" min="1" max="262144"',
-            ),
+            contextControl(active ? settings.context : 2048),
             select("GPU offload", "gpu", ["off", "max"], active ? settings.gpu : "off"),
             formEnd("Review source", configure),
           ),
@@ -1568,7 +1692,7 @@
             ? [
                 ["Model", esc(settings.model)],
                 ["Context", esc(settings.context) + " tokens"],
-                ["GPU", esc(settings.gpu)],
+                ["GPU", typeof settings.gpu === "number" ? (settings.gpu * 100).toFixed(2).replace(/\.?0+$/, "") + "%" : esc(settings.gpu)],
               ]
             : []),
           ...(local && !data.parts.units.scopes ? [["Service", status(runtime(data.parts.units))]] : []),
@@ -1907,6 +2031,7 @@
     if (review)
       for (const el of view.querySelectorAll("button,input,select,textarea"))
         if (!el.closest(".hc-detail")) el.disabled = true;
+    syncGenerationSliders();
     if (review || opened || result) window.scrollTo(0, 0);
   }
   view.addEventListener("click", (event) => {
@@ -1923,11 +2048,16 @@
       detailCache.models.key = event.target.value === manualModel ? "" : event.target.value;
       render();
     }
-    if (event.target.name === "context" && focus === "native") {
-      const loaded = detailCache.models.catalog.models.find((item) => item.key === val("model"))?.loaded;
-      view.querySelector("#context-note").textContent = loaded && Number(val("context")) > loaded
-        ? "Requested context exceeds loaded context." : "";
-    }
+    if (event.target.name === "context") syncContext();
+    if (event.target.name === "contextRange") setContext(event.target.value);
+    if (event.target.name === "gpu") syncGpu();
+    if (event.target.dataset.generationRange)
+      view.querySelector(`[name="${event.target.dataset.generationRange}"]`).value = event.target.value;
+    if (event.target.name === "temperatureMode" && val("temperatureMode") === "Use default")
+      view.querySelector('[name="temperature"]').value = "";
+    if (event.target.name === "temperatureMode" || event.target.dataset.generationRange ||
+        generationFields.some(([id]) => id === event.target.name))
+      syncGenerationSliders();
   });
   async function start() {
     try {

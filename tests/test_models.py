@@ -1,8 +1,11 @@
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from hcm.discovery import safe_load
+from hcm import models
 from hcm.models import edit_profile_model, verify
 
 
@@ -27,3 +30,79 @@ class ModelsTest(unittest.TestCase):
         self.assertIn('  provider: "lmstudio"  # handoff\r\n', result)
         self.assertIn("  temperature: 0.6\r\nterminal: {}\r\n", result)
         self.assertEqual(safe_load(result)["model"]["context_length"], 2048)
+
+
+class ModelTuningTest(unittest.TestCase):
+    def test_generation_validation_and_load_command(self):
+        params = {"temperature": 0, "top_k": 40, "seed": 0}
+        self.assertEqual(models.generation_settings(params), params)
+        self.assertEqual(models.generation_settings({"temperature": 1}), {"temperature": 1})
+        self.assertEqual(models.generation_settings({}), {})
+        for invalid in ({"temperature": True}, {"temperature": float("nan")}, {"top_k": 2.5},
+                        {"temperature": 1.01}, {"temperature": -.01}, {"max_tokens": 512},
+                        {"seed": -1}, {"model": "other"}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                models.generation_settings(invalid)
+        entry = dict(model="fixture@q4", context=2048, gpu=.75, parallel=4, generation=params)
+        self.assertEqual(models.load_command("lms", entry), ["lms", "load", "fixture@q4", "--identifier",
+                         "fixture@q4", "--context-length", "2048", "--gpu", "0.75", "--parallel", "4", "--yes"])
+
+    def test_edit_switch_and_cloud_preserve_independent_native_presets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            a = dict(source="native", model="first", context=8192, gpu="max", generation={"temperature": 0})
+            b = dict(source="native", model="second", context=4096, gpu=.5, parallel=2)
+            record = models.next_source(a, b)
+            models.write_record(home / "model-source.json", models.next_source(record, {"source": "cloud"}))
+            self.assertEqual(models.current(home), {"source": "cloud"})
+            self.assertEqual(models.status(home)["presets"], {"first": a, "second": b})
+            reset = {k: v for k, v in a.items() if k != "generation"}
+            self.assertEqual(models.next_source(models.source_record(home), reset)["presets"], {"first": reset, "second": b})
+
+    @unittest.skipUnless(safe_load, "Preserving YAML parser unavailable")
+    def test_generation_route_preserves_other_providers_and_resets_to_builtin(self):
+        raw = "# profile\nmodel:\n  default: old\nproviders:\n  other: {base_url: 'https://example.test/v1'} # keep\nterminal: {}\n"
+        entry = dict(model="fixture", context=2048, generation={"temperature": 0, "seed": 42})
+        tuned = edit_profile_model(raw, safe_load(raw), entry)
+        self.assertEqual(safe_load(tuned)["providers"][models.TUNED_PROVIDER]["extra_body"], entry["generation"])
+        self.assertEqual(safe_load(tuned)["model"]["provider"], "custom:hcm-llmster")
+        entry["generation"] = {"top_p": .9}
+        updated = edit_profile_model(tuned, safe_load(tuned), entry)
+        self.assertEqual(safe_load(updated)["providers"][models.TUNED_PROVIDER]["extra_body"], {"top_p": .9})
+        self.assertIn("  other: {base_url: 'https://example.test/v1'} # keep\nterminal: {}\n", updated)
+        reset = edit_profile_model(updated, safe_load(updated), dict(model="fixture", context=2048))
+        self.assertEqual(safe_load(reset)["model"]["provider"], "lmstudio")
+        conflict = raw.replace("other:", "hcm-llmster:")
+        with self.assertRaisesRegex(ValueError, "not an HCM tuning route"):
+            edit_profile_model(conflict, safe_load(conflict), entry)
+        inline = "model: {}\nproviders: {} # keep\n"
+        self.assertEqual(safe_load(edit_profile_model(inline, safe_load(inline), entry))["model"]["default"], "fixture")
+
+    def test_legacy_caps_are_dropped_without_clamping_temperature(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            entry = dict(source="native", model="fixture", context=2048, gpu="max",
+                         generation={"temperature": 1.5, "max_tokens": 512})
+            cap_only = dict(entry, model="other", generation={"max_tokens": 1024})
+            models.write_record(state / "model-source.json", dict(entry, presets={"other": cap_only}))
+            self.assertEqual(models.current(state)["generation"], {"temperature": 1.5})
+            self.assertNotIn("generation", models.source_record(state)["presets"]["other"])
+
+    @unittest.skipUnless(safe_load, "Preserving YAML parser unavailable")
+    def test_apply_clears_legacy_hcm_cap_without_editing_independent_limits(self):
+        raw = ('model:\n  max_tokens: 1024 # independent\nproviders:\n'
+               '  other: {extra_body: {max_tokens: 999}}\n'
+               '  hcm-llmster: {"base_url": "http://127.0.0.1:1234/v1", "api_mode": "chat_completions", '
+               '"model": "fixture", "extra_body": {"max_tokens": 512}}\n')
+        for generation in ({}, {"temperature": 0}):
+            with self.subTest(generation=generation):
+                entry = dict(model="fixture", context=2048, generation=generation)
+                new = edit_profile_model(raw, safe_load(raw), entry)
+                profile = safe_load(new)
+                self.assertEqual(profile["providers"][models.TUNED_PROVIDER]["extra_body"], generation)
+                self.assertEqual(profile["model"]["provider"], "custom:hcm-llmster" if generation else "lmstudio")
+                self.assertIn("  max_tokens: 1024 # independent\n", new)
+                self.assertIn("  other: {extra_body: {max_tokens: 999}}\n", new)
+        unrelated = raw.replace('"model": "fixture",', '"model": "fixture", "enabled": true,')
+        new = edit_profile_model(unrelated, safe_load(unrelated), dict(model="fixture", context=2048))
+        self.assertEqual(safe_load(new)["providers"], safe_load(unrelated)["providers"])

@@ -617,6 +617,12 @@ body {
 #hcm-studio .hc-field textarea {
   resize: vertical;
 }
+#hcm-studio input.hc-range {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
 #hcm-studio .hc-check {
   display: flex;
   gap: 9px;

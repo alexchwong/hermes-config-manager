@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from hcm import versions
 from hcm.agent_tooling import write_file
-from hcm.agents import publish, vendor_environment
+from hcm.agents import publish, vendor_environment, vendor_python
 from hcm.confinement import load_config, private_text
 from hcm.discovery import NoRedirect, query, safe_load
 from hcm.privilege import write_record
@@ -34,6 +34,15 @@ LINUX = {"native", "wsl"}
 WINDOWS = {"windows-lmstudio", "windows-llmster"}
 INSTALLER_URL = "https://lmstudio.ai/install.sh"
 MODEL_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}")
+NATIVE_MODEL_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}")
+CONTEXT_LIMIT = 262144
+LOCAL_URL = "http://127.0.0.1:1234/v1"
+TUNED_PROVIDER = "hcm-llmster"
+GENERATION = {
+    "temperature": (float, 0, 1),
+    "top_p": (float, .01, 1), "top_k": (int, 1, 200),
+    "repeat_penalty": (float, .8, 1.5), "seed": (int, 0, 2**31 - 1),
+}
 INSTALLER_COMMAND = ["/usr/bin/setpriv", "--no-new-privs", "/bin/bash", "<downloaded official installer>"]
 
 
@@ -58,7 +67,7 @@ def observed_models():
     if not isinstance(result, dict) or not isinstance(result.get("data"), list):
         raise ValueError("Model listing could not be verified.")
     return [row["id"] for row in result["data"] if isinstance(row, dict)
-            and re.fullmatch(r"[A-Za-z0-9._:/-]{1,200}", str(row.get("id", "")))]
+            and isinstance(row.get("id"), str) and re.fullmatch(r"[A-Za-z0-9._:/@-]{1,200}", row["id"])]
 
 
 def native_model_list(*, strict=False):
@@ -115,47 +124,94 @@ def model_details(row):
         gpu = None
     return {"key": row["key"], "instances": count, "maximum": tokens(row.get("max_context_length")),
             "loaded": tokens(config.get("context_length")), "gpu": gpu, "kv": kv if type(kv) is bool else None,
+            "parallel": tokens(config.get("parallel")),
+            "flash": config.get("flash_attention") if type(config.get("flash_attention")) is bool else None,
+            "format": row.get("format") if row.get("format") in ("gguf", "mlx") else None,
             "quant": quant if isinstance(quant, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,48}", quant) else None}
 
 
+def parallel_supported(home):
+    try:
+        help_text = query([cli(home), "load", "--help"])
+    except ValueError:
+        return False
+    # Probe one known flag, never generate a schema from help text.
+    return bool(re.search(r"(?m)^\s+--parallel\s", help_text or ""))
+
+
+def check_hermes_route(home, entry):
+    """Resolve a proposed route without writing it or sending an inference request."""
+    checkout, interpreter = vendor_python(home)
+    probe = """
+import json, sys
+from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
+config, expected = json.loads(sys.argv[1])
+with frozen_runtime_config(config):
+    route = resolve_runtime_provider(requested=config['model']['provider'], target_model=config['model']['default'])
+ok = (route.get('base_url') == config['model']['base_url'] and route.get('api_mode') == 'chat_completions'
+      and route.get('request_overrides', {}).get('extra_body') == expected)
+sys.exit(0 if ok else 1)
+"""
+    payload = {"model": profile_model_settings(entry), "providers": {TUNED_PROVIDER: tuned_provider(entry)}}
+    status, _ = run_bounded(["/usr/bin/setpriv", "--no-new-privs", str(interpreter), "-c", probe,
+                             json.dumps([payload, entry["generation"]])], home=checkout,
+                            env=vendor_environment(home, home / ".hermes"), timeout=15)
+    if status:
+        raise ValueError("The installed Hermes runtime could not verify the local generation overrides.")
+
+
+def generation_supported(home):
+    entry = {"model": "hcm-check", "context": 2048, "generation": {"temperature": 0.5}}
+    try:
+        check_hermes_route(home, entry)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def detect(home):
+    controls = {"parallel": parallel_supported(home), "generation": generation_supported(home)}
     owner = listener_identity(home)
     if not owner:
-        return {"models": [], "message": "No verified local llmster listener. Enter a model key manually."}
+        return {"models": [], "controls": controls, "message": "No verified local llmster listener. Enter a model key manually."}
     try:
         rows = native_model_list(strict=True)
     except (ValueError, RecursionError):
-        return {"models": [], "message": "Model list unavailable. Enter a model key manually."}
+        return {"models": [], "controls": controls, "message": "Model list unavailable. Enter a model key manually."}
     if listener_identity(home) != owner:
-        return {"models": [], "message": "The listener changed. Refresh to detect models again."}
+        return {"models": [], "controls": controls, "message": "The listener changed. Refresh to detect models again."}
     found = {}
     for row in rows:
         if not isinstance(row, dict) or row.get("type") != "llm":
             continue
         key = row.get("key")
-        if isinstance(key, str) and MODEL_KEY.fullmatch(key):
+        if isinstance(key, str) and NATIVE_MODEL_KEY.fullmatch(key):
             found[key] = model_details(row) if key not in found else None
     available = [item for item in found.values() if item]
     try:
         profile = load_config(home / ".hermes/config.yaml").get("model")
-        if (isinstance(profile, dict) and profile.get("provider") == "lmstudio" and
-                profile.get("base_url") == "http://127.0.0.1:1234/v1"):
+        if (isinstance(profile, dict) and profile.get("provider") in ("lmstudio", f"custom:{TUNED_PROVIDER}") and
+                profile.get("base_url") == LOCAL_URL):
             for item in available:
                 if item["key"] == profile.get("default"):
                     item["profileContext"] = tokens(profile.get("context_length"))
-                    item["profileOutput"] = tokens(profile.get("max_tokens"))
     except (OSError, ValueError, RuntimeError):
         pass
-    return {"models": available, "message": "" if available else "No supported language models found."}
+    return {"models": available, "controls": controls, "message": "" if available else "No supported language models found."}
 
 
 def maximum_context(name):
-    for model in native_model_list():
-        if isinstance(model, dict) and model.get("key") == name:
-            limit = model.get("max_context_length")
-            if type(limit) is int and limit > 0:
-                return limit
-    return None
+    matches = [tokens(model.get("max_context_length")) for model in native_model_list()
+               if isinstance(model, dict) and model.get("type") == "llm" and model.get("key") == name]
+    return matches[0] if len(matches) == 1 else None
+
+
+def verified_maximum(home, name):
+    owner = listener_identity(home)
+    if owner is None:
+        return None
+    limit = maximum_context(name)
+    return limit if listener_identity(home) == owner else None
 
 
 def loaded_context(name):
@@ -192,15 +248,45 @@ def verify(entry):
     return f"Generation returned OK. Loaded context: {seen if seen is not None else 'unknown'}."
 
 
-def current(state):
+def without_output_cap(entry):
+    generation = entry.get("generation")
+    if isinstance(generation, dict) and "max_tokens" in generation:
+        entry = dict(entry)
+        overrides = entry.pop("generation")
+        remaining = {key: value for key, value in overrides.items() if key != "max_tokens"}
+        if remaining:
+            entry["generation"] = remaining
+    return entry
+
+
+def source_record(state):
     try:
-        return json.loads(private_text(state / "model-source.json", 8192))
+        record = without_output_cap(json.loads(private_text(state / "model-source.json", 262144)))
     except FileNotFoundError:
         return {"source": "unconfigured"}
+    if "presets" in record:
+        record["presets"] = {name: without_output_cap(entry) for name, entry in record["presets"].items()}
+    return record
+
+
+def current(state):
+    return {key: value for key, value in source_record(state).items() if key != "presets"}
+
+
+def next_source(record, entry):
+    presets = dict(record.get("presets", {}))
+    if entry["source"] == "native":
+        presets[entry["model"]] = entry
+    if record["source"] == "native" and record["model"] not in presets:
+        presets[record["model"]] = {key: value for key, value in record.items() if key != "presets"}
+    if len(presets) > 256:
+        raise ValueError("HCM can save at most 256 native model presets.")
+    return {**entry, **({"presets": presets} if presets else {})}
 
 
 def status(state):
-    entry = current(state)
+    record = source_record(state)
+    entry = {key: value for key, value in record.items() if key != "presets"}
     message = "Not configured."
     if entry["source"] == "cloud":
         message = "Cloud only."
@@ -210,7 +296,7 @@ def status(state):
             message = "Responding. Selected model listed." if entry["model"] in listed else "Responding. Selected model absent."
         except ValueError as error:
             message = str(error)
-    return {"settings": entry, "message": message}
+    return {"settings": entry, "presets": record.get("presets", {}), "message": message}
 
 
 def binding():
@@ -254,25 +340,78 @@ def unit_files(state):
 
 
 def profile_model_settings(entry):
-    return {"provider": "lmstudio", "default": entry["model"],
-            "base_url": "http://127.0.0.1:1234/v1", "context_length": entry["context"],
+    provider = f"custom:{TUNED_PROVIDER}" if entry.get("generation") else "lmstudio"
+    return {"provider": provider, "default": entry["model"],
+            "base_url": LOCAL_URL, "context_length": entry["context"],
+            **({"api_mode": "chat_completions"} if entry.get("generation") else {}),
             "lmstudio_load_mode": "explicit"}
 
 
+def tuned_provider(entry):
+    return {"base_url": LOCAL_URL, "api_mode": "chat_completions", "model": entry["model"],
+            "extra_body": entry["generation"]}
+
+
+def is_tuned_provider(value):
+    return (isinstance(value, dict) and set(value) == {"base_url", "api_mode", "model", "extra_body"}
+            and value["base_url"] == LOCAL_URL and value["api_mode"] == "chat_completions"
+            and isinstance(value["extra_body"], dict)
+            and value["extra_body"].keys() <= (GENERATION.keys() | {"max_tokens"}))
+
+
+def legacy_output_cap(providers):
+    existing = providers.get(TUNED_PROVIDER) if isinstance(providers, dict) else None
+    return is_tuned_provider(existing) and "max_tokens" in existing["extra_body"]
+
+
 def edit_profile_model(raw, original, entry):
+    entry = without_output_cap(entry)
+    generation_settings(entry.get("generation", {}))
+    proposed = edit_mapping(raw, original, "model", profile_model_settings(entry))
+    providers = original.get("providers", {})
+    if not entry.get("generation"):
+        if legacy_output_cap(providers):
+            existing = providers[TUNED_PROVIDER]
+            cleaned = {**existing, "extra_body": {key: value for key, value in existing["extra_body"].items()
+                                                  if key != "max_tokens"}}
+            return edit_mapping(proposed, safe_load(proposed), "providers", {TUNED_PROVIDER: cleaned})
+        return proposed
+    if original.get("model", {}).get("openai_runtime"):
+        raise ValueError("Remove the Hermes model openai_runtime override before applying local generation settings.")
+    legacy = original.get("custom_providers") or []
+    if not isinstance(providers, dict) or not isinstance(legacy, list):
+        raise ValueError("The existing Hermes provider configuration is not supported.")
+    if any(isinstance(item, dict) and any(str(item.get(key, "")).strip().lower().replace(" ", "-") == TUNED_PROVIDER
+                                           for key in ("name", "provider_key")) for item in legacy):
+        raise ValueError("A legacy Hermes provider conflicts with HCM's local tuning route.")
+    if any(isinstance(key, str) and key != TUNED_PROVIDER and key.strip().lower().replace(" ", "-") == TUNED_PROVIDER
+           for key in providers):
+        raise ValueError("An existing Hermes provider conflicts with HCM's local tuning route.")
+    existing = providers.get(TUNED_PROVIDER)
+    if TUNED_PROVIDER in providers and not is_tuned_provider(existing):
+        raise ValueError("The existing Hermes provider hcm-llmster is not an HCM tuning route.")
+    return edit_mapping(proposed, safe_load(proposed), "providers", {TUNED_PROVIDER: tuned_provider(entry)})
+
+
+def edit_mapping(raw, original, section_key, change):
     if not safe_load:
         raise ValueError("A preserving YAML parser is unavailable.")
-    change = profile_model_settings(entry)
     expected = deepcopy(original)
-    if not isinstance(expected.setdefault("model", {}), dict):
-        raise ValueError("The existing model field does not use a supported mapping.")
-    expected["model"].update(change)
-    marker = list(re.finditer(r"(?m)^model:[ \t]*(?:#[^\r\n]*)?\r?$", raw))
+    if not isinstance(expected.setdefault(section_key, {}), dict):
+        raise ValueError(f"The existing {section_key} field does not use a supported mapping.")
+    expected[section_key].update(change)
+    marker = list(re.finditer(rf"(?m)^{section_key}:[ \t]*(?:#[^\r\n]*)?\r?$", raw))
     newline = "\r\n" if "\r\n" in raw else "\n"
-    if "model" not in original:
+    if section_key not in original:
         section = ""
-        head = raw + ("" if raw.endswith(newline) else newline) + "model:" + newline
+        head = raw + ("" if raw.endswith(newline) else newline) + section_key + ":" + newline
         tail = ""
+    elif original[section_key] == {} and len(marker) != 1:
+        empty = re.compile(rf"(?m)^{section_key}:[ \t]*\{{\}}([ \t]*(?:#[^\r\n]*)?)(\r?)$")
+        raw, count = empty.subn(lambda match: section_key + ":" + match[1] + match[2], raw)
+        if count == 1:
+            return edit_mapping(raw, original, section_key, change)
+        raise ValueError(f"The {section_key} section cannot be updated without changing unrelated text.")
     elif len(marker) == 1:
         start = min(len(raw), marker[0].end() + 1)
         following = re.search(r"(?m)^[^\s#][^\r\n]*:", raw[start:])
@@ -280,11 +419,11 @@ def edit_profile_model(raw, original, entry):
         section = raw[start:finish]
         head, tail = raw[:start], raw[finish:]
     else:
-        raise ValueError("The model section cannot be updated without changing unrelated text.")
+        raise ValueError(f"The {section_key} section cannot be updated without changing unrelated text.")
     for key, value in change.items():
         replacement = "  " + key + ": " + json.dumps(value)
-        if key in original.get("model", {}):
-            pattern = re.compile(rf"(?m)^  {key}:[ \t]*(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|[^#\r\n]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$")
+        if key in original.get(section_key, {}):
+            pattern = re.compile(rf"(?m)^  {re.escape(key)}:[ \t]*(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|[^#\r\n]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$")
             section, count = pattern.subn(lambda match: replacement + match[1] + match[2], section)
             if count != 1:
                 raise ValueError(f"The existing {key} setting cannot be preserved safely.")
@@ -294,6 +433,23 @@ def edit_profile_model(raw, original, entry):
     if safe_load(proposed) != expected:
         raise ValueError("The proposed edit would change unrelated Hermes settings.")
     return proposed
+
+
+def load_command(binary, entry):
+    options = ["--parallel", str(entry["parallel"])] if "parallel" in entry else []
+    return [binary, "load", entry["model"], "--identifier", entry["model"], "--context-length",
+            str(entry["context"]), "--gpu", str(entry["gpu"]), *options, "--yes"]
+
+
+def generation_settings(value):
+    if not isinstance(value, dict) or not value.keys() <= GENERATION.keys():
+        raise ValueError("Choose only supported generation settings.")
+    for key, number in value.items():
+        kind, minimum, maximum = GENERATION[key]
+        allowed = (int,) if kind is int else (int, float)
+        if type(number) not in allowed or not minimum <= number <= maximum:
+            raise ValueError(f"{key} must be between {minimum} and {maximum}{' (integer)' if kind is int else ''}.")
+    return value
 
 
 def windows_distro():
@@ -559,12 +715,19 @@ def preview(home, state, platform, data):
             raise ValueError("Select a local model source before changing the default profile.")
         path = home / ".hermes/config.yaml"
         raw = private_text(path, 262144)
-        edit_profile_model(raw, load_config(path), active)
+        config = load_config(path)
+        edit_profile_model(raw, config, active)
+        if active.get("generation"):
+            check_hermes_route(home, active)
         maximum = maximum_context(active["model"])
         if maximum is not None and active["context"] > maximum:
             raise ValueError(f"The selected model reports a maximum context of {maximum} tokens.")
         return {"action": action, "entry": active, "files": [str(path)],
                 "before": hashlib.sha256(raw.encode()).hexdigest(),
+                **({"warning": "Switch the default Hermes agent to HCM's named local provider at the same loopback URL to apply generation overrides. Restart the agent session afterward."}
+                   if active.get("generation") else {}),
+                **({"changes": ["Remove the former HCM output token cap from the named local provider."]}
+                   if legacy_output_cap(config.get("providers")) else {}),
                 "effect": "Set the default profile to the selected loopback model and save a private backup."}
     if action == "verify":
         if active["source"] == "unconfigured":
@@ -579,11 +742,17 @@ def preview(home, state, platform, data):
         settings = config.get("model")
         if not isinstance(settings, dict) or any(settings.get(key) != value for key, value in profile_model_settings(active).items()):
             raise ValueError("Apply the selected loopback settings to the default Hermes agent first.")
+        if active.get("generation"):
+            providers = config.get("providers")
+            if not isinstance(providers, dict) or providers.get(TUNED_PROVIDER) != tuned_provider(active):
+                raise ValueError("Apply the saved generation settings to the default Hermes agent first.")
+            edit_profile_model(raw, config, active)  # Refuse conflicting provider identities.
+            check_hermes_route(home, active)
         if config.get("fallback_model") or config.get("fallback_models"):
             raise ValueError("Disable model fallback in Hermes before the local default-agent check.")
         command = ["/usr/bin/setpriv", "--no-new-privs", trusted_hermes(home), "-p", "default",
                    "chat", "--quiet", "--ignore-rules", "--max-turns", "1",
-                   "--provider", "lmstudio", "--model", active["model"], "--query", "Reply with exactly OK"]
+                   "--provider", profile_model_settings(active)["provider"], "--model", active["model"], "--query", "Reply with exactly OK"]
         return {"action": action, "entry": active, "argv": [command],
                 "before": hashlib.sha256(raw.encode()).hexdigest(),
                 "effect": "Run a single fixed prompt through the default Hermes agent using the selected loopback model."}
@@ -605,8 +774,7 @@ def preview(home, state, platform, data):
             [*USER_SYSTEMCTL, "disable", "--now", TIMER], [*USER_SYSTEMCTL, "disable", "--now", SERVICE]
         ]
         return {"action": action, "entry": active, "argv": argv,
-                "lms": ([binary, "daemon", "up"], [binary, "load", active["model"], "--identifier", active["model"],
-                         "--context-length", str(active["context"]), "--gpu", active["gpu"], "--yes"],
+                "lms": ([binary, "daemon", "up"], load_command(binary, active),
                         [binary, "server", "start", "--bind", "127.0.0.1", "--port", "1234"]) if action == "start" else [],
                 "effect": "Start the selected Linux model and watchdog." if action == "start" else "Stop the managed watchdog and model service."}
     if action != "configure":
@@ -620,17 +788,34 @@ def preview(home, state, platform, data):
     entry = {"source": source}
     if source != "cloud":
         name, context, gpu = data.get("model"), data.get("context"), data.get("gpu")
-        if not isinstance(name, str) or not MODEL_KEY.fullmatch(name):
+        pattern = NATIVE_MODEL_KEY if source == "native" else MODEL_KEY
+        if not isinstance(name, str) or not pattern.fullmatch(name):
             raise ValueError("Enter the model key displayed by lms.")
-        if type(context) is not int or not 1 <= context <= 262144 or gpu not in ("off", "max"):
+        fractional = source == "native" and type(gpu) in (int, float) and 0 <= gpu <= 1
+        if type(context) is not int or not 1 <= context <= CONTEXT_LIMIT or (gpu not in ("off", "max") and not fractional):
             raise ValueError("Choose a supported context and GPU setting.")
         if source == "native":
-            for model in detect(home)["models"]:
-                if model["key"] == name and model["maximum"] and context > model["maximum"]:
-                    raise ValueError(f"The selected model reports a maximum context of {model['maximum']} tokens.")
+            maximum = verified_maximum(home, name)
+            if maximum is not None and context > maximum:
+                raise ValueError(f"The selected model reports a maximum context of {maximum} tokens.")
+            if "parallel" in data:
+                parallel = data["parallel"]
+                if type(parallel) is not int or not 1 <= parallel <= 8 or not parallel_supported(home):
+                    raise ValueError("Parallel predictions must be between 1 and 8 on a supported llmster CLI.")
+                entry["parallel"] = parallel
+            generation = generation_settings(data.get("generation", {}))
+            if generation:
+                check_hermes_route(home, {"model": name, "context": context, "generation": generation})
+                entry["generation"] = generation
         entry.update(model=name, context=context, gpu=gpu)
+    record = source_record(state)
+    next_source(record, entry)
     plan = {"action": action, "entry": entry, "previous": active,
             "effect": "Record the selected model source. Starting it is a separate action."}
+    if record.get("presets"):
+        plan["presetsBefore"] = hashlib.sha256(json.dumps(record["presets"], sort_keys=True).encode()).hexdigest()
+    if entry.get("generation") or (source == "native" and active.get("generation")):
+        plan["warning"] = "Use Apply to default agent to apply or clear generation overrides, then restart the agent session."
     if source in LINUX:
         plan["files"] = [str(unit_path(home, name)) for name in unit_files(state)]
     if source in WINDOWS:
@@ -699,7 +884,7 @@ def apply(home, state, platform, plan, record):
                 for name, contents in unit_files(state).items():
                     write_file(unit_path(home, name), contents.encode(), 0o600)
                 call([*USER_SYSTEMCTL, "daemon-reload"])
-            write_record(state / "model-source.json", original)
+            write_record(state / "model-source.json", next_source(source_record(state), original))
             message = "Model source saved."
         elif plan["action"] == "configure-profile":
             if preview(home, state, platform, {"action": "configure-profile"}) != plan:
@@ -777,8 +962,7 @@ def worker(home, state, action):
             if started is None:
                 raise ValueError("The started daemon did not report a process identity.")
             write_record(state / "model-daemon.json", started)
-            call([binary, "load", entry["model"], "--identifier", entry["model"], "--context-length",
-                  str(entry["context"]), "--gpu", entry["gpu"], "--yes"], timeout=95)
+            call(load_command(binary, entry), timeout=95)
             call([binary, "server", "start", "--bind", "127.0.0.1", "--port", "1234"])
             for _ in range(10):
                 if binding():

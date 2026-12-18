@@ -92,7 +92,8 @@ class ConfigureTest(unittest.TestCase):
         model, = models.detect(self.home)["models"]
         request.assert_called_once_with("/api/v1/models")
         self.assertEqual((model["maximum"], model["loaded"], model["kv"], model["gpu"]), (32768, 4096, True, None))
-        self.assertEqual((model["profileOutput"], model["profileContext"]), (512, 8192))
+        self.assertEqual(model["profileContext"], 8192)
+        self.assertNotIn("profileOutput", model)
         instance["config"]["gpu_offload"] = 0.5
         self.assertEqual(models.model_details(row)["gpu"], "50% (partial)")
         row["loaded_instances"].append(instance)
@@ -102,13 +103,14 @@ class ConfigureTest(unittest.TestCase):
         self.assertFalse(models.detect(self.home)["models"])
 
     @patch("hcm.models.query", return_value="inactive")
-    @patch("hcm.models.detect")
-    def test_context_validation(self, detect, query):
+    @patch("hcm.models.listener_identity", return_value=(1, "fixture", 10))
+    @patch("hcm.models.maximum_context")
+    def test_context_validation(self, maximum, listener, query):
         entry = dict(action="configure", source="native", model="foo", context=4096, gpu="off")
-        detect.return_value = {"models": [{"key": "foo", "maximum": 2048}]}
+        maximum.return_value = 2048
         with self.assertRaisesRegex(ValueError, "2048 tokens"):
             models.preview(self.home, self.home, "Ubuntu", entry)
-        detect.return_value = {"models": []}
+        maximum.return_value = None
         self.assertEqual(models.preview(self.home, self.home, "Ubuntu", entry)["entry"]["context"], 4096)
 
 
