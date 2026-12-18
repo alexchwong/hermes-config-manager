@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: foundation-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]') || contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') || contains(github.event.head_commit.message, '[qualify slice 4]')))) && 'qualification' || 'offline' }}
+  group: foundation-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]') || contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') || contains(github.event.head_commit.message, '[qualify slice 4]') || contains(github.event.head_commit.message, '[qualify installed browser]')))) && 'qualification' || 'offline' }}
   cancel-in-progress: true
 
 permissions:
@@ -82,3 +82,53 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/slice4-maintenance.sh
+  installed-browser-ubuntu:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify installed browser]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Chromium test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hcm-browser"
+          "$RUNNER_TEMP/hcm-browser/bin/pip" install 'playwright==1.57.0'
+          sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium
+      - name: Test the packaged File Browser with the pinned managed image
+        run: sudo env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" bash tests/run-installed-browser.sh --disposable
+  installed-browser-wsl:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify installed browser]')
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot real Ubuntu with WSL2 and systemd
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl.exe --version
+          wsl.exe --set-default-version 2
+          wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
+          wsl.exe --distribution Ubuntu-24.04 --user root --exec uname -r
+          wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r | grep -qi wsl2; test -d /mnt/wslg; printf "[boot]\nsystemd=true\n" > /etc/wsl.conf'
+          wsl.exe --terminate Ubuntu-24.04
+      - name: Test the packaged File Browser inside WSL2 Ubuntu
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
+          $archive = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslpath -a "$env:RUNNER_TEMP\hcm-source.tar").Trim()
+          wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            test "$(ps -p 1 -o comm=)" = systemd
+            apt-get update
+            apt-get install -y docker.io python3-venv
+            systemctl start docker
+            python3 -m venv /tmp/hcm-browser
+            /tmp/hcm-browser/bin/pip install playwright==1.57.0
+            /tmp/hcm-browser/bin/python -m playwright install --with-deps chromium
+            src=$(mktemp -d)
+            tar -xf "$1" -C "$src"
+            cd "$src"
+            HCM_BROWSER_PYTHON=/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
+          ' bash "$archive"

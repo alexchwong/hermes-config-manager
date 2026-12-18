@@ -1,0 +1,102 @@
+"""Exercise the packaged launcher against an installed protected service."""
+import argparse
+import http.client
+import json
+import socket
+import secrets
+import shutil
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def interrupt_upload(url, store, name):
+    """Send only part of a reviewed replacement, then close the connection."""
+    target = urlencode({"store": store, "path": name})
+    headers = {"X-HCM-Token": url.fragment}
+    with_request = http.client.HTTPConnection(url.netloc, timeout=30)
+    try:
+        with_request.request("POST", "/api/files/review?" + target, b"", headers)
+        response = with_request.getresponse()
+        assert response.status == 200, response.status
+        approval = json.loads(response.read())["approval"]
+        with_request.putrequest("POST", "/api/files/upload?" + target)
+        with_request.putheader("X-HCM-Token", url.fragment)
+        with_request.putheader("X-HCM-Upload-Approval", approval)
+        with_request.putheader("Content-Length", "4096")
+        with_request.endheaders(b"partial data")
+        with_request.sock.shutdown(socket.SHUT_WR)
+        response = with_request.getresponse()
+        assert response.status >= 400, response.status
+        response.read()
+    finally:
+        with_request.close()
+
+
+def exercise(page, address, stored_name=None):
+    url = urlsplit(address)
+    assert url.hostname == "127.0.0.1" and url.fragment
+    name = stored_name or f"hcm-browser-{secrets.token_hex(8)}.md"
+    headers = {"X-HCM-Token": url.fragment}
+    api = url._replace(path="/api/files/list", query="store=library&path=", fragment="").geturl()
+    assert page.request.get(api).status == 403
+    assert page.request.get(api, headers=headers).status == 200
+
+    page.goto(address)
+    page.get_by_role("button", name="File Browser", exact=True).click()
+    upload = page.locator('input[name="hcmFile"]')
+    download = page.get_by_role("button", name=f"Download {name}", exact=True)
+    preview = page.get_by_role("button", name=f"Preview {name}", exact=True)
+
+    def put(heading, button):
+        upload.set_input_files({"name": name, "mimeType": "text/markdown",
+                                "buffer": f"# {heading}\n".encode()})
+        with page.expect_response(lambda response: "/api/files/upload?" in response.url) as result:
+            page.get_by_role("button", name=button, exact=True).click()
+        assert result.value.status == 200, result.value.status
+        expect(page.get_by_role("region", name="Review upload")).to_have_count(0)
+
+    def check(heading):
+        preview.click()
+        expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+        with page.expect_download() as result:
+            download.click()
+        assert Path(result.value.path()).read_bytes() == f"# {heading}\n".encode()
+
+    for store, label in (("library", "Cloud Library"), ("safe", "Local Safe")):
+        page.get_by_role("button", name=label, exact=True).click()
+        if stored_name is None:
+            put(f"{label} original", "Confirm upload")
+            check(f"{label} original")
+            interrupt_upload(url, store, name)
+            check(f"{label} original")
+            put(f"{label} replacement", "Confirm replacement")
+        check(f"{label} replacement")
+
+    page.get_by_role("button", name="Cloud Library", exact=True).click()
+    check("Cloud Library replacement")
+    if stored_name:
+        print("PASS installed File Browser: stored bytes in both stores survived maintenance")
+    else:
+        print("PASS installed File Browser: auth, preview, download, upload, interruption and replacement in both stores")
+    return name
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session-file", required=True, type=Path,
+                        help="File containing the disposable launcher's loopback session URL")
+    data = parser.add_mutually_exclusive_group()
+    data.add_argument("--record", type=Path, help="Write the generated fixture filename")
+    data.add_argument("--verify", type=Path, help="Verify the existing fixture rather than creating another")
+    args = parser.parse_args()
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=shutil.which("chromium")) as browser:
+            with browser.new_context(accept_downloads=True) as context:
+                page = context.new_page()
+                page.set_default_timeout(30000)
+                name = exercise(page, args.session_file.read_text().strip(),
+                                args.verify.read_text().strip() if args.verify else None)
+                if args.record:
+                    args.record.write_text(name + "\n")
