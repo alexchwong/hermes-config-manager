@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: foundation-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]') || contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') || contains(github.event.head_commit.message, '[qualify slice 4]') || contains(github.event.head_commit.message, '[qualify installed browser]')))) && 'qualification' || 'offline' }}
+  group: foundation-${{ github.ref }}-${{ contains(github.event.head_commit.message, '[qualify wsl browser]') && 'wsl' || (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]') || contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') || contains(github.event.head_commit.message, '[qualify slice 4]') || contains(github.event.head_commit.message, '[qualify installed browser]')))) && 'qualification' || 'offline' }}
   cancel-in-progress: true
 
 permissions:
@@ -96,7 +96,7 @@ jobs:
       - name: Test the packaged File Browser with the pinned managed image
         run: sudo env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" bash tests/run-installed-browser.sh --disposable
   installed-browser-wsl:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify installed browser]')
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]'))
     runs-on: windows-2025
     timeout-minutes: 35
     defaults:
@@ -118,7 +118,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           git archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
           $archive = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslpath -a "$env:RUNNER_TEMP\hcm-source.tar").Trim()
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec '
+          $bootstrap = @'
             export DEBIAN_FRONTEND=noninteractive
             test "$(ps -p 1 -o comm=)" = systemd
             apt-get update
@@ -131,4 +131,5 @@ jobs:
             tar -xf "$1" -C "$src"
             cd "$src"
             HCM_BROWSER_PYTHON=/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
-          ' bash "$archive"
+          '@
+          wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
