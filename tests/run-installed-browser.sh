@@ -6,14 +6,15 @@ if [ "$(id -u)" != 0 ] || [ "${1:-}" != --disposable ]; then
     echo "Run as root with --disposable on a fresh Ubuntu system." >&2
     exit 2
 fi
-if [ -e /var/lib/hermes-config-manager ] || [ -e /usr/local/lib/hermes-config-manager ] ||
-    id hcm-browser-owner >/dev/null 2>&1; then
-    echo "This test requires a fresh service and a disposable owner." >&2
-    exit 2
-fi
+case ${2:-} in
+    "") after_reboot=false ;;
+    --after-reboot) after_reboot=true ;;
+    *) echo "Unknown test mode." >&2; exit 2 ;;
+esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
-fixture=$(mktemp -d)
+fixture=/var/tmp/hcm-installed-browser
+boot_id=/proc/sys/kernel/random/boot_id
 app_pid=
 finish() {
     local result=$?
@@ -26,18 +27,35 @@ finish() {
     fi
 }
 trap finish EXIT
-chmod 0755 "$fixture"
-systemctl is-active --quiet docker
-useradd --create-home "$owner"
-owner_home=$(getent passwd "$owner" | cut -d: -f6)
-state="$owner_home/.local/state/hermes-config-manager"
-runuser -u "$owner" -- mkdir -m 0700 -p "$state"
-python3 tools/build-zip.py "$fixture/candidate.zip"
-python3 -m zipfile -e "$fixture/candidate.zip" "$fixture/candidate"
-chmod 0755 "$fixture/candidate/hermes-config-manager"
-SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" install "$state"
-echo "Installed service from the packaged payload."
-systemctl is-active --quiet "$unit"
+if "$after_reboot"; then
+    test -f "$fixture/created"
+    test "$(cat "$fixture/boot-id")" != "$(cat "$boot_id")"
+    attempt=0
+    until systemctl is-active --quiet "$unit"; do
+        attempt=$((attempt + 1))
+        test "$attempt" -lt 40
+        sleep 2
+    done
+else
+    if [ -e /var/lib/hermes-config-manager ] || [ -e /usr/local/lib/hermes-config-manager ] ||
+        id "$owner" >/dev/null 2>&1; then
+        echo "This test requires a fresh service and a disposable owner." >&2
+        exit 2
+    fi
+    mkdir -m 0755 "$fixture"
+    cat "$boot_id" >"$fixture/boot-id"
+    systemctl is-active --quiet docker
+    useradd --create-home "$owner"
+    owner_home=$(getent passwd "$owner" | cut -d: -f6)
+    state="$owner_home/.local/state/hermes-config-manager"
+    runuser -u "$owner" -- mkdir -m 0700 -p "$state"
+    python3 tools/build-zip.py "$fixture/candidate.zip"
+    python3 -m zipfile -e "$fixture/candidate.zip" "$fixture/candidate"
+    chmod 0755 "$fixture/candidate/hermes-config-manager"
+    SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" install "$state"
+    echo "Installed service from the packaged payload."
+    systemctl is-active --quiet "$unit"
+fi
 if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
     echo "The ordinary owner unexpectedly has engine access." >&2
     exit 1
@@ -55,6 +73,12 @@ browser_python=${HCM_BROWSER_PYTHON:-python3}
 browser_test() {
     "$browser_python" tests/browser_files_installed.py --session-file "$fixture/session" "$@"
 }
+if "$after_reboot"; then
+    browser_test --verify "$fixture/created"
+    echo "PASS protected service and both stores survived a new kernel boot"
+    exit 0
+fi
+
 browser_test --record "$fixture/created"
 systemctl restart "$unit"
 browser_test --verify "$fixture/created"

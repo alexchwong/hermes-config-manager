@@ -116,7 +116,7 @@ jobs:
       - name: Test the packaged File Browser inside WSL2 Ubuntu
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          git archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
+          git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
           $archive = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslpath -a "$env:RUNNER_TEMP\hcm-source.tar").Trim()
           $bootstrap = @'
             export DEBIAN_FRONTEND=noninteractive
@@ -124,12 +124,18 @@ jobs:
             apt-get update
             apt-get install -y docker.io python3-venv
             systemctl start docker
-            python3 -m venv /tmp/hcm-browser
-            /tmp/hcm-browser/bin/pip install playwright==1.57.0
-            /tmp/hcm-browser/bin/python -m playwright install --with-deps chromium
-            src=$(mktemp -d)
+            python3 -m venv /var/tmp/hcm-browser
+            /var/tmp/hcm-browser/bin/pip install playwright==1.57.0
+            /var/tmp/hcm-browser/bin/python -m playwright install --with-deps chromium
+            src=/var/tmp/hcm-browser-source
+            mkdir "$src"
             tar -xf "$1" -C "$src"
             cd "$src"
-            HCM_BROWSER_PYTHON=/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
+            HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
           '@
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
+      - name: Reboot WSL2 and read the original test files
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl.exe --shutdown
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
