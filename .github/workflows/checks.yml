@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./tests/slice4-maintenance.sh
   installed-browser-ubuntu:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify installed browser]')
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify ubuntu browser]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

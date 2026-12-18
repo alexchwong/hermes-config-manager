@@ -104,3 +104,43 @@ mv "$journal" "$fixture/synthetic-pending-policy.json"
 systemctl start "$unit"
 browser_test --verify "$fixture/created"
 echo "PASS interrupted policy startup failed closed and preserved both stores"
+
+# Change one installed service file while the browser session stays open.
+service_dir=/usr/local/lib/hermes-config-manager
+protected=/var/lib/hermes-config-manager
+module="$service_dir/hcm/managed_backup.py"
+test ! -e "$protected/incident.json"
+cp "$module" "$fixture/original-module"
+printf '\n# synthetic installed service drift\n' >>"$module"
+browser_test --expect-incident
+review=$(python3 - "$service_dir" "$protected" <<'PYTEST'
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+from hcm.managed_guard import private_record, reference
+
+state = Path(sys.argv[2])
+for attempt in range(30):
+    try:
+        incident = private_record(state / "incident.json")
+    except FileNotFoundError:
+        pass
+    else:
+        if incident["stopVerified"]:
+            assert incident["scope"] == "both", incident
+            print(reference([private_record(state / "boundary.json"), incident]))
+            break
+    time.sleep(1)
+else:
+    raise SystemExit("The incident did not record a verified stop.")
+PYTEST
+)
+cat "$fixture/original-module" >"$module"
+browser_test --expect-incident
+SUDO_UID=$(id -u "$owner") python3 -I "$service_dir/hcm/managed_service.py" recheck "$review"
+test ! -e "$protected/incident.json"
+test -f "$protected/incident-$review.json"
+browser_test --verify "$fixture/created"
+echo "PASS service identity drift revoked both stores until reviewed recovery"

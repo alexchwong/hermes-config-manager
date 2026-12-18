@@ -34,7 +34,7 @@ def interrupt_upload(url, store, name):
         with_request.close()
 
 
-def check_unavailable(address):
+def check_unavailable(address, status=503):
     url = urlsplit(address)
     for store in ("library", "safe"):
         connection = http.client.HTTPConnection(url.netloc, timeout=30)
@@ -42,11 +42,11 @@ def check_unavailable(address):
             path = "/api/files/list?" + urlencode({"store": store, "path": ""})
             connection.request("GET", path, headers={"X-HCM-Token": url.fragment})
             response = connection.getresponse()
-            assert response.status == 503, (store, response.status)
+            assert response.status == status, (store, response.status)
             response.read()
         finally:
             connection.close()
-    print("PASS browser server refused both store listings while the service was blocked")
+    print(f"PASS browser server refused both store listings (HTTP {status})")
 
 
 def exercise(page, address, stored_name=None):
@@ -111,10 +111,12 @@ if __name__ == "__main__":
     data.add_argument("--verify", type=Path, help="Verify the existing fixture rather than creating another")
     data.add_argument("--expect-unavailable", action="store_true",
                       help="Require the running browser server to refuse listings in both stores")
+    data.add_argument("--expect-incident", action="store_true",
+                      help="Require the installed broker to refuse listings during an incident")
     args = parser.parse_args()
     address = args.session_file.read_text().strip()
-    if args.expect_unavailable:
-        check_unavailable(address)
+    if args.expect_unavailable or args.expect_incident:
+        check_unavailable(address, 409 if args.expect_incident else 503)
         raise SystemExit(0)
     with sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=shutil.which("chromium")) as browser:
