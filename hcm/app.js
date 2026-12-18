@@ -1703,15 +1703,16 @@
     return output.join("");
   }
 
-  async function withFileRequest(action) {
+  async function withFileRequest(action, note = "") {
     fileRequest?.abort();
     const request = new AbortController();
     fileRequest = request;
-    fileView.note = "";
+    fileView.note = note;
     try {
       await action(request);
     } catch (error) {
       if (fileRequest === request && !request.signal.aborted && tab === filesTab) {
+        fileView.uploading = false;
         fileView.note = error.message;
         render();
       }
@@ -1786,12 +1787,12 @@
   function uploadFile() {
     const {store, path, upload: {file, target, ticket}} = fileView;
     fileView.upload = null;
-    fileView.note = "Uploading " + target + "…";
-    render();
+    fileView.uploading = true;
     return withFileRequest(async (request) => {
+      render();
       await fileApi("upload", store, target, request.signal, file, ticket.approval);
       if (fileRequest === request && tab === filesTab) await openFiles(store, path);
-    });
+    }, "Uploading " + target + "…");
   }
 
   function fileBrowser() {
@@ -1800,7 +1801,7 @@
       btn(label, fn, iconName, "hc-btn", "data-file-job " + attrs);
     const storeTabs = Object.entries(stores).map(([id, label]) =>
       runFile(label, () => openFiles(id, "", true), "", `aria-pressed="${id === store}" data-store="${id}"`));
-    const listing = entries.map(({name, directory}) => {
+    const listing = (fileView.uploading ? [] : entries).map(({name, directory}) => {
       const relative = path ? path + "/" + name : name;
       if (directory)
         return '<li>' + runFile(name, () => openFiles(store, relative), "folder") + "</li>";
@@ -1814,12 +1815,12 @@
       + heading(upload.ticket.overwrite ? "Replace file" : "Upload file", stores[store] + " / " + upload.target)
       + actions(runFile(upload.ticket.overwrite ? "Confirm replacement" : "Confirm upload", uploadFile),
         runFile("Cancel upload", () => { fileView.upload = null; render(); })) + "</section>" : "";
-    const rendered = current ? '<section class="hc-file-preview">' + heading("Markdown preview", current.path)
+    const rendered = current && !fileView.uploading ? '<section class="hc-file-preview">' + heading("Markdown preview", current.path)
       + markdown(current.value) + "</section>" : "";
     return `<section class="hc-card hc-files"><h1>File Browser</h1>
       <div class="hc-file-tabs" role="group" aria-label="File stores">${storeTabs.join("")}</div>
       <div class="hc-file-path">${esc(stores[store])} / ${esc(path)}</div>
-      <div class="hc-actions">${up}${fileView.loaded ? '<label class="hc-file-upload">Upload file <input name="hcmFile" type="file"></label>' : ""}</div>
+      <div class="hc-actions">${up}${fileView.loaded && !fileView.uploading ? '<label class="hc-file-upload">Upload file <input name="hcmFile" type="file"></label>' : ""}</div>
       ${note ? '<p role="status">' + esc(note) + '</p>' : ""}
       ${listing.length ? '<ul class="hc-file-list">' + listing.join("") + '</ul>' : note ? "" : desc("This folder is empty.")}
       ${review}${rendered}</section>`;

@@ -48,6 +48,20 @@ def exercise(browser, fixture, width):
         expect(page.get_by_text("<img src=https://example.test/no>", exact=True)).to_be_visible()
         assert not any("example.test" in request for request in requests)
 
+        page.locator('input[name="hcmFile"]').set_input_files({
+            "name": "note.md", "mimeType": "text/markdown", "buffer": b"# Synthetic heading updated\n",
+        })
+        fixture.broker.preflight = delay_library
+        page.get_by_role("button", name="Confirm replacement", exact=True).click()
+        assert mark.wait(5)
+        expect(page.get_by_role("button", name="Preview note.md")).to_have_count(0)
+        expect(page.locator('input[name="hcmFile"]')).to_have_count(0)
+        release.set()
+        page.get_by_role("button", name="Preview note.md").click()
+        expect(page.get_by_role("heading", name="Synthetic heading updated")).to_be_visible()
+        mark.clear()
+        release.clear()
+
         fixture.broker.preflight = delay_library
         page.get_by_role("button", name="Preview note.md").click()
         assert mark.wait(5)
