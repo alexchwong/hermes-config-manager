@@ -262,7 +262,10 @@ def exercise(browser, home, platform):
             assert "never-render-this-value" not in page.content()
             confirm()
             assert "TEST_KEY" not in (profile / ".env").read_text()
+            state_file = state / "model-source.json"
+            state_file.write_text(json.dumps({"source": "cloud"}))
             click("Inference")
+            expect(page.get_by_text("Cloud only", exact=True)).to_have_count(0)
             if native:
                 page.route("**/api/models/detect", lambda route: route.fulfill(json={"controls": {"parallel": True, "generation": True}, "models": [
                     dict(key="fixture", maximum=8192, loaded=4096, instances=1, kv=True, gpu=None),
@@ -312,8 +315,7 @@ def exercise(browser, home, platform):
             expect(detail).to_contain_text("sample")
             click("Cancel")
             if native:
-                state_file = state / "model-source.json"
-                state_file.write_text(json.dumps({"source": "unconfigured", "presets": {
+                state_file.write_text(json.dumps({"source": "cloud", "presets": {
                     "fixture": {"source": "native", "model": "fixture", "context": 4000, "gpu": .75,
                                 "generation": {"temperature": 1.5, "max_tokens": 512}},
                     "tiny": {"source": "native", "model": "tiny", "context": 1024, "gpu": "off",
@@ -339,15 +341,10 @@ def exercise(browser, home, platform):
                 click("Cancel")
                 expect(temperature_mode).to_have_value("Use default")
                 expect(temperature_slider).to_be_hidden()
-                state_file.unlink()
-            select("Cloud only")
-            click("Use cloud only")
-            confirm()
-            assert json.loads((state / "model-source.json").read_text()) == {"source": "cloud"}
             click("Components")
             select("LM Studio & llmster")
             click("Model services")
-            expect(detail).to_contain_text("Cloud only")
+            expect(detail).to_contain_text("Not configured")
             if "WSL2" in platform:
                 click("Support")
                 select("Windows helper")

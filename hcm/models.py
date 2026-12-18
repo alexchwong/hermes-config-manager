@@ -228,8 +228,6 @@ def loaded_context(name):
 
 
 def verify(entry):
-    if entry["source"] == "cloud":
-        return "Cloud only. No local model probe is required."
     if entry["model"] not in observed_models():
         raise ValueError("The selected model was not listed by the loopback endpoint.")
     result = request("/v1/chat/completions", {
@@ -264,6 +262,8 @@ def source_record(state):
         record = without_output_cap(json.loads(private_text(state / "model-source.json", 262144)))
     except FileNotFoundError:
         return {"source": "unconfigured"}
+    if record.get("source") == "cloud":
+        record["source"] = "unconfigured"
     if "presets" in record:
         record["presets"] = {name: without_output_cap(entry) for name, entry in record["presets"].items()}
     return record
@@ -288,9 +288,7 @@ def status(state):
     record = source_record(state)
     entry = {key: value for key, value in record.items() if key != "presets"}
     message = "Not configured."
-    if entry["source"] == "cloud":
-        message = "Cloud only."
-    elif entry["source"] != "unconfigured":
+    if entry["source"] != "unconfigured":
         try:
             listed = observed_models()
             message = "Responding. Selected model listed." if entry["model"] in listed else "Responding. Selected model absent."
@@ -711,7 +709,7 @@ def preview(home, state, platform, data):
         return installer_plan(home, state, platform, action, data.get("source"), data.get("targetVersion"))
     active = current(state)
     if action == "configure-profile":
-        if active["source"] in {"unconfigured", "cloud"}:
+        if active["source"] == "unconfigured":
             raise ValueError("Select a local model source before changing the default profile.")
         path = home / ".hermes/config.yaml"
         raw = private_text(path, 262144)
@@ -734,7 +732,7 @@ def preview(home, state, platform, data):
             raise ValueError("Select a model source first.")
         return {"action": action, "entry": active, "effect": "Send the fixed OK prompt to the model endpoint and check the loaded context."}
     if action == "verify-profile":
-        if active["source"] in {"unconfigured", "cloud"}:
+        if active["source"] == "unconfigured":
             raise ValueError("Configure a local model for the default Hermes agent first.")
         path = home / ".hermes/config.yaml"
         raw = private_text(path, 262144)
@@ -780,34 +778,33 @@ def preview(home, state, platform, data):
     if action != "configure":
         raise ValueError("Choose a supported model action.")
     source = data.get("source")
-    allowed = {"cloud", "wsl", *WINDOWS} if "WSL2" in platform else {"cloud", "native"}
+    allowed = {"wsl", *WINDOWS} if "WSL2" in platform else {"native"}
     if not isinstance(source, str) or source not in allowed:
         raise ValueError("This source is unavailable on the current host.")
     if query([*USER_SYSTEMCTL, "is-active", SERVICE]) == "active":
         raise ValueError("Stop the managed Linux model source before changing it.")
     entry = {"source": source}
-    if source != "cloud":
-        name, context, gpu = data.get("model"), data.get("context"), data.get("gpu")
-        pattern = NATIVE_MODEL_KEY if source == "native" else MODEL_KEY
-        if not isinstance(name, str) or not pattern.fullmatch(name):
-            raise ValueError("Enter the model key displayed by lms.")
-        fractional = source == "native" and type(gpu) in (int, float) and 0 <= gpu <= 1
-        if type(context) is not int or not 1 <= context <= CONTEXT_LIMIT or (gpu not in ("off", "max") and not fractional):
-            raise ValueError("Choose a supported context and GPU setting.")
-        if source == "native":
-            maximum = verified_maximum(home, name)
-            if maximum is not None and context > maximum:
-                raise ValueError(f"The selected model reports a maximum context of {maximum} tokens.")
-            if "parallel" in data:
-                parallel = data["parallel"]
-                if type(parallel) is not int or not 1 <= parallel <= 8 or not parallel_supported(home):
-                    raise ValueError("Parallel predictions must be between 1 and 8 on a supported llmster CLI.")
-                entry["parallel"] = parallel
-            generation = generation_settings(data.get("generation", {}))
-            if generation:
-                check_hermes_route(home, {"model": name, "context": context, "generation": generation})
-                entry["generation"] = generation
-        entry.update(model=name, context=context, gpu=gpu)
+    name, context, gpu = data.get("model"), data.get("context"), data.get("gpu")
+    pattern = NATIVE_MODEL_KEY if source == "native" else MODEL_KEY
+    if not isinstance(name, str) or not pattern.fullmatch(name):
+        raise ValueError("Enter the model key displayed by lms.")
+    fractional = source == "native" and type(gpu) in (int, float) and 0 <= gpu <= 1
+    if type(context) is not int or not 1 <= context <= CONTEXT_LIMIT or (gpu not in ("off", "max") and not fractional):
+        raise ValueError("Choose a supported context and GPU setting.")
+    if source == "native":
+        maximum = verified_maximum(home, name)
+        if maximum is not None and context > maximum:
+            raise ValueError(f"The selected model reports a maximum context of {maximum} tokens.")
+        if "parallel" in data:
+            parallel = data["parallel"]
+            if type(parallel) is not int or not 1 <= parallel <= 8 or not parallel_supported(home):
+                raise ValueError("Parallel predictions must be between 1 and 8 on a supported llmster CLI.")
+            entry["parallel"] = parallel
+        generation = generation_settings(data.get("generation", {}))
+        if generation:
+            check_hermes_route(home, {"model": name, "context": context, "generation": generation})
+            entry["generation"] = generation
+    entry.update(model=name, context=context, gpu=gpu)
     record = source_record(state)
     next_source(record, entry)
     plan = {"action": action, "entry": entry, "previous": active,

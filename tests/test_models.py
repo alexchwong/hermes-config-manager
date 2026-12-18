@@ -47,17 +47,30 @@ class ModelTuningTest(unittest.TestCase):
         self.assertEqual(models.load_command("lms", entry), ["lms", "load", "fixture@q4", "--identifier",
                          "fixture@q4", "--context-length", "2048", "--gpu", "0.75", "--parallel", "4", "--yes"])
 
-    def test_edit_switch_and_cloud_preserve_independent_native_presets(self):
+    def test_legacy_cloud_selection_loads_as_unconfigured_and_preserves_presets(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             a = dict(source="native", model="first", context=8192, gpu="max", generation={"temperature": 0})
             b = dict(source="native", model="second", context=4096, gpu=.5, parallel=2)
             record = models.next_source(a, b)
             models.write_record(home / "model-source.json", models.next_source(record, {"source": "cloud"}))
-            self.assertEqual(models.current(home), {"source": "cloud"})
-            self.assertEqual(models.status(home)["presets"], {"first": a, "second": b})
+            self.assertEqual(models.current(home), {"source": "unconfigured"})
+            with patch("hcm.models.observed_models") as probe:
+                self.assertEqual(models.status(home), {
+                    "settings": {"source": "unconfigured"},
+                    "presets": {"first": a, "second": b},
+                    "message": "Not configured.",
+                })
+                probe.assert_not_called()
             reset = {k: v for k, v in a.items() if k != "generation"}
             self.assertEqual(models.next_source(models.source_record(home), reset)["presets"], {"first": reset, "second": b})
+
+    def test_cloud_can_no_longer_be_selected_as_a_model_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            for platform in ("Ubuntu", "Ubuntu on WSL2"):
+                with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, "source is unavailable"):
+                    models.preview(home, home, platform, {"action": "configure", "source": "cloud"})
 
     @unittest.skipUnless(safe_load, "Preserving YAML parser unavailable")
     def test_generation_route_preserves_other_providers_and_resets_to_builtin(self):

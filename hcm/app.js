@@ -814,7 +814,7 @@
         wsl: "llmster (WSL Ubuntu)",
         "windows-lmstudio": "LM Studio (Windows)",
         "windows-llmster": "llmster (Windows)",
-        cloud: "Cloud only",
+        unconfigured: "Not configured",
       };
       rows.push(["Configured source", esc(Object.hasOwn(names, data.source) ? names[data.source] : "Unknown")]);
     }
@@ -1612,13 +1612,11 @@
             "windows-llmster": ["llmster", "Windows", "server", "blue"],
           }
         : {}),
-      cloud: ["Cloud only", "No local model service", "cloud", "purple"],
     };
     if (!Object.hasOwn(sources, focus))
       focus = Object.hasOwn(sources, settings.source) ? settings.source : modelSource();
     const active = focus === settings.source,
-      local = focus === modelSource(),
-      cloud = focus === "cloud";
+      local = focus === modelSource();
     const [name, host, i, t] = sources[focus],
       component = local ? "llm" : focus === "windows-lmstudio" ? "studio" : "winllm";
     const rows = Object.entries(sources)
@@ -1626,7 +1624,6 @@
       .join("");
     const left = list(rows) + footer(small(message));
     const configure = () => {
-      if (cloud) return preview("Save model source", "models", { action: "configure", source: focus });
       const native = focus === "native";
       const input = view.querySelector('[name="context"]');
       const context = Number(input.value);
@@ -1672,15 +1669,6 @@
     const sourceButton = primary(active ? "Edit settings" : "Configure",
       () => focus === "native" ? detectModels() : show("configure"), "sliders");
     let right = title(i, t, name, host);
-    if (cloud)
-      return [
-        left,
-        right +
-          msg(
-            "Use cloud providers configured in each agent profile. Stop the managed Linux service before switching.",
-          ) +
-          actions(active ? btn("View agents", go(1), "people") : primary("Use cloud only", configure, "cloud")),
-      ];
     const running = data.parts.units.runtime === "active" || data.parts.units.timer === "active";
     right +=
       actions(sourceButton, btn("Component", go(0, 0, component), "box")) +
