@@ -112,7 +112,6 @@ module="$service_dir/hcm/managed_backup.py"
 test ! -e "$protected/incident.json"
 cp "$module" "$fixture/original-module"
 printf '\n# synthetic installed service drift\n' >>"$module"
-browser_test --expect-incident
 review=$(python3 - "$service_dir" "$protected" <<'PYTEST'
 from pathlib import Path
 import sys
@@ -137,6 +136,7 @@ else:
     raise SystemExit("The incident did not record a verified stop.")
 PYTEST
 )
+browser_test --expect-incident
 cat "$fixture/original-module" >"$module"
 browser_test --expect-incident
 SUDO_UID=$(id -u "$owner") python3 -I "$service_dir/hcm/managed_service.py" recheck "$review"
