@@ -96,6 +96,7 @@ if systemctl start "$unit"; then
 fi
 systemctl stop "$unit"
 test -f "$journal"
+browser_test --expect-unavailable
 mv "$journal" "$fixture/synthetic-pending-policy.json"
 systemctl start "$unit"
 browser_test --verify "$fixture/created"

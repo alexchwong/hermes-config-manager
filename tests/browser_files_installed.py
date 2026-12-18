@@ -34,6 +34,21 @@ def interrupt_upload(url, store, name):
         with_request.close()
 
 
+def check_unavailable(address):
+    url = urlsplit(address)
+    for store in ("library", "safe"):
+        connection = http.client.HTTPConnection(url.netloc, timeout=30)
+        try:
+            path = "/api/files/list?" + urlencode({"store": store, "path": ""})
+            connection.request("GET", path, headers={"X-HCM-Token": url.fragment})
+            response = connection.getresponse()
+            assert response.status == 503, (store, response.status)
+            response.read()
+        finally:
+            connection.close()
+    print("PASS browser server refused both store listings while the service was blocked")
+
+
 def exercise(page, address, stored_name=None):
     url = urlsplit(address)
     assert url.hostname == "127.0.0.1" and url.fragment
@@ -58,7 +73,10 @@ def exercise(page, address, stored_name=None):
         expect(page.get_by_role("region", name="Review upload")).to_have_count(0)
 
     def check(heading):
-        preview.click()
+        with page.expect_response(lambda response: "/api/files/preview?" in response.url) as result:
+            preview.click()
+        assert result.value.status == 200, result.value.status
+        assert result.value.json()["markdown"] == f"# {heading}\n"
         expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
         with page.expect_download() as result:
             download.click()
@@ -73,6 +91,7 @@ def exercise(page, address, stored_name=None):
             check(f"{label} original")
             put(f"{label} replacement", "Confirm replacement")
         check(f"{label} replacement")
+        print(f"PASS {label} bytes through installed service", flush=True)
 
     page.get_by_role("button", name="Cloud Library", exact=True).click()
     check("Cloud Library replacement")
@@ -90,13 +109,19 @@ if __name__ == "__main__":
     data = parser.add_mutually_exclusive_group()
     data.add_argument("--record", type=Path, help="Write the generated fixture filename")
     data.add_argument("--verify", type=Path, help="Verify the existing fixture rather than creating another")
+    data.add_argument("--expect-unavailable", action="store_true",
+                      help="Require the running browser server to refuse listings in both stores")
     args = parser.parse_args()
+    address = args.session_file.read_text().strip()
+    if args.expect_unavailable:
+        check_unavailable(address)
+        raise SystemExit(0)
     with sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=shutil.which("chromium")) as browser:
             with browser.new_context(accept_downloads=True) as context:
                 page = context.new_page()
                 page.set_default_timeout(30000)
-                name = exercise(page, args.session_file.read_text().strip(),
+                name = exercise(page, address,
                                 args.verify.read_text().strip() if args.verify else None)
                 if args.record:
                     args.record.write_text(name + "\n")
