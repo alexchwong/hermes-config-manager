@@ -435,6 +435,7 @@
       "sha512",
       "installedVersion",
       "targetVersion",
+      "stableReleaseSeen",
       "disabled",
       "containers",
       "units",
@@ -714,16 +715,23 @@
   function releaseAction(id) {
     if (data.wsl || !["studio", "llm", "hermes"].includes(id)) return "";
     const part = data.parts[id], release = part.release;
-    if (part.status !== "Installed" || release?.status !== "Newer version available" || !release.latest) return "";
+    if (part.status !== "Installed" || release?.status !== "Newer version available" || !release.latest || release.upgradeReason) return "";
     const targetVersion = release.latest;
     if (id === "hermes")
-      return link("Official Hermes upgrade instructions", "https://hermesagent.com/docs/getting-started/updating");
+      return reviewBtn("Upgrade Hermes Agent", "hermes-upgrade", { targetVersion }, "update");
     if (id === "studio")
-      return reviewBtn("Upgrade to " + targetVersion, "studio-upgrade", { targetVersion }, "update") +
-        link("Official LM Studio download", "https://lmstudio.ai/download");
-    const guide = link("Official llmster upgrade instructions", "https://lmstudio.ai/docs/cli/daemon/daemon-update");
-    return release.upgradeReason ? guide :
-      reviewBtn("Upgrade to " + targetVersion, "models", { action: "update", source: "native", targetVersion }, "update") + guide;
+      return reviewBtn("Upgrade to " + targetVersion, "studio-upgrade", { targetVersion }, "update");
+    return reviewBtn("Upgrade to " + targetVersion, "models", { action: "update", source: "native", targetVersion }, "update");
+  }
+
+  function releaseGuide(id) {
+    if (data.wsl || data.parts[id].release?.status !== "Newer version available") return "";
+    const guides = {
+      hermes: ["Official Hermes upgrade instructions", "https://hermesagent.com/docs/getting-started/updating"],
+      studio: ["Official LM Studio download", "https://lmstudio.ai/download"],
+      llm: ["Official llmster upgrade instructions", "https://lmstudio.ai/docs/cli/daemon/daemon-update"],
+    };
+    return Object.hasOwn(guides, id) ? `<p>${link(...guides[id])}</p>` : "";
   }
 
   function componentDetail(id) {
@@ -849,9 +857,13 @@
       note += msg(
         "Install Hermes Agent for the runtime and CLI. It includes Gateway and Linux Desktop code. Set up the optional messaging service or build the graphical app when you need them.",
       );
-    if (id === "hermes" && p.release?.status === "Newer version available")
-      note += msg("Use the vendor updater. HCM cannot pin its release channel to the version shown here.");
-    if (id === "llm" && p.release?.upgradeReason) note += msg(p.release.upgradeReason, "note");
+    if (p.release?.upgradeReason) note += msg(p.release.upgradeReason, "note");
+    else if (id === "hermes" && p.release?.status === "Newer version available")
+      note += msg("The official updater uses your configured channel. The stable version shown is for comparison.");
+    if (id === "llm" && p.installations?.length > 1)
+      note += msg("Multiple llmster runtimes were detected. HCM does not assume it owns those copies or remove them automatically.", "note");
+    if (id === "studio" && p.installations?.some((copy) => copy.trashEligible) && p.runtime !== "stopped")
+      note += msg("Close LM Studio and rescan to move individual AppImages to Trash. HCM must be able to verify it is stopped.", "note");
     if (id === "gateway")
       note +=
         msg(
@@ -886,10 +898,11 @@
       id === "image" ? "Image reference" : id === "gateway" || id === "units" ? "Unit" : "Location",
     );
     if (p.installations?.length) {
-      locations = p.installations.map(({ path, version }) => labelPath(
+      locations = p.installations.map(({ path, version, trashEligible }) => labelPath(
         (version ? "Installed " + version : "Installed — version unknown") +
           (version && version === p.newestInstalledVersion ? " · Newest installed" : ""), path,
-      )).join("");
+      ) + (id === "studio" && trashEligible && p.runtime === "stopped" ?
+        actions(reviewBtn("Move to Trash · " + version, "studio-remove", { path }, "remove")) : "")).join("");
       if (p.sharedOnly === false && id === "llm")
         locations += paths(p.paths.filter((path) => /\/lms$/.test(path)), "Shared CLI");
     }
@@ -905,6 +918,7 @@
     return (
       title(i, t, name, sub) +
       actions(main, showManage ? manage() : "") +
+      releaseGuide(id) +
       section(info(...rows)) +
       note +
       (["studio", "llm", "units"].includes(id) ? inferenceObservations() : "") +
@@ -984,7 +998,8 @@
     if (versions.length) intro += section(info(["Version", esc(data.parts[id].version || "Unknown")], ...versions) +
       small("Local package lists may be stale. Rescan does not refresh them."));
     const upgrade = releaseAction(id);
-    return formHead("Manage " + name, "Choose an action to review.") + intro + (upgrade ? actions(upgrade) : "") + options(...menu);
+    if (data.parts[id].release?.upgradeReason) intro += msg(data.parts[id].release.upgradeReason, "note");
+    return formHead("Manage " + name, "Choose an action to review.") + intro + (upgrade ? actions(upgrade) : "") + releaseGuide(id) + options(...menu);
   }
   function retirement(id) {
     let body;

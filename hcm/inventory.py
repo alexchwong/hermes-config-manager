@@ -400,6 +400,8 @@ def scan(home, state, platform):
         for key, installs in (("studio", studio_installs), ("llm", llm_installs)):
             parts[key]["newestInstalledVersion"] = newest_version(installs)
             parts[key]["installations"] = list(installs.values())
+        for copy in parts["studio"]["installations"]:
+            copy["trashEligible"] = bool(versions.studio_copy(home, copy["path"]))
         for key, fields in inference_runtime(home.stat().st_uid, studio_installs, llm_installs).items():
             parts[key].update(fields)
         parts["units"]["scopes"] = {

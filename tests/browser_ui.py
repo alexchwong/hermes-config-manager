@@ -40,6 +40,8 @@ def exercise(browser, home, platform):
             (home / f"LM-Studio-{version}-x64.AppImage").touch()
 
     original_scan = inventory.scan
+    stopped_studio = False
+    installed_llm = False
 
     def fixture_scan(*args):
         result = original_scan(*args)
@@ -47,7 +49,10 @@ def exercise(browser, home, platform):
         if native:
             parts["hermes"].update(status="Installed", version="1.0.4")
             parts["docker"].update(status="Installed", version="25.0.5", engineApi="1.44", compatibility="Meets API baseline")
-            parts["studio"].update(runtime="running", runningVersion="0.4.21-2")
+            parts["studio"].update(runtime="stopped" if stopped_studio else "running",
+                                   runningVersion=None if stopped_studio else "0.4.21-2")
+            if installed_llm:
+                parts["llm"].update(status="Installed", sharedOnly=False, newestInstalledVersion="0.1.5-1")
             parts["llm"].update(runtime="running", runningVersion=None)
             system, user = (parts["units"]["scopes"][scope] for scope in ("system", "user"))
             system["managerReachable"] = True
@@ -97,16 +102,51 @@ def exercise(browser, home, platform):
             expect(page.locator(".hc-list button")).to_have_count(3)
             select("LM Studio & llmster")
             if native:
+                studio_upgrade_reason = "Applications is writable by a shared or unverified group."
+
                 def version_check(route):
                     app = route.request.post_data_json["app"]
-                    installed, latest = {"studio": ("0.4.30-2", "0.4.31-1"), "hermes": ("1.0.4", "1.0.6")}[app]
+                    installed, latest = {"studio": ("0.4.30-2", "0.4.31-1"), "hermes": ("1.0.4", "1.0.6"),
+                                         "llm": ("0.1.5-1", "0.1.5-1")}[app]
                     assert route.request.post_data_json["installed"] == installed
-                    route.fulfill(json={"latest": latest, "status": "Newer version available"})
+                    result = {"latest": latest, "status": "Up to date" if latest == installed else "Newer version available"}
+                    if app == "studio" and studio_upgrade_reason:
+                        result["upgradeReason"] = studio_upgrade_reason
+                    route.fulfill(json=result)
+
+                def assert_actions_fit(*labels):
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    for label in labels:
+                        assert button(label).bounding_box()["height"] < 55
+
+                def assert_upgrade_layout(label, guide):
+                    for width in (1366, 360):
+                        page.set_viewport_size({"width": width, "height": 760})
+                        assert_actions_fit(label, "Manage", "Check again")
+                        for _ in range(2):
+                            upgrade = button(label).bounding_box()
+                            vendor = detail.get_by_role("link", name=guide).bounding_box()
+                            assert vendor["y"] >= upgrade["y"] + upgrade["height"]
+                            if _ == 0:
+                                click("Manage")
+                                assert_actions_fit(label)
+                        click("Back")
+                    page.set_viewport_size({"width": 1366, "height": 768})
 
                 page.route("**/api/versions/check", version_check)
                 click("Check for updates")
                 expect(detail).to_contain_text("Newer version available")
+                expect(detail).to_contain_text(studio_upgrade_reason)
+                expect(button("Upgrade to 0.4.31-1")).to_have_count(0)
+                expect(detail.get_by_role("link", name="Official LM Studio download")).to_be_visible()
+                click("Manage")
+                expect(detail).to_contain_text(studio_upgrade_reason)
+                expect(button("Upgrade to 0.4.31-1")).to_have_count(0)
+                click("Back")
+                studio_upgrade_reason = ""
+                click("Check again")
                 expect(detail).to_contain_text("0.4.31-1")
+                assert_upgrade_layout("Upgrade to 0.4.31-1", "Official LM Studio download")
                 def studio_preview(route):
                     assert route.request.post_data_json == {"targetVersion": "0.4.31-1"}
                     route.fulfill(json={"code": "fixture", "targetVersion": "0.4.31-1", "effect": "Keep existing AppImages"})
@@ -139,6 +179,15 @@ def exercise(browser, home, platform):
             else:
                 click("Check for updates")
                 expect(detail.get_by_role("link", name="Official Hermes upgrade instructions")).to_be_visible()
+                assert_upgrade_layout("Upgrade Hermes Agent", "Official Hermes upgrade instructions")
+                def hermes_upgrade_preview(route):
+                    assert route.request.post_data_json == {"targetVersion": "1.0.6"}
+                    route.fulfill(json={"code": "fixture", "effect": "Run hermes update using the configured channel"})
+
+                page.route("**/api/hermes-upgrade/plan", hermes_upgrade_preview)
+                click("Upgrade Hermes Agent")
+                expect(detail).to_contain_text("Run hermes update using the configured channel")
+                click("Cancel")
                 click("Gateway")
                 expect(detail).to_contain_text("Update available through Hermes Agent")
                 def desktop_preview(route):
@@ -297,6 +346,31 @@ def exercise(browser, home, platform):
             expect(detail).to_contain_text("Hermes Gateway")
             detail.get_by_role("button", name="Components", exact=True).click()
             expect(detail).not_to_be_visible()
+            if native:
+                stopped_studio = installed_llm = True
+                click("Rescan")
+                select("LM Studio & llmster")
+                image = home / "LM-Studio-0.4.21-2-x64.AppImage"
+
+                def trash_preview(route):
+                    assert route.request.post_data_json == {"path": str(image)}
+                    route.fulfill(json={"code": "fixture", "path": str(image), "effect": "Move only this AppImage to Trash"})
+
+                page.route("**/api/studio-remove/plan", trash_preview)
+                click("Move to Trash · 0.4.21-2")
+                expect(detail).to_contain_text(str(image))
+                click("Cancel")
+                assert image.exists()
+                click("llmster")
+                click("Check for updates")
+                expect(detail).to_contain_text("Up to date")
+                for width in (360, 1366):
+                    page.set_viewport_size({"width": width, "height": 760})
+                    assert_actions_fit("Manage", "Check again")
+                    expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
+                    click("Manage")
+                    expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
+                    click("Back")
             assert not errors, errors
             print("PASS", platform)
         except Exception:

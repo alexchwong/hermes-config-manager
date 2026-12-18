@@ -23,8 +23,7 @@ DATA_FILES = (".env", "config.yaml")
 RECOVERY = re.compile(r"service-[a-f0-9]{64}-hermes-recovery")
 
 
-def checkout_for(launcher, home):
-    """Identify source layouts from exact vendor launchers and local Git metadata."""
+def launcher_target(launcher, home):
     if launcher.parent.resolve() != launcher.parent or launcher.lstat().st_uid != os.getuid():
         raise ValueError("The Hermes launcher path is outside the owner layout.")
     if launcher.is_symlink():
@@ -41,6 +40,12 @@ def checkout_for(launcher, home):
         target = Path(command[1]).resolve(strict=True)
     if not target.is_file() or home not in target.parents or target.stat().st_uid != os.getuid():
         raise ValueError("The Hermes launcher target is outside the owner installation.")
+    return target
+
+
+def checkout_for(launcher, home):
+    """Identify source layouts from exact vendor launchers and local Git metadata."""
+    target = launcher_target(launcher, home)
     checkout = None
     for directory in target.parents:
         if directory == home or directory == home / ".hermes":

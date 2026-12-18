@@ -1,12 +1,16 @@
 """Explicit release checks and verified, side-by-side AppImage downloads."""
+import errno
+import grp
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import stat
+import subprocess
 import tempfile
 import time
 
@@ -111,18 +115,108 @@ def check(app, installed):
     return {"latest": candidate, "status": comparison(app, installed, candidate)}
 
 
+def private_user_group(uid, gid):
+    """Recognize a user-private group, not just any group with one listed member."""
+    try:
+        owner, group = pwd.getpwuid(uid), grp.getgrgid(gid)
+        return (group.gr_name == owner.pw_name and owner.pw_gid == gid
+                and set(group.gr_mem) <= {owner.pw_name}
+                and all(account.pw_uid == uid and account.pw_name == owner.pw_name
+                        for account in pwd.getpwall() if account.pw_gid == gid))
+    except (KeyError, OSError):
+        return False
+
+
+def studio_owner_path(path, *, directory):
+    kind = "directory" if directory else "file"
+    info = path.lstat()
+    valid_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if not valid_type(info.st_mode) or path.resolve(strict=True) != path:
+        raise ValueError(f"{path} must be a real {kind}, not a symlink or redirected path.")
+    if info.st_uid != os.getuid():
+        raise ValueError(f"{path} is not owned by your user.")
+    if info.st_mode & stat.S_IWOTH:
+        raise ValueError(f"{path} is writable by other users.")
+    if info.st_mode & stat.S_IWGRP:
+        # On Linux the group permission bits include the POSIX ACL mask. A
+        # writable mask can give a named principal write access as well.
+        try:
+            os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in (errno.ENODATA, errno.ENOTSUP):
+                raise ValueError(f"Could not verify access permissions for {path}.") from error
+        else:
+            raise ValueError(f"{path} has an access ACL with a writable group mask.")
+        if not private_user_group(info.st_uid, info.st_gid):
+            raise ValueError(f"{path} is writable by a shared or unverified group.")
+    return info
+
+
 def upgrade_directory(home):
     directory = home / "Applications"
-    if os.path.lexists(directory):
-        meta = directory.lstat()
-        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o022:
-            raise ValueError("Applications must be an owner-controlled, non-symlink directory. Use the official download instead.")
+    try:
+        studio_owner_path(home, directory=True)
+        destination = home
+        if os.path.lexists(directory):
+            studio_owner_path(directory, directory=True)
+            destination = directory
+        if not os.access(destination, os.W_OK | os.X_OK):
+            raise ValueError(f"Your user cannot write to {destination}.")
+    except (OSError, RuntimeError) as error:
+        raise ValueError(f"Could not verify the AppImage destination at {directory}.") from error
     return directory
+
+
+def studio_copy(home, path):
+    from hcm.inventory import APPIMAGE
+
+    if not isinstance(path, str) or not path or "\0" in path:
+        return None
+    candidate = Path(path)
+    match = APPIMAGE.fullmatch(candidate.name)
+    if not match or candidate.parent not in (home, home / "Applications", home / "Downloads"):
+        return None
+    try:
+        studio_owner_path(home, directory=True)
+        if candidate.parent != home:
+            studio_owner_path(candidate.parent, directory=True)
+        info = studio_owner_path(candidate, directory=False)
+        if info.st_nlink != 1 or not os.access(candidate.parent, os.W_OK | os.X_OK):
+            return None
+    except (ValueError, OSError, RuntimeError):
+        return None
+    return {"path": path, "installedVersion": match[1],
+            "identity": [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns]}
+
+
+def studio_remove_plan(home, path):
+    from hcm.inventory import inference_runtime, installation_details, studio_paths
+
+    copy = studio_copy(home, path)
+    if not copy or not Path("/usr/bin/gio").is_file():
+        raise ValueError("This AppImage is not eligible for Move to Trash.")
+    observed = inference_runtime(os.getuid(), installation_details(studio_paths(home)), {})["studio"]
+    if observed["runtime"] != "stopped":
+        raise ValueError("Close LM Studio first. HCM must verify it is stopped before moving an AppImage.")
+    if studio_copy(home, path) != copy:
+        raise ValueError("The AppImage changed while checking for running processes.")
+    return {**copy, "effect": "Move only this AppImage to Trash. Keep models, settings, and other installations."}
+
+
+def apply_studio_remove(home, plan):
+    if studio_remove_plan(home, plan["path"]) != plan:
+        raise ValueError("The AppImage changed. Review the copy again.")
+    result = subprocess.run(["/usr/bin/gio", "trash", "--", plan["path"]],
+                            capture_output=True, timeout=15, check=False)
+    if result.returncode or os.path.lexists(plan["path"]):
+        raise ValueError("Could not verify that the selected copy moved to Trash. No permanent deletion was attempted.")
+    return {"status": "verified", "message": "The selected AppImage moved to Trash."}
 
 
 def studio_plan(home, expected):
     from hcm.inventory import studio_paths, installation_details, newest_version
 
+    directory = upgrade_directory(home)
     installed = newest_version(installation_details(studio_paths(home)))
     try:
         release, path = studio_release()
@@ -133,7 +227,7 @@ def studio_plan(home, expected):
         raise ValueError("The official AppImage or checksum could not be verified. Use the official download instead.") from error
     if not re.fullmatch(r"[a-fA-F0-9]{128}", checksum):
         raise ValueError("The published AppImage checksum is unavailable. Use the official download instead.")
-    destination = upgrade_directory(home) / Path(path).name
+    destination = directory / Path(path).name
     if os.path.lexists(destination):
         raise ValueError("That AppImage path already exists. HCM will not replace it.")
     return {"effect": "Download and verify the new AppImage alongside existing installations. Do not launch it or change shortcuts.",

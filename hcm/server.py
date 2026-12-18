@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
                              "remainingCount": len(result.get("remaining", initial_steps))})
-        elif self.path in ("/api/hermes/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result"):
+        elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result"):
             job = self.server.vendor_job
             if job is None:
                 self.reply(404, {"error": "No user operation started in this session."})
@@ -156,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(409, {"error": "A privileged terminal is running."})
                 return
             if self.server.vendor_job and self.server.vendor_job[0].is_alive():
-                self.reply(409, {"error": "Hermes installation is in progress."})
+                self.reply(409, {"error": "A user operation is in progress."})
                 return
             length = int(self.headers.get("Content-Length", "0"))
             if not (0 < length <= 8192) or self.headers.get("Content-Type") != "application/json":
@@ -175,27 +175,58 @@ class Handler(BaseHTTPRequestHandler):
                             models.upgrade_layout(self.server.workspace.home, self.server.workspace.state)
                         except (OSError, ValueError) as error:
                             release["upgradeReason"] = str(error) if isinstance(error, ValueError) else "HCM could not verify the managed llmster layout."
+                    if app == "hermes" and release["status"] == "Newer version available":
+                        try:
+                            vendor.upgrade_checkout(self.server.workspace.home)
+                            vendor.upgrade_terminal()
+                        except (OSError, ValueError) as error:
+                            release["upgradeReason"] = str(error) if isinstance(error, ValueError) else "HCM could not verify the Hermes checkout."
+                    if app == "studio" and release["status"] == "Newer version available":
+                        try:
+                            versions.upgrade_directory(self.server.workspace.home)
+                        except ValueError as error:
+                            release["upgradeReason"] = str(error)
                     self.reply(200, release)
                 else:
                     self.reply(200, models.detect(self.server.workspace.home))
-            elif self.path in ("/api/studio-upgrade/plan", "/api/studio-upgrade/apply"):
+            elif self.path in ("/api/studio-remove/plan", "/api/studio-remove/apply"):
+                if "WSL2" in self.server.platform:
+                    raise ValueError("Available on native Ubuntu only.")
+                home = self.server.workspace.home
+                if self.path.endswith("/plan"):
+                    plan = versions.studio_remove_plan(home, request.get("path"))
+                    code = code_for(plan)
+                    self.server.plans.clear()
+                    self.server.plans["studio-remove"] = (code, plan)
+                    self.reply(200, {"code": code, **plan})
+                else:
+                    approved = self.server.plans.get("studio-remove")
+                    if not approved or request.get("code") != approved[0]:
+                        raise ValueError("Review the AppImage before confirming.")
+                    del self.server.plans["studio-remove"]
+                    self.reply(200, versions.apply_studio_remove(home, approved[1]))
+            elif self.path in ("/api/studio-upgrade/plan", "/api/studio-upgrade/apply",
+                               "/api/hermes-upgrade/plan", "/api/hermes-upgrade/apply"):
                 if "WSL2" in self.server.platform:
                     raise ValueError("Available on native Ubuntu only.")
                 home, state = self.server.workspace.home, self.server.workspace.state
+                route = self.path.split("/")[2]
+                planner, worker_fn = ((versions.studio_plan, versions.apply_studio) if route == "studio-upgrade"
+                                      else (vendor.upgrade_plan, vendor.upgrade))
                 if self.path.endswith("/plan"):
-                    plan = versions.studio_plan(home, request.get("targetVersion"))
+                    plan = planner(home, request.get("targetVersion"))
                     code = code_for(plan)
                     self.server.plans.clear()
-                    self.server.plans["studio-upgrade"] = (code, plan)
+                    self.server.plans[route] = (code, plan)
                     self.reply(200, {"code": code, **plan})
                 else:
-                    approved = self.server.plans.get("studio-upgrade")
+                    approved = self.server.plans.get(route)
                     if approved is None or request.get("code") != approved[0]:
-                        raise ValueError("Review the AppImage plan before confirming.")
-                    code, plan = self.server.plans.pop("studio-upgrade")
+                        raise ValueError("Review the upgrade plan before confirming.")
+                    code, plan = self.server.plans.pop(route)
                     record = state / f"vendor-{code}.json"
                     write_record(record, {"status": "pending", "plan": plan})
-                    worker = threading.Thread(target=versions.apply_studio, args=(home, plan, record))
+                    worker = threading.Thread(target=worker_fn, args=(home, plan, record))
                     self.server.vendor_job = (worker, record)
                     worker.start()
                     self.reply(202, {"status": "pending"})

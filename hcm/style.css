@@ -458,7 +458,11 @@ body {
   margin: 18px 0 0;
 }
 #hcm-studio .hc-actions > .hc-btn.hc-primary {
-  flex: 1;
+  flex: 1 0 auto;
+}
+#hcm-studio .hc-actions > .hc-btn {
+  flex-shrink: 0;
+  overflow-wrap: normal;
 }
 #hcm-studio .hc-section {
   border-top: 1px solid var(--line);

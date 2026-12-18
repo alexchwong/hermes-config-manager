@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from urllib.parse import urlsplit
 
 from hcm import versions
 from hcm.agent_tooling import write_file
-from hcm.agents import vendor_environment
+from hcm.agents import publish, vendor_environment
 from hcm.confinement import load_config, private_text
 from hcm.discovery import NoRedirect, query, safe_load
 from hcm.privilege import write_record
@@ -392,6 +393,8 @@ def installer_plan(home, state, platform, action, source, target=None, script=No
     release = versions.llmster_release(script.decode("utf-8"))
     if release != target or versions.comparison("llm", installed, release) != "Newer version available":
         raise ValueError("The installed or offered llmster version changed. Rescan and check again.")
+    if os.path.lexists(home / ".lmstudio/llmster" / release):
+        raise ValueError("The target runtime directory already exists. Inspect it before upgrading.")
     before = {}
     for unit in (TIMER, WATCHDOG, SERVICE):
         active = query([*USER_SYSTEMCTL, "show", "-p", "ActiveState", "--value", unit])
@@ -412,7 +415,8 @@ def installer_plan(home, state, platform, action, source, target=None, script=No
     restore = [[*USER_SYSTEMCTL, "start", unit] for unit in (SERVICE, TIMER) if before[unit] == "active"]
     plan.update(binary=binary, daemon=daemon, before=before, pause=pause, restore=restore, argv=[*pause, INSTALLER_COMMAND, *restore],
                 installedVersion=installed, targetVersion=release, sha256=hashlib.sha256(script).hexdigest(),
-                effect="Pause the managed watchdog and service, run the confirmed versioned vendor installer, then restore the prior running state.")
+                effect="Pause the managed watchdog and service, save a private recovery copy, run the confirmed vendor installer, then verify the prior service state.",
+                warning="HCM does not remove previously installed runtime versions after a successful upgrade.")
     return plan
 
 
@@ -447,6 +451,53 @@ def run_installer(home, state, source=None):
         call([binary, "--help"], timeout=20)
 
 
+def replace_runtime(home, state, plan, script, *, verify_services=None, pause_services=None):
+    """Preserve the known runtime and CLI, not model data or unrelated installs."""
+    root = home / ".lmstudio"
+    previous = root / "llmster" / plan["installedVersion"]
+    target = root / "llmster" / plan["targetVersion"]
+    cli_path = Path(plan["binary"])
+    if os.path.lexists(target):
+        raise ValueError("The target runtime directory already exists. No installer ran.")
+    if managed_runtime(home) != plan["installedVersion"]:
+        raise ValueError("The installed llmster runtime changed. No installer ran.")
+    recovery = Path(tempfile.mkdtemp(prefix=".hcm-llmster-recovery-", dir=root))
+    keep = False
+    try:
+        shutil.copytree(previous, recovery / "runtime", symlinks=True)
+        shutil.copy2(cli_path, recovery / "lms")
+        restarting = False
+        try:
+            run_installer(home, state, script)
+            if managed_runtime(home) != plan["targetVersion"]:
+                raise ValueError("The confirmed llmster version could not be verified after installation.")
+            if verify_services is not None:
+                restarting = True
+                verify_services()
+        except (ValueError, OSError, subprocess.SubprocessError) as failure:
+            keep = True
+            try:
+                if restarting:
+                    pause_services()
+                for path, name in ((target, "failed-target"), (previous, "replaced-runtime"), (cli_path, "replaced-lms")):
+                    if os.path.lexists(path):
+                        publish(path, recovery / name)
+                publish(recovery / "runtime", previous)
+                publish(recovery / "lms", cli_path)
+                if managed_runtime(home) != plan["installedVersion"]:
+                    raise ValueError("The previous runtime version could not be verified.")
+            except (ValueError, OSError, subprocess.SubprocessError) as recovery_error:
+                raise RuntimeRecoveryError(f"Runtime recovery is incomplete. Recovery files: {recovery}") from recovery_error
+            raise ValueError(f"llmster replacement failed. The previous runtime and CLI were restored. Recovery files: {recovery}") from failure
+    finally:
+        if not keep:
+            shutil.rmtree(recovery, ignore_errors=True)
+
+
+class RuntimeRecoveryError(ValueError):
+    pass
+
+
 def apply_installer(home, state, platform, plan):
     script = update_script() if plan["action"] == "update" else None
     if installer_plan(home, state, platform, plan["action"], plan["entry"]["source"], plan.get("targetVersion"), script) != plan:
@@ -456,19 +507,14 @@ def apply_installer(home, state, platform, plan):
     if plan["action"] == "install":
         run_installer(home, state)
         return "The official installer completed and the lms command responded. Configure the model source when ready."
-    error = None
-    try:
+    def pause():
         for argv in plan["pause"]:
             call(argv, timeout=160)
         if daemon_identity(plan["binary"]) is not None:
             raise ValueError("An llmster daemon is still running. The installer was not started.")
         upgrade_layout(home, state)
-        run_installer(home, state, script)
-        if managed_runtime(home) != plan["targetVersion"]:
-            raise ValueError("The confirmed llmster version could not be verified after installation.")
-    except (ValueError, OSError, subprocess.SubprocessError) as failure:
-        error = failure
-    try:
+
+    def restore():
         problems = []
         for argv in plan["restore"]:
             try:
@@ -486,9 +532,18 @@ def apply_installer(home, state, platform, plan):
             entry = current(state)
             if binding() != ["127.0.0.1:1234"] or entry["model"] not in observed_models():
                 raise ValueError("The restored loopback endpoint or selected model could not be verified.")
-    except (ValueError, OSError, subprocess.SubprocessError) as failure:
-        raise ValueError("The update ended with incomplete service recovery. Check the model service and watchdog before retrying.") from failure
-    if error is not None:
+
+    try:
+        pause()
+        replace_runtime(home, state, plan, script, verify_services=restore, pause_services=pause)
+    except RuntimeRecoveryError:
+        # Do not restart inference against a partially restored runtime.
+        raise
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        try:
+            restore()
+        except (ValueError, OSError, subprocess.SubprocessError) as failure:
+            raise ValueError("The update ended with incomplete service recovery. Check the model service and watchdog before retrying.") from failure
         detail = str(error) if isinstance(error, ValueError) else "The official installer or service operation was interrupted."
         raise ValueError(f"{detail} The previous service state was restored.") from error
     return "The official installer completed. The previous model service and watchdog state was restored and checked."

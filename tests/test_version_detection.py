@@ -1,10 +1,13 @@
+import errno
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from hcm import inventory, models, versions
+from hcm import inventory, models, vendor, versions
 
 
 class VersionTest(unittest.TestCase):
@@ -155,7 +158,7 @@ class UpgradeTest(unittest.TestCase):
                           else "active" if args[-1] == models.TIMER else "inactive"), \
              patch.object(models, "daemon_identity", return_value=None), \
              patch.object(models, "call") as call, \
-             patch.object(models, "run_installer", side_effect=ValueError("Fixture install failed")) as run:
+             patch.object(models, "replace_runtime", side_effect=ValueError("Fixture install failed")) as run:
             plan = models.installer_plan(self.home, self.home, "Ubuntu", "update", "native", "0.1.6-1")
             fetch.return_value += b"# updated script\n"
             with self.assertRaisesRegex(ValueError, "changed after preview"):
@@ -165,8 +168,150 @@ class UpgradeTest(unittest.TestCase):
             fetch.return_value = script
             with self.assertRaisesRegex(ValueError, "previous service state was restored"):
                 models.apply_installer(self.home, self.home, "Ubuntu", plan)
-            run.assert_called_once_with(self.home, self.home, script)
+            self.assertEqual(run.call_args.args, (self.home, self.home, plan, script))
             self.assertEqual(call.call_args.args[0], [*models.USER_SYSTEMCTL, "start", models.TIMER])
+
+    def test_studio_trash_checks_runtime_and_identity(self):
+        image = self.home / "LM-Studio-0.4.31-1-x64.AppImage"
+        image.write_bytes(b"original")
+        image.chmod(0o700)
+        with patch.object(inventory, "studio_paths", return_value=[image]), \
+             patch.object(inventory, "inference_runtime", return_value={"studio": {"runtime": "running"}}) as runtime, \
+             patch.object(versions.Path, "is_file", return_value=True):
+            with self.assertRaisesRegex(ValueError, "Close LM Studio"):
+                versions.studio_remove_plan(self.home, str(image))
+            runtime.return_value["studio"]["runtime"] = "stopped"
+            plan = versions.studio_remove_plan(self.home, str(image))
+            image.write_bytes(b"changed file")
+            with patch.object(versions.subprocess, "run") as trash:
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    versions.apply_studio_remove(self.home, plan)
+                trash.assert_not_called()
+                plan = versions.studio_remove_plan(self.home, str(image))
+                def move(*args, **kwargs):
+                    image.rename(self.home / "trashed")
+                    return type("Result", (), {"returncode": 0})()
+                trash.side_effect = move
+                self.assertEqual(versions.apply_studio_remove(self.home, plan)["status"], "verified")
+                self.assertEqual((self.home / "trashed").read_bytes(), b"changed file")
+
+    def test_llmster_replacement_failure_restores_runtime_and_cli(self):
+        root = self.home / ".lmstudio"
+        old = root / "llmster/0.1.5-1"
+        old.mkdir(parents=True)
+        binary = root / "bin/lms"
+        binary.parent.mkdir()
+        binary.write_bytes(b"old CLI")
+        (old / "llmster").write_bytes(b"old runtime")
+        unrelated = root / "models"
+        unrelated.touch()
+        new = old.with_name("0.1.6-1")
+
+        def install(*args):
+            binary.write_bytes(b"new CLI")
+            (old / "llmster").unlink()
+            new.mkdir()
+            (new / "llmster").touch()
+
+        for stage in ("installer", "verification", "restart", "success"):
+            with self.subTest(stage=stage):
+                def run(*args):
+                    install(*args)
+                    if stage == "installer":
+                        raise ValueError("installer failed")
+                    if stage == "verification":
+                        (new / "llmster").unlink()
+
+                verify = Mock(side_effect=ValueError("could not restart") if stage == "restart" else None)
+                pause = Mock()
+                plan = {"binary": str(binary), "installedVersion": old.name, "targetVersion": new.name}
+                with patch.object(models, "run_installer", side_effect=run):
+                    if stage == "success":
+                        models.replace_runtime(self.home, self.home, plan, b"fixture", verify_services=verify, pause_services=pause)
+                        verify.assert_called_once_with()
+                        pause.assert_not_called()
+                        self.assertTrue((new / "llmster").exists())
+                    else:
+                        with self.assertRaisesRegex(ValueError, "previous runtime and CLI were restored"):
+                            models.replace_runtime(self.home, self.home, plan, b"fixture", verify_services=verify, pause_services=pause)
+                        self.assertEqual(pause.call_count, int(stage == "restart"))
+                        self.assertEqual(binary.read_bytes(), b"old CLI")
+                        self.assertEqual((old / "llmster").read_bytes(), b"old runtime")
+                        self.assertFalse(new.exists())
+                self.assertTrue(unrelated.exists())
+
+    def test_studio_private_group_destination_and_trash_eligibility(self):
+        group, owner = "app-owner", SimpleNamespace(pw_name="app-owner", pw_uid=os.getuid(), pw_gid=os.getgid())
+        applications = self.home / "Applications"
+        applications.mkdir()
+        applications.chmod(0o775)
+        image = applications / "LM-Studio-0.4.31-1-x64.AppImage"
+        image.touch()
+        image.chmod(0o755)
+        with patch.object(versions.pwd, "getpwuid", return_value=owner), \
+             patch.object(versions.pwd, "getpwall", return_value=[owner]) as accounts, \
+             patch.object(versions.grp, "getgrgid", return_value=SimpleNamespace(gr_name=group, gr_mem=[])) as groups, \
+             patch.object(versions.os, "getxattr", side_effect=OSError(errno.ENODATA, "no ACL")) as acl:
+            self.assertEqual(versions.upgrade_directory(self.home), applications)
+            self.assertIsNotNone(versions.studio_copy(self.home, str(image)))
+            accounts.return_value = [owner, SimpleNamespace(pw_name="other", pw_uid=os.getuid() + 1, pw_gid=os.getgid())]
+            with self.assertRaisesRegex(ValueError, "shared or unverified group"):
+                versions.upgrade_directory(self.home)
+            self.assertIsNone(versions.studio_copy(self.home, str(image)))
+            accounts.return_value = [owner]
+            groups.return_value.gr_mem = ["other"]
+            with self.assertRaisesRegex(ValueError, "shared or unverified group"):
+                versions.upgrade_directory(self.home)
+            groups.return_value.gr_mem = []
+            acl.side_effect = None
+            acl.return_value = b"extended ACL"
+            with self.assertRaisesRegex(ValueError, "access ACL"):
+                versions.upgrade_directory(self.home)
+        applications.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, "writable by other users"):
+            versions.upgrade_directory(self.home)
+        applications.rename(self.home / "Elsewhere")
+        applications.symlink_to(self.home / "Elsewhere", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            versions.upgrade_directory(self.home)
+        self.assertIsNone(versions.studio_copy(self.home, str(image)))
+
+    def test_hermes_preview_uses_plain_update_and_warns_about_local_changes(self):
+        with patch.object(vendor, "upgrade_checkout", return_value=(self.home / "hermes", self.home, "head", [1], True)), \
+             patch.object(vendor, "upgrade_terminal", return_value=["/usr/bin/ptyxis", "--standalone", "--"]), \
+             patch.object(versions, "hermes_version", return_value="1.0.4"), \
+             patch.object(versions, "latest", return_value="1.0.6"):
+            plan = vendor.upgrade_plan(self.home, "1.0.6")
+            self.assertEqual(plan["argv"][1:], ["update"])
+            self.assertIn("local changes", plan["warning"])
+            with self.assertRaisesRegex(ValueError, "changed"):
+                vendor.upgrade_plan(self.home, "1.0.5")
+
+    def test_hermes_prefers_ptyxis_with_no_xterm(self):
+        with patch.object(vendor.os.path, "realpath", return_value="/usr/bin/ptyxis"), \
+             patch.object(vendor.Path, "is_file", autospec=True, side_effect=lambda p: p.name == "ptyxis"), \
+             patch.object(vendor.os, "access", return_value=True):
+            self.assertEqual(vendor.upgrade_terminal()[0], "/usr/bin/ptyxis")
+
+    def test_hermes_terminal_tracks_child_exit_not_terminal_exit(self):
+        with patch.object(vendor.time, "sleep"):
+            # Execute the real wrapper without a GUI or vendor command.
+            self.assertEqual(vendor.run_upgrade_terminal(self.home, [], ["/bin/sh", "-c", "exit 7"], {}, self.home), 7)
+            self.assertIsNone(vendor.run_upgrade_terminal(self.home, ["/bin/true"], ["/bin/false"], {}, self.home))
+
+    def test_hermes_update_outcomes(self):
+        record = self.home / "result.json"
+        plan = {"path": str(self.home), "installedVersion": "1.0.4", "stableReleaseSeen": "1.0.6",
+                "terminal": [], "argv": [str(self.home / "hermes"), "update"]}
+        for exit_status, observed, expected in ((0, "1.0.7", "verified"), (0, "1.0.4", "unchanged"),
+                                                 (0, None, "failed"), (1, "1.0.4", "failed"),
+                                                 (130, "1.0.4", "interrupted"), (None, "1.0.4", "interrupted")):
+            with self.subTest(exit_status=exit_status, observed=observed), \
+                 patch.object(vendor, "local_upgrade_plan", return_value=plan), \
+                 patch.object(vendor, "run_upgrade_terminal", return_value=exit_status), \
+                 patch.object(versions, "hermes_version", return_value=observed):
+                vendor.upgrade(self.home, plan, record)
+                self.assertEqual(json.loads(record.read_text())["status"], expected)
 
     def test_docker_reports_baseline_without_a_vendor_lookup(self):
         for api, expected in (("1.43", "Below API baseline"), ("1.44", "Meets API baseline"),
