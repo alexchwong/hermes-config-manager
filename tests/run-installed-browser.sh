@@ -61,12 +61,15 @@ if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
     exit 1
 fi
 umask 077
-runuser -u "$owner" -- env DISPLAY=:99 "$fixture/candidate/hermes-config-manager" --no-open >"$fixture/session" &
+runuser -u "$owner" -- env DISPLAY=:99 "$fixture/candidate/hermes-config-manager" --no-open >"$fixture/launcher-output" &
 app_pid=$!
 attempt=0
-while [ ! -s "$fixture/session" ] && [ "$attempt" -lt 100 ]; do
+until grep -Em 1 '^http://127[.]0[.]0[.]1:[0-9]+/#[A-Za-z0-9_-]{43}$' "$fixture/launcher-output" >"$fixture/session"; do
     attempt=$((attempt + 1))
-    kill -0 "$app_pid"
+    if [ "$attempt" -ge 150 ] || ! kill -0 "$app_pid"; then
+        echo "The packaged launcher did not publish a loopback session URL." >&2
+        exit 1
+    fi
     sleep .2
 done
 browser_python=${HCM_BROWSER_PYTHON:-python3}
