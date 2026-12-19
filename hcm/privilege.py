@@ -1,7 +1,6 @@
 """Closed privileged action list and terminal-only execution."""
 import argparse
 import hashlib
-import grp
 import json
 import os
 from pathlib import Path
@@ -53,7 +52,7 @@ def code_for(plan):
 
 
 def destructive_step(action):
-    return (action[0] in {"/usr/bin/rm", "/usr/bin/mv", "/usr/bin/gpasswd"}
+    return (action[0] in {"/usr/bin/rm", "/usr/bin/mv"}
             or action[:2] in ([APT, "remove"], ["/usr/bin/snap", "remove"],
                               ["/usr/bin/loginctl", "disable-linger"]))
 
@@ -145,16 +144,6 @@ def prerequisite_plan(kind):
     owner = pwd.getpwuid(os.getuid()).pw_name
     if not re.fullmatch("[a-z_][a-z0-9_-]{0,31}", owner):
         raise ValueError("The current Linux account name is unsupported for this operation. Ask your administrator to review the Ubuntu account name.")
-    if kind == "remove-group":
-        try:
-            membership = grp.getgrnam("docker")
-        except KeyError:
-            raise ValueError("No Docker group was discovered. Check the Docker installation in Ubuntu before reviewing membership.") from None
-        if owner not in membership.gr_mem:
-            raise ValueError("The current owner is not a supplemental Docker group member. Rescan after signing out of all old login sessions.")
-        return {**with_sudo([["/usr/bin/gpasswd", "-d", owner, "docker"]],
-                            "Remove this owner’s supplemental Docker membership. Running sessions keep their current groups until sign-out."),
-                "kind": kind, "owner": owner, "gid": membership.gr_gid}
     if kind == "remove-linger":
         command = ["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner]
         linger = invoke(command, capture=True)
@@ -321,7 +310,7 @@ def current_plan(state, plan):
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"), plan.get("port", ssh_setup.PORT))
     if plan.get("kind") in PACKAGE_REFRESH or plan.get("kind") in {
-        "linger", "libatomic", "compiler", "remove-group", "remove-linger",
+        "linger", "libatomic", "compiler", "remove-linger",
         "remove-libatomic", "remove-compiler",
     }:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
@@ -458,8 +447,6 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "warnings": ["A failed backup can leave file access stopped. Earlier backups and live files are preserved."]}
     if operation != "install" or reference is not None:
         raise ValueError("Unknown managed operation. Refresh HCM and request a new preview.")
-    if protected_engine.direct_access():
-        raise ValueError(protected_engine.FAILURES["docker-access"])
     source = Path(__file__).resolve().parent
     fingerprints = {name: hashlib.sha256((source / (name + ".py")).read_bytes()).hexdigest() for name in MODULES}
     action = ["/usr/bin/python3", "-I", str(source / "managed_service.py"), "install", str(state)]
@@ -469,7 +456,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         "kind": "managed", "nonce": nonce, "sourceDigests": fingerprints, "target": str(CODE),
         "settings": ["Image " + IMAGE, "Service " + SERVICE, *VOLUMES.values()],
         "warnings": ["Both runtimes remain stopped until their model and client routes are verified.",
-                     "The ordinary login must lack Docker access. Existing Hermes installations are preserved."],
+                     "Existing Hermes installations are preserved."],
     }
 
 
@@ -951,11 +938,6 @@ def run(state, code):
                 raise ValueError("SSH listener inspection was unavailable. Check systemctl status ssh.service ssh.socket and sudo ss -ltnp before assuming SSH is off.")
             ssh_setup.verify_listeners(listeners.stdout, plan["port"])
             result.update(status="verified", message=f'Key-only WSL SSH listens on 127.0.0.1:{plan["port"]}.')
-        elif plan["kind"] == "remove-group":
-            group = grp.getgrnam("docker")
-            if group.gr_gid != plan["gid"] or plan["owner"] in group.gr_mem:
-                raise ValueError("Removal of Docker group membership could not be verified. Check id in a fresh Ubuntu login, then rescan Docker access.")
-            result.update(status="restart required", message="Docker membership removed. Sign out and back in to refresh session groups.")
         elif plan["kind"] == "remove-linger":
             response = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", plan["owner"]], capture=True)
             if response.returncode or response.stdout.strip() != "no":
@@ -967,11 +949,6 @@ def run(state, code):
             if response.returncode not in (0, 1) or response.stdout.strip() == "installed":
                 raise ValueError("Could not verify the selected prerequisite removal. Check the selected package with dpkg -s <package> and rescan prerequisites.")
             result.update(status="verified", message=f"{package} was removed.")
-        elif plan["kind"] == "group":
-            group = grp.getgrnam("docker")
-            if group.gr_gid != plan["gid"] or plan["owner"] not in group.gr_mem:
-                raise ValueError("Docker group membership could not be verified. Check id in a fresh Ubuntu login, then rescan Docker access.")
-            result.update(status="restart required", message="Membership saved. Re-login and verify the active Docker group.")
         elif plan["kind"] == "linger":
             response = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", plan["owner"]], capture=True)
             if response.returncode or response.stdout.strip() != "yes":

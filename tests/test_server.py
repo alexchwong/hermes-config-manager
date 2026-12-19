@@ -89,18 +89,23 @@ class LocalSessionTest(unittest.TestCase):
         self.assertEqual(self.request("/api/maintenance/result", **self.auth())[1]["status"], "verified")
         self.assertFalse(backup.exists())
 
-    def test_direct_docker_access_blocks_install_before_popup_only(self):
+    def test_install_preview_does_not_inspect_owner_docker_access(self):
         with (patch("hcm.server.shutil.which", return_value="/usr/bin/xterm"),
-              patch("hcm.protected_engine.direct_access", return_value=True),
+              patch("os.getgrouplist", return_value=[100, 101]) as groups,
               patch("hcm.server.subprocess.Popen") as popup):
             status, reply = self.request("/api/managed/plan", "POST", {"operation": "install"}, **self.auth())
-            self.assertEqual(status, 409)
-            self.assertIn("Docker group", reply["error"])
-            self.assertIn("other Docker tools", reply["error"])
-            self.assertNotIn("managed", self.server.plans)
-            backup = {"operation": "backup", "reference": "b" * 64}
-            self.assertEqual(self.request("/api/managed/plan", "POST", backup, **self.auth())[0], 200)
+            self.assertEqual(status, 200, reply)
+            self.assertIn("managed", self.server.plans)
+            groups.assert_not_called()
             popup.assert_not_called()
+
+    def test_docker_group_membership_changes_are_not_offered(self):
+        for kind in ("group", "remove-group"):
+            with self.subTest(kind=kind):
+                status, reply = self.request("/api/prerequisite/plan", "POST", {"kind": kind}, **self.auth())
+                self.assertEqual(status, 410)
+                self.assertIn("Existing access is preserved", reply["error"])
+                self.assertNotIn("prerequisite", self.server.plans)
 
     def test_missing_xterm_explains_install_at_preview_and_apply(self):
         request = {"operation": "restore", "backup": "a" * 32, "reference": "b" * 64}

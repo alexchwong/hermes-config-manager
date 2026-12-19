@@ -1461,12 +1461,12 @@
         section(info(["Status", status(unknown ? "Unknown" : enabled ? "Enabled" : "Off")])) +
         msg(
           docker
-            ? "Docker group membership grants root-equivalent access. Sign out and back in after changing membership."
+            ? "Docker group membership grants root-equivalent access. HCM does not change this membership."
             : "Linger keeps the user service manager running after sign-out. The gateway and model service depend on it.",
           docker ? "note" : "info",
         ) +
         actions(
-          (!docker || enabled) ? reviewBtn(enabled ? "Disable" : "Enable", "prerequisite", {
+          !docker ? reviewBtn(enabled ? "Disable" : "Enable", "prerequisite", {
             kind: (enabled ? "remove-" : "") + id,
           }) : "",
           unknown

@@ -53,7 +53,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 
 Actions marked **Guided steps** open instructions for software managed outside HCM. Examples include the LM Studio AppImage, removing a vendor runtime and removing a Docker image tag. Keep your model files. HCM can remove its own model service definitions separately. The Ubuntu refresh actions use the current package lists and refuse transactions involving other packages.
 
-Under **Agents**, review **Protected setup**. Setup reserves Docker control for the system service, prepares the two containers and keeps existing host installations and their data in place. The Linux login must lack effective Docker access. If an existing supplemental grant is removed after review, sign out of the affected sessions before setup is retried.
+Under **Agents**, review **Protected setup**. The system service uses Docker to prepare the two containers, while keeping existing host installations and their data in place. Setup does not change the owner's Docker group membership or grant Docker access to either agent.
 
 ### Files and models
 
@@ -119,7 +119,6 @@ The managed Desktop launcher currently runs the Linux Hermes Light client, inclu
 | Request refused | Open the full URL printed by the current terminal, including the session token. |
 | Terminal popup unavailable | Check that xterm is installed and starts in your graphical session. For WSL2, check WSLg. |
 | Sudo policy refused | The development build supports the qualified Ubuntu classic sudo and sudo-rs password-required policies. It refuses passwordless or unverified policies. |
-| Docker access blocks setup | Review active Docker rights. After a confirmed membership change, sign out of affected sessions and rescan. |
 | Protected file service unavailable | Review the setup result in Agents and check the installed system service. |
 
 Use **Checks → Activity → Download report** to export operation status without command arguments or configuration contents. From the installation directory, `./hermes-config-manager --report` writes the same report under `report/`.

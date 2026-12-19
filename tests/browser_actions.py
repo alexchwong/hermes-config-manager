@@ -44,7 +44,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j = response.json()
                 for part in j["parts"].values():
                     part["status"] = "Not detected"
-                j["member"] = False
+                j["member"] = True
                 j["linger"] = "no"
                 j["assets"].update(
                     hermes=[
@@ -249,6 +249,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             select("Docker & sandbox")
             click("Docker group")
             expect(p.get_by_role("button", name="Enable", exact=True)).to_have_count(0)
+            expect(p.get_by_role("button", name="Disable", exact=True)).to_have_count(0)
             click("Support")
             select("User linger")
             test("Enable", "prerequisite", kind="linger")

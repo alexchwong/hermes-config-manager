@@ -77,37 +77,33 @@ class PrivilegeTest(unittest.TestCase):
         self.assertFalse(supported_listing(default + tagged, "operator", rust=True))
 
 
-    def test_access_preflight_checks_current_and_configured_groups(self):
+    def test_protected_connection_accepts_owner_docker_group(self):
         import stat
-        from types import SimpleNamespace
+        import struct
         from hcm import protected_engine
 
-        socket = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_gid=101)
-        with (patch.object(protected_engine, "DOCKER_SOCKET") as path,
-              patch("os.access", return_value=False) as access,
-              patch("os.getgrouplist", return_value=[100]) as groups):
-            path.lstat.return_value = socket
-            self.assertFalse(protected_engine.direct_access())
-            groups.return_value = [100, 101]
-            self.assertTrue(protected_engine.direct_access())
-            groups.return_value = [100]
-            access.return_value = True
-            self.assertTrue(protected_engine.direct_access())
+        with (patch("os.geteuid", return_value=0),
+              patch("os.getgrouplist", return_value=[100, 101]) as groups,
+              patch.object(protected_engine, "socket_snapshot", return_value=(1, 2, 101, stat.S_IFSOCK | 0o660)),
+              patch.object(protected_engine.socket, "socket") as socket):
+            connection = socket.return_value
+            connection.getsockopt.return_value = struct.pack("3i", 42, 0, 0)
+            self.assertIs(protected_engine.connect(1000), connection)
+            connection.connect.assert_called_once_with(str(protected_engine.DOCKER_SOCKET))
+            groups.assert_not_called()
 
     def test_protected_refusal_emits_only_safe_reason(self):
         import io
-        import stat
         from hcm import managed_service, protected_engine
 
         with (patch("sys.argv", ["managed_service.py", "install", "/private"]),
               patch("os.geteuid", return_value=0),
               patch.object(managed_service, "install", side_effect=lambda state: protected_engine.connect(1000)),
-              patch.object(protected_engine, "socket_snapshot", return_value=(1, 2, 101, stat.S_IFSOCK | 0o660)),
-              patch.object(protected_engine, "login_groups", return_value={101}),
+              patch.object(protected_engine, "socket_snapshot", side_effect=protected_engine.EngineRefused("unsafe socket")),
               patch("sys.stderr", new_callable=io.StringIO) as err):
-            with self.assertRaisesRegex(SystemExit, "direct Docker access"):
+            with self.assertRaisesRegex(SystemExit, "Cannot verify the Docker socket"):
                 managed_service.main()
-            self.assertEqual(err.getvalue(), "HCM-FAILURE:docker-access\n")
+            self.assertEqual(err.getvalue(), "HCM-FAILURE:docker-socket\n")
 
     @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
     def test_failed_step_saves_safe_reason_and_clears_ticket_before_pause(self):
@@ -116,7 +112,7 @@ class PrivilegeTest(unittest.TestCase):
         import tempfile
         from hcm import privilege, discovery
 
-        for marker, reason in [("docker-access", "Docker group"), ("unknown", "administrator command failed")]:
+        for marker, reason in [("docker-socket", "Docker socket"), ("unknown", "administrator command failed")]:
             with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
                 state = Path(directory)
                 plan = {**privilege.with_sudo([["/usr/bin/false"]], "Test"), "kind": "managed"}

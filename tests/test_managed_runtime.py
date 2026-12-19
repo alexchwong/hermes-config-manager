@@ -6,6 +6,26 @@ from hcm.managed_runtime import GATEWAY, POLICY, LABEL, RuntimeRefused, ManagedD
 
 
 class RuntimeInspectionTest(unittest.TestCase):
+    def test_role_creation_keeps_safe_and_docker_socket_out_of_cloud(self):
+        controller = ManagedDocker(1000, "a" * 32)
+        for role, network, volumes in (
+            ("cloud", ROLES["cloud"]["network"], {"cloud-home": ("/opt/data", True), "library": ("/library", True)}),
+            ("local", "none", {"local-home": ("/opt/data", True), "copy": ("/copy", False), "safe": ("/safe", True)}),
+        ):
+            with self.subTest(role=role), patch("hcm.managed_runtime.run_engine") as engine:
+                controller.create_role(role)
+                args = engine.call_args.args
+                self.assertEqual(args[args.index("--network") + 1], network)
+                self.assertEqual(args[args.index("--user") + 1], "10000:10000")
+                mounts = {args[i + 1] for i, arg in enumerate(args) if arg == "--mount"}
+                expected = {f"type=bind,src={POLICY / role},dst=/etc/hermes,readonly"}
+                for name, (destination, writable) in volumes.items():
+                    expected.add(f"type=volume,src={VOLUMES[name]},dst={destination},volume-nocopy"
+                                 + ("" if writable else ",readonly"))
+                self.assertEqual(mounts, expected)
+                self.assertNotIn("--privileged", args)
+                self.assertNotIn("--group-add", args)
+
     def test_exact_volume_scope_and_network_policy(self):
         controller = ManagedDocker(1000, "a" * 32)
         image = "sha256:" + "b" * 64

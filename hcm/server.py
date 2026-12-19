@@ -261,9 +261,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/legacy-gateway-migrate/plan" and request.get("remove") is not True:
                 self.server.plans.pop("legacy-gateway-migrate", None)
                 self.reply(410, {"error": "Independent gateways are preserved. Only reviewed removal is supported."})
-            elif self.path == "/api/prerequisite/plan" and request.get("kind") == "group":
+            elif self.path == "/api/prerequisite/plan" and request.get("kind") in ("group", "remove-group"):
                 self.server.plans.pop("prerequisite", None)
-                self.reply(410, {"error": "The ordinary login must lack Docker access. HCM can review existing membership for removal."})
+                self.reply(410, {"error": "HCM does not change Docker group membership. Existing access is preserved."})
             elif self.path in ("/api/versions/check", "/api/models/detect"):
                 if "WSL2" in self.server.platform:
                     raise ValueError("Available on native Ubuntu only. Use the Windows companion for Windows changes.")
