@@ -69,7 +69,8 @@ def exercise(owner, state, role="local"):
         fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))))
         fixture.chmod(0o755)
         digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+        launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(ROOT / "hermes-config-manager")))
         args = ["runuser", "-u", owner.pw_name, "--", "env", f"XDG_STATE_HOME={state.parent}",
-                "xvfb-run", "-a", str(ROOT / "hermes-config-manager"), "--desktop", role,
+                "xvfb-run", "-a", str(launcher), "--desktop", role,
                 "--desktop-app", str(fixture), "--desktop-sha256", digest]
-        subprocess.run(args, check=True, timeout=90, cwd=ROOT)
+        subprocess.run(args, check=True, timeout=90, cwd=launcher.parent)
