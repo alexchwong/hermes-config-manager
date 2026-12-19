@@ -33,6 +33,7 @@ DEFAULTS = (
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 CLASSIC_PASSWORD_REQUIRED = "sudo: a password is required"
 RUST_PASSWORD_REQUIRED = "sudo-rs: authentication failed: interaction required"
+RUST_0213_PASSWORD_REQUIRED = "sudo: interactive authentication is required"
 
 
 class PasswordlessPolicy(ValueError):
@@ -737,8 +738,7 @@ def supported_listing(stdout, owner, rust=False):
     """Allow one password-required rule with the qualified ticket scope."""
     header = rf"User {re.escape(owner)} may run the following commands on [^:\n]+:\n\n"
     if rust:
-        # sudo-rs 0.2.2 scopes timestamps to the controlling terminal or parent
-        # process in RecordScope::for_process. It has no configurable global scope.
+        # Both qualified sudo-rs versions omit the defaults and source path.
         source = r"Sudoers entry:\n"
     else:
         header = (rf"Matching Defaults entries for {re.escape(owner)} on [^:\n]+:\n"
@@ -751,12 +751,22 @@ def supported_listing(stdout, owner, rust=False):
     return re.fullmatch(expression, stdout) is not None
 
 
+def policy_adapter(version):
+    """Match the version stream and exact non-interactive diagnostic as a pair."""
+    if version.returncode == 0:
+        if version.stderr.strip() == "sudo-rs 0.2.2" and not version.stdout.strip():
+            return True, RUST_PASSWORD_REQUIRED
+        if not version.stderr.strip() and re.fullmatch(
+                r"sudo-rs 0\.2\.13(?:-0ubuntu[0-9]+(?:\.[0-9]+)*)?", version.stdout.strip()):
+            return True, RUST_0213_PASSWORD_REQUIRED
+        if re.match(r"^Sudo version 1\.9\.", version.stdout):
+            return False, CLASSIC_PASSWORD_REQUIRED
+    raise ValueError("This sudo implementation has no verified policy adapter. Check sudo --version "
+                     "and look for an HCM update supporting your version. No installation commands ran.")
+
+
 def verify_policy(plan):
-    version = invoke([SUDO, "--version"], capture=True)
-    rust = version.stderr.strip() == "sudo-rs 0.2.2" and not version.stdout.strip()
-    if version.returncode != 0 or not (rust or re.match(r"^Sudo version 1\.9\.", version.stdout)):
-        raise ValueError("This sudo implementation has no verified policy adapter. Check sudo --version and ask your administrator for a supported Ubuntu sudo installation.")
-    password_required = RUST_PASSWORD_REQUIRED if rust else CLASSIC_PASSWORD_REQUIRED
+    rust, password_required = policy_adapter(invoke([SUDO, "--version"], capture=True))
     if invoke([SUDO, "-k"], capture=True).returncode:
         raise ValueError("Could not invalidate sudo authentication. Run sudo -k in Ubuntu. Check the operation result separately before retrying.")
     probe = invoke([SUDO, "-n", "true"], capture=True)

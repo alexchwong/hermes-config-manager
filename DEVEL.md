@@ -6,6 +6,8 @@ Use Python 3.12 or later on supported Ubuntu. Run `python3 -m unittest discover 
 
 With Docker available, `./tests/run-ubuntu-popup.sh` launches the production GUI under Xvfb as a disposable non-root user. The fixture uses an ephemeral password in the actual xterm prompt and checks Docker package installation with classic sudo. Run `./tests/sudo-policies-ubuntu.sh` for the policy cases, including the Ubuntu 24.04 sudo-rs 0.2.2 terminal and ticket checks. The containers are removed on exit.
 
+Run `./tests/sudo-policies-ubuntu.sh 26.04` for Ubuntu 26.04's default sudo-rs 0.2.13 policy and ticket checks.
+
 ## Browser checks
 
 With Python Playwright and Chromium installed, run these from the checkout root.

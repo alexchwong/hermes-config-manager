@@ -5,6 +5,7 @@ import pty
 import re
 import select
 import signal
+import subprocess
 import sys
 import time
 
@@ -19,6 +20,10 @@ def examine(binary, expect):
         assert expect == "password", "An unqualified fixture policy passed."
         result = privilege.invoke([privilege.SUDO, "-n", "--", *id_command], capture=True)
         assert (result.returncode, result.stdout.strip()) == (0, "0")
+        if binary == "sudo" and privilege.invoke([privilege.SUDO, "--version"], capture=True).stdout.startswith("sudo-rs "):
+            other = subprocess.run([privilege.SUDO, "-n", "true"], start_new_session=True,
+                                   env=privilege.ENV, text=True, capture_output=True, timeout=10)
+            assert other.returncode and other.stderr.strip() == privilege.RUST_0213_PASSWORD_REQUIRED
         assert privilege.invoke([privilege.SUDO, "-n", "--", "/usr/bin/true"]).returncode == 0
     except ValueError as error:
         messages = {
@@ -33,8 +38,7 @@ def examine(binary, expect):
         privilege.invoke([privilege.SUDO, "-k"], capture=True)
     if expect == "password":
         result = privilege.invoke([privilege.SUDO, "-n", "true"], capture=True)
-        password_required = (privilege.RUST_PASSWORD_REQUIRED if binary == "sudo-rs"
-                             else privilege.CLASSIC_PASSWORD_REQUIRED)
+        _, password_required = privilege.policy_adapter(privilege.invoke([privilege.SUDO, "--version"], capture=True))
         assert result.returncode and result.stderr.strip() == password_required
 
 

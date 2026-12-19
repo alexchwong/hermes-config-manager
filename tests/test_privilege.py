@@ -42,6 +42,31 @@ class PrivilegeTest(unittest.TestCase):
                 verify_policy({"actions": []})
             self.assertEqual(invoke.call_count, 1)
 
+    def test_ubuntu_2604_sudo_rs_requires_password_and_checks_cleanup(self):
+        required = result(1, stderr="sudo: interactive authentication is required\n")
+        policy = ("User operator may run the following commands on host:\n\n"
+                  "Sudoers entry:\n    RunAsUsers: ALL\n    RunAsGroups: ALL\n    Commands:\n\tALL\n")
+        plan = {"actions": [["/usr/bin/true"]], "cleanup": [["/usr/bin/id", "-u"]]}
+        for suffix in ("", "-0ubuntu1", "-0ubuntu1.2", "-0ubuntu1.3"):
+            with self.subTest(suffix=suffix), patch("hcm.privilege.pwd.getpwuid") as user, patch(
+                    "hcm.privilege.invoke", side_effect=[result(stdout=f"sudo-rs 0.2.13{suffix}\n"),
+                    result(), required, required, required, result(), result(stdout=policy)]) as invoke:
+                user.return_value.pw_name = "operator"
+                verify_policy(plan)
+                self.assertEqual(invoke.call_args_list[4].args[0], [SUDO, "-n", "-l", "--", "/usr/bin/id", "-u"])
+                self.assertEqual(invoke.call_args_list[5].args[0], [SUDO, "-v"])
+
+    def test_modern_sudo_rs_fails_closed_before_prompt(self):
+        version = result(stdout="sudo-rs 0.2.13-0ubuntu1.2\n")
+        required = result(1, stderr="sudo: interactive authentication is required\n")
+        for replies in ([result(stdout="sudo-rs 0.2.130")], [result(stdout="sudo-rs 0.2.13-custom")],
+                        [result(stdout=version.stdout, stderr="warning")], [version, result(), result()],
+                        [version, result(), result(1, stderr="unknown")], [version, result(), required, result()]):
+            with self.subTest(replies=replies), patch("hcm.privilege.invoke", side_effect=replies) as invoke:
+                with self.assertRaises(ValueError):
+                    verify_policy({"actions": [["/usr/bin/id", "-u"]]})
+                self.assertNotIn([SUDO, "-v"], [call.args[0] for call in invoke.call_args_list])
+
     def test_sudo_rs_listing_requires_single_password_required_rule(self):
         default = ("User operator may run the following commands on host:\n\n"
                    "Sudoers entry:\n    RunAsUsers: ALL\n    RunAsGroups: ALL\n"
