@@ -90,15 +90,19 @@ def role_environment(role):
     return ["HOME=/opt/data", "HERMES_WRITE_SAFE_ROOT=/opt/data:" + store]
 
 
-def run_engine(*arguments, timeout=30, payload=None):
+def run_engine(*arguments, timeout=30, payload=None, show_pull_output=False):
+    if show_pull_output and (arguments != ("image", "pull", IMAGE) or payload is not None):
+        raise ValueError("Live output is limited to the approved Hermes image pull.")
     try:
         result = subprocess.run([DOCKER, "--host", "unix:///run/docker.sock", *arguments],
-                                timeout=timeout, capture_output=True, check=False, env=ENGINE_ENV, input=payload)
+                                timeout=timeout, check=False, env=ENGINE_ENV, input=payload,
+                                stdout=None if show_pull_output else subprocess.PIPE,
+                                stderr=subprocess.STDOUT if show_pull_output else subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeRefused("The protected Docker engine did not respond. Check systemctl status docker and Docker storage space, then rescan Agents before repeating changes.") from exc
-    if result.returncode or len(result.stdout) > 2 * 1024**2:
+    if result.returncode or len(result.stdout or b"") > 2 * 1024**2:
         raise RuntimeRefused("The protected Docker operation failed. Check systemctl status docker and Docker storage space, then rescan Agents before repeating changes.")
-    return result.stdout
+    return result.stdout or b""
 
 
 def inspect(kind, name):

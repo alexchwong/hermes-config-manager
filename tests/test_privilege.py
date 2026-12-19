@@ -142,6 +142,8 @@ class PrivilegeTest(unittest.TestCase):
                       patch.object(privilege, "verify_policy"), patch.object(privilege, "invoke", side_effect=[failure, result()]) as invoke,
                       patch("builtins.input", side_effect=acknowledge) as pause):
                     self.assertEqual(privilege.run(state, code), 1)
+                    self.assertTrue(invoke.call_args_list[0].kwargs["stream_stdout"])
+                    self.assertTrue(invoke.call_args_list[0].kwargs["capture"])
                     pause.assert_called_once()
 
     @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")

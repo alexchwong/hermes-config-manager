@@ -123,6 +123,8 @@ The managed Desktop launcher currently runs the Linux Hermes Light client, inclu
 
 Use **Checks → Activity → Download report** to export operation status without command arguments or configuration contents. From the installation directory, `./hermes-config-manager --report` writes the same report under `report/`.
 
+Ubuntu package installs and the protected Hermes image download show their live command output in the administrator terminal. Keep it open until the operation finishes. Activity reports include the outcome, not a transcript of the terminal.
+
 ## Development
 
 See [DEVEL.md](DEVEL.md) for local offline tests, CI qualification and the candidate ZIP.

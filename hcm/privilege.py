@@ -719,8 +719,10 @@ def agent_sandbox_plan(state, name, nonce):
             "kind": "agent-sandbox", "name": name, "nonce": nonce, "identity": identity, "target": str(sandbox)}
 
 
-def invoke(args, capture=False, timeout=15):
-    return subprocess.run(args, env=ENV, text=True, capture_output=capture, timeout=timeout)
+def invoke(args, capture=False, timeout=15, *, stream_stdout=False):
+    return subprocess.run(args, env=ENV, text=True, timeout=timeout,
+                          stdout=subprocess.PIPE if capture and not stream_stdout else None,
+                          stderr=subprocess.PIPE if capture else None)
 
 
 def supported_listing(stdout, owner, rust=False):
@@ -877,7 +879,13 @@ def run(state, code):
             if plan["kind"] == "ssh":
                 started = True
             timeout = 3600 if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"} else 900
-            process = invoke([SUDO, "-n", "--", *action], capture=plan.get("operation") != "model-bind", timeout=timeout)
+            stream_install = action[:2] == [APT, "install"]
+            stream_managed = plan["kind"] == "managed" and plan.get("operation", "install") == "install"
+            if stream_install or stream_managed:
+                print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
+            process = invoke([SUDO, "-n", "--", *action],
+                             capture=not stream_install and plan.get("operation") != "model-bind",
+                             stream_stdout=stream_managed, timeout=timeout)
             if process.returncode:
                 failure = "administrator-step"
                 if plan["kind"] == "managed":

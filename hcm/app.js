@@ -487,7 +487,7 @@
     const guidance = plan.windowsCommand
       ? "The Windows command runs separately in PowerShell."
       : plan.diagnostics
-        ? "Enter your password only in the separate terminal window."
+        ? "Enter your password only in the separate terminal window. Keep it open until the operation finishes."
         : "Only the reviewed operation will run.";
     return (
       back("Back", cancelReview) +

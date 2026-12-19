@@ -166,7 +166,8 @@ def install(owner_state):
                 raise PermissionError("Review a service update for the existing installation.")
             managed_guard.Guard(runtime, STATE, installed_files()).check()
         try:
-            managed_runtime.run_engine("image", "pull", managed_runtime.IMAGE, timeout=900)
+            managed_runtime.run_engine("image", "pull", managed_runtime.IMAGE, timeout=900,
+                                       show_pull_output=sys.stdout.isatty())
         except managed_runtime.RuntimeRefused as error:
             raise protected_engine.EngineRefused(protected_engine.FAILURES["docker-pull"], "docker-pull") from error
         root_directory(managed_runtime.POLICY, 0o700)
