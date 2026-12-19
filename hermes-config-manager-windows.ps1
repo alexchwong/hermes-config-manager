@@ -22,6 +22,17 @@ function Get-ModelBindings {
     return @(Get-NetTCPConnection -State Listen -LocalPort 1234 -ErrorAction SilentlyContinue)
 }
 
+function Get-ManagedModelDigest([string]$path) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    $binary = [IO.File]::OpenRead($path)
+    try {
+        return [BitConverter]::ToString($hash.ComputeHash($binary)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $binary.Dispose()
+        $hash.Dispose()
+    }
+}
+
 function Get-ManagedModelIdentity([string]$source, [string]$digest) {
     $listeners = @(Get-ModelBindings)
     if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1') {
@@ -30,7 +41,7 @@ function Get-ManagedModelIdentity([string]$source, [string]$digest) {
     $process = Get-Process -Id $listeners[0].OwningProcess
     $name = if ($source -eq 'windows-lmstudio') { 'LM Studio.exe' } else { 'llmster.exe' }
     if (-not $process.Path -or [IO.Path]::GetFileName($process.Path) -ine $name -or
-        (Get-FileHash -Algorithm SHA256 -LiteralPath $process.Path).Hash -ine $digest) {
+        (Get-ManagedModelDigest $process.Path) -ine $digest) {
         throw 'The approved Windows model executable could not be verified.'
     }
     $native = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"

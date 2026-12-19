@@ -44,6 +44,7 @@ jobs:
       - shell: powershell
         run: ./tests/windows-offline.ps1
       - name: Exercise native Windows model listener and paired transport
+        shell: powershell
         run: python tests/windows_model_route.py
   ssh-activation:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
@@ -112,7 +113,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --version
           wsl.exe --set-default-version 2
-          Set-Content -LiteralPath (Join-Path $env:USERPROFILE '.wslconfig') -Value @('[wsl2]', 'networkingMode=mirrored') -Encoding ascii
           wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
           wsl.exe --distribution Ubuntu-24.04 --user root --exec uname -r
           wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r | grep -qi wsl2; test -d /mnt/wslg; printf "[boot]\nsystemd=true\n" > /etc/wsl.conf'
@@ -138,9 +138,6 @@ jobs:
             HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
           '@
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
-      - name: Route contained WSL inference to a paired native Windows fixture
-        timeout-minutes: 7
-        run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
       - name: Stop the WSL2 distro and shut down its VM
         timeout-minutes: 2
         run: |
@@ -152,3 +149,11 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
+      - name: Route contained WSL inference to a paired native Windows fixture
+        timeout-minutes: 9
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Content -LiteralPath (Join-Path $env:USERPROFILE '.wslconfig') -Value @('[wsl2]', 'networkingMode=mirrored') -Encoding ascii
+          wsl.exe --shutdown
+          wsl.exe --distribution Ubuntu-24.04 --user root --exec systemctl start hermes-config-manager.service
+          python tests/windows_model_route.py --powershell pwsh.exe --installed-wsl Ubuntu-24.04 hcm-browser-owner

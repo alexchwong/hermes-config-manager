@@ -21,3 +21,17 @@ try { [void](Merge-Mirrored "[wsl2]`nnetworkingMode=NAT`nnetworkingMode=mirrored
 catch { $refused = $true }
 if (-not $refused) { throw 'An ambiguous networkingMode directive was accepted.' }
 Write-Output 'PASS: PowerShell parse, preserving merge, repeat and duplicate-key refusal'
+
+$digestAst = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-ManagedModelDigest'
+}, $true)
+. ([scriptblock]::Create($digestAst.Extent.Text))
+$fixture = [IO.Path]::GetTempFileName()
+try {
+    [IO.File]::WriteAllBytes($fixture, [byte[]](97, 98, 99))
+    $known = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    if ((Get-ManagedModelDigest $fixture) -cne $known) { throw 'The reviewed model binary digest is incorrect.' }
+} finally {
+    [IO.File]::Delete($fixture)
+}
+Write-Output 'PASS: native relay binary digest'
