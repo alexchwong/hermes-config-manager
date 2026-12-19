@@ -23,27 +23,27 @@ from hcm.workspace import private_directory
 
 
 def refuse_unreadable_tree(_):
-    raise ValueError("The selected tree could not be fully inspected.")
+    raise ValueError("The selected tree could not be fully inspected. Review inaccessible entries, links and nested mounts. Back up external files separately before maintenance.")
 
 
 def safe_tree(home, target):
     if target == home or home not in target.parents or target.resolve(strict=True) != target or not target.is_dir():
-        raise ValueError("The selected tree is outside its canonical user path.")
+        raise ValueError("The selected tree is outside its canonical user path. Review inaccessible entries, links and nested mounts. Back up external files separately before maintenance.")
     for mount in confinement.mount_paths():
         if mount == target or target in mount.parents:
-            raise ValueError("The selected tree contains a mount.")
+            raise ValueError("The selected tree contains a mount. Review inaccessible entries, links and nested mounts. Back up external files separately before maintenance.")
     visited = 0
     for directory, directories, files in os.walk(target, followlinks=False, onerror=refuse_unreadable_tree):
         visited += len(directories) + len(files)
         if visited > 10000:
-            raise ValueError("The selected tree exceeds the inspection limit.")
+            raise ValueError("The selected tree exceeds the inspection limit. Review inaccessible entries, links and nested mounts. Back up external files separately before maintenance.")
         for component in (*directories, *files):
             path = Path(directory) / component
             item = path.lstat()
             if path.is_symlink() or not (stat.S_ISREG(item.st_mode) or stat.S_ISDIR(item.st_mode)):
-                raise ValueError("The selected tree contains a symlink or special file.")
+                raise ValueError("The selected tree contains a symlink or special file. Review inaccessible entries, links and nested mounts. Back up external files separately before maintenance.")
             if path.name.lower() == "models" or path.suffix.lower() in {".gguf", ".safetensors"}:
-                raise ValueError("The selected tree contains model data.")
+                raise ValueError("The selected tree contains model data. Back up or relocate models using the model application before removing the profile.")
     info = target.lstat()
     return [info.st_dev, info.st_ino, info.st_uid]
 
@@ -53,7 +53,7 @@ def container_targets(name, expected, profile=None, image=None):
                  "--filter", f"label=hermes-profile={name}", "--format", "{{.ID}}"])
     if ids is None:
         if Path("/var/run/docker.sock").exists() or expected and expected["backend"] == "docker":
-            raise ValueError("The local Docker engine could not confirm the profile's container state.")
+            raise ValueError("The local Docker engine could not confirm the profile's container state. Review Docker status and verify which containers belong to the profile before removal.")
         return []
     matches = ids.splitlines()
     if not matches:
@@ -61,10 +61,10 @@ def container_targets(name, expected, profile=None, image=None):
     if len(matches) != 1 or not expected or expected["backend"] != "docker" or not re.fullmatch(
         r"[a-f0-9]{64}", matches[0]
     ):
-        raise ValueError("Container ownership cannot be matched unambiguously to this profile.")
+        raise ValueError("Container ownership cannot be matched unambiguously to this profile. Review Docker status and verify which containers belong to the profile before removal.")
     raw = query([*ENGINE, "container", "inspect", "--format", "{{json .}}", matches[0]])
     if not raw:
-        raise ValueError("The matching container could not be inspected.")
+        raise ValueError("The matching container could not be inspected. Review Docker status and verify which containers belong to the profile before removal.")
     inspected = json.loads(raw)
     confinement.inspect_runtime(inspected, expected, name, os.getuid(), os.getgid(), image, profile)
     return [{"id": matches[0], "running": bool(inspected["State"]["Running"])}]
@@ -75,14 +75,14 @@ def safe_profile(home, state, name):
         raise ValueError("Choose an existing named profile.")
     path = home / ".hermes/profiles" / name
     if path.resolve(strict=True) != path or not path.is_dir() or path.stat().st_uid != os.getuid():
-        raise ValueError("The profile folder is outside the supported user-owned layout.")
+        raise ValueError("The profile folder is outside the supported user-owned layout. Review the profile and its original owner-controlled folder before continuing.")
     record = state / f"agent-{name}.json"
     try:
         entry = json.loads(confinement.private_text(record, 32768))
     except FileNotFoundError:
         entry = None
     if entry is not None and (entry.get("name") != name or entry.get("status") not in {"verified", "login pending"}):
-        raise ValueError("The profile has an incomplete or inconsistent operation record.")
+        raise ValueError("The profile has an incomplete or inconsistent operation record. Review the previous operation and private backup before changing the profile.")
     return path, record, entry
 
 
@@ -102,7 +102,7 @@ def preview(home, state, action, data):
     if entry:
         workspace = Path(entry["workspace"])
         if home not in workspace.parents or workspace.resolve(strict=True) != workspace:
-            raise ValueError("The recorded workspace path is outside the supported boundary.")
+            raise ValueError("The recorded workspace path is outside the supported boundary. Review the profile and its original owner-controlled folder before continuing.")
         mode = entry["mode"]
         expected = confinement.settings(name, mode, workspace, image=entry.get("image", confinement.IMAGE))
         own = confinement.agent_directory(workspace, name, mode)
@@ -116,14 +116,14 @@ def preview(home, state, action, data):
             "argv": []}
     if action == "modify":
         if not entry:
-            raise ValueError("A mode change needs an app-recorded workspace and confinement policy.")
+            raise ValueError("A mode change needs an app-recorded workspace and confinement policy. Configure the workspace and apply the approved Docker policy first.")
         repair = data.get("repair", False)
         if type(repair) is not bool:
             raise ValueError("Choose a supported profile modification.")
         new_mode, role, rules = (mode, None, None) if repair else (
             data.get("mode"), data.get("role"), data.get("rules"))
         if repair and mode not in ("docker", "cloud"):
-            raise ValueError("Mount repair requires a confined Docker profile.")
+            raise ValueError("Mount repair requires a confined Docker profile. Configure the workspace and apply the approved Docker policy first.")
         if (new_mode not in ("docker", "cloud")
                 or (new_mode == "cloud") != (mode == "cloud")
                 or any(text is not None and (not isinstance(text, str) or len(text) > 4096 or "\x00" in text)
@@ -170,12 +170,12 @@ def preview(home, state, action, data):
             if (base / f"hermes-gateway-{name}.service").exists():
                 raise ValueError("Remove the profile's installed gateway service through maintenance first.")
         if os.path.lexists(home / ".local/bin" / name):
-            raise ValueError("The profile has a wrapper that requires separate identification before deletion.")
+            raise ValueError("The profile has a wrapper that requires separate identification before deletion. Preserve external files and identify the custom launcher and workspace before deletion.")
         selected = dispatch.configuration(home)
         if any(item.get("unknown") or name in (item["selected"] or []) for item in selected):
             raise ValueError("Remove this profile from the explicit Kanban lists before deleting it.")
         if data["workspace"] and own is None:
-            raise ValueError("The workspace of this externally managed profile could not be identified safely.")
+            raise ValueError("The workspace of this externally managed profile could not be identified safely. Preserve external files and identify the custom launcher and workspace before deletion.")
         workspace_identity = safe_tree(home, own) if data["workspace"] else None
         gateways = dispatch.running_gateways(dispatch.homes(home))
         default_running = GATEWAY_UNIT in gateways
@@ -190,7 +190,7 @@ def preview(home, state, action, data):
                               if default_running else "")
                            + (" Delete its workspace data." if data["workspace"] else " Keep its workspace data."))
     else:
-        raise ValueError("Unknown profile maintenance operation.")
+        raise ValueError("Unknown profile maintenance operation. Refresh the profile and choose an available action.")
     return plan
 
 
@@ -199,7 +199,7 @@ def paused_profile(home, profile, plan, changes):
     marker = profile / "gateway.parked"
     was_parked = os.path.lexists(marker)
     if was_parked and (not marker.is_file() or marker.is_symlink()):
-        raise ValueError("The gateway pause marker has an unexpected identity.")
+        raise ValueError("The gateway pause marker has an unexpected identity. Close active sessions and verify the gateway process has stopped before continuing. Preserve lock files until verified.")
     if not was_parked:
         descriptor = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
         os.close(descriptor)
@@ -222,7 +222,7 @@ def paused_profile(home, profile, plan, changes):
                 stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=40,
             )
             if process.returncode:
-                raise ValueError("Hermes could not pause the profile safely.")
+                raise ValueError("Hermes could not pause the profile safely. Close active sessions and stop the profile gateway before repeating maintenance.")
         for _ in range(170):
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -230,7 +230,7 @@ def paused_profile(home, profile, plan, changes):
             except BlockingIOError:
                 time.sleep(.2)
         else:
-            raise ValueError("A running gateway still owns this profile.")
+            raise ValueError("A running gateway still owns this profile. Close active sessions and verify the gateway process has stopped before continuing. Preserve lock files until verified.")
         if plan["action"] == "delete":
             # Vendor deletion takes the same lock. The parked marker remains in place.
             fcntl.flock(handle, fcntl.LOCK_UN)
@@ -248,7 +248,7 @@ def paused_profile(home, profile, plan, changes):
                 except (OSError, ValueError):
                     restore_failed = True
             if restore_failed:
-                raise ValueError("Profile restoration could not be verified. The profile remains parked.") from error
+                raise ValueError("Profile restoration could not be verified. The profile remains parked. Compare the profile with its private backup before reactivating it.") from error
             raise
     finally:
         if handle is not None:
@@ -263,14 +263,14 @@ def remove_containers(plan):
         identity = container["id"]
         changed = query([*ENGINE, "container", "inspect", "--format", "{{.State.Running}}", identity])
         if changed != str(container["running"]).lower():
-            raise ValueError("A container changed running state after preview.")
+            raise ValueError("A container changed running state after preview. Refresh container status and finish sandbox removal before deleting the profile.")
         if changed == "true":
             subprocess.run([*ENGINE, "stop", identity], check=True, capture_output=True, timeout=30)
         if query([*ENGINE, "container", "inspect", "--format", "{{.State.Running}}", identity]) != "false":
-            raise ValueError("A profile container did not stop.")
+            raise ValueError("A profile container did not stop. Refresh container status and finish sandbox removal before deleting the profile.")
         subprocess.run([*ENGINE, "rm", identity], check=True, capture_output=True, timeout=30)
         if query([*ENGINE, "ps", "-a", "--no-trunc", "--filter", f"id={identity}", "--format", "{{.ID}}"]) != "":
-            raise ValueError("The container's removal could not be verified.")
+            raise ValueError("The container's removal could not be verified. Refresh container status and finish sandbox removal before deleting the profile.")
 
 
 @contextmanager
@@ -282,17 +282,17 @@ def pause_default_gateway(plan):
         finally:
             dispatch.service_action("start", GATEWAY_UNIT)
             if query([*USER_SYSTEMCTL, "is-active", GATEWAY_UNIT]) != "active":
-                raise ValueError("The default gateway could not be verified after profile deletion.")
+                raise ValueError("The default gateway could not be verified after profile deletion. Check the remaining profiles and gateway configuration before restarting it.")
     else:
         yield
 
 
 def run(home, state, plan, operation):
-    result = {"status": "failed", "message": "Profile maintenance stopped. Inspect the current state."}
+    result = {"status": "failed", "message": "Profile maintenance stopped. Inspect the current state. Check profile, gateway and backup status before repeating any steps."}
     changes = []
     try:
         if preview(home, state, plan["action"], plan) != plan:
-            raise ValueError("The profile, selected files or gateway state changed after preview.")
+            raise ValueError("The profile, selected files or gateway state changed after preview. Rescan the profile and review a new plan after other edits finish.")
         profile = Path(plan["profile"])
         with pause_default_gateway(plan), paused_profile(home, profile, plan, changes):
             remove_containers(plan)
@@ -301,18 +301,18 @@ def run(home, state, plan, operation):
                 result = {"status": "verified", "message": "The profile is parked. Preview the separate sandbox removal terminal batch."}
             elif plan["action"] == "delete":
                 if safe_tree(home, profile) != plan["identity"]:
-                    raise ValueError("The profile tree changed before deletion.")
+                    raise ValueError("The profile tree changed before deletion. Rescan the profile and review a new plan after other edits finish.")
                 status, _ = run_bounded(
                     ["/usr/bin/setpriv", "--no-new-privs", *plan["argv"]], home=home,
                     env=vendor_environment(home, home / ".hermes"), timeout=80)
                 if profile.exists():
-                    raise ValueError("The vendor command could not remove the profile folder.")
+                    raise ValueError("The vendor command could not remove the profile folder. Check for files still in use and confirm a backup exists before cleanup.")
                 if status:
-                    raise ValueError("The profile folder was removed, but Hermes returned an incomplete removal result.")
+                    raise ValueError("The profile folder was removed, but Hermes returned an incomplete removal result. Rescan remaining registrations rather than repeating deletion.")
                 if plan["workspace"]:
                     workspace = Path(plan["workspacePath"])
                     if safe_tree(home, workspace) != plan["workspaceIdentity"]:
-                        raise ValueError("The workspace changed and was kept.")
+                        raise ValueError("The workspace changed and was kept. Review the preserved folder and back it up before separate cleanup.")
                     shutil.rmtree(workspace)
                 record.unlink(missing_ok=True)
                 (state / f"folders-{plan['name']}.json").unlink(missing_ok=True)
@@ -337,7 +337,7 @@ def run(home, state, plan, operation):
                     old = read_optional(target)
                     digest = plan["config"] if target == config else plan["files"][str(target)]
                     if (None if old is None else hashlib.sha256(old.encode()).hexdigest()) != digest:
-                        raise ValueError("An agent file changed after preview.")
+                        raise ValueError("An agent file changed after preview. Rescan the profile and review a new plan after other edits finish.")
                     mode = stat.S_IMODE(target.lstat().st_mode) if old is not None else 0o600
                     if old is not None:
                         write_file(backup / target.name, old.encode(), 0o600)
@@ -373,18 +373,18 @@ def sandbox_identity(home, state, name):
         info = json.loads(pid_file)
         pid = info.get("pid") if isinstance(info, dict) else info
         if type(pid) is not int or pid <= 0 or Path(f"/proc/{pid}").exists():
-            raise ValueError("The parked profile still has a running or unverified gateway.")
+            raise ValueError("The parked profile still has a running or unverified gateway. Close active sessions and verify the gateway process has stopped before continuing. Preserve lock files until verified.")
     expected = confinement.settings(name, entry["mode"], Path(entry["workspace"]),
                                     image=entry.get("image", confinement.IMAGE)) if entry else None
     if container_targets(name, expected, profile, entry.get("imageId") if entry else None):
-        raise ValueError("The profile still has a Docker container.")
+        raise ValueError("The profile still has a Docker container. Refresh container status and finish sandbox removal before deleting the profile.")
     lock = profile / "gateway.lock"
     if os.path.lexists(lock):
         descriptor = os.open(lock, os.O_NOFOLLOW | os.O_RDONLY)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("A running process still holds the profile gateway lock.") from None
+            raise ValueError("A running process still holds the profile gateway lock. Close active sessions and verify the gateway process has stopped before continuing. Preserve lock files until verified.") from None
         finally:
             os.close(descriptor)
     sandbox = profile / "sandboxes"

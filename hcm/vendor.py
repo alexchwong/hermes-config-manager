@@ -31,15 +31,15 @@ def upgrade_checkout(home):
         for path, meta in ((launcher, launcher.lstat()), (target, target.stat())):
             if (meta.st_uid != os.getuid() or not os.access(path, os.X_OK)
                     or not (stat.S_ISLNK(meta.st_mode) or stat.S_ISREG(meta.st_mode) and not meta.st_mode & 0o022)):
-                raise ValueError("The Hermes launcher or its executable is not owner-controlled.")
+                raise ValueError("The Hermes launcher or its executable is not owner-controlled. Check launcher ownership with your administrator or select your own installation.")
             identity.append([meta.st_dev, meta.st_ino, meta.st_ctime_ns])
         git = ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(checkout)]
         head = discovery.query([*git, "rev-parse", "HEAD"])
         changes = discovery.query([*git, "status", "--porcelain", "--untracked-files=normal"])
         if not head:
-            raise ValueError("HCM could not identify the Hermes checkout's current revision.")
+            raise ValueError("HCM could not identify the Hermes checkout's current revision. Verify the original Git checkout and its source before updating.")
     except (OSError, RuntimeError) as error:
-        raise ValueError("HCM could not verify the Hermes source checkout.") from error
+        raise ValueError("HCM could not verify the Hermes source checkout. Verify the original Git checkout and its source before updating.") from error
     return launcher, checkout, head, identity, changes != ""
 
 
@@ -114,7 +114,7 @@ def upgrade(home, plan, record):
     from hcm import versions
     from hcm.agents import vendor_environment
 
-    result = {"status": "failed", "message": "Hermes upgrade could not be verified."}
+    result = {"status": "failed", "message": "Hermes upgrade could not be verified. Run hermes --version and hermes doctor before starting gateways."}
     try:
         if local_upgrade_plan(home, plan["stableReleaseSeen"]) != plan:
             raise ValueError("The checkout or terminal changed. Review a new plan.")
@@ -124,13 +124,13 @@ def upgrade(home, plan, record):
         env["PATH"] = str(home / ".local/bin") + ":" + env["PATH"]
         status = run_upgrade_terminal(home, plan["terminal"], plan["argv"], env, record.parent)
         if status is None or status == 130:
-            result.update(status="interrupted", message="The Hermes updater was interrupted or the terminal closed before it reported completion.")
+            result.update(status="interrupted", message="The Hermes updater was interrupted or the terminal closed before it reported completion. Rescan and run hermes --version before starting another update.")
             return
         if status:
             raise ValueError(f"Hermes update exited with status {status}. Check the installation before retrying.")
         observed = versions.hermes_version(Path(plan["path"]))
         if not observed:
-            raise ValueError("Hermes update finished, but HCM could not verify the installed version.")
+            raise ValueError("Hermes update finished, but HCM could not verify the installed version. Run hermes --version and hermes doctor before starting gateways.")
         if observed == plan["installedVersion"]:
             result.update(status="unchanged", message=f"Hermes update finished. The reported version is still {observed}.")
         else:
@@ -154,10 +154,13 @@ def installer_plan(paths):
     status = subprocess.run(["/usr/bin/dpkg-query", "--show", "--showformat=${db:Status-Status}",
                              "libatomic1"], capture_output=True, timeout=5, check=False)
     if status.returncode or status.stdout != b"installed":
-        raise ValueError("Install the Ubuntu libatomic1 prerequisite before running this installer.")
-    if any(shutil.which(name, path="/usr/bin:/usr/sbin") is None
-           for name in ("setpriv", "bash", "git", "curl", "tar", "sha256sum")):
-        raise ValueError("The reviewed installer prerequisites are unavailable.")
+        raise ValueError("Install libatomic1 in Ubuntu with sudo apt install libatomic1, then retry installation.")
+    packages = {"setpriv": "util-linux", "bash": "bash", "git": "git", "curl": "curl",
+                "tar": "tar", "sha256sum": "coreutils"}
+    missing = [name for name in packages if not shutil.which(name, path="/usr/bin:/usr/sbin")]
+    if missing:
+        install = " ".join(packages[name] for name in missing)
+        raise ValueError(f"Missing installer tools: {', '.join(missing)}. In Ubuntu run sudo apt install {install}, then retry.")
     return {"url": URL, "sha256": DIGEST,
             "argv": ["/usr/bin/setpriv", "--no-new-privs", "/bin/bash", "<verified installer>", *ARGS],
             "paths": [str(path) for path in paths],
@@ -197,7 +200,7 @@ def prepared_installer(home, state):
         with urllib.request.urlopen(URL, timeout=30) as response:
             source = response.read(256 * 1024 + 1)
         if hashlib.sha256(source).hexdigest() != DIGEST:
-            raise ValueError("Installer digest changed. This version requires qualification before execution.")
+            raise ValueError("Installer digest changed. This version requires qualification before execution. Do not run this installer. Check for a trusted HCM update.")
         installer = root / "installer.sh"
         installer.write_bytes(source)
         installer.chmod(0o600)
@@ -210,24 +213,24 @@ def install_prepared(home, approved, installer, env):
     status, _ = run_bounded([*approved["argv"][:3], str(installer), *approved["argv"][4:]],
                             home=home, env=env, timeout=900)
     if status:
-        raise ValueError(f"Installer exited with status {status}. Inspect discovered Hermes assets.")
+        raise ValueError(f"Installer exited with status {status}. Inspect discovered Hermes assets. Rescan the launcher and source directory before repeating installation.")
     launcher = str(home / ".local/bin/hermes")
     command = ["/usr/bin/setpriv", "--no-new-privs", launcher]
     status, version = run_bounded([*command, "--version"], home=home, env=env, timeout=30, capture=True)
     if status or not version:
-        raise ValueError("Hermes version check failed after installation.")
+        raise ValueError("Hermes version check failed after installation. Run hermes --version and hermes doctor before starting gateways.")
     status, diagnostics = run_bounded([*command, "doctor"], home=home, env=env, timeout=90, capture=True)
     if status == 1:
         findings = re.search(rb"Found ([0-9]+) issue\(s\) to address:", diagnostics or b"")
         if findings is not None:
             return version, int(findings.group(1))
     if status:
-        raise ValueError("Hermes is installed, but its doctor command failed before reporting a result.")
+        raise ValueError("Hermes is installed, but its doctor command failed before reporting a result. Run hermes doctor in Ubuntu and resolve any reported issues before starting a gateway.")
     return version, None
 
 
 def install(home, approved, record):
-    result = {"status": "failed", "message": "Installer interrupted. Inspect discovered Hermes assets."}
+    result = {"status": "failed", "message": "Installer interrupted. Inspect discovered Hermes assets. Rescan the launcher and source directory before repeating installation."}
     try:
         if plan(home) != approved:
             raise ValueError("Installer preconditions changed. Review a new plan.")
@@ -244,6 +247,6 @@ def install(home, approved, record):
     except ValueError as error:
         result["message"] = str(error)
     except (OSError, subprocess.SubprocessError):
-        result["message"] = "Installer download, execution or verification failed. Run discovery before retrying."
+        result["message"] = "Installer download, execution or verification failed. Run discovery before retrying. Check network access, disk space and any partially installed files."
     finally:
         write_record(record, result)

@@ -54,7 +54,7 @@ def fetch(host, path, method="GET"):
                 body = response.read(262145)
                 if len(body) <= 262144:
                     return body.decode("utf-8")
-            raise ValueError("Release metadata unavailable.")
+            raise ValueError("Release metadata unavailable. Check internet access and refresh the update check.")
     finally:
         connection.close()
 
@@ -132,11 +132,11 @@ def studio_owner_path(path, *, directory):
     info = path.lstat()
     valid_type = stat.S_ISDIR if directory else stat.S_ISREG
     if not valid_type(info.st_mode) or path.resolve(strict=True) != path:
-        raise ValueError(f"{path} must be a real {kind}, not a symlink or redirected path.")
+        raise ValueError(f"{path} must be a real {kind}, not a symlink or redirected path. Choose a writable private folder in your Linux home without links or shared write access.")
     if info.st_uid != os.getuid():
-        raise ValueError(f"{path} is not owned by your user.")
+        raise ValueError(f"{path} is not owned by your user. Choose a writable private folder in your Linux home without links or shared write access.")
     if info.st_mode & stat.S_IWOTH:
-        raise ValueError(f"{path} is writable by other users.")
+        raise ValueError(f"{path} is writable by other users. Choose a writable private folder in your Linux home without links or shared write access.")
     if info.st_mode & stat.S_IWGRP:
         # On Linux the group permission bits include the POSIX ACL mask. A
         # writable mask can give a named principal write access as well.
@@ -144,11 +144,11 @@ def studio_owner_path(path, *, directory):
             os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
         except OSError as error:
             if error.errno not in (errno.ENODATA, errno.ENOTSUP):
-                raise ValueError(f"Could not verify access permissions for {path}.") from error
+                raise ValueError(f"Could not verify access permissions for {path}. Choose a writable private folder in your Linux home without links or shared write access.") from error
         else:
-            raise ValueError(f"{path} has an access ACL with a writable group mask.")
+            raise ValueError(f"{path} has an access ACL with a writable group mask. Choose a writable private folder in your Linux home without links or shared write access.")
         if not private_user_group(info.st_uid, info.st_gid):
-            raise ValueError(f"{path} is writable by a shared or unverified group.")
+            raise ValueError(f"{path} is writable by a shared or unverified group. Choose a writable private folder in your Linux home without links or shared write access.")
     return info
 
 
@@ -161,9 +161,9 @@ def upgrade_directory(home):
             studio_owner_path(directory, directory=True)
             destination = directory
         if not os.access(destination, os.W_OK | os.X_OK):
-            raise ValueError(f"Your user cannot write to {destination}.")
+            raise ValueError(f"Your user cannot write to {destination}. Choose a writable private folder in your Linux home without links or shared write access.")
     except (OSError, RuntimeError) as error:
-        raise ValueError(f"Could not verify the AppImage destination at {directory}.") from error
+        raise ValueError(f"Could not verify the AppImage destination at {directory}. Choose a writable private folder in your Linux home without links or shared write access.") from error
     return directory
 
 
@@ -194,12 +194,12 @@ def studio_remove_plan(home, path):
 
     copy = studio_copy(home, path)
     if not copy or not Path("/usr/bin/gio").is_file():
-        raise ValueError("This AppImage is not eligible for Move to Trash.")
+        raise ValueError("This AppImage is not eligible for Move to Trash. Review the original owner-controlled file in your file manager before moving it.")
     observed = inference_runtime(os.getuid(), installation_details(studio_paths(home)), {})["studio"]
     if observed["runtime"] != "stopped":
         raise ValueError("Close LM Studio first. HCM must verify it is stopped before moving an AppImage.")
     if studio_copy(home, path) != copy:
-        raise ValueError("The AppImage changed while checking for running processes.")
+        raise ValueError("The AppImage changed while checking for running processes. Refresh the installed copies and review the selection again.")
     return {**copy, "effect": "Move only this AppImage to Trash. Keep models, settings, and other installations."}
 
 
@@ -209,7 +209,7 @@ def apply_studio_remove(home, plan):
     result = subprocess.run(["/usr/bin/gio", "trash", "--", plan["path"]],
                             capture_output=True, timeout=15, check=False)
     if result.returncode or os.path.lexists(plan["path"]):
-        raise ValueError("Could not verify that the selected copy moved to Trash. No permanent deletion was attempted.")
+        raise ValueError("Could not verify that the selected copy moved to Trash. No permanent deletion was attempted. Check the original location and Trash before repeating the move.")
     return {"status": "verified", "message": "The selected AppImage moved to Trash."}
 
 
@@ -229,7 +229,7 @@ def studio_plan(home, expected):
         raise ValueError("The published AppImage checksum is unavailable. Use the official download instead.")
     destination = directory / Path(path).name
     if os.path.lexists(destination):
-        raise ValueError("That AppImage path already exists. HCM will not replace it.")
+        raise ValueError("That AppImage path already exists. HCM will not replace it. Review the existing copy and rename it if appropriate before downloading another.")
     return {"effect": "Download and verify the new AppImage alongside existing installations. Do not launch it or change shortcuts.",
             "installedVersion": installed, "targetVersion": release, "artifact": path,
             "url": "https://" + STUDIO_HOST + path, "sha512": checksum.lower(), "path": str(destination)}
@@ -244,11 +244,11 @@ def download_appimage(path, stream):
         connection.request("GET", path, headers={"User-Agent": "Hermes-Config-Manager"})
         with connection.getresponse() as response:
             if response.status != 200:
-                raise ValueError("The pinned AppImage download was unavailable.")
+                raise ValueError("The pinned AppImage download was unavailable. Refresh the release check, verify network access or use the official vendor download.")
             while block := response.read1(1024 * 1024):
                 remaining -= len(block)
                 if remaining < 0 or time.monotonic() > deadline:
-                    raise ValueError("The AppImage download exceeded its size or time limit.")
+                    raise ValueError("The AppImage download exceeded its size or time limit. Refresh the release check, verify network access or use the official vendor download.")
                 digest.update(block)
                 stream.write(block)
     finally:
@@ -259,7 +259,7 @@ def download_appimage(path, stream):
 def apply_studio(home, plan, record):
     from hcm.privilege import write_record
 
-    result = {"status": "failed", "message": "LM Studio upgrade did not complete."}
+    result = {"status": "failed", "message": "LM Studio upgrade did not complete. Check network access, disk space and existing files in the destination, then refresh installed versions."}
     try:
         if studio_plan(home, plan["targetVersion"]) != plan:
             raise ValueError("The AppImage plan changed. Review a new plan.")
@@ -271,7 +271,7 @@ def apply_studio(home, plan, record):
             with partial.open("xb") as stream:
                 checksum = download_appimage(plan["artifact"], stream)
             if checksum != plan["sha512"]:
-                raise ValueError("The AppImage failed checksum verification. Nothing was installed.")
+                raise ValueError("The AppImage failed checksum verification. Nothing was installed. Do not run the file. Download a fresh verified copy from the vendor.")
             partial.chmod(0o700)
             upgrade_directory(home)
             os.link(partial, plan["path"])
@@ -279,6 +279,6 @@ def apply_studio(home, plan, record):
     except ValueError as error:
         result["message"] = str(error)
     except (OSError, http.client.HTTPException):
-        result["message"] = "The AppImage could not be downloaded or saved without replacing an existing file."
+        result["message"] = "The AppImage could not be downloaded or saved without replacing an existing file. Check network access, disk space and existing files in the destination, then refresh installed versions."
     finally:
         write_record(record, result)

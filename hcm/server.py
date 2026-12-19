@@ -1,5 +1,6 @@
 """Local browser entry point and confirmed workspace operations."""
 import argparse
+import errno
 import hmac
 import json
 import fcntl
@@ -19,6 +20,28 @@ from hcm import maintenance, models, profile_management, services, ssh_setup, ve
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, managed_plan, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
+
+
+def sudo_terminal():
+    terminal = shutil.which("xterm")
+    if not terminal:
+        raise ValueError("HCM cannot find xterm for the sudo password prompt. "
+                         "In an Ubuntu terminal run sudo apt install xterm, then retry this operation.")
+    return terminal
+
+
+def operation_error(error):
+    if isinstance(error, ValueError):
+        return str(error)
+    if isinstance(error, PermissionError):
+        return "Access denied. Check ownership and permissions with the installation owner, then rescan."
+    if isinstance(error, FileNotFoundError):
+        return "A required file or program is missing. Rescan the installation and check prerequisites."
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        return "The operation timed out. Check service status and Activity before repeating it."
+    if getattr(error, "errno", None) == errno.ENOSPC:
+        return "Storage is full. Check df -h in Ubuntu, free space and rescan before retrying."
+    return "The operation failed. Check Activity and rescan the affected component before repeating any steps."
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -89,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, HTTPException):
                     self.close_connection = True
         except (OSError, ValueError, HTTPException):
-            self.reply(503, {"error": "The protected file service is unavailable."})
+            self.reply(503, {"error": "The protected file service is unavailable. Check protected service setup in Agents, then reopen the File Browser."})
 
     def allowed(self, api=False):
         if self.headers.get_all("Host") != [self.server.authority]:
@@ -105,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.allowed(self.path.startswith("/api/")):
-            self.reply(403, {"error": "Request refused."})
+            self.reply(403, {"error": "Request refused. Reopen the private launch URL from the running HCM terminal."})
             return
         if self.path.startswith("/api/files/"):
             self.file_browser()
@@ -122,12 +145,12 @@ class Handler(BaseHTTPRequestHandler):
                            "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result", "/api/docker-remove/result", "/api/ssh-remove/result", "/api/legacy-model-migrate/result", "/api/legacy-gateway-migrate/result"):
             job = self.server.popup
             if job is None:
-                self.reply(404, {"error": "No installation started in this session."})
+                self.reply(404, {"error": "No installation started in this session. Rescan the affected components before repeating the operation."})
                 return
             process, record = job
             result = json.loads(record.read_text())
             if process.poll() is not None and result["status"] == "pending":
-                result.update(status="interrupted", message="Terminal closed before the result was verified.")
+                result.update(status="interrupted", message="Terminal closed before the result was verified. Some steps may have finished. Rescan and check Activity before retrying.")
             initial_steps = result.get("plan", {}).get("actions", [])
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
@@ -135,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result"):
             job = self.server.vendor_job
             if job is None:
-                self.reply(404, {"error": "No user operation started in this session."})
+                self.reply(404, {"error": "No user operation started in this session. Rescan the affected components before repeating the operation."})
                 return
             result = json.loads(job[1].read_text())
             self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running.")})
@@ -163,19 +186,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, inventory.scan(self.server.workspace.home, self.server.workspace.state,
                                                self.server.platform))
             except (OSError, ValueError, RuntimeError):
-                self.reply(409, {"error": "The installation inventory could not be read. Check directory permissions."})
+                self.reply(409, {"error": "The installation inventory could not be read. Check directory permissions. Check that your account can read the installation and HCM settings directories, then rescan."})
         elif self.path == "/api/maintenance/assets":
             self.reply(200, maintenance.detected_assets(self.server.workspace.home, self.server.workspace.state))
         elif self.path == "/api/maintenance":
             try:
                 self.reply(200, {"backups": maintenance.inventory(self.server.workspace.state)})
             except (OSError, ValueError):
-                self.reply(409, {"error": "The backup inventory could not be read."})
+                self.reply(409, {"error": "The backup inventory could not be read. Check access to the backup directory and review unfinished maintenance before deleting backups."})
         elif self.path == "/api/models":
             try:
                 self.reply(200, models.status(self.server.workspace.state))
             except (OSError, ValueError):
-                self.reply(409, {"error": "The selected model source could not be read."})
+                self.reply(409, {"error": "The selected model source could not be read. Check the model installation, then refresh Models and select the source again."})
         elif self.path in ("/api/agents/dispatch", "/api/agents/privacy"):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
@@ -187,11 +210,11 @@ class Handler(BaseHTTPRequestHandler):
                 "pending": self.server.workspace.pending() + pending_operations(self.server.workspace.state),
             })
         else:
-            self.reply(404, {"error": "Unknown route."})
+            self.reply(404, {"error": "Unknown route. Reload the page from the current HCM launch URL."})
 
     def do_POST(self):
         if not self.allowed(api=True):
-            self.reply(403, {"error": "Request refused."})
+            self.reply(403, {"error": "Request refused. Reopen the private launch URL from the running HCM terminal."})
             return
         if self.path.startswith("/api/files/"):
             self.file_browser()
@@ -199,21 +222,21 @@ class Handler(BaseHTTPRequestHandler):
         # A response can reach a client just before the previous handler
         # releases this lock. Give that handler time to finish its cleanup.
         if not self.server.lock.acquire(timeout=0.2):
-            self.reply(409, {"error": "Another change is in progress."})
+            self.reply(409, {"error": "Another change is in progress. Wait for the current operation to finish before starting another."})
             return
         try:
             if self.server.popup and self.server.popup[0].poll() is None:
-                self.reply(409, {"error": "A privileged terminal is running."})
+                self.reply(409, {"error": "A privileged terminal is running. Complete or cancel the operation in the open terminal first."})
                 return
             if self.server.vendor_job and self.server.vendor_job[0].is_alive():
-                self.reply(409, {"error": "A user operation is in progress."})
+                self.reply(409, {"error": "A user operation is in progress. Wait for the current operation to finish before starting another."})
                 return
             length = int(self.headers.get("Content-Length", "0"))
             if not (0 < length <= 8192) or self.headers.get("Content-Type") != "application/json":
-                raise ValueError("Expected a small JSON request.")
+                raise ValueError("Expected a small JSON request. Reload HCM and submit the form again.")
             request = json.loads(self.rfile.read(length))
             if not isinstance(request, dict):
-                raise ValueError("Expected a JSON object.")
+                raise ValueError("Expected a JSON object. Reload HCM and submit the form again.")
             if self.path == "/api/managed/desktop":
                 role = request.get("environment")
                 if role not in ("cloud", "local") or set(request) != {"environment"} or self.server.desktop is None:
@@ -243,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(410, {"error": "The ordinary login must lack Docker access. HCM can review existing membership for removal."})
             elif self.path in ("/api/versions/check", "/api/models/detect"):
                 if "WSL2" in self.server.platform:
-                    raise ValueError("Available on native Ubuntu only.")
+                    raise ValueError("Available on native Ubuntu only. Use the Windows companion for Windows changes.")
                 if self.path == "/api/versions/check":
                     app = request.get("app")
                     release = versions.check(app, request.get("installed"))
@@ -310,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(410, {"error": "Host profile changes are retired. Use the protected stores in Agents."})
             elif self.path == "/api/maintenance/plan":
                 if request.get("action") in ("hermes-update", "hermes-replace", "image", "gateway-repair"):
-                    raise ValueError("The selected action has no verified managed target. Independent host installations are preserved.")
+                    raise ValueError("The selected action has no verified managed target. Independent host installations are preserved. Rescan Agents and select a protected environment.")
                 plan = maintenance.preview(self.server.workspace.home, self.server.workspace.state, request)
                 code = code_for(plan)
                 self.server.plans.clear()
@@ -334,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(202, {"status": "pending"})
             elif self.path == "/api/models/plan":
                 if request.get("action") in ("configure-profile", "verify-profile"):
-                    raise ValueError("The selected managed default agent has no verified model route.")
+                    raise ValueError("The selected managed default agent has no verified model route. Configure and test the selected environment’s connection in Models.")
                 plan = models.preview(self.server.workspace.home, self.server.workspace.state, self.server.platform, request)
                 code = code_for(plan)
                 self.server.plans.clear()
@@ -395,11 +418,11 @@ class Handler(BaseHTTPRequestHandler):
                 code, plan = approved
                 del self.server.plans["ssh-key"]
                 if ssh_setup.managed_port(self.server.workspace.home.owner()) != plan["port"]:
-                    raise ValueError("The active WSL SSH port changed after preview.")
+                    raise ValueError("The active WSL SSH port changed after preview. Refresh SSH settings and preview the key again.")
                 self.reply(200, ssh_setup.apply_key(self.server.workspace.home, self.server.workspace.state, plan, code))
             elif self.path == "/api/service/plan":
                 if request.get("kind") in ("engine", "desktop", "gateway-install", "gateway-start", "gateway-restart", "gateway-repair"):
-                    raise ValueError("The selected action requires a verified managed runtime or engine service.")
+                    raise ValueError("The selected action requires a verified managed runtime or engine service. Check Docker and complete protected setup in Agents.")
                 plan = services.preview(self.server.workspace.home, request.get("kind"))
                 planned = {**plan, "argv": [["/usr/bin/setpriv", "--no-new-privs", *argv] for argv in plan["actions"]]}
                 code = code_for(planned)
@@ -420,8 +443,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(202, {"status": "pending"})
             elif self.path in ("/api/managed/plan", "/api/docker/plan", "/api/wsl/plan", "/api/wsl-restore/plan",
                                "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan", "/api/docker-remove/plan", "/api/ssh-remove/plan", "/api/legacy-model-migrate/plan", "/api/legacy-gateway-migrate/plan"):
-                if not shutil.which("xterm"):
-                    raise ValueError("A working xterm popup is required for sudo.")
+                sudo_terminal()
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
@@ -478,20 +500,22 @@ class Handler(BaseHTTPRequestHandler):
                 del self.server.plans[kind]
                 if current_plan(self.server.workspace.state, plan) != plan:
                     raise ValueError("Target state changed. Review a new plan.")
-                terminal = shutil.which("xterm")
-                if not terminal:
-                    raise ValueError("The terminal popup is unavailable.")
+                terminal = sudo_terminal()
                 state = self.server.workspace.state
                 record = state / f"privilege-{code}.json"
                 write_record(record, {"status": "pending", "plan": plan})
-                process = subprocess.Popen([terminal, "-T", "Hermes Config Manager",
-                                            "-e", sys.executable, "-m", "hcm.privilege", str(state), code])
+                try:
+                    process = subprocess.Popen([terminal, "-T", "Hermes Config Manager",
+                                                "-e", sys.executable, "-m", "hcm.privilege", str(state), code])
+                except OSError:
+                    raise ValueError("Could not launch xterm. Test xterm from your Ubuntu desktop terminal. "
+                                     "On WSL2 check WSLg, then review a new plan.") from None
                 self.server.popup = (process, record)
                 self.reply(202, {"status": "pending"})
             else:
-                self.reply(404, {"error": "Unknown route."})
+                self.reply(404, {"error": "Unknown route. Reload the page from the current HCM launch URL."})
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
-            message = str(error) if isinstance(error, ValueError) else "Filesystem operation failed. Check pending changes."
+            message = operation_error(error)
             self.reply(409, {"error": message})
         finally:
             self.server.lock.release()
@@ -499,18 +523,18 @@ class Handler(BaseHTTPRequestHandler):
 
 def platform(require_display=True):
     if os.getuid() == 0:
-        raise ValueError("Launch as your regular user.")
+        raise ValueError("Launch as your regular user. Restart HCM without sudo.")
     release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
     version = tuple(int(x) for x in release["VERSION_ID"].strip('"').split("."))
     if release.get("ID", "").strip('"') != "ubuntu" or version < (24, 4):
-        raise ValueError("Ubuntu 24.04 or later is required.")
+        raise ValueError("Ubuntu 24.04 or later is required. Check your version with lsb_release -ds and use a supported Ubuntu installation.")
     kernel = os.uname().release.lower()
     if "microsoft" in kernel and "wsl2" not in kernel:
-        raise ValueError("WSL2 is required.")
+        raise ValueError("WSL2 is required. In Windows PowerShell, run wsl --list --verbose. Back up any WSL1 distribution before converting it with wsl --set-version <distribution> 2.")
     if require_display and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        raise ValueError("A graphical session is required.")
+        raise ValueError("A graphical session is required. Start HCM from your Ubuntu desktop terminal, not a text-only console.")
     if require_display and "wsl2" in kernel and not Path("/mnt/wslg").is_dir():
-        raise ValueError("WSLg is required.")
+        raise ValueError("WSLg is required. Save all WSL work. In Windows PowerShell run wsl --update and then wsl --shutdown. Reopen Ubuntu.")
     return "Windows 11 / WSL2 Ubuntu" if "wsl2" in kernel else "Native Ubuntu"
 
 
@@ -546,7 +570,7 @@ def main():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise ValueError("Another Config Manager session is active.") from None
+                raise ValueError("Another Config Manager session is active. Return to its browser window or close the previous HCM session first.") from None
             return serve(home, state, label, args.no_open, desktop)
     except KeyboardInterrupt:
         return 0

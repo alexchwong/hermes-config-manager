@@ -32,10 +32,10 @@ def private_record(path):
         info = os.fstat(source)
         if (info.st_uid != os.geteuid() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 512 * 1024):
-            raise PermissionError("The protected identity record is unsafe.")
+            raise PermissionError("The protected identity record is unsafe. Preserve the original records. Have your administrator verify the protected installation before recovery.")
         result = json.loads(os.read(source, info.st_size + 1))
         if not isinstance(result, dict):
-            raise ValueError("The protected identity record is invalid.")
+            raise ValueError("The protected identity record is invalid. Preserve the original records. Have your administrator verify the protected installation before recovery.")
         return result
 
 
@@ -46,7 +46,7 @@ def fingerprint(files):
             info = os.fstat(source)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022
                     or info.st_nlink != 1 or info.st_size > 1024 * 1024):
-                raise PermissionError("The installed service identity cannot be verified.")
+                raise PermissionError("The installed service identity cannot be verified. Preserve the original records. Have your administrator verify the protected installation before recovery.")
             result[str(path)] = hashlib.sha256(os.read(source, info.st_size + 1)).hexdigest()
     return result
 
@@ -74,10 +74,10 @@ def halt(identities):
     for identity in identities:
         try:
             if len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity):
-                raise ValueError("Invalid container identity.")
+                raise ValueError("Invalid container identity. Stop affected work and review the original installation and security incident in Agents.")
             state = engine.inspect("container", identity)
             if state["Id"] != identity:
-                raise engine.RuntimeRefused("The container identity changed.")
+                raise engine.RuntimeRefused("The container identity changed. Stop affected work and review the original installation and security incident in Agents.")
             if state["State"]["Running"]:
                 engine.run_engine("kill", identity)
                 stopped = engine.inspect("container", identity)
@@ -115,17 +115,17 @@ class Guard:
     def check(self):
         with self.lock:
             if self.blocked:
-                raise engine.RuntimeRefused("Possible prior exposure. Review both environments and stores.")
+                raise engine.RuntimeRefused("Possible prior exposure. Review both environments and stores. Revoke potentially exposed credentials and restore protection before resuming work.")
             try:
                 if inventory(self.runtime, self.files) != self.expected:
-                    raise engine.RuntimeRefused("Installation identity changed.")
+                    raise engine.RuntimeRefused("Installation identity changed. Stop affected work and review the original installation and security incident in Agents.")
                 if self.worker and engine.inspect("container", engine.COPIER)["Id"] != self.worker:
-                    raise engine.RuntimeRefused("The verified copier changed identity.")
+                    raise engine.RuntimeRefused("The verified copier changed identity. Stop affected work and review the original installation and security incident in Agents.")
                 for identity in self.expected["roles"].values():
                     current = engine.inspect("container", identity)
                     if (current["Id"] != identity
                             or current["State"]["Running"] and not self.approved_running(current)):
-                        raise engine.RuntimeRefused("An unapproved Hermes process was detected.")
+                        raise engine.RuntimeRefused("An unapproved Hermes process was detected. Stop affected work and review the original installation and security incident in Agents.")
                 self.checked = int(time.time())
             except Exception:
                 self.trip()
@@ -158,21 +158,21 @@ def incident_reference(guard):
 def review_incident(guard, reviewed):
     """Archive the reviewed incident only when the exact original boundary is restored."""
     if not guard.blocked or incident_reference(guard) != reviewed:
-        raise PermissionError("The installation or incident changed since review.")
+        raise PermissionError("The installation or incident changed since review. Refresh Agents and check the current incident before continuing.")
     if (guard.state / "pending-policy.json").exists():
-        raise PermissionError("Interrupted maintenance must be resolved separately.")
+        raise PermissionError("Interrupted maintenance must be resolved separately. Complete maintenance recovery in Agents before returning to the incident.")
     if inventory(guard.runtime, guard.files) != guard.expected:
-        raise PermissionError("The original installation has not been restored.")
+        raise PermissionError("The original installation has not been restored. Restore the verified installation before repeating the incident review.")
     ids = list(guard.expected["roles"].values())
     if guard.worker:
         ids.append(guard.worker)
     if not halt(ids):
-        raise PermissionError("An affected process could not be stopped.")
+        raise PermissionError("An affected process could not be stopped. Close active clients and have your administrator identify the remaining process before continuing.")
     if incident_reference(guard) != reviewed or inventory(guard.runtime, guard.files) != guard.expected:
-        raise PermissionError("The boundary changed while stopping affected work.")
+        raise PermissionError("The boundary changed while stopping affected work. Refresh Agents and check the current incident before continuing.")
     archive = guard.state / ("incident-" + reviewed + ".json")
     if archive.exists():
-        raise PermissionError("The incident was already reviewed.")
+        raise PermissionError("The incident was already reviewed. Refresh Agents and check the current incident before continuing.")
     os.rename(guard.incident, archive)
     with descriptor(guard.state, DIRECTORY) as directory:
         os.fsync(directory)

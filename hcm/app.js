@@ -209,7 +209,7 @@
     if (response.status === 403)
       throw Error("Session disconnected. Open the private launch URL from the running HCM terminal.");
     const payload = await response.json();
-    if (!response.ok) throw Error(payload.error || "Request refused.");
+    if (!response.ok) throw Error(payload.error || "Request refused. Reopen the current launch URL and check Activity before retrying.");
     return payload;
   }
 
@@ -502,7 +502,7 @@
   async function apply() {
     const { route, plan, confirmation } = review;
     const typed = val("confirmation");
-    if (confirmation && typed !== confirmation) throw Error("Enter the exact confirmation text.");
+    if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     const command = plan.windowsCommand;
     review = null;
     const progress = () => view.querySelector(".hc-progress");
@@ -549,7 +549,7 @@
       await readInventory();
       await loadSection();
     } catch (e) {
-      result.message += " Inventory refresh failed. " + e.message;
+      result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
     }
     render();
   }
@@ -827,6 +827,10 @@
         rows.push([id === "hermes" ? "Version" : "Newest installed version", esc(version || "Unknown")]);
       if (p.release) rows.push(["Latest stable", esc(p.release.latest || "Unavailable")]);
       rows.push(["Update availability", esc(p.release?.status || "Not checked")]);
+      if (p.release?.status === "Check unavailable")
+        rows.push(["Next step", "Check your internet connection and repeat the update check."]);
+      if (["Comparison unavailable", "Installed version unknown"].includes(p.release?.status))
+        rows.push(["Next step", "Check the version in the installed application, then rescan."]);
       main += releaseAction(id) + btn(p.release ? "Check again" : "Check for updates", async () => {
         p.release = await api("versions/check", { app: id, installed: version });
         render();
@@ -852,7 +856,7 @@
     }
     let note = "";
     if (p.sharedOnly)
-      note = msg("Only the shared lms command was found. It cannot identify the installed runtime.", "note");
+      note = msg("Only the shared lms command was found. Check the LM Studio or llmster installation, then rescan.", "note");
     else if (eligibility === "rescan" && !isWindows(id))
       note = msg("Installation presence could not be confirmed. Rescan before installing.", "note");
     if (isWindows(id)) note = msg(data.windows, "info");
@@ -893,7 +897,7 @@
     if (id === "desktop") note += msg("Locations below identify the desktop build. Updating Hermes Agent source does not verify that this build has been refreshed.");
     if (p.versionSource === "APT local package lists") note += msg("Local package lists may be stale. Rescan does not refresh them.");
     if (id === "xterm" && !installed)
-      note = msg("Ubuntu requires a terminal for sudo. Use Ubuntu’s package manager to install xterm first.", "note");
+      note = msg("HCM needs xterm for the sudo prompt. In an Ubuntu terminal run sudo apt install xterm, then rescan.", "note");
     let locations = paths(
       p.paths,
       id === "image" ? "Image reference" : id === "gateway" || id === "units" ? "Unit" : "Location",
@@ -1114,7 +1118,7 @@
     return [
       list(rows.join("")),
       title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
-        section(msg(record?.reason || "The protected system service is unavailable.")) +
+        section(msg(record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
         (data.managedDesktop && record?.modelReady ? actions(btn("Open Hermes Desktop", async () => {
           await api("managed/desktop", { environment: selected[0] });
           toast("Hermes Desktop is launching. Check the HCM terminal if its window does not open.");
@@ -1750,7 +1754,7 @@
       body,
       signal,
     });
-    if (!response.ok) throw Error((await response.json()).error || "File operation refused.");
+    if (!response.ok) throw Error((await response.json()).error || "File operation refused. Reopen the store and check the destination before retrying.");
     return operation === "download" ? response.blob() : response.json();
   }
 

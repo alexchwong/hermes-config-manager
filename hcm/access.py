@@ -23,7 +23,7 @@ def replace_terminal(raw, original, terminal):
         json.loads(raw)
     except json.JSONDecodeError:
         if not safe_load:
-            raise ValueError("Install python3-yaml to update a YAML profile.") from None
+            raise ValueError("Run sudo apt install python3-yaml in Ubuntu and restart HCM before updating this profile.") from None
         newline = "\r\n" if "\r\n" in raw else "\n"
         matches = list(re.finditer(r"(?m)^terminal:[^\r\n]*(?:\r?\n|$)", raw))
         if "terminal" not in original and not matches:
@@ -35,27 +35,27 @@ def replace_terminal(raw, original, terminal):
             tail = rest[following.start() :] if following else ""
             proposed = raw[: match.start()] + "terminal: " + encoded + newline + tail
         else:
-            raise ValueError("The terminal settings cannot be identified safely.")
+            raise ValueError("The terminal settings cannot be identified safely. Back up the profile and check the terminal section for invalid YAML or duplicate entries.")
         try:
             observed = safe_load(proposed)
         except YAMLError:
-            raise ValueError("The YAML profile could not be updated safely.") from None
+            raise ValueError("The YAML profile could not be updated safely. Back up the profile and check the terminal section for invalid YAML or duplicate entries.") from None
     else:
         if "terminal" in original:
             matches = list(re.finditer(r'"terminal"\s*:\s*', raw))
             if len(matches) != 1:
-                raise ValueError("The terminal mapping is ambiguous.")
+                raise ValueError("The terminal mapping is ambiguous. Back up the profile and check the terminal section for invalid YAML or duplicate entries.")
             start = matches[0].end()
             previous, end = json.JSONDecoder().raw_decode(raw, start)
             if previous != original["terminal"]:
-                raise ValueError("The current terminal settings could not be identified.")
+                raise ValueError("The current terminal settings could not be identified. Back up the profile and check the terminal section for invalid YAML or duplicate entries.")
             proposed = raw[:start] + encoded + raw[end:]
         else:
             end = raw.rindex("}")
             proposed = raw[:end] + ("," if original else "") + '"terminal":' + encoded + raw[end:]
         observed = json.loads(proposed)
     if observed != expected:
-        raise ValueError("The update would change unrelated profile settings.")
+        raise ValueError("The update would change unrelated profile settings. Back up the profile and check the terminal section for invalid YAML or duplicate entries.")
     return proposed
 
 
@@ -78,7 +78,7 @@ def preview(home, state, request):
     raw = confinement.private_text(config_path, 262144)
     mode = confinement.provider_mode(original)
     if not mode or str(confinement.agent_directory(workspace, name, mode)) != entry["folder"]:
-        raise ValueError("The provider changed during the access review.")
+        raise ValueError("The provider changed during the access review. Refresh the profile and review access using its current provider and folders.")
     confinement.verify_global_policy(home)
     terminal = confinement.settings(name, mode, workspace)
     confinement.verify_bind_sources(terminal)
@@ -93,7 +93,7 @@ def preview(home, state, request):
     if os.path.lexists(record):
         previous = confinement.private_text(record, 32768)
         if not entry["managedMode"]:
-            raise ValueError("Resolve the incomplete agent record before applying access.")
+            raise ValueError("Resolve the incomplete agent record before applying access. Review the previous profile operation and its backup before changing permissions.")
         saved = hashlib.sha256(previous.encode()).hexdigest()
     trusted_hermes(home)
     hermes_assets.require_paused(home)
@@ -137,7 +137,7 @@ def preview(home, state, request):
 
 
 def run(home, state, plan, operation):
-    result = {"status": "failed", "message": "Could not verify sandbox access."}
+    result = {"status": "failed", "message": "Could not verify sandbox access. Check Docker, the sandbox image and folder assignments before using this agent."}
     changed = False
     try:
         if preview(home, state, plan) != plan:
@@ -148,7 +148,7 @@ def run(home, state, plan, operation):
         original = confinement.load_config(target)
         raw = confinement.private_text(target, 262144)
         if hashlib.sha256(raw.encode()).hexdigest() != plan["before"]:
-            raise ValueError("The profile changed before backup.")
+            raise ValueError("The profile changed before backup. Refresh the profile and review access using its current provider and folders.")
         proposed = replace_terminal(raw, original, plan["terminal"])
         backup = operation.parent / (operation.stem + "-backup")
         private_directory(backup)
@@ -157,7 +157,7 @@ def run(home, state, plan, operation):
         changed = True
         agents.check_docker_probe(home, home / ".hermes", plan)
         if confinement.private_text(target, 262144) != proposed:
-            raise ValueError("The profile changed during the access check.")
+            raise ValueError("The profile changed during the access check. Refresh the profile and review access using its current provider and folders.")
         previous = folders.read_map(state / f"agent-{name}.json")
         status = (
             "login pending"

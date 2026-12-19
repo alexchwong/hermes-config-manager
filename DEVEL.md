@@ -1,5 +1,7 @@
 # Development
 
+Every user-facing error must either provide an actionable resolution, direct the user to the relevant HCM functionality, or explain why automatic resolution is unsafe and identify the appropriate recovery procedure.
+
 Use Python 3.12 or later on supported Ubuntu. Run `python3 -m unittest discover -s tests -v` and `node --check hcm/app.js`. The offline suite binds a loopback server and uses disposable directories.
 
 With Docker available, `./tests/run-ubuntu-popup.sh` launches the production GUI under Xvfb as a disposable non-root user. The fixture uses an ephemeral password in the actual xterm prompt and checks Docker package installation with classic sudo. Run `./tests/sudo-policies-ubuntu.sh` for the policy cases, including the Ubuntu 24.04 sudo-rs 0.2.2 terminal and ticket checks. The containers are removed on exit.

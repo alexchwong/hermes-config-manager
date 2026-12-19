@@ -72,10 +72,10 @@ def line(stream):
     with stream.makefile("rb", buffering=0) as source:
         data = source.readline(512)
     if not data.endswith(b"\n"):
-        raise ValueError("Invalid Desktop transport request.")
+        raise ValueError("Invalid Desktop transport request. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
     record = json.loads(data)
     if not isinstance(record, dict):
-        raise ValueError("Invalid Desktop transport record.")
+        raise ValueError("Invalid Desktop transport record. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
     return record
 
 
@@ -102,14 +102,14 @@ class Dashboard:
         state = found["State"]
         if (found["Id"] != identity or not state["Running"]
                 or (state["Pid"], state["StartedAt"]) != (pid, started)):
-            raise PermissionError("The approved Desktop runtime changed.")
+            raise PermissionError("The approved Desktop runtime changed. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
         process = Path(f"/proc/{pid}")
         with (process / "ns/pid").open("rb") as namespace, socket.socket(socket.AF_UNIX) as connection:
             connection.settimeout(10)
             connection.connect(str(process / "root") + INSIDE)
             remote_pid, remote_uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if remote_uid != 10000 or Path(f"/proc/{remote_pid}/ns/pid").stat().st_ino != os.fstat(namespace.fileno()).st_ino:
-                raise PermissionError("The contained Desktop relay changed.")
+                raise PermissionError("The contained Desktop relay changed. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
             connection.settimeout(600)
             yield connection
 
@@ -141,7 +141,7 @@ class Dashboard:
             except (OSError, HTTPException):
                 pass
             time.sleep(0.25)
-        raise OSError("The contained gateway did not verify Desktop authentication.")
+        raise OSError("The contained gateway did not verify Desktop authentication. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
 
     def status(self, token):
         with self.connection() as connection:
@@ -203,10 +203,10 @@ class Handler(BaseRequestHandler):
                 reply(self.request, {"token": dashboard.token})
                 return
             if request["operation"] != "connect":
-                raise PermissionError("Desktop authorisation is required.")
+                raise PermissionError("Desktop authorisation is required. Start Desktop from HCM and approve the new connection.")
             dashboard = self.server.dashboard(role, start=False)
             if not token_matches(request["key"], dashboard.token):
-                raise PermissionError("The Desktop launch expired.")
+                raise PermissionError("The Desktop launch expired. Start Desktop from HCM and approve the new connection.")
             with dashboard.connection() as remote:
                 reply(self.request, {"connected": True})
                 self.request.settimeout(600)
@@ -216,6 +216,6 @@ class Handler(BaseRequestHandler):
                 sending.join(1)
         except (OSError, ValueError, RuntimeError, KeyError):
             try:
-                reply(self.request, {"error": "The selected contained Desktop gateway is unavailable."})
+                reply(self.request, {"error": "The selected contained Desktop gateway is unavailable. Verify the selected environment and gateway in Agents before relaunching Desktop."})
             except OSError:
                 pass

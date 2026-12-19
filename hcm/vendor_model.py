@@ -29,23 +29,23 @@ class VendorModel:
             with client.getresponse() as response:
                 if not authorized:
                     if response.status not in {401, 403}:
-                        raise ModelRefused("The native API permits requests without the dedicated token.")
+                        raise ModelRefused("The native API permits requests without the dedicated token. Enable token authentication on the server before pairing.")
                     return None
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
-                    raise ModelRefused("The authenticated native model inventory was refused.")
+                    raise ModelRefused("The authenticated native model inventory was refused. Check the local API server and dedicated token, then test the connection again.")
                 data = response.read(DISCOVERY_LIMIT + 1)
                 if len(data) > DISCOVERY_LIMIT:
-                    raise ModelRefused("The model inventory exceeds the inspection limit.")
+                    raise ModelRefused("The model inventory exceeds the inspection limit. Load only the selected model and refresh the server inventory.")
                 record = json.loads(data)
                 if not isinstance(record, dict):
-                    raise ModelRefused("The authenticated model inventory is invalid.")
+                    raise ModelRefused("The authenticated model inventory is invalid. Check the local API server and dedicated token, then test the connection again.")
                 return record
 
     def probe(self):
         try:
             return self.inventory()
         except HTTPException as error:
-            raise ModelRefused("The native model server returned an invalid HTTP response.") from error
+            raise ModelRefused("The native model server returned an invalid HTTP response. Check the local API server and dedicated token, then test the connection again.") from error
 
     def inventory(self):
         # Independently verify both model APIs enforce authentication.
@@ -54,29 +54,29 @@ class VendorModel:
         native = self.listing("/api/v1/models", authorized=True).get("models")
         exposed = self.listing("/v1/models", authorized=True).get("data")
         if not isinstance(native, list) or not isinstance(exposed, list):
-            raise ModelRefused("The authenticated model inventories are invalid.")
+            raise ModelRefused("The authenticated model inventories are invalid. Check the local API server and dedicated token, then test the connection again.")
         if sum(isinstance(row, dict) and row.get("id") == self.model for row in exposed) != 1:
-            raise ModelRefused("The server must publish the exact selected model instance.")
+            raise ModelRefused("The server must publish the exact selected model instance. Load only the selected model and refresh the server inventory.")
         # Some vendor releases list downloaded models too. The channel exposes
         # only the approved loaded model and rejects all other requested IDs.
         loaded = []
         for row in native:
             if not isinstance(row, dict) or not isinstance(row.get("loaded_instances"), list):
-                raise ModelRefused("The native model inventory does not attest loaded instances.")
+                raise ModelRefused("The native model inventory does not attest loaded instances. Load only the selected model and refresh the server inventory.")
             loaded.extend((row, instance) for instance in row["loaded_instances"])
         if len(loaded) != 1:
-            raise ModelRefused("The native server must have exactly one loaded model instance.")
+            raise ModelRefused("The native server must have exactly one loaded model instance. Load only the selected model and refresh the server inventory.")
         row, instance = loaded[0]
         if (row.get("type") != "llm" or not isinstance(row.get("key"), str)
                 or not isinstance(instance, dict) or instance.get("id") != self.model
                 or not isinstance(instance.get("config"), dict)):
-            raise ModelRefused("Native inventory did not identify the selected loaded model.")
+            raise ModelRefused("Native inventory did not identify the selected loaded model. Load only the selected model and refresh the server inventory.")
         return json.dumps([row["key"], instance], sort_keys=True, allow_nan=False)
 
     @contextmanager
     def connection(self):
         if self.probe() != self.instance:
-            raise ModelRefused("The selected model instance changed after approval.")
+            raise ModelRefused("The selected model instance changed after approval. Refresh Models and approve the current instance again.")
         with self.transport() as client:
             yield client
 
@@ -98,7 +98,7 @@ class WindowsVendorModel(VendorModel):
         self.identity = expected and expected["identity"]
         self.instance = self.probe()
         if expected is not None and self.approval() != expected:
-            raise ModelRefused("The approved Windows model process or loaded instance changed.")
+            raise ModelRefused("The approved Windows model process or loaded instance changed. Refresh Models and approve the current instance again.")
 
     def approval(self):
         return {"port": self.port, "model": self.model, "instance": self.instance, "identity": self.identity}
@@ -116,22 +116,22 @@ class WindowsVendorModel(VendorModel):
         with socket.create_connection(("127.0.0.1", self.port), timeout=4) as raw:
             with context.wrap_socket(raw, server_hostname="localhost") as sock:
                 if hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest() != self.fingerprint:
-                    raise ModelRefused("The Windows helper certificate changed.")
+                    raise ModelRefused("The Windows helper certificate changed. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
                 sock.sendall(("HCM Windows Model 1 " + self.key + "\n").encode("ascii"))
                 with sock.makefile("rb", buffering=0) as response:
                     line = response.readline(1024)
                 if not line.endswith(b"\n"):
-                    raise ModelRefused("The Windows listener did not attest its identity.")
+                    raise ModelRefused("The Windows listener did not attest its identity. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
                 found = json.loads(line)
                 if (not isinstance(found, dict) or set(found) != {"source", "pid", "started", "sha256"}
                         or found["source"] != self.source or type(found["pid"]) is not int or found["pid"] <= 0
                         or not isinstance(found["started"], str) or not re.fullmatch(r"[0-9]{16,20}", found["started"])
                         or not isinstance(found["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", found["sha256"])):
-                    raise ModelRefused("The Windows model listener did not identify its approved process.")
+                    raise ModelRefused("The Windows model listener did not identify its approved process. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
                 if self.identity is None:
                     self.identity = found
                 if found != self.identity:
-                    raise ModelRefused("The Windows model listener changed after approval.")
+                    raise ModelRefused("The Windows model listener changed after approval. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
                 sock.settimeout(420)
                 client = HTTPConnection("127.0.0.1", 1234, timeout=420)
                 client.sock = sock

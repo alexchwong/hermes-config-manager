@@ -77,7 +77,7 @@ def recorded_docker_profiles(home, state):
         if item.get("mode") not in {"docker", "cloud"}:
             continue
         if item.get("name") != name or item.get("status") not in {"verified", "login pending"}:
-            raise ValueError("An incomplete agent operation needs review before updating images.")
+            raise ValueError("An incomplete agent operation needs review before updating images. Review the previous agent operation and complete recovery first.")
         profile = home / ".hermes" if name == "default" else home / ".hermes/profiles" / name
         configured = confinement.load_config(profile / "config.yaml")
         image = (configured.get("terminal") or {}).get("docker_image")
@@ -105,10 +105,10 @@ def refresh_docker_images(home, state, plan):
     for image in plan["images"]:
         digest = query(ENGINE + ["image", "inspect", "--format", "{{.Id}}", image])
         if not digest or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-            raise ValueError("A pulled image could not be verified.")
+            raise ValueError("A pulled image could not be verified. Do not start the image. Check registry access and repeat the approved pull.")
         digests[image] = digest
     if preview(home, state, plan) != plan:
-        raise ValueError("The configured profile images or container state changed during the pull.")
+        raise ValueError("The configured profile images or container state changed during the pull. Pause affected agents and preview the image update again.")
     verified = []
     for profile in plan["profiles"]:
         updated = {**profile, "imageId": digests[profile["image"]]}
@@ -145,7 +145,7 @@ def preview(home, state, request):
     if action == "retire-copies":
         files = agent_tooling.retired_files(home, state)
         if not files:
-            raise ValueError("There are no verified unchanged helper files to remove.")
+            raise ValueError("There are no verified unchanged helper files to remove. Inspect custom helpers separately rather than forcing removal.")
         return {"action": action, "files": {str(path): hashlib.sha256(data).hexdigest() for path, data in files.items()},
                 "settings": list(map(str, files)), "effect": "Back up and remove the listed HCM copies and their exact skill lock. Preserve unrelated registrations."}
     if action == "backups":
@@ -154,7 +154,7 @@ def preview(home, state, request):
             raise ValueError("Select backups to remove.")
         known = {str(path.relative_to(state)): info for path, info in backup_files(state)}
         if set(ids) - known.keys():
-            raise ValueError("A selected backup is unavailable or part of an unfinished operation.")
+            raise ValueError("A selected backup is unavailable or part of an unfinished operation. Refresh backups and finish pending recovery before deleting any copies.")
         files = {key: [known[key].st_dev, known[key].st_ino, known[key].st_size, known[key].st_mtime_ns]
                  for key in sorted(set(ids))}
         return {"action": action, "ids": sorted(files), "files": files,
@@ -163,7 +163,7 @@ def preview(home, state, request):
         hermes_assets.require_paused(home)
         profiles, images = recorded_docker_profiles(home, state)
         if query(ENGINE + ["version", "--format", "{{.Server.Version}}"]) is None:
-            raise ValueError("The in-distro Docker engine is unavailable.")
+            raise ValueError("The in-distro Docker engine is unavailable. Check systemctl status docker. If installed but stopped, run sudo systemctl start docker in Ubuntu.")
         return {"action": action, "profiles": profiles, "images": images,
                 "argv": [ENGINE + ["pull", image] for image in images],
                 "effect": "Pull each configured Hermes sandbox image, verify isolated profile containers and record the verified image IDs."}
@@ -176,11 +176,11 @@ def preview(home, state, request):
             raise ValueError("Paste one valid Ed25519 public key.")
         path = home / ".ssh/authorized_keys"
         if path.resolve() != path:
-            raise ValueError("The authorized key file uses a symlink.")
+            raise ValueError("The authorized key file uses a symlink. Check the original authorized_keys file and the selected Windows public key for links or duplicate entries.")
         original = confinement.private_text(path, 65536)
         line = f'from="127.0.0.1,::1" ssh-ed25519 {fields[1]}'
         if sum(row.rstrip("\r\n") == line for row in original.splitlines(keepends=True)) != 1:
-            raise ValueError("Exactly one matching, loopback-restricted key is required.")
+            raise ValueError("Exactly one matching, loopback-restricted key is required. Check the original authorized_keys file and the selected Windows public key for links or duplicate entries.")
         return {"action": action, "key": " ".join(fields[:2]), "line": line,
                 "path": str(path), "before": hashlib.sha256(original.encode()).hexdigest(),
                 "effect": "Remove the matching loopback-only Desktop key and keep a private backup of authorized_keys."}
@@ -193,7 +193,7 @@ def preview(home, state, request):
         hermes_assets.require_paused(home)
         version = hermes_version(home, launcher)
         if version is None:
-            raise ValueError("The installed Hermes version could not be verified.")
+            raise ValueError("The installed Hermes version could not be verified. Run hermes --version and hermes doctor before starting any gateway.")
         return {"action": action, "version": version,
                 "argv": ["/usr/bin/setpriv", "--no-new-privs", launcher, "update", "--yes", "--no-gateway-restart"],
                 "effect": f"Run the vendor updater as the current user on Hermes {version}. Keep gateways stopped until confinement is checked again."}
@@ -209,11 +209,11 @@ def preview(home, state, request):
         if (target.resolve() != target or not target.is_file()
                 or query(USER_SYSTEMCTL + ["show", "-p", "FragmentPath", "--value", unit]) != str(target)
                 or query(USER_SYSTEMCTL + ["show", "-p", "DropInPaths", "--value", unit]) != ""):
-            raise ValueError("The selected gateway definition is outside the supported user layout.")
+            raise ValueError("The selected gateway definition is outside the supported user layout. Verify the unit name and executable. Use the original service manager for custom units.")
         raw = confinement.private_text(target, 65536)
         entries = [shlex.split(line.partition("=")[2]) for line in raw.splitlines() if line.startswith("ExecStart=")]
         if len(entries) != 1 or entries[0][-2:] != ["gateway", "run"]:
-            raise ValueError("The selected unit is not a recognized Hermes gateway.")
+            raise ValueError("The selected unit is not a recognized Hermes gateway. Verify the unit name and executable. Use the original service manager for custom units.")
         if query(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", unit]) not in {"inactive", "failed"}:
             raise ValueError("Stop the selected user gateway before removing its unit.")
         if query(USER_SYSTEMCTL + ["is-enabled", unit]) != "disabled":
@@ -224,18 +224,18 @@ def preview(home, state, request):
     if action == "remove-model-units":
         registered = removable(home, state)
         if not registered:
-            raise ValueError("No matching model service files were discovered.")
+            raise ValueError("No matching model service files were discovered. Refresh Models and review independent services separately.")
         for unit in registered:
             status = query(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", unit])
             if status not in {"inactive", "failed"}:
                 raise ValueError("Stop the selected model source and watchdog before removing the units.")
             enabled = query(USER_SYSTEMCTL + ["is-enabled", unit])
             if enabled not in (None, "disabled", "static"):
-                raise ValueError("The model service is still enabled.")
+                raise ValueError("The model service is still enabled. Disable automatic startup before removing its unit.")
         return {"action": action, "files": list(map(str, registered.values())),
                 "argv": [USER_SYSTEMCTL + ["daemon-reload"]],
                 "effect": "Remove the matching inactive model service and timer definitions. Preserve the runtime, settings and downloaded weights."}
-    raise ValueError("Unknown maintenance operation.")
+    raise ValueError("Unknown maintenance operation. Reload HCM and select an available maintenance action.")
 
 
 def hermes_version(home, launcher):
@@ -256,10 +256,10 @@ def update_hermes(home, state, plan):
         env.update(PATH=str(path), TERM="dumb")
         code, _ = run_bounded(plan["argv"], home=home, env=env, timeout=900)
         if code:
-            raise ValueError("The Hermes updater failed. Inspect the installation before starting any gateway.")
+            raise ValueError("The Hermes updater failed. Inspect the installation before starting any gateway. Run hermes --version and hermes doctor before starting any gateway.")
     version = hermes_version(home, plan["argv"][2])
     if version is None:
-        raise ValueError("The updated Hermes version could not be verified.")
+        raise ValueError("The updated Hermes version could not be verified. Run hermes --version and hermes doctor before starting any gateway.")
     hermes_assets.require_paused(home)
     checks = confinement.inventory(home, state) + privacy.checks(home, state, 0, False)
     if any(entry["result"] == "FAIL" for entry in checks):
@@ -268,11 +268,11 @@ def update_hermes(home, state, plan):
 
 
 def run(home, state, plan, record):
-    result = {"status": "failed", "message": "Maintenance stopped. Inspect the remaining assets."}
+    result = {"status": "failed", "message": "Maintenance stopped. Inspect the remaining assets. Rescan affected files and verify private backups before further cleanup."}
     completed = []
     try:
         if preview(home, state, plan) != plan:
-            raise ValueError("The selected maintenance assets changed after preview.")
+            raise ValueError("The selected maintenance assets changed after preview. Rescan affected files and verify private backups before further cleanup.")
         action = plan["action"]
         if action == "retire-copies":
             files = agent_tooling.retired_files(home, state)
@@ -280,13 +280,13 @@ def run(home, state, plan, record):
             backup.mkdir(mode=0o700)
             for path, data in files.items():
                 if hashlib.sha256(data).hexdigest() != plan["files"][str(path)]:
-                    raise ValueError("A helper changed before backup.")
+                    raise ValueError("A helper changed before backup. Rescan affected files and verify private backups before further cleanup.")
                 agent_tooling.write_file(backup / path.name, data, 0o600)
             if preview(home, state, plan) != plan:
-                raise ValueError("A helper changed during backup.")
+                raise ValueError("A helper changed during backup. Rescan affected files and verify private backups before further cleanup.")
             for path, data in files.items():
                 if path.read_bytes() != data:
-                    raise ValueError("A helper changed during removal.")
+                    raise ValueError("A helper changed during removal. Rescan affected files and verify private backups before further cleanup.")
                 if path.name == ".usage.json":
                     current = json.loads(data)
                     del current["spawn-agent"]
@@ -304,7 +304,7 @@ def run(home, state, plan, record):
                     if not stat.S_ISREG(info.st_mode) or [
                         info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
                     ] != plan["files"][name]:
-                        raise ValueError("A backup changed during removal.")
+                        raise ValueError("A backup changed during removal. Rescan affected files and verify private backups before further cleanup.")
                     os.unlink(filename, dir_fd=handle)
                 finally:
                     os.close(handle)
@@ -315,7 +315,7 @@ def run(home, state, plan, record):
             path = Path(plan["path"])
             original = confinement.private_text(path, 65536)
             if hashlib.sha256(original.encode()).hexdigest() != plan["before"]:
-                raise ValueError("The authorized key file changed before backup.")
+                raise ValueError("The authorized key file changed before backup. Rescan affected files and verify private backups before further cleanup.")
             updated = "".join(line for line in original.splitlines(keepends=True)
                               if line.rstrip("\r\n") != plan["line"])
             backup = record.with_name(record.stem + "-backup")
@@ -324,7 +324,7 @@ def run(home, state, plan, record):
             try:
                 agent_tooling.write_file(path, updated.encode(), 0o600)
                 if confinement.private_text(path, 65536) != updated:
-                    raise ValueError("The authorized key file could not be verified.")
+                    raise ValueError("The authorized key file could not be verified. Rescan affected files and verify private backups before further cleanup.")
             except (OSError, ValueError):
                 agent_tooling.write_file(path, original.encode(), 0o600)
                 raise
@@ -342,7 +342,7 @@ def run(home, state, plan, record):
             target = Path(plan["files"][0])
             saved = confinement.private_text(target, 65536).encode()
             if hashlib.sha256(saved).hexdigest() != plan["before"]:
-                raise ValueError("The user gateway changed before backup.")
+                raise ValueError("The user gateway changed before backup. Rescan affected files and verify private backups before further cleanup.")
             backup = record.with_name(record.stem + "-backup")
             backup.mkdir(mode=0o700, exist_ok=True)
             agent_tooling.write_file(backup / target.name, saved, 0o600)
@@ -350,7 +350,7 @@ def run(home, state, plan, record):
             try:
                 models.call(plan["argv"][0])
                 if query(USER_SYSTEMCTL + ["show", "-p", "LoadState", "--value", plan["unit"]]) != "not-found":
-                    raise ValueError("The user gateway unit is still loaded.")
+                    raise ValueError("The user gateway unit is still loaded. Check its status and run systemctl --user daemon-reload after reviewing the unit changes.")
             except (OSError, ValueError, subprocess.SubprocessError):
                 agent_tooling.write_file(target, saved, 0o600)
                 models.call(plan["argv"][0])

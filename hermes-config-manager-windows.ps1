@@ -36,18 +36,18 @@ function Get-ManagedModelDigest([string]$path) {
 function Get-ManagedModelIdentity([string]$source, [string]$digest) {
     $listeners = @(Get-ModelBindings)
     if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1') {
-        throw 'The Windows model must own the only listener on port 1234 and bind to IPv4 loopback.'
+        throw 'The Windows model must own the only listener on port 1234 and bind to IPv4 loopback. Check Get-NetTCPConnection -LocalPort 1234 -State Listen in PowerShell. Close competing servers and bind the selected server to 127.0.0.1:1234.'
     }
     $process = Get-Process -Id $listeners[0].OwningProcess
     $name = if ($source -eq 'windows-lmstudio') { 'LM Studio.exe' } else { 'llmster.exe' }
     if (-not $process.Path -or [IO.Path]::GetFileName($process.Path) -ine $name -or
         (Get-ManagedModelDigest $process.Path) -ine $digest) {
-        throw 'The approved Windows model executable could not be verified.'
+        throw 'The approved Windows model executable could not be verified. Verify the installed model application and the process owning port 1234 before pairing again.'
     }
     $native = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"
     $owner = Invoke-CimMethod -InputObject $native -MethodName GetOwnerSid
     if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
-        throw 'The model must run under the current Windows login.'
+        throw 'The model must run under the current Windows login. Restart the server under your normal Windows account without elevation.'
     }
     return @{ source = $source; pid = $process.Id; started = [string]$process.StartTime.ToUniversalTime().Ticks; sha256 = $digest.ToLowerInvariant() }
 }
@@ -65,7 +65,7 @@ function Connect-ManagedModel($identity) {
             $listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or
             $listeners[0].OwningProcess -ne $identity.pid -or
             [string]$process.StartTime.ToUniversalTime().Ticks -cne $identity.started) {
-            throw 'The connected Windows socket is outside the approved model process.'
+            throw 'The connected Windows socket is outside the approved model process. Verify the installed model application and the process owning port 1234 before pairing again.'
         }
         return $client
     } catch {
@@ -82,7 +82,7 @@ function Read-ModelPairing([IO.Stream]$stream) {
         if ($value -lt 32 -or $value -gt 126) { break }
         $buffer.Add([byte]$value)
     }
-    throw 'Invalid model pairing request.'
+    throw 'Invalid model pairing request. Restart pairing in HCM and the Windows companion using a fresh code.'
 }
 
 function Start-ManagedModelRelay([string]$source, [string]$digest, [int]$port) {
@@ -128,7 +128,7 @@ function Start-ManagedModelRelay([string]$source, [string]$digest, [int]$port) {
                 $client.SendTimeout = 4000
                 $tls = [Net.Security.SslStream]::new($client.GetStream())
                 $tls.AuthenticateAsServer($cert, $false, [Security.Authentication.SslProtocols]::Tls12, $false)
-                if ((Read-ModelPairing $tls) -cne "HCM Windows Model 1 $key") { throw 'Model pairing refused.' }
+                if ((Read-ModelPairing $tls) -cne "HCM Windows Model 1 $key") { throw 'Model pairing refused. Restart pairing in HCM and the Windows companion using a fresh code.' }
                 $model = Connect-ManagedModel $identity
                 $tls.Write($hello, 0, $hello.Length)
                 $tls.Flush()
@@ -179,7 +179,7 @@ function Read-ModelSettings {
     if ($selected.source -notin @('windows-lmstudio', 'windows-llmster') -or
         $selected.model -notmatch '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$' -or
         [int]$selected.context -lt 1 -or [int]$selected.context -gt 262144 -or
-        $selected.gpu -notin @('off','max')) { throw 'Invalid Windows model settings.' }
+        $selected.gpu -notin @('off','max')) { throw 'Invalid Windows model settings. Review the model key, context and GPU settings in Models and save again.' }
     return $selected
 }
 
@@ -199,7 +199,7 @@ function Get-OwnedWindowsModel {
 function Stop-OwnedWindowsModel {
     if (-not (Get-OwnedWindowsModel)) { return }
     & $lms server stop | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The managed Windows model server could not be stopped.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The managed Windows model server could not be stopped. Stop the server through its own controls and verify port 1234 is free.' }
     if (Test-Path -LiteralPath $ownedModelRecord) { Remove-Item -LiteralPath $ownedModelRecord }
 }
 
@@ -215,18 +215,18 @@ function Test-ModelEndpoint($selected) {
 function Start-WindowsModel($selected) {
     if (-not (Test-Path -LiteralPath $lms -PathType Leaf)) { throw 'Install the selected Windows source and its lms command first.' }
     if (Test-ModelEndpoint $selected) { return $null }
-    if (@(Get-ModelBindings).Count) { throw 'Port 1234 is already used by another or unverified listener.' }
+    if (@(Get-ModelBindings).Count) { throw 'Port 1234 is already used by another or unverified listener. Check Get-NetTCPConnection -LocalPort 1234 -State Listen in PowerShell. Close competing servers and bind the selected server to 127.0.0.1:1234.' }
     if ($selected.source -eq 'windows-llmster') {
         & $lms daemon up | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'llmster could not start.' }
+        if ($LASTEXITCODE -ne 0) { throw 'llmster could not start. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.' }
     }
     & $lms load $selected.model --identifier $selected.model --context-length $selected.context --gpu $selected.gpu --yes | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The selected model could not load.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The selected model could not load. Verify the downloaded model key and available RAM or GPU memory. Try a smaller context.' }
     & $lms server start --bind 127.0.0.1 --port 1234 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The model server could not bind to loopback.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The model server could not bind to loopback. Check Get-NetTCPConnection -LocalPort 1234 -State Listen in PowerShell. Close competing servers and bind the selected server to 127.0.0.1:1234.' }
     if (-not (Test-ModelEndpoint $selected)) {
         & $lms server stop | Out-Null
-        throw 'The configured model and loopback listener could not be verified.'
+        throw 'The configured model and loopback listener could not be verified. Check the loaded model and local API at 127.0.0.1:1234 before repeating the test.'
     }
     $binding = @(Get-ModelBindings)[0]
     $process = Get-Process -Id $binding.OwningProcess -ErrorAction Stop
@@ -249,10 +249,10 @@ Invoke-RestMethod 'https://lmstudio.ai/install.ps1' | Invoke-Expression
 '@
     & $powershell -NoProfile -NonInteractive -Command $bootstrap
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $lms -PathType Leaf)) {
-        throw 'The official llmster installer did not complete or the vendor lms command could not be found.'
+        throw 'The official llmster installer did not complete or the vendor lms command could not be found. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.'
     }
     & $lms --help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The installed lms command did not respond.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The installed lms command did not respond. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.' }
     Write-Output 'The official llmster installer completed.'
 }
 
@@ -281,13 +281,13 @@ function Merge-Mirrored([string]$content) {
     for ($i = 0; $i -lt $lines.Count; $i++) {
         if ($lines[$i] -match '^\s*\[([^\]]+)\]\s*(?:[;#].*)?$') {
             if ($Matches[1].Trim() -ieq 'wsl2') {
-                if ($start -ge 0) { throw 'Duplicate [wsl2] section.' }
+                if ($start -ge 0) { throw 'Duplicate [wsl2] section. Back up .wslconfig and keep one [wsl2] section with a single networkingMode entry.' }
                 $start = $i
             } elseif ($start -ge 0 -and $end -eq $lines.Count) {
                 $end = $i
             }
         } elseif ($start -ge 0 -and $end -eq $lines.Count -and $lines[$i] -match '^\s*networkingMode\s*=') {
-            if ($entry -ge 0) { throw 'Duplicate networkingMode key.' }
+            if ($entry -ge 0) { throw 'Duplicate networkingMode key. Back up .wslconfig and keep one [wsl2] section with a single networkingMode entry.' }
             $entry = $i
         }
     }
@@ -340,13 +340,13 @@ function Send-Status([string]$configured) {
     $encoded = [Convert]::ToBase64String($utf8.GetBytes(($status | ConvertTo-Json -Compress)))
     $writer = 'import base64,os,pathlib,stat,sys,tempfile; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; p.mkdir(mode=0o700,parents=True,exist_ok=True); s=p.lstat(); assert stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o700; f=tempfile.NamedTemporaryFile(dir=p,delete=False); f.write(base64.b64decode(sys.argv[1])); f.close(); os.replace(f.name,p/"windows-status.json")'
     Invoke-WslPython $writer @($encoded)
-    if ($LASTEXITCODE -ne 0) { throw 'The distro refused the private status file.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The distro refused the private status file. Start the selected Ubuntu distribution as the original owner and check access to private HCM settings.' }
 }
 
 function Ensure-DesktopKey {
     $publicKey = "$desktopKey.pub"
     if ([bool](Test-Path -LiteralPath $desktopKey) -ne [bool](Test-Path -LiteralPath $publicKey)) {
-        throw 'The Desktop key pair is incomplete. Resolve it before setup.'
+        throw 'The Desktop key pair is incomplete. Resolve it before setup. Preserve existing keys. Locate the matching pair or create a new pair and replace the old authorized key.'
     }
     if (-not (Test-Path -LiteralPath $desktopKey)) {
         if (-not $PSCmdlet.ShouldProcess($desktopKey, 'Generate the local Windows Desktop Ed25519 key pair')) {
@@ -356,11 +356,11 @@ function Ensure-DesktopKey {
         $keygen = Get-Command ssh-keygen.exe -ErrorAction Stop
         New-Item -ItemType Directory -Path (Split-Path -Parent $desktopKey) -Force | Out-Null
         & $keygen.Source -q -t ed25519 -f $desktopKey
-        if ($LASTEXITCODE -ne 0) { throw 'Ed25519 key creation failed.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Ed25519 key creation failed. Check Windows OpenSSH Client, ssh-keygen.exe and destination permissions.' }
     }
     $public = Get-Content -LiteralPath $publicKey -Raw
     if ($public -notmatch '^ssh-ed25519\s+[A-Za-z0-9+/=]+(?:\s+[^\r\n]+)?\s*$') {
-        throw 'The public key file is not a single Ed25519 key.'
+        throw 'The public key file is not a single Ed25519 key. Select the original .pub file with one line starting with ssh-ed25519. Never paste the private key.'
     }
     if ($PSCmdlet.ShouldProcess('Windows clipboard', 'Copy the Desktop public key')) {
         Set-Clipboard -Value $public.Trim()
@@ -371,7 +371,7 @@ function Ensure-DesktopKey {
 if ($Setup -or $InstallLlmster) {
     $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     if ($windows.InstallationType -ne 'Client' -or [int]$windows.CurrentBuildNumber -lt 22621) {
-        throw 'Hermes Config Manager requires Windows 11 version 22H2 or later.'
+        throw 'Hermes Config Manager requires Windows 11 version 22H2 or later. Check winver and update Windows before setup.'
     }
 }
 
@@ -383,14 +383,14 @@ if ($InstallLlmster) {
     }
     if (Test-Path -LiteralPath $record) {
         $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
-        if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Review it before continuing.' }
+        if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Review it before continuing. Compare .wslconfig with the saved backup and preserve unrelated changes.' }
         if ($PSCmdlet.ShouldProcess($Distro, 'Refresh WSL status')) { Send-Status 'mirrored' }
         Ensure-DesktopKey
         Save-WindowsModel
         Write-Output 'WSL setup is already recorded for this distro.'
         return
     }
-    if (Test-Path -LiteralPath $link) { throw 'The Startup shortcut already exists outside this installation record.' }
+    if (Test-Path -LiteralPath $link) { throw 'The Startup shortcut already exists outside this installation record. Check the shortcut target and move it aside only if it belongs to a retired installation.' }
     $original = if (Test-Path -LiteralPath $config) { [IO.File]::ReadAllText($config, $utf8) } else { '' }
     $replacement = Merge-Mirrored $original
     if (-not $PSCmdlet.ShouldProcess("$config, $link, $record and the status file in $Distro",
@@ -452,7 +452,7 @@ with (path / "windows-lifetime.lock").open("a") as lock:
             }
         }
         if ((Test-Path -LiteralPath $record) -and $keepJob.State -in @('Completed','Failed','Stopped')) {
-            throw 'The WSL keep-running process ended. Inspect Windows Subsystem for Linux before retrying.'
+            throw 'The WSL keep-running process ended. Inspect Windows Subsystem for Linux before retrying. Run wsl --list --verbose in PowerShell and verify Ubuntu stays running.'
         }
     } finally {
         Remove-Job -Job $keepJob -Force
@@ -460,13 +460,13 @@ with (path / "windows-lifetime.lock").open("a") as lock:
 } elseif ($Uninstall) {
     if (-not (Test-Path -LiteralPath $record)) { return }
     $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
-    if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Selectively restore it before removing this record.' }
+    if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Selectively restore it before removing this record. Compare .wslconfig with the saved backup and preserve unrelated changes.' }
     if (-not $PSCmdlet.ShouldProcess("$config and $link", 'Restore the original WSL configuration and remove the managed Startup shortcut')) { return }
     Stop-OwnedWindowsModel
     if (Test-Path -LiteralPath $modelRecord) { Remove-Item -LiteralPath $modelRecord }
     $clear = 'import os,pathlib; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; (p/"windows-status.json").unlink(missing_ok=True)'
     Invoke-WslPython $clear
-    if ($LASTEXITCODE -ne 0) { throw 'The distro refused cleanup. The setup record was preserved.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The distro refused cleanup. The setup record was preserved. Start the distribution as the original owner and retry cleanup.' }
     if ($saved.original) {
         Copy-Item -LiteralPath $backup -Destination $config -Force
     } else {
@@ -476,6 +476,6 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     if (Test-Path -LiteralPath $ownedModelRecord) { Remove-Item -LiteralPath $ownedModelRecord }
     Remove-Item -LiteralPath $record
     Invoke-WslPython $clear
-    if ($LASTEXITCODE -ne 0) { throw 'Windows setup was removed. The distro refused the final status-file cleanup.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Windows setup was removed. The distro refused the final status-file cleanup. Check the remaining HCM status file in the original Ubuntu distribution instead of reinstalling.' }
     Write-Output 'Restart WSL from Windows to apply the restored configuration.'
 }

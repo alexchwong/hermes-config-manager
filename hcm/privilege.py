@@ -78,16 +78,16 @@ def docker_plan():
     command = [DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=5, env=ENV)
     if result.returncode == 0 and result.stdout == "installed":
-        raise ValueError("docker.io is already installed.")
+        raise ValueError("docker.io is already installed. Rescan Docker instead of installing it again.")
     if result.returncode not in (0, 1) or (result.returncode == 0 and result.stdout != "not-installed"):
-        raise ValueError("Docker package state requires inspection before installation.")
+        raise ValueError("Docker package state requires inspection before installation. Run dpkg --audit in Ubuntu and resolve unfinished package operations before rescanning.")
     for package in ("docker-ce", "docker-desktop"):
         installed = subprocess.run(command[:-1] + [package], capture_output=True, text=True,
                                    timeout=5, env=ENV)
         if installed.returncode == 0 and installed.stdout != "not-installed":
-            raise ValueError("A different Docker package is present. Review it before proceeding.")
+            raise ValueError("A different Docker package is present. Review it before proceeding. Check for Docker Desktop integration or another engine. Back up containers and volumes before considering replacement.")
     if any(Path(path).exists() for path in ("/snap/docker", "/var/run/docker.sock", "/usr/local/bin/docker")):
-        raise ValueError("An existing Docker engine or integration requires inspection.")
+        raise ValueError("An existing Docker engine or integration requires inspection. Check for Docker Desktop integration or another engine. Back up containers and volumes before considering replacement.")
     result = with_sudo([[APT, "install", "-y", "docker.io"]],
                        "Install Ubuntu’s docker.io package. Group membership and engine checks are separate.")
     return {**result, "kind": "docker"}
@@ -113,7 +113,7 @@ def prerequisite_plan(kind):
         if simulation.returncode or any(not line.startswith("Inst " + package + " ") for line in changes):
             raise ValueError("The package manager cannot isolate this operation. Review dependencies in Ubuntu.")
         if not changes:
-            raise ValueError(f"No {verb} is available for {package} from the current package lists.")
+            raise ValueError(f"No {verb} is available for {package} from the current package lists. Run sudo apt update in Ubuntu, then rescan. Check your repositories if the package is still unavailable.")
         effect = f"{verb.capitalize()} {package} from Ubuntu package lists. Dependent services may restart."
         return {**with_sudo([[APT, *args]], effect), "kind": kind, "target": package, "changes": changes}
 
@@ -131,7 +131,7 @@ def prerequisite_plan(kind):
         changes = [line.split()[:2] for line in simulation.stdout.splitlines()
                    if line.startswith(("Remv ", "Purg ", "Inst "))]
         if simulation.returncode or changes != [["Remv", package]]:
-            raise ValueError("The package solver did not find an isolated removal of the selected prerequisite.")
+            raise ValueError("The package solver did not find an isolated removal of the selected prerequisite. Review dependencies in Ubuntu’s package manager before considering a manual change.")
         return {**with_sudo([[APT, *args]], f"Remove only the selected {package} package."),
                 "kind": kind, "target": package}
     names = {"libatomic": "libatomic1", "compiler": "build-essential"}
@@ -139,18 +139,18 @@ def prerequisite_plan(kind):
         name = names[kind]
         result = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
         if result.returncode == 0 and result.stdout == "installed":
-            raise ValueError(f"{name} is already installed.")
+            raise ValueError(f"{name} is already installed. Rescan prerequisites instead of reinstalling it.")
         return {**with_sudo([[APT, "install", "-y", name]], f"Install the {name} package."), "kind": kind}
     owner = pwd.getpwuid(os.getuid()).pw_name
     if not re.fullmatch("[a-z_][a-z0-9_-]{0,31}", owner):
-        raise ValueError("The current Linux account name is unsupported for this operation.")
+        raise ValueError("The current Linux account name is unsupported for this operation. Ask your administrator to review the Ubuntu account name.")
     if kind == "remove-group":
         try:
             membership = grp.getgrnam("docker")
         except KeyError:
-            raise ValueError("No Docker group was discovered.") from None
+            raise ValueError("No Docker group was discovered. Check the Docker installation in Ubuntu before reviewing membership.") from None
         if owner not in membership.gr_mem:
-            raise ValueError("The current owner is not a supplemental Docker group member.")
+            raise ValueError("The current owner is not a supplemental Docker group member. Rescan after signing out of all old login sessions.")
         return {**with_sudo([["/usr/bin/gpasswd", "-d", owner, "docker"]],
                             "Remove this owner’s supplemental Docker membership. Running sessions keep their current groups until sign-out."),
                 "kind": kind, "owner": owner, "gid": membership.gr_gid}
@@ -158,14 +158,14 @@ def prerequisite_plan(kind):
         command = ["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner]
         linger = invoke(command, capture=True)
         if linger.returncode or linger.stdout.strip() != "yes":
-            raise ValueError("Linger could not be verified as enabled.")
+            raise ValueError("Linger could not be verified as enabled. Check systemctl --user status and loginctl show-user $USER -p Linger in Ubuntu.")
         user_units = invoke(["/usr/bin/systemctl", "--user", "list-unit-files", "--state=enabled",
                             "--type=service,timer,socket", "--no-legend", "--no-pager"], capture=True)
         if user_units.returncode or len(user_units.stdout) > 8192:
-            raise ValueError("The enabled user service dependencies could not be inventoried.")
+            raise ValueError("The enabled user service dependencies could not be inventoried. Review systemctl --user list-unit-files --state=enabled before disabling linger.")
         units = [line.split()[0] for line in user_units.stdout.splitlines() if line.strip()]
         if not all(re.fullmatch(r"[A-Za-z0-9_.@:-]+\.(?:service|timer|socket)", name) for name in units):
-            raise ValueError("An enabled user service could not be identified.")
+            raise ValueError("An enabled user service could not be identified. Review systemctl --user list-unit-files --state=enabled before disabling linger.")
         message = "Disable user linger. Services relying on the user manager may stop at sign-out."
         if units:
             message += " Enabled user units: " + ", ".join(units) + "."
@@ -174,20 +174,20 @@ def prerequisite_plan(kind):
     if kind == "linger":
         status = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner], capture=True)
         if status.returncode or status.stdout.strip() not in {"yes", "no"}:
-            raise ValueError("The running systemd session and current linger state must be verified.")
+            raise ValueError("The running systemd session and current linger state must be verified. Check systemctl --user status and loginctl show-user $USER -p Linger in Ubuntu.")
         if status.stdout.strip() == "yes":
-            raise ValueError("User service linger is already enabled.")
+            raise ValueError("User service linger is already enabled. Rescan prerequisites to confirm its state.")
         return {**with_sudo([["/usr/bin/loginctl", "enable-linger", owner]],
                             "Allow systemd user services for this account to continue after logout."),
                 "kind": kind, "owner": owner}
-    raise ValueError("Unknown prerequisite.")
+    raise ValueError("Unknown prerequisite. Refresh HCM and request a new preview.")
 
 
 def wsl_plan(state, nonce):
     if "wsl2" not in os.uname().release.lower():
-        raise ValueError("WSL hardening applies only when running in WSL2.")
+        raise ValueError("WSL hardening applies only when running in WSL2. Open HCM in the intended Ubuntu WSL2 distribution.")
     if not re.fullmatch("[a-f0-9]{32}", nonce):
-        raise ValueError("Invalid WSL plan identifier.")
+        raise ValueError("Invalid WSL plan identifier. Refresh HCM and request a new preview.")
     config = Path("/etc/wsl.conf")
     original = observed_wsl_config(config)
     replacement = merge(original)
@@ -197,14 +197,14 @@ def wsl_plan(state, nonce):
     backup = Path(f"/etc/wsl.conf.hcm-backup-{nonce}")
     payload = state / f"wsl-input-{nonce}"
     if os.path.lexists(pending) or os.path.lexists(backup):
-        raise ValueError("WSL configuration staging files already exist.")
+        raise ValueError("WSL configuration staging files already exist. Preserve the staging files and compare /etc/wsl.conf with the previous backup before continuing.")
     actions = []
     mode = "0644"
     if config.exists():
         info = config.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
                 or stat.S_IMODE(info.st_mode) not in (0o600, 0o640, 0o644)):
-            raise ValueError("The existing WSL config has unsupported ownership or permissions.")
+            raise ValueError("The existing WSL config has unsupported ownership or permissions. Ask your administrator to verify the ownership and permissions of /etc/wsl.conf.")
         mode = f"{stat.S_IMODE(info.st_mode):04o}"
         actions.append(["/usr/bin/install", "-m", "0600", "--", str(config), str(backup)])
     actions.extend([["/usr/bin/install", "-m", mode, "--", str(payload), str(pending)],
@@ -223,10 +223,10 @@ def materialize_wsl(state, plan):
     path = state / f"wsl-input-{plan['nonce']}"
     original = observed_wsl_config()
     if hashlib.sha256(original.encode()).hexdigest() != plan["original_hash"]:
-        raise ValueError("WSL configuration changed while staging.")
+        raise ValueError("WSL configuration changed while staging. Close other configuration editors and review a new WSL plan.")
     replacement = merge(original)
     if hashlib.sha256(replacement.encode()).hexdigest() != plan["result_hash"]:
-        raise ValueError("WSL output changed while staging.")
+        raise ValueError("WSL output changed while staging. Close other configuration editors and review a new WSL plan.")
     descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "wb") as output:
         output.write(replacement.encode())
@@ -237,7 +237,7 @@ def materialize_wsl(state, plan):
 
 def ssh_plan(state, nonce, port=ssh_setup.PORT):
     if "wsl2" not in os.uname().release.lower():
-        raise ValueError("Same-machine SSH setup is available only under WSL2.")
+        raise ValueError("Same-machine SSH setup is available only under WSL2. Open HCM in the intended Ubuntu WSL2 distribution.")
     owner, source, steps, check, recovery = ssh_setup.plan_parts(state, nonce, port)
     plan = with_sudo(steps, "Install a dedicated loopback-only, key-only WSL SSH service.")
     cleanup = [recovery, ["/usr/bin/rm", "--", str(ssh_setup.DROP_IN)]]
@@ -259,9 +259,9 @@ def materialize_ssh(plan):
 
 def wsl_restore_plan(state, nonce, source_code=None):
     if "wsl2" not in os.uname().release.lower():
-        raise ValueError("WSL restoration applies only inside WSL2.")
+        raise ValueError("WSL restoration applies only inside WSL2. Open HCM in the intended Ubuntu WSL2 distribution.")
     if not isinstance(nonce, str) or not re.fullmatch("[a-f0-9]{32}", nonce):
-        raise ValueError("Invalid WSL plan identifier.")
+        raise ValueError("Invalid WSL plan identifier. Refresh HCM and request a new preview.")
     candidates = []
     for path in state.glob("privilege-*.json"):
         if not re.fullmatch(r"privilege-[a-f0-9]{64}\.json", path.name):
@@ -275,11 +275,11 @@ def wsl_restore_plan(state, nonce, source_code=None):
         if entry.get("status") == "restart required" and entry.get("kind") == "wsl":
             candidates.append((info.st_mtime_ns, path.stem.removeprefix("privilege-"), entry))
     if not candidates:
-        raise ValueError("No app-recorded WSL hardening change is available to restore.")
+        raise ValueError("No app-recorded WSL hardening change is available to restore. Review /etc/wsl.conf against your own pre-change backup.")
     _, prior_code, prior = max(candidates, key=lambda candidate: candidate[0])
     config = Path("/etc/wsl.conf")
     if not config.is_file() or config.is_symlink():
-        raise ValueError("The managed WSL configuration is unavailable.")
+        raise ValueError("The managed WSL configuration is unavailable. Preserve the current files and have the original backup and its location verified before restoring.")
     current_hash = hashlib.sha256(observed_wsl_config().encode()).hexdigest()
     if current_hash != prior.get("result_hash"):
         raise ValueError("WSL configuration changed after setup. Review and restore it manually.")
@@ -289,15 +289,15 @@ def wsl_restore_plan(state, nonce, source_code=None):
     backup_check = None
     if backup:
         if not re.fullmatch(r"/etc/wsl\.conf\.hcm-backup-[a-f0-9]{32}", backup):
-            raise ValueError("Invalid managed backup path.")
+            raise ValueError("Invalid managed backup path. Preserve the current files and have the original backup and its location verified before restoring.")
         info = Path(backup).lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
                 or stat.S_IMODE(info.st_mode) != 0o600 or mode not in ("0600", "0640", "0644")
                 or not isinstance(original_hash, str) or not re.fullmatch("[a-f0-9]{64}", original_hash)):
-            raise ValueError("Managed backup metadata is outside the verified boundary.")
+            raise ValueError("Managed backup metadata is outside the verified boundary. Preserve the current files and have the original backup and its location verified before restoring.")
         staging = Path(f"/etc/wsl.conf.hcm-restore-{nonce}")
         if os.path.lexists(staging):
-            raise ValueError("WSL recovery staging file already exists.")
+            raise ValueError("WSL recovery staging file already exists. Preserve the staging files and compare /etc/wsl.conf with the previous backup before continuing.")
         backup_check = ["/usr/bin/sha256sum", "--", backup]
         actions = [backup_check, ["/usr/bin/install", "-m", mode, "--", backup, str(staging)],
                    ["/usr/bin/mv", "-T", "--", str(staging), str(config)]]
@@ -335,7 +335,7 @@ def current_plan(state, plan):
     if plan.get("kind") == "agent-sandbox":
         return agent_sandbox_plan(state, plan.get("name"), plan.get("nonce"))
 
-    raise ValueError("Unknown privileged operation.")
+    raise ValueError("Unknown privileged operation. Refresh HCM and request a new preview.")
 
 
 def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None,
@@ -456,7 +456,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "settings": ["Installation " + reference, *VOLUMES.values()],
                 "warnings": ["A failed backup can leave file access stopped. Earlier backups and live files are preserved."]}
     if operation != "install" or reference is not None:
-        raise ValueError("Unknown managed operation.")
+        raise ValueError("Unknown managed operation. Refresh HCM and request a new preview.")
     source = Path(__file__).resolve().parent
     fingerprints = {name: hashlib.sha256((source / (name + ".py")).read_bytes()).hexdigest() for name in MODULES}
     action = ["/usr/bin/python3", "-I", str(source / "managed_service.py"), "install", str(state)]
@@ -474,7 +474,7 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
     from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, gateway_config, inspect_system_gateway, replacement_gateway_unit, trusted_hermes
 
     if not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
-        raise ValueError("Invalid legacy gateway migration identifier.")
+        raise ValueError("Invalid legacy gateway migration identifier. Refresh HCM and request a new preview.")
     home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
     launcher = trusted_hermes(home)
     if unit_name is None:
@@ -489,16 +489,16 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
     systemctl = "/usr/bin/systemctl"
     target = Path("/etc/systemd/system") / unit_name
     if target.resolve() != target:
-        raise ValueError("The selected system gateway definition uses a symlink.")
+        raise ValueError("The selected system gateway definition uses a symlink. Review the original gateway unit and its permissions with your administrator before migration.")
     info = target.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 8192:
-        raise ValueError("The system gateway unit has unsupported ownership or permissions.")
+        raise ValueError("The system gateway unit has unsupported ownership or permissions. Review the original gateway unit and its permissions with your administrator before migration.")
     raw = target.read_bytes()
     profile = inspect_system_gateway(raw, home, launcher)
     user_name = GATEWAY_UNIT if profile == "default" else f"hermes-gateway-{profile}.service"
     local = home / ".config/systemd/user" / user_name
     if not remove_only and (local.resolve() != local or os.path.lexists(local)):
-        raise ValueError("An existing user gateway or symlink needs separate inspection.")
+        raise ValueError("An existing user gateway or symlink needs separate inspection. Review the original gateway unit and its permissions with your administrator before migration.")
     configuration = gateway_config(home, allow_profiles=True, profile=profile) if not remove_only else {}
     values = {}
     for prop, accepted in (("FragmentPath", {str(target)}), ("DropInPaths", {""}), ("User", {owner}),
@@ -506,7 +506,7 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
         result = invoke([systemctl, "show", "-p", prop, "--value", unit_name], capture=True)
         value = result.stdout.strip()
         if result.returncode or value not in accepted:
-            raise ValueError("The legacy gateway unit state is unsupported.")
+            raise ValueError("The legacy gateway unit state is unsupported. Review the original gateway unit and its permissions with your administrator before migration.")
         values[prop] = value
     backup = state / f"legacy-gateway-unit-{nonce}.service"
     actions = [[systemctl, "disable", "--now", unit_name], ["/usr/bin/rm", "--", str(target)],
@@ -536,7 +536,7 @@ def legacy_model_plan(state, nonce):
     from hcm.services import USER_SYSTEMCTL
 
     if not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
-        raise ValueError("Invalid legacy model migration identifier.")
+        raise ValueError("Invalid legacy model migration identifier. Refresh HCM and request a new preview.")
     home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
     binary = models.cli(home)
     settings = models.current(state)
@@ -552,12 +552,12 @@ def legacy_model_plan(state, nonce):
     name = "lmstudio.service"
     unit = Path("/etc/systemd/system") / name
     if unit.resolve() != unit:
-        raise ValueError("The legacy unit is not a regular system unit.")
+        raise ValueError("The legacy unit is not a regular system unit. Back up the existing model unit and review its ownership and custom settings before migrating.")
     info = unit.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        raise ValueError("The legacy unit has unsupported ownership or permissions.")
+        raise ValueError("The legacy unit has unsupported ownership or permissions. Back up the existing model unit and review its ownership and custom settings before migrating.")
     if info.st_size > 4096:
-        raise ValueError("The legacy unit does not match the supported layout.")
+        raise ValueError("The legacy unit does not match the supported layout. Back up the existing model unit and review its ownership and custom settings before migrating.")
     original = unit.read_bytes()
     expected = {
         "[Unit]", "Description=LM Studio (llmster)", "[Service]",
@@ -569,14 +569,14 @@ def legacy_model_plan(state, nonce):
     directives = [line.strip() for line in original.decode().splitlines()
                   if line.strip() and not line.lstrip().startswith(("#", ";"))]
     if len(directives) != len(expected) or set(directives) != expected:
-        raise ValueError("The legacy unit does not match the supported definition.")
+        raise ValueError("The legacy unit does not match the supported definition. Back up the existing model unit and review its ownership and custom settings before migrating.")
     for property, accepted in (("FragmentPath", {str(unit)}),
                                ("DropInPaths", {""}), ("User", {home.owner()}),
                                ("ActiveState", {"active", "inactive"}),
                                ("UnitFileState", {"enabled", "disabled"})):
         result = invoke([systemctl, "show", "-p", property, "--value", name], capture=True)
         if result.returncode or result.stdout.strip() not in accepted:
-            raise ValueError("The legacy unit state is unsupported.")
+            raise ValueError("The legacy unit state is unsupported. Back up the existing model unit and review its ownership and custom settings before migrating.")
         if property == "ActiveState":
             active = result.stdout.strip() == "active"
         if property == "UnitFileState":
@@ -598,14 +598,14 @@ def legacy_model_plan(state, nonce):
 
 def ssh_remove_plan(remove_package, nonce):
     if type(remove_package) is not bool or "wsl2" not in os.uname().release.lower():
-        raise ValueError("SSH removal applies only to the managed WSL Desktop connection.")
+        raise ValueError("SSH removal applies only to the managed WSL Desktop connection. Open HCM in the intended Ubuntu WSL2 distribution.")
     target = ssh_setup.DROP_IN
     owner = pwd.getpwuid(os.getuid()).pw_name
     try:
         port = ssh_setup.managed_port(owner)
         metadata = target.lstat()
     except FileNotFoundError:
-        raise ValueError("The managed SSH drop-in was not discovered.") from None
+        raise ValueError("The managed SSH drop-in was not discovered. Rescan SSH and check for changes to the managed configuration.") from None
     actions = [[ssh_setup.SYSTEMCTL, "disable", "--now", "ssh.service", "ssh.socket"],
                ["/usr/bin/rm", "--", str(target)]]
     if remove_package:
@@ -614,7 +614,7 @@ def ssh_remove_plan(remove_package, nonce):
         actions_planned = [line.split()[:2] for line in simulation.stdout.splitlines()
                            if line.startswith(("Remv ", "Inst ", "Purg "))]
         if simulation.returncode or actions_planned != [["Remv", package]]:
-            raise ValueError("Removing OpenSSH would change other packages.")
+            raise ValueError("Removing OpenSSH would change other packages. Review dependencies in Ubuntu’s package manager before considering a manual change.")
         actions.append([APT, "remove", "-y", package])
     return {**with_sudo(actions, "Disable both SSH activation paths before removing the managed drop-in."),
             "kind": "ssh-remove", "package": remove_package, "nonce": nonce, "port": port,
@@ -624,7 +624,7 @@ def ssh_remove_plan(remove_package, nonce):
 def docker_snapshots():
     saved = invoke(["/usr/bin/snap", "saved"], capture=True)
     if saved.returncode and "no snapshots" not in (saved.stdout + saved.stderr).lower():
-        raise ValueError("Could not inspect existing snap recovery snapshots.")
+        raise ValueError("Could not inspect existing snap recovery snapshots. Run snap saved and check Snap’s automatic backup settings before removal.")
     return sorted({fields[0] for line in saved.stdout.splitlines() if len(fields := line.split()) >= 2
                    and fields[0].isdecimal() and fields[1] == "docker"})
 
@@ -634,23 +634,23 @@ def snap_docker_plan(nonce, replace):
     engine = ["/snap/bin/docker", "--host", "unix:///var/run/docker.sock"]
     installed = invoke([snap, "list", "docker"], capture=True)
     if installed.returncode or not any(line.split()[:1] == ["docker"] for line in installed.stdout.splitlines()):
-        raise ValueError("An installed Docker snap could not be verified.")
+        raise ValueError("An installed Docker snap could not be verified. Run snap list docker and resolve Snap errors before rescanning.")
     data = invoke(engine + ["info", "--format", "{{.DockerRootDir}}"], capture=True)
     if data.returncode or data.stdout.strip() != "/var/snap/docker/common/var-lib-docker":
-        raise ValueError("The local engine did not identify the standard Docker snap data directory.")
+        raise ValueError("The local engine did not identify the standard Docker snap data directory. Identify which Docker installation is running before changing packages.")
     paused = invoke(engine + ["ps", "--no-trunc", "--format", "{{.ID}}"], capture=True)
     if paused.returncode or paused.stdout.strip():
         raise ValueError("Confirm that all Docker snap containers are stopped.")
     snapshots = invoke([snap, "get", "system", "snapshots.automatic.retention"], capture=True)
     if snapshots.returncode and "has no" not in snapshots.stderr:
-        raise ValueError("Could not verify automatic snap snapshots.")
+        raise ValueError("Could not verify automatic snap snapshots. Run snap saved and check Snap’s automatic backup settings before removal.")
     if snapshots.stdout.strip() == "no":
         raise ValueError("Enable automatic snap snapshots or remove the Docker snap outside the app after backing up its data.")
     counts = []
     for subject in (["ps", "-a"], ["image", "ls"]):
         response = invoke(engine + subject + ["--no-trunc", "--format", "{{.ID}}"], capture=True)
         if response.returncode:
-            raise ValueError("Could not inspect the Docker snap containers and images.")
+            raise ValueError("Could not inspect the Docker snap containers and images. Check the local engine status and rescan before approving removal.")
         counts.append(len(set(response.stdout.splitlines())))
     actions = [[snap, "remove", "docker"]]
     transaction = []
@@ -660,7 +660,7 @@ def snap_docker_plan(nonce, replace):
         transaction = [line for line in simulation.stdout.splitlines() if line.startswith(("Remv ", "Purg ", "Inst "))]
         if (simulation.returncode or not any(line.startswith("Inst docker.io ") for line in transaction)
                 or any(line.startswith(("Remv ", "Purg ")) for line in transaction)):
-            raise ValueError("The replacement requires a package transaction outside the supported scope.")
+            raise ValueError("The replacement requires a package transaction outside the supported scope. Review dependencies in Ubuntu’s package manager before considering a manual change.")
         actions.append([APT, *args])
     effect = (f"Remove the Docker snap with an automatic recovery snapshot. The snap data contains "
               f"{counts[0]} containers and {counts[1]} images."
@@ -678,11 +678,11 @@ def docker_remove_plan(package, nonce, replace=False):
         return snap_docker_plan(nonce, replace)
     status = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
     if status.returncode or status.stdout != "installed":
-        raise ValueError("That Docker engine package is not installed.")
+        raise ValueError("That Docker engine package is not installed. Rescan Docker and select an installed package.")
     engine = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
     provider = invoke(engine + ["info", "--format", "{{.OperatingSystem}}"], capture=True)
     if provider.returncode or not provider.stdout.startswith("Ubuntu"):
-        raise ValueError("The running engine is not a verified in-distro Ubuntu engine.")
+        raise ValueError("The running engine is not a verified in-distro Ubuntu engine. Identify which Docker installation is running before changing packages.")
     inventory = {}
     for name, args in {
         "containers": ["ps", "--all", "--no-trunc", "--format", "{{.ID}}"],
@@ -691,14 +691,14 @@ def docker_remove_plan(package, nonce, replace=False):
     }.items():
         evidence = invoke(engine + args, capture=True)
         if evidence.returncode:
-            raise ValueError("A readable local engine is needed to determine the removal impact.")
+            raise ValueError("A readable local engine is needed to determine the removal impact. Check the local engine status and rescan before approving removal.")
         inventory[name] = sorted(set(evidence.stdout.splitlines()))
     if inventory["running"]:
         raise ValueError("Pause running containers before removing the engine.")
     if replace:
         root = invoke(engine + ["info", "--format", "{{.DockerRootDir}}"], capture=True)
         if root.returncode or root.stdout.strip() != "/var/lib/docker" or not Path("/var/lib/docker").is_dir():
-            raise ValueError("This engine uses an unverified Docker data directory.")
+            raise ValueError("This engine uses an unverified Docker data directory. Back up volumes and have the storage location reviewed before removal.")
         args = ["install", "-y", "docker.io"]
     else:
         args = ["remove", "-y", package]
@@ -710,7 +710,7 @@ def docker_remove_plan(package, nonce, replace=False):
     valid = (package in removed and removed <= allowed and "docker.io" in installed
              if replace else removed == {package} and not installed)
     if simulation.returncode or not valid or any(line.startswith("Purg ") for line in transaction):
-        raise ValueError("The package solver did not return an eligible Docker transaction.")
+        raise ValueError("The package solver did not return an eligible Docker transaction. Review dependencies in Ubuntu’s package manager before considering a manual change.")
     retained = f"Keep /var/lib/docker data containing {len(inventory['containers'])} containers and {len(inventory['images'])} images."
     effect = ("Replace docker-ce with Ubuntu docker.io. " if replace else f"Remove {package}. ") + retained
     plan = with_sudo([[APT, *args]], effect)
@@ -755,30 +755,30 @@ def verify_policy(plan):
     version = invoke([SUDO, "--version"], capture=True)
     rust = version.stderr.strip() == "sudo-rs 0.2.2" and not version.stdout.strip()
     if version.returncode != 0 or not (rust or re.match(r"^Sudo version 1\.9\.", version.stdout)):
-        raise ValueError("This sudo implementation has no verified policy adapter.")
+        raise ValueError("This sudo implementation has no verified policy adapter. Check sudo --version and ask your administrator for a supported Ubuntu sudo installation.")
     password_required = RUST_PASSWORD_REQUIRED if rust else CLASSIC_PASSWORD_REQUIRED
     if invoke([SUDO, "-k"], capture=True).returncode:
-        raise ValueError("Could not invalidate sudo authentication.")
+        raise ValueError("Could not invalidate sudo authentication. Run sudo -k in Ubuntu. Check the operation result separately before retrying.")
     probe = invoke([SUDO, "-n", "true"], capture=True)
     if probe.returncode == 0:
-        raise PasswordlessPolicy("Passwordless or unknown sudo policy.")
+        raise PasswordlessPolicy("Passwordless or unknown sudo policy. Review sudo -l with your administrator. HCM requires a password for administrator changes.")
     if probe.stderr.strip() != password_required:
-        raise ValueError("Passwordless or unknown sudo policy.")
+        raise ValueError("Passwordless or unknown sudo policy. Review sudo -l with your administrator. HCM requires a password for administrator changes.")
     approved = plan["actions"] + plan.get("cleanup", [])
     for action in approved:
         listing = invoke([SUDO, "-n", "-l", "--", *action], capture=True)
         if listing.returncode == 0 or listing.stderr.strip() != password_required:
-            raise ValueError("Passwordless, denied or unknown sudo policy for a planned command.")
+            raise ValueError("Passwordless, denied or unknown sudo policy for a planned command. Review sudo -l with your administrator. HCM requires a password for administrator changes.")
     if invoke([SUDO, "-v"], timeout=120).returncode:
-        raise ValueError("Sudo authentication failed.")
+        raise ValueError("Sudo authentication failed. Use your Ubuntu account password. Test it with sudo -v in Ubuntu before retrying.")
     listing = invoke([SUDO, "-n", "-ll"], capture=True)
     owner = pwd.getpwuid(os.getuid()).pw_name
     if listing.returncode or not supported_listing(listing.stdout, owner, rust):
-        raise ValueError("Effective sudo policy is outside the supported password-required policy.")
+        raise ValueError("Effective sudo policy is outside the supported password-required policy. Review sudo -l with your administrator. HCM requires a password for administrator changes.")
 
 
 def stop_for_signal(*_):
-    raise InterruptedError("Terminal closed.")
+    raise InterruptedError("Terminal closed. Review completed steps and keep the terminal open during authentication.")
 
 
 def run(state, code):
@@ -796,7 +796,7 @@ def run(state, code):
     if saved != {"status": "pending", "plan": plan} or code_for(plan) != code:
         return 1
     result = {"status": "failed", "completed": [], "remaining": list(plan["actions"]),
-              "message": "Batch interrupted or refused."}
+              "message": "Batch interrupted or refused. Check terminal output and rescan before repeating any step."}
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, stop_for_signal)
     # The explicit claim is written before any sudo call. A second runner cannot reuse it.
@@ -816,7 +816,7 @@ def run(state, code):
             print(" ".join(args), flush=True)
         verify_policy(plan)
         if current_plan(state, plan) != plan:
-            raise ValueError("Target state changed during authentication.")
+            raise ValueError("Target state changed during authentication. Rescan and approve a new plan.")
         if plan["kind"] == "wsl":
             payload = materialize_wsl(state, plan)
         elif plan["kind"] == "ssh":
@@ -824,7 +824,7 @@ def run(state, code):
         if plan["kind"] in {"legacy-model-migrate", "legacy-gateway-migrate"}:
             unit = Path(plan["unit"]).read_bytes()
             if hashlib.sha256(unit).hexdigest() != plan["unitHash"]:
-                raise ValueError("The legacy unit changed before backup.")
+                raise ValueError("The legacy unit changed before backup. Stop competing changes and compare the current service with the migration preview and backup.")
             descriptor = os.open(plan["backup"], os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
             with os.fdopen(descriptor, "wb") as file:
                 file.write(unit)
@@ -847,7 +847,7 @@ def run(state, code):
                     from hcm.services import gateway_config, publish_gateway_unit, verify_gateway_listener
 
                     if gateway_config(home, allow_profiles=True, profile=plan["profile"]) != plan["configuration"]:
-                        raise ValueError("The gateway configuration changed during migration.")
+                        raise ValueError("The gateway configuration changed during migration. Stop competing changes and compare the current service with the migration preview and backup.")
                     findings = inventory(home, state) + checks(home, state, 0, False)
                     if any(item["result"] == "FAIL" for item in findings):
                         raise ValueError("Resolve failed confinement or privacy checks before starting the replacement gateway.")
@@ -858,34 +858,36 @@ def run(state, code):
                             verify_gateway_listener(plan["userUnitName"])
                         call(user_action, timeout=90)
                     if gateway_config(home, allow_profiles=True, profile=plan["profile"]) != plan["configuration"]:
-                        raise ValueError("The replacement changed the preserved gateway configuration.")
+                        raise ValueError("The replacement changed the preserved gateway configuration. Keep the replacement stopped and check the private backup before reactivating either service.")
                 if index == 1 and hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
-                    raise ValueError("The system gateway unit changed before removal.")
+                    raise ValueError("The system gateway unit changed before removal. Stop competing changes and compare the current service with the migration preview and backup.")
                 migration_started = True
             if plan["kind"] == "legacy-model-migrate":
                 if index == 1:
                     from hcm import models
 
                     if models.current(state) != plan["settings"]:
-                        raise ValueError("The model source changed during migration.")
+                        raise ValueError("The model source changed during migration. Stop competing changes and compare the current service with the migration preview and backup.")
                     for user_action in plan["userActions"]:
                         models.call(user_action, timeout=165)
                     if models.binding() != ["127.0.0.1:1234"] or plan["settings"]["model"] not in models.observed_models():
-                        raise ValueError("The replacement service did not verify.")
+                        raise ValueError("The replacement service did not verify. Keep the replacement stopped and check the private backup before reactivating either service.")
                     if hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
-                        raise ValueError("The legacy unit changed before removal.")
+                        raise ValueError("The legacy unit changed before removal. Stop competing changes and compare the current service with the migration preview and backup.")
                 migration_started = True
             if plan["kind"] == "ssh":
                 started = True
             timeout = 3600 if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"} else 900
             process = invoke([SUDO, "-n", "--", *action], capture=plan.get("operation") != "model-bind", timeout=timeout)
             if process.returncode:
-                raise ValueError("Privileged operation failed. Inspect completed steps before retrying.")
+                raise ValueError(f"Administrator step {index + 1} of {len(plan['actions'])} failed "
+                                 f"(exit code {process.returncode}). Check completed steps in Activity "
+                                 "and rescan before repeating any changes.")
             if plan["kind"] == "ssh" and action == plan["effective_check"]:
                 ssh_setup.verify_effective(process.stdout, plan["port"])
             if plan["kind"] == "wsl-restore" and action == plan["backup_check"]:
                 if not process.stdout.split() or process.stdout.split()[0] != plan["result_hash"]:
-                    raise ValueError("Managed backup digest does not match the recorded original.")
+                    raise ValueError("Managed backup digest does not match the recorded original. Preserve the current files and have the original backup and its location verified before restoring.")
             result["completed"].append(action)
             result["remaining"].pop(0)
             write_record(record, {**result, "status": "pending"})
@@ -908,96 +910,96 @@ def run(state, code):
         elif plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
             if verification.returncode or verification.stdout != "installed":
-                raise ValueError("Docker package installation could not be verified.")
+                raise ValueError("Docker package installation could not be verified. Check dpkg -s docker.io and systemctl status docker in Ubuntu, then rescan.")
             result.update(status="verified", message="Docker package installation verified.")
         elif plan["kind"] == "wsl":
             observed = observed_wsl_config()
             if hashlib.sha256(observed.encode()).hexdigest() != plan["result_hash"]:
-                raise ValueError("The resulting WSL configuration could not be verified.")
+                raise ValueError("The resulting WSL configuration could not be verified. Compare /etc/wsl.conf with the approved settings and backup before restarting WSL.")
             result.update(status="restart required", message="WSL configuration written. Restart WSL from Windows and verify the settings.", backup=plan["backup"], kind="wsl", mode=plan["mode"], original_hash=plan["original_hash"], result_hash=plan["result_hash"])
         elif plan["kind"] == "wsl-restore":
             target = Path(plan["target"])
             if plan["result_hash"] is None:
                 if os.path.lexists(target):
-                    raise ValueError("The app-created WSL configuration still exists.")
+                    raise ValueError("The app-created WSL configuration still exists. Compare /etc/wsl.conf with the approved settings and backup before restarting WSL.")
             elif hashlib.sha256(observed_wsl_config().encode()).hexdigest() != plan["result_hash"]:
-                raise ValueError("The restored WSL configuration could not be verified.")
+                raise ValueError("The restored WSL configuration could not be verified. Compare /etc/wsl.conf with the approved settings and backup before restarting WSL.")
             result.update(status="restart required", message="Original WSL configuration restored. Restart WSL from Windows.")
         elif plan["kind"] == "ssh":
             listeners = invoke(["/usr/bin/ss", "-H", "-ltn"], capture=True)
             if listeners.returncode:
-                raise ValueError("SSH listener inspection was unavailable.")
+                raise ValueError("SSH listener inspection was unavailable. Check systemctl status ssh.service ssh.socket and sudo ss -ltnp before assuming SSH is off.")
             ssh_setup.verify_listeners(listeners.stdout, plan["port"])
             result.update(status="verified", message=f'Key-only WSL SSH listens on 127.0.0.1:{plan["port"]}.')
         elif plan["kind"] == "remove-group":
             group = grp.getgrnam("docker")
             if group.gr_gid != plan["gid"] or plan["owner"] in group.gr_mem:
-                raise ValueError("Removal of Docker group membership could not be verified.")
+                raise ValueError("Removal of Docker group membership could not be verified. Check id in a fresh Ubuntu login, then rescan Docker access.")
             result.update(status="restart required", message="Docker membership removed. Sign out and back in to refresh session groups.")
         elif plan["kind"] == "remove-linger":
             response = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", plan["owner"]], capture=True)
             if response.returncode or response.stdout.strip() != "no":
-                raise ValueError("Could not verify that linger is disabled.")
+                raise ValueError("Could not verify that linger is disabled. Check systemctl --user status and loginctl show-user $USER -p Linger in Ubuntu.")
             result.update(status="verified", message="User linger is disabled.")
         elif plan["kind"] in {"remove-libatomic", "remove-compiler"}:
             package = plan["target"]
             response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
             if response.returncode not in (0, 1) or response.stdout.strip() == "installed":
-                raise ValueError("Could not verify the selected prerequisite removal.")
+                raise ValueError("Could not verify the selected prerequisite removal. Check the selected package with dpkg -s <package> and rescan prerequisites.")
             result.update(status="verified", message=f"{package} was removed.")
         elif plan["kind"] == "group":
             group = grp.getgrnam("docker")
             if group.gr_gid != plan["gid"] or plan["owner"] not in group.gr_mem:
-                raise ValueError("Docker group membership could not be verified.")
+                raise ValueError("Docker group membership could not be verified. Check id in a fresh Ubuntu login, then rescan Docker access.")
             result.update(status="restart required", message="Membership saved. Re-login and verify the active Docker group.")
         elif plan["kind"] == "linger":
             response = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", plan["owner"]], capture=True)
             if response.returncode or response.stdout.strip() != "yes":
-                raise ValueError("Linger could not be verified.")
+                raise ValueError("Linger could not be verified. Check systemctl --user status and loginctl show-user $USER -p Linger in Ubuntu.")
             result.update(status="verified", message="Systemd user linger is enabled.")
         elif plan["kind"] == "legacy-gateway-migrate":
             if os.path.lexists(plan["unit"]):
-                raise ValueError("The system gateway definition is still present.")
+                raise ValueError("The system gateway definition is still present. Inspect the original systemd unit before repeating removal.")
             message = ("The selected system gateway unit was removed."
                        if plan["removeOnly"] else "The loopback user gateway replaced the system gateway.")
             result.update(status="verified", message=message)
         elif plan["kind"] == "legacy-model-migrate":
             if Path(plan["unit"]).exists():
-                raise ValueError("The legacy unit was not removed.")
+                raise ValueError("The legacy unit was not removed. Inspect the original systemd unit before repeating removal.")
             result.update(status="verified", message="The user service and watchdog replaced the legacy unit. Model files were retained.")
         elif plan["kind"] == "ssh-remove":
             if ssh_setup.DROP_IN.exists():
-                raise ValueError("The managed SSH configuration remains on disk.")
+                raise ValueError("The managed SSH configuration remains on disk. Review /etc/ssh/sshd_config.d/ and verify SSH is stopped before cleanup.")
             for unit in ("ssh.service", "ssh.socket"):
                 status = invoke([ssh_setup.SYSTEMCTL, "show", "-p", "ActiveState", "--value", unit], capture=True)
                 if status.stdout.strip() != "inactive":
-                    raise ValueError("SSH activation was not verified as inactive.")
+                    raise ValueError("SSH activation was not verified as inactive. Check systemctl status ssh.service ssh.socket and sudo ss -ltnp before assuming SSH is off.")
             result.update(status="verified", message="Managed SSH activation and configuration were removed.")
         elif plan["kind"] == "docker-remove":
             package = plan["package"]
             if package == "snap-docker":
                 verification = invoke(["/usr/bin/snap", "list", "docker"], capture=True)
                 if verification.returncode != 1 or "no matching snaps" not in verification.stderr:
-                    raise ValueError("Removal of the Docker snap could not be verified.")
+                    raise ValueError("Removal of the Docker snap could not be verified. Run snap list docker before repeating removal.")
                 if not set(docker_snapshots()).difference(plan["snapshots"]):
-                    raise ValueError("The Docker snap was removed but its automatic data snapshot could not be verified.")
+                    raise ValueError("The Docker snap was removed but its automatic data snapshot could not be verified. Run snap saved and verify recovery data before replacing Docker.")
                 message = "Docker snap removed. A Docker recovery snapshot is available."
             else:
                 verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
                 if verification.returncode not in (0, 1) or verification.stdout.startswith("installed"):
-                    raise ValueError("Removal of the selected Docker package could not be verified.")
+                    raise ValueError("Removal of the selected Docker package could not be verified. Check the package with dpkg -s <package> and rescan Docker.")
                 message = "The Docker engine package was removed. Docker data was retained."
             if plan["replace"]:
                 replacement = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
                 if replacement.returncode or replacement.stdout != "installed":
-                    raise ValueError("The replacement Docker package could not be verified.")
+                    raise ValueError("The replacement Docker package could not be verified. Check the package with dpkg -s <package> and rescan Docker.")
                 message += " Ubuntu docker.io installed."
                 try:
                     pull, inspect = plan["userActions"]
                     downloaded = invoke(pull, capture=True, timeout=600)
                     image = invoke(inspect, capture=True)
                     if downloaded.returncode or image.returncode or not re.fullmatch(r"sha256:[a-f0-9]{64}", image.stdout.strip()):
-                        raise ValueError("The sandbox image could not be verified.")
+                        raise ValueError("The sandbox image could not be verified. Check Docker and registry access, then prepare the approved sandbox image again.")
                     message += " The sandbox image was pulled and verified."
                 except (OSError, ValueError, subprocess.SubprocessError):
                     result.update(status="restart required", message=message +
@@ -1006,18 +1008,22 @@ def run(state, code):
                 result.update(status="verified", message=message)
         elif plan["kind"] == "agent-sandbox":
             if os.path.lexists(plan["target"]):
-                raise ValueError("The profile sandbox still exists.")
+                raise ValueError("The profile sandbox still exists. Refresh the parked profile and review its container before removing the profile.")
             result.update(status="verified", message="The selected profile sandbox was removed.")
         else:
             name = plan.get("target") or {"libatomic": "libatomic1", "compiler": "build-essential"}[plan["kind"]]
             response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
             if response.returncode or response.stdout.strip() != "installed":
-                raise ValueError("The prerequisite package could not be verified.")
+                raise ValueError("The prerequisite package could not be verified. Check the selected package with dpkg -s <package> and rescan prerequisites.")
             result.update(status="verified", message=f"{name} installation verified.")
     except PasswordlessPolicy as error:
         result.update(message=str(error), sudoPolicy="passwordless")
     except ValueError as error:
         result["message"] = str(error)
+    except InterruptedError:
+        result["message"] = "Administrator operation interrupted. Rescan before retrying and keep the terminal open until completion."
+    except subprocess.TimeoutExpired:
+        result["message"] = "Administrator operation timed out. Check Activity and rescan before repeating any steps."
     except (OSError, subprocess.SubprocessError):
         pass
     finally:
@@ -1064,9 +1070,9 @@ def run(state, code):
                 result["message"] += " SSH recovery was interrupted. Inspect the remaining service state."
         try:
             if invoke([SUDO, "-k"], capture=True).returncode:
-                result.update(status="failed", message="Could not invalidate the sudo ticket.")
+                result.update(status="failed", message="Could not invalidate the sudo ticket. Run sudo -k in Ubuntu. Check the operation result separately before retrying.")
         except (OSError, subprocess.SubprocessError):
-            result.update(status="failed", message="Could not invalidate the sudo ticket.")
+            result.update(status="failed", message="Could not invalidate the sudo ticket. Run sudo -k in Ubuntu. Check the operation result separately before retrying.")
         finally:
             if payload is not None:
                 payload.unlink(missing_ok=True)

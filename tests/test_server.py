@@ -89,6 +89,20 @@ class LocalSessionTest(unittest.TestCase):
         self.assertEqual(self.request("/api/maintenance/result", **self.auth())[1]["status"], "verified")
         self.assertFalse(backup.exists())
 
+    def test_missing_xterm_explains_install_at_preview_and_apply(self):
+        request = {"operation": "restore", "backup": "a" * 32, "reference": "b" * 64}
+        with patch("hcm.server.shutil.which", return_value=None) as which:
+            status, error = self.request("/api/managed/plan", "POST", request, **self.auth())
+            self.assertEqual(status, 409)
+            self.assertIn("sudo apt install xterm", error["error"])
+            which.return_value = "/usr/bin/xterm"
+            _, plan = self.request("/api/managed/plan", "POST", request, **self.auth())
+            which.return_value = None
+            approved = {"code": plan["code"], "confirmation": "RESTORE"}
+            status, error = self.request("/api/managed/apply", "POST", approved, **self.auth())
+            self.assertEqual(status, 409)
+            self.assertIn("sudo apt install xterm", error["error"])
+
     def test_managed_restore_requires_exact_confirmation_and_consumes_review(self):
         request = {"operation": "restore", "backup": "a" * 32, "reference": "b" * 64}
         with patch("hcm.server.subprocess.Popen") as terminal, patch("hcm.server.shutil.which", return_value="/usr/bin/xterm"):

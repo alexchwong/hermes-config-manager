@@ -81,7 +81,7 @@ class RuntimeRefused(RuntimeError):
 def platform_image():
     digest = PLATFORM_MANIFESTS.get(os.uname().machine)
     if digest is None:
-        raise RuntimeRefused("No compatible platform manifest is approved for this architecture.")
+        raise RuntimeRefused("No compatible platform manifest is approved for this architecture. Check uname -m and choose an HCM release supporting that architecture.")
     return IMAGE.split("@", 1)[0] + "@" + digest
 
 
@@ -95,9 +95,9 @@ def run_engine(*arguments, timeout=30, payload=None):
         result = subprocess.run([DOCKER, "--host", "unix:///run/docker.sock", *arguments],
                                 timeout=timeout, capture_output=True, check=False, env=ENGINE_ENV, input=payload)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RuntimeRefused("The protected Docker engine did not respond.") from exc
+        raise RuntimeRefused("The protected Docker engine did not respond. Check systemctl status docker and Docker storage space, then rescan Agents before repeating changes.") from exc
     if result.returncode or len(result.stdout) > 2 * 1024**2:
-        raise RuntimeRefused("The protected Docker operation failed.")
+        raise RuntimeRefused("The protected Docker operation failed. Check systemctl status docker and Docker storage space, then rescan Agents before repeating changes.")
     return result.stdout
 
 
@@ -107,7 +107,7 @@ def inspect(kind, name):
     paths = {"container": "/containers/{}/json", "image": "/images/{}/json",
              "network": "/networks/{}", "volume": "/volumes/{}", "info": "/info"}
     if kind not in paths or not isinstance(name, str) or name in {".", ".."}:
-        raise RuntimeRefused("Unknown inspection scope.")
+        raise RuntimeRefused("Unknown inspection scope. Refresh Agents and select the original protected installation.")
     path = "/v1.44" + paths[kind].format(quote(name, safe=""))
     connection = UnixConnection(protected_engine.DOCKER_SOCKET, 0)
     try:
@@ -115,13 +115,13 @@ def inspect(kind, name):
         with connection.getresponse() as response:
             raw = response.read(2 * 1024**2 + 1)
             if response.status != 200 or len(raw) > 2 * 1024**2:
-                raise RuntimeRefused("Docker could not verify the requested resource.")
+                raise RuntimeRefused("Docker could not verify the requested resource. Check systemctl status docker and Docker storage space, then rescan Agents before repeating changes.")
             record = json.loads(raw)
             if not isinstance(record, dict):
-                raise RuntimeRefused("Docker returned invalid inspection data.")
+                raise RuntimeRefused("Docker returned invalid inspection data. Check systemctl status docker and Docker storage space, then rescan Agents before repeating changes.")
             return record
     except (OSError, HTTPException, ValueError) as exc:
-        raise RuntimeRefused("Docker inspection failed.") from exc
+        raise RuntimeRefused("Docker inspection failed. Check systemctl status docker and Docker storage space, then rescan Agents before repeating changes.") from exc
     finally:
         connection.close()
 
@@ -133,21 +133,21 @@ def verify_daemon(owner):
     security = info.get("SecurityOptions", [])
     if (not any("seccomp" in item for item in security) or
             any("rootless" in item for item in security) or info.get("LiveRestoreEnabled")):
-        raise RuntimeRefused("Docker must be rootful with seccomp and without live restore.")
+        raise RuntimeRefused("Docker must be rootful with seccomp and without live restore. Have your administrator review the Ubuntu engine configuration before starting protected environments.")
     try:
         listeners = subprocess.run(["/usr/bin/ss", "-lntpH"], capture_output=True, check=True,
                                    timeout=10, env=ENGINE_ENV)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeRefused("Could not verify Docker's listening endpoints.") from exc
+        raise RuntimeRefused("Could not verify Docker's listening endpoints. Have your administrator check Docker listeners and disable TCP access before protected setup.") from exc
     if b'"dockerd"' in listeners.stdout:
-        raise RuntimeRefused("A Docker TCP listener conflicts with protected setup.")
+        raise RuntimeRefused("A Docker TCP listener conflicts with protected setup. Have your administrator check Docker listeners and disable TCP access before protected setup.")
     root = Path(info.get("DockerRootDir", "/"))
     if not root.is_absolute() or root == Path("/") or root.resolve(strict=True) != root:
-        raise RuntimeRefused("Docker's storage root could not be verified.")
+        raise RuntimeRefused("Docker's storage root could not be verified. Preserve the data and have your administrator verify Docker’s storage path and ownership.")
     for parent in (root, *root.parents):
         found = parent.stat()
         if found.st_uid or found.st_mode & 0o022:
-            raise RuntimeRefused("Docker storage is outside the protected owner boundary.")
+            raise RuntimeRefused("Docker storage is outside the protected owner boundary. Preserve the data and have your administrator verify Docker’s storage path and ownership.")
     return root
 
 
@@ -157,16 +157,16 @@ def directory_identity(fd):
         birth = subprocess.run(["/usr/bin/stat", "--format=%w", "--dereference", f"/proc/self/fd/{fd}"],
                                capture_output=True, text=True, timeout=3, check=True, pass_fds=(fd,), env=ENGINE_ENV)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeRefused("A managed directory identity could not be verified.") from exc
+        raise RuntimeRefused("A managed directory identity could not be verified. Use supported native Linux storage. Have your administrator check the original storage layout before moving data.") from exc
     if not birth.stdout or birth.stdout.strip() == "-":
-        raise RuntimeRefused("This store does not expose stable directory creation identities.")
+        raise RuntimeRefused("This store does not expose stable directory creation identities. Use supported native Linux storage. Have your administrator check the original storage layout before moving data.")
     return [info.st_dev, info.st_ino, birth.stdout]
 
 
 class ManagedDocker:
     def __init__(self, owner, installation):
         if type(owner) is not int or owner <= 0 or not re.fullmatch(r"[0-9a-f]{32}", installation):
-            raise ValueError("Invalid managed installation identity.")
+            raise ValueError("Invalid managed installation identity. Refresh Agents and select the original protected installation.")
         self.owner = owner
         self.installation = installation
 
@@ -177,7 +177,7 @@ class ManagedDocker:
         image = inspect("image", reference)
         accepted = {reference, reference.removeprefix("docker.io/")}
         if not accepted.intersection(image.get("RepoDigests", [])) or not HASH.fullmatch(image.get("Id", "")):
-            raise RuntimeRefused("The pinned Hermes image could not be verified.")
+            raise RuntimeRefused("The pinned Hermes image could not be verified. Check registry access and Docker storage, then prepare the approved image in Agents.")
         return image["Id"]
 
     def image(self):
@@ -185,7 +185,7 @@ class ManagedDocker:
 
     def compatible_platform_image(self, current):
         if self.image() != current:
-            raise RuntimeRefused("The indexed image changed after verification.")
+            raise RuntimeRefused("The indexed image changed after verification. Do not run this image. Rescan Agents and prepare the approved image again.")
         selected = self.resolve_image(platform_image())
         original = inspect("image", IMAGE)
         platform = inspect("image", platform_image())
@@ -195,7 +195,7 @@ class ManagedDocker:
                 or original.get("Os") != "linux" or not original.get("Architecture")
                 or not isinstance(original.get("Config"), dict) or not layers.get("Layers")
                 or any(original.get(key) != platform.get(key) for key in fields)):
-            raise RuntimeRefused("The platform manifest does not match the indexed image contents.")
+            raise RuntimeRefused("The platform manifest does not match the indexed image contents. Do not run this image. Rescan Agents and prepare the approved image again.")
         return selected
 
     def volume(self, root, role):
@@ -206,7 +206,7 @@ class ManagedDocker:
                 or volume.get("Options") or str(expected) != volume.get("Mountpoint")
                 or (volume.get("Labels") or {}).get(LABEL) != self.installation
                 or expected.resolve(strict=True) != expected):
-            raise RuntimeRefused("A Docker store is absent or has changed identity.")
+            raise RuntimeRefused("A Docker store is absent or has changed identity. Preserve remaining data and review verified backups in Agents before restoring the store.")
         return expected
 
     def network(self):
@@ -214,10 +214,10 @@ class ManagedDocker:
         if (network.get("Driver") != "bridge" or network.get("Internal")
                 or network.get("Scope") != "local" or network.get("EnableIPv6")
                 or (network.get("Labels") or {}).get(LABEL) != self.installation):
-            raise RuntimeRefused("The Cloud network is absent or its configuration changed.")
+            raise RuntimeRefused("The Cloud network is absent or its configuration changed. Stop Cloud activity and have your administrator restore the approved network without unrelated containers.")
         endpoints = (network.get("Containers") or {}).values()
         if any(endpoint.get("Name") != ROLES["cloud"]["name"] for endpoint in endpoints):
-            raise RuntimeRefused("An independent workload is attached to the Cloud network.")
+            raise RuntimeRefused("An independent workload is attached to the Cloud network. Stop Cloud activity and have your administrator restore the approved network without unrelated containers.")
         return network["Id"]
 
     def role(self, role, image):
@@ -229,7 +229,7 @@ class ManagedDocker:
         if selected != image:
             if (config.get("Image", "").removeprefix("docker.io/") != platform_image().removeprefix("docker.io/")
                     or selected != self.compatible_platform_image(image)):
-                raise RuntimeRefused("The selected runtime image differs from the reviewed image contents.")
+                raise RuntimeRefused("The selected runtime image differs from the reviewed image contents. Do not run this image. Rescan Agents and prepare the approved image again.")
         mounts = {(entry.get("Type"), entry.get("Name") or entry.get("Source"), entry.get("Destination"), entry.get("RW")) for entry in container.get("Mounts", [])}
         expected = {("volume", VOLUMES[key], target, write) for key, (target, write) in policy["volumes"].items()}
         expected.add(("bind", str(POLICY / role), "/etc/hermes", False))
@@ -238,7 +238,7 @@ class ManagedDocker:
         inherited = inspect("image", selected)["Config"].get("Env") or []
         expected_env = [entry for entry in inherited if not entry.startswith(("HOME=", "HERMES_WRITE_SAFE_ROOT="))]
         if sorted(config.get("Env") or []) != sorted(expected_env + role_environment(role)):
-            raise RuntimeRefused("The selected runtime inherited unapproved settings or store rights.")
+            raise RuntimeRefused("The selected runtime inherited unapproved settings or store rights. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         if (config.get("Labels", {}).get(LABEL) != self.installation
                 or config.get("User") != f"{AGENT[0]}:{AGENT[1]}" or config.get("Cmd") != GATEWAY_ARGS
                 or config.get("Entrypoint") != [GATEWAY] or not host.get("Init") or host.get("GroupAdd")
@@ -252,10 +252,10 @@ class ManagedDocker:
                 or host.get("CapAdd")
                 or set(host.get("SecurityOpt") or []) != {"no-new-privileges"}
                 or host.get("RestartPolicy", {}).get("Name") not in {"", "no"}):
-            raise RuntimeRefused("The selected Hermes runtime does not match its approved boundary.")
+            raise RuntimeRefused("The selected Hermes runtime does not match its approved boundary. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         expected_tmp = {"/run": "rw,noexec,nosuid,nodev", "/tmp": "rw,noexec,nosuid,nodev"}
         if host.get("Tmpfs") != expected_tmp or host.get("Sysctls") != {"net.ipv4.ip_unprivileged_port_start": "1024"}:
-            raise RuntimeRefused("The selected Hermes runtime's temporary mounts or socket policy changed.")
+            raise RuntimeRefused("The selected Hermes runtime's temporary mounts or socket policy changed. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         return container
 
     def create_role(self, role, image=None, transaction=None):
@@ -295,7 +295,7 @@ class ManagedDocker:
                         os.fchmod(home, 0o700)
                     found = os.fstat(home)
                     if (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (*AGENT, 0o700):
-                        raise RuntimeRefused("A managed Hermes home has unexpected access rights.")
+                        raise RuntimeRefused("A managed Hermes home has unexpected access rights. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
             elif key == "copy":
                 with descriptor(volume, DIRECTORY) as copy:
                     found = os.fstat(copy)
@@ -304,7 +304,7 @@ class ManagedDocker:
                         os.fchmod(copy, 0o755)
                     found = os.fstat(copy)
                     if (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (*AGENT, 0o755):
-                        raise RuntimeRefused("The publication directory changed its owner or permissions.")
+                        raise RuntimeRefused("The publication directory changed its owner or permissions. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         networks = set(run_engine("network", "ls", "--format", "{{.Name}}").decode().splitlines())
         if CLOUD_NETWORK not in networks:
             run_engine("network", "create", "--driver", "bridge", "--label", self.label(), CLOUD_NETWORK)
@@ -326,7 +326,7 @@ class ManagedDocker:
         containers = set(run_engine("container", "ls", "--all", "--format", "{{.Names}}").decode().splitlines())
         if COPIER not in containers:
             if expected_id:
-                raise RuntimeRefused("The installed copier is missing.")
+                raise RuntimeRefused("The installed copier is missing. Stop publication and review protected service repair or update in Agents.")
             run_engine(
                 "create", "--name", COPIER, "--label", self.label(), "--network", "none",
                 "--read-only", "--user", f"{AGENT[0]}:{AGENT[1]}", "--cap-drop", "ALL",
@@ -339,7 +339,7 @@ class ManagedDocker:
             )
         container = inspect("container", COPIER)
         if expected_id and container["Id"] != expected_id:
-            raise RuntimeRefused("The installed copier was replaced.")
+            raise RuntimeRefused("The installed copier was replaced. Stop publication and review protected service repair or update in Agents.")
         config, host = container["Config"], container["HostConfig"]
         mounts = {(entry["Type"], entry.get("Name", entry["Source"]), entry["Destination"], entry["RW"])
                   for entry in container.get("Mounts", [])}
@@ -358,7 +358,7 @@ class ManagedDocker:
                 or set(host.get("SecurityOpt") or []) != {"no-new-privileges"}
                 or host.get("Tmpfs") != {"/opt/data": "rw,noexec,nosuid,nodev"}
                 or host.get("RestartPolicy", {}).get("Name") not in {"", "no"}):
-            raise RuntimeRefused("The Library copier does not match its approved sandbox.")
+            raise RuntimeRefused("The Library copier does not match its approved sandbox. Stop publication and review protected service repair or update in Agents.")
         if not container.get("State", {}).get("Running"):
             run_engine("start", container["Id"])
         return container["Id"]
@@ -374,12 +374,12 @@ class ManagedDocker:
                     pass
                 with descriptor(name, DIRECTORY, root) as section:
                     if mount_identity(section) != mount_identity(root):
-                        raise RuntimeRefused("A managed file directory crosses a mount.")
+                        raise RuntimeRefused("A managed file directory crosses a mount. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
                     found = os.fstat(section)
                     if created:
                         os.fchown(section, uid, gid)
                     elif (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (uid, gid, 0o700):
-                        raise RuntimeRefused("A managed file directory changed owner or permissions.")
+                        raise RuntimeRefused("A managed file directory changed owner or permissions. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
 
     @contextmanager
     def stores(self):
@@ -391,7 +391,7 @@ class ManagedDocker:
                 files = stack.enter_context(descriptor("files", DIRECTORY, volume))
                 staging = stack.enter_context(descriptor(".staging", DIRECTORY, volume))
                 if any(mount_identity(fd) != mount_identity(volume) for fd in (files, staging)):
-                    raise RuntimeRefused("A protected file directory changed mounts.")
+                    raise RuntimeRefused("A protected file directory changed mounts. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
                 stores[key] = StoreFiles(files, staging)
             yield stores
 
@@ -410,7 +410,7 @@ class ManagedDocker:
             profiles = self.profiles(root, role)
             records.append({"environment": role, "profiles": sorted(profiles),
                             "running": bool(found.get("State", {}).get("Running")),
-                            "ready": False, "reason": "Model and client execution have not been qualified."})
+                            "ready": False, "reason": "Model and client execution have not been qualified. Complete environment setup in Agents and verify the connection in Models before launching clients."})
         publication = {"status": "unverified", "lastVerified": None}
         try:
             worker = inspect("container", COPIER)
@@ -434,17 +434,17 @@ class ManagedDocker:
             try:
                 with descriptor("profiles", DIRECTORY, state) as directory:
                     if mount_identity(state) != mount_identity(directory):
-                        raise RuntimeRefused("The profile directory crosses a mount.")
+                        raise RuntimeRefused("The profile directory crosses a mount. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
                     with os.scandir(directory) as children:
                         for index, child in enumerate(children):
                             if index >= 500:
-                                raise RuntimeRefused("The protected profile list exceeds its inspection limit.")
+                                raise RuntimeRefused("The protected profile list exceeds its inspection limit. Review unused profiles in Hermes and reduce the number of profile directories after backing them up.")
                             name = child.name
                             if (name != "default" and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name)
                                     and child.is_dir(follow_symlinks=False)):
                                 with descriptor(name, DIRECTORY, directory) as profile:
                                     if mount_identity(profile) != mount_identity(state):
-                                        raise RuntimeRefused("A verified profile crosses a mount.")
+                                        raise RuntimeRefused("A verified profile crosses a mount. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
                                     profiles[name] = directory_identity(profile)
             except FileNotFoundError:
                 pass
@@ -461,16 +461,16 @@ class ManagedDocker:
                     key = f"{role}/{name}"
                     prior = records.get(key)
                     if prior is not None and prior["profile"] != identity:
-                        raise RuntimeRefused("A profile identity changed. Its original folder has been preserved.")
+                        raise RuntimeRefused("A profile identity changed. Its original folder has been preserved. Preserve the folder and review the original profile assignment in Agents.")
                     if prior is None:
                         try:
                             os.mkdir(name, mode=0o700, dir_fd=directory)
                         except FileExistsError as exc:
-                            raise RuntimeRefused("A profile folder exists without a verified assignment.") from exc
+                            raise RuntimeRefused("A profile folder exists without a verified assignment. Preserve the folder and review the original profile assignment in Agents.") from exc
                     with descriptor(name, DIRECTORY, directory) as folder:
                         folder_id = directory_identity(folder)
                         if mount_identity(folder) != mount_identity(directory):
-                            raise RuntimeRefused("An assigned folder crosses a mount.")
+                            raise RuntimeRefused("An assigned folder crosses a mount. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
                         if prior is not None:
                             if prior["folder"] != folder_id:
                                 raise RuntimeRefused("A profile folder changed identity. Review it before continuing.")
@@ -503,5 +503,5 @@ class ManagedDocker:
                 self.files_preflight(store)
                 current = self.role(role, self.image())
                 if current["Id"] != container["Id"] or not current["State"].get("Paused"):
-                    raise RuntimeRefused("The original writer no longer matches the reviewed runtime.")
+                    raise RuntimeRefused("The original writer no longer matches the reviewed runtime. Stop writes and review the running environment in Agents before transferring files.")
                 run_engine("unpause", container["Id"])

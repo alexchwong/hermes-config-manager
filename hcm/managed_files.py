@@ -16,7 +16,7 @@ import threading
 import time
 from urllib.parse import parse_qs, quote, urlsplit
 
-from hcm.store_files import MAX_UPLOAD
+from hcm.store_files import MAX_UPLOAD, FileRequestError
 
 
 CONTROL_SOCKET = Path("/run/hermes-config-manager/files.sock")
@@ -43,7 +43,7 @@ def file_request(method, target):
     allowed = {"GET": {"/status", "/list", "/preview", "/download"}, "POST": {"/review", "/upload"}}
     if (not target.startswith("/") or route.scheme or route.netloc or route.fragment
             or route.path not in allowed.get(method, ())):
-        raise ValueError("Unknown file operation.")
+        raise ValueError("Unknown file operation. Reopen the File Browser and select the file again.")
     fields = parse_qs(route.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
     if set(fields) != {"store", "path"} or any(len(item) != 1 for item in fields.values()):
         raise ValueError("Choose a store and path.")
@@ -57,10 +57,10 @@ def body_size(headers, maximum):
     lengths = headers.get_all("Content-Length", [])
     if (headers.get_all("Transfer-Encoding") or len(lengths) != 1
             or not lengths[0].isascii() or not lengths[0].isdecimal() or len(lengths[0]) > 10):
-        raise ValueError("Expected one bounded request body.")
+        raise ValueError("Expected one bounded request body. Reopen the File Browser and select the file again.")
     length = int(lengths[0])
     if length > maximum:
-        raise ValueError("This file exceeds the upload limit.")
+        raise FileRequestError(f"This file exceeds the upload limit. Choose a file of at most {MAX_UPLOAD // 1024**2} MiB or split it first.")
     return length
 
 
@@ -68,7 +68,7 @@ def stream(source, target, length):
     while length:
         block = source.read(min(CHUNK_SIZE, length))
         if not block:
-            raise OSError("File transfer interrupted.")
+            raise OSError("File transfer interrupted. Check the destination before starting another transfer.")
         target.write(block)
         length -= len(block)
 
@@ -85,7 +85,7 @@ class UnixConnection(HTTPConnection):
             self.sock.settimeout(self.timeout)
             self.sock.connect(str(self.path))
             if peer(self.sock) != self.owner:
-                raise OSError("Invalid file service identity.")
+                raise OSError("Invalid file service identity. Open HCM as the original owner and verify protected service setup in Agents.")
         except OSError:
             self.close()
             raise
@@ -101,7 +101,7 @@ class RequestBody:
             return b""
         block = self.source.read(min(size, self.remaining))
         if not block:
-            raise OSError("Upload interrupted.")
+            raise OSError("Upload interrupted. Check the destination before starting another transfer.")
         self.remaining -= len(block)
         return block
 
@@ -113,7 +113,7 @@ def owner_token(state):
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size != 43):
-            raise PermissionError("Private file service credentials are unavailable.")
+            raise PermissionError("Private file service credentials are unavailable. Open HCM as the original owner and verify protected service setup in Agents.")
         return token.read(43).decode("ascii")
 
 
@@ -146,7 +146,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
 
     def __init__(self, path, owner, token, stores, preflight, quiesce, file_owner, status=None, supervise=None):
         if owner <= 0 or len(token) != 43 or not token.isascii() or set(stores) != STORES:
-            raise ValueError("Invalid file service configuration.")
+            raise ValueError("Invalid file service configuration. Open HCM as the original owner and verify protected service setup in Agents.")
         self.path = path
         self.owner = owner
         self.token = token
@@ -250,7 +250,7 @@ class FileHandler(BaseHTTPRequestHandler):
         session = secret_header(self.headers, "X-HCM-Session")
         if (peer(self.connection) != service.owner or not session
                 or not hmac.compare_digest(secret_header(self.headers, "X-HCM-Service-Key"), service.token)):
-            self.reply(403, {"error": "Owner authorisation is required."})
+            self.reply(403, {"error": "Owner authorisation is required. Open HCM as the original owner and verify protected service setup in Agents."})
             return
         try:
             operation, store, relative = file_request(self.command, self.path)
@@ -263,11 +263,11 @@ class FileHandler(BaseHTTPRequestHandler):
                     source = io.BytesIO(self.rfile.read(length))
             if operation == "/status":
                 if relative or service.status is None:
-                    raise ValueError("Runtime evidence is unavailable.")
+                    raise ValueError("Runtime evidence is unavailable. Stop transfers and review the protected environment in Agents before continuing.")
                 self.reply(200, service.status())
                 return
             if service.revoked.is_set():
-                raise PermissionError("The managed boundary requires review.")
+                raise PermissionError("The managed boundary requires review. Stop transfers and review the protected environment in Agents before continuing.")
             service.preflight(store)
             files = service.stores[store]
             if operation == "/list":
@@ -277,7 +277,7 @@ class FileHandler(BaseHTTPRequestHandler):
             elif operation == "/download":
                 with files.download(relative) as (source, size):
                     if size > MAX_UPLOAD:
-                        raise ValueError("This file exceeds the download limit.")
+                        raise FileRequestError(f"This file exceeds the download limit. Split the source into files of at most {MAX_UPLOAD // 1024**2} MiB using an approved method.")
                     self.finish_headers(200, size, "application/octet-stream")
                     self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""))
                     self.end_headers()
@@ -287,8 +287,10 @@ class FileHandler(BaseHTTPRequestHandler):
                         self.close_connection = True
             else:
                 self.upload(operation, store, relative, session, files, source)
+        except FileRequestError as error:
+            self.reply(409, {"error": str(error)})
         except (OSError, RuntimeError, ValueError):
-            self.reply(409, {"error": "The file operation was refused. Check the store and review it again."})
+            self.reply(409, {"error": "The file operation was refused. Check the protected environment in Agents and reopen the store before retrying."})
 
     def upload(self, operation, store, relative, session, files, source):
         service = self.server
@@ -296,11 +298,11 @@ class FileHandler(BaseHTTPRequestHandler):
         with service.lock:
             if operation == "/review":
                 if body_size(self.headers, 0) != 0:
-                    raise ValueError("Unexpected review body.")
+                    raise ValueError("Unexpected review body. Reopen the File Browser and select the file again.")
                 if len(service.tickets) >= 64:
                     service.tickets = {key: ticket for key, ticket in service.tickets.items() if ticket[0] > now}
                     if len(service.tickets) >= 64:
-                        raise ValueError("Too many pending uploads.")
+                        raise FileRequestError(f"Too many pending uploads. Complete pending uploads or wait {TICKET_LIFETIME} seconds for approvals to expire.")
                 identity = files.review_upload(relative)
                 code = secrets.token_urlsafe(32)
                 service.tickets[code] = (now + TICKET_LIFETIME, session, store, relative, identity)
@@ -310,15 +312,15 @@ class FileHandler(BaseHTTPRequestHandler):
             code = secret_header(self.headers, "X-HCM-Upload-Approval")
             ticket = service.tickets.pop(code, None)
             if not ticket or ticket[0] <= now or ticket[1:4] != (session, store, relative):
-                raise ValueError("Expired or changed upload approval.")
+                raise FileRequestError(f"Expired or changed upload approval. Review the destination again and complete the upload within {TICKET_LIFETIME} seconds.")
         with files.stage_upload(source, length) as staged, service.lock:
             if ticket[0] <= time.monotonic():
-                raise ValueError("The upload approval expired before the transfer finished.")
+                raise FileRequestError(f"The upload approval expired before the transfer finished. Split the file into smaller parts and complete each transfer within {TICKET_LIFETIME} seconds.")
             # Stop concurrent runtime writers only after a complete bounded transfer.
             with service.quiesce(store):
                 service.preflight(store)
                 if service.revoked.is_set():
-                    raise PermissionError("The managed boundary changed during upload.")
+                    raise PermissionError("The managed boundary changed during upload. Stop transfers and review the protected environment in Agents before continuing.")
                 files.commit_upload(relative, staged, ticket[4], service.file_owner)
         self.reply(200, {"uploaded": True})
 

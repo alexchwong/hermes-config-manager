@@ -24,7 +24,7 @@ def policy(role, model, profiles, dispatch):
     if (role not in ("cloud", "local") or not MODEL.fullmatch(model) or ".." in model
             or type(dispatch) is not list or len(set(dispatch)) != len(dispatch)
             or any(name not in profiles or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) for name in dispatch)):
-        raise ModelRefused("Invalid managed inference or dispatch selection.")
+        raise ModelRefused("Invalid managed inference or dispatch selection. Select the environment in Agents and approve the current server and model again in Models.")
     config = {
         "terminal": {"backend": "local", "env_passthrough": [], "credential_files": []},
         "kanban": {"dispatch_profiles": dispatch},
@@ -45,32 +45,32 @@ def review_linux_vendor(source, owner, executable, *, desktop_digest=None):
     import pwd
 
     if type(owner) is not int or owner <= 0:
-        raise ModelRefused("A model server must belong to the verified ordinary owner.")
+        raise ModelRefused("A model server must belong to the verified ordinary owner. Start the model server from the same regular account that configured HCM.")
     home = Path(pwd.getpwuid(owner).pw_dir)
     executable = Path(executable)
     if not executable.is_absolute() or executable.resolve(strict=True) != executable:
-        raise ModelRefused("The reviewed model executable is no longer at its canonical location.")
+        raise ModelRefused("The reviewed model executable is no longer at its canonical location. Verify the vendor installation and executable ownership before approving the server again.")
     if source == "llmster":
         base = home / ".lmstudio"
         native = executable == base / "bin/llmster"
         versioned = executable.is_relative_to(base / "llmster") and executable.name == "llmster"
         if not (native or versioned):
-            raise ModelRefused("The listener is outside the supported Linux llmster installation.")
+            raise ModelRefused("The listener is outside the supported Linux llmster installation. Verify the vendor installation and executable ownership before approving the server again.")
     elif source == "lmstudio":
         if executable.name != "lm-studio" or not isinstance(desktop_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", desktop_digest):
             raise ModelRefused("Review the exact Linux LM Studio binary before use.")
     else:
-        raise ModelRefused("This process check applies to native Linux vendor servers.")
+        raise ModelRefused("This process check applies to native Linux vendor servers. Verify the vendor installation and executable ownership before approving the server again.")
     with descriptor(executable, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK) as binary:
         status = os.fstat(binary)
         if not stat.S_ISREG(status.st_mode) or status.st_mode & 0o022 or status.st_uid not in {0, owner}:
-            raise ModelRefused("The model executable is outside the approved ownership boundary.")
+            raise ModelRefused("The model executable is outside the approved ownership boundary. Verify the vendor installation and executable ownership before approving the server again.")
         if source == "llmster" and status.st_uid != owner:
-            raise ModelRefused("The llmster executable is outside the owner installation.")
+            raise ModelRefused("The llmster executable is outside the owner installation. Verify the vendor installation and executable ownership before approving the server again.")
         if desktop_digest:
             with os.fdopen(binary, "rb", closefd=False) as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != desktop_digest:
-                    raise ModelRefused("The reviewed Desktop model binary changed.")
+                    raise ModelRefused("The reviewed Desktop model binary changed. Verify the vendor installation and executable ownership before approving the server again.")
         return status.st_dev, status.st_ino
 
 
@@ -79,7 +79,7 @@ class LinuxVendorModel(VendorModel):
 
     def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None):
         if not MODEL.fullmatch(model) or not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9._~-]{16,512}", secret):
-            raise ModelRefused("An approved model and a dedicated API token are required.")
+            raise ModelRefused("An approved model and a dedicated API token are required. Create a dedicated token in the model server and approve the selected model in HCM.")
         approved = review_linux_vendor(source, owner, executable, desktop_digest=desktop_digest)
         self.bind(owner, pid, executable, port, model, secret, approved)
 
@@ -89,7 +89,7 @@ class LinuxVendorModel(VendorModel):
         self.secret = secret
         try:
             if self.loopback.process.stat().st_uid != owner:
-                raise ModelRefused("The approved model process is not owned by the selected login.")
+                raise ModelRefused("The approved model process is not owned by the selected login. Start the model server from the same regular account that configured HCM.")
             self.instance = self.probe()
         except BaseException:
             self.close()
@@ -108,7 +108,7 @@ class LinuxVendorModel(VendorModel):
                    evidence["model"], secret, tuple(evidence["binary"]))
         if route.approval() != evidence:
             route.close()
-            raise ModelRefused("The approved vendor process or loaded model changed.")
+            raise ModelRefused("The approved vendor process or loaded model changed. Refresh Models and approve the current instance again.")
         return route
 
     def close(self):
@@ -126,7 +126,7 @@ class Channel(ThreadingMixIn, UnixStreamServer):
 
     def __init__(self, path, target, model, secret, namespace, uid=10000):
         if not MODEL.fullmatch(model) or not secret or not namespace:
-            raise ModelRefused("A verified process, model and runtime identity are required.")
+            raise ModelRefused("A verified process, model and runtime identity are required. Select the environment in Agents and approve the current server and model again in Models.")
         self.target = target
         self.namespace = namespace
         self.uid = uid
@@ -166,7 +166,7 @@ class Channel(ThreadingMixIn, UnixStreamServer):
     @contextmanager
     def model_channel(self):
         if not self.slots.acquire(False):
-            raise ModelRefused("The model is busy.")
+            raise ModelRefused("The model is busy. Wait for the active request to finish or cancel it in the model application.")
         try:
             with self.target.connection() as connection:
                 yield connection
@@ -186,7 +186,7 @@ def bridge():
     config = json.loads(Path("/etc/hermes/config.yaml").read_text())
     model = config["model"]["default"]
     if not MODEL.fullmatch(model) or os.geteuid() != 10000:
-        raise ModelRefused("Invalid contained model identity.")
+        raise ModelRefused("Invalid contained model identity. Select the environment in Agents and approve the current server and model again in Models.")
 
     @contextmanager
     def connect():

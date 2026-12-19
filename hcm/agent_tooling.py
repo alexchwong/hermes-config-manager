@@ -40,7 +40,7 @@ def retired_files(home, state):
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or path.resolve(strict=True) != path or stat.S_IMODE(info.st_mode) != mode or info.st_size > 262144):
-            raise ValueError("Preserve unrecognized legacy files.")
+            raise ValueError("Preserve unrecognized legacy files. Verify the original helper and registrations manually before considering cleanup.")
         return path.read_bytes()
 
     matches = {}
@@ -50,7 +50,7 @@ def retired_files(home, state):
             text = raw.decode()
             for marker, value in sorted(markers.items(), key=lambda pair: -len(pair[1])):
                 if marker in text or text.count(value) != 1:
-                    raise ValueError("Unknown helper installation.")
+                    raise ValueError("Unknown helper installation. Verify the original helper and registrations manually before considering cleanup.")
                 text = text.replace(value, marker)
             if hashlib.sha256(text.encode()).hexdigest() == digest:
                 matches[path] = raw
@@ -61,7 +61,7 @@ def retired_files(home, state):
             raw = read(usage, 0o600)
             current = json.loads(raw)
             if not isinstance(current, dict) or current.get("spawn-agent") != {"locked": True}:
-                raise ValueError("Unknown skill registration.")
+                raise ValueError("Unknown skill registration. Verify the original helper and registrations manually before considering cleanup.")
             matches[usage] = raw
         except (OSError, ValueError, RuntimeError):
             del matches[skill]

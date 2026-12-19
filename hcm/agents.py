@@ -47,7 +47,7 @@ def select_workspace(home, state):
             if target != str(home / "hermes-work"):
                 raise ValueError("Configure ~/hermes-work first. Existing data stays in its original location.")
             if ws.preview(target)["actions"]:
-                raise ValueError("Repair the configured workspace before creating a profile.")
+                raise ValueError("Repair the configured workspace before creating a profile. Check that the recorded folder exists and belongs to your account.")
             return Path(target)
     raise ValueError("Configure a workspace in the app before creating a profile.")
 
@@ -61,7 +61,7 @@ def cloud_credential_sources(home):
     for key in ("providers", "credential_pool"):
         entries = store.get(key, {})
         if not isinstance(entries, dict):
-            raise ValueError("The shared Hermes login store could not be qualified.")
+            raise ValueError("The shared Hermes login store could not be qualified. Check ownership of the original login files. Do not copy credentials into the new profile.")
         for provider, value in entries.items():
             if value:
                 names.add(provider if re.fullmatch(r"[a-z0-9_-]{1,50}", provider) else "unrecognized provider")
@@ -105,7 +105,7 @@ def vendor_python(home):
     )
     interpreter = Path(runtime.stdout.strip())
     if runtime.returncode or not interpreter.is_absolute() or not interpreter.is_file():
-        raise ValueError("The installed Hermes runtime could not be located for the confinement check.")
+        raise ValueError("The installed Hermes runtime could not be located for the confinement check. Rescan the Hermes installation and check the launcher location.")
     return checkout, interpreter
 
 
@@ -120,7 +120,7 @@ def check_docker_probe(home, stage, plan):
                           stderr=subprocess.DEVNULL, text=True) as probe:
         try:
             if not select.select([probe.stdout], [], [], 90)[0] or probe.stdout.readline().strip() != "HCM_READY":
-                raise ValueError("The controlled Hermes container did not become ready.")
+                raise ValueError("The controlled Hermes container did not become ready. Check Docker status, the sandbox image and available memory before repeating the test.")
             outcome, reason = confinement.check_profile(
                 home, profile, plan["name"], plan["mode"], Path(plan["workspace"]),
                 expected_image=plan.get("imageId"), image=plan["terminal"]["docker_image"])
@@ -133,4 +133,4 @@ def check_docker_probe(home, stage, plan):
                 probe.kill()
                 probe.communicate()
         if probe.returncode:
-            raise ValueError("The controlled Hermes container did not stop cleanly.")
+            raise ValueError("The controlled Hermes container did not stop cleanly. Review the profile’s container in maintenance before running another test.")

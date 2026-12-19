@@ -27,18 +27,18 @@ def remove_keys(contents, names):
         match = ENV_LINE.match(line)
         if not match:
             if line.strip() and not line.lstrip().startswith("#"):
-                raise ValueError("The credential file contains a multiline or unsupported entry.")
+                raise ValueError("The credential file contains a multiline or unsupported entry. Back up the file privately and check for multiline values or unsupported entries. Never share secret values.")
             output.append(line)
             continue
         value = line[match.end():].rstrip("\r\n")
         if not SINGLE_VALUE.fullmatch(value):
-            raise ValueError("The credential file contains a multiline or unsupported entry.")
+            raise ValueError("The credential file contains a multiline or unsupported entry. Back up the file privately and check for multiline values or unsupported entries. Never share secret values.")
         if match[1] in names:
             found.add(match[1])
         else:
             output.append(line)
     if found != names:
-        raise ValueError("A selected credential key is absent from the profile.")
+        raise ValueError("A selected credential key is absent from the profile. Refresh Agents and review the current profile and key names before confirming a new change.")
     return "".join(output)
 
 
@@ -48,10 +48,10 @@ def read_credentials(directory):
             found = os.fstat(source)
             if (not stat.S_ISREG(found.st_mode) or found.st_uid != AGENT[0] or found.st_nlink != 1
                     or found.st_size > 262144 or mount_identity(source) != mount_identity(directory)):
-                raise PermissionError("The profile credential file cannot be verified.")
+                raise PermissionError("The profile credential file cannot be verified. Keep the profile inactive and compare the private backup and current credential file before continuing.")
             raw = os.read(source, 262145)
             if len(raw) != found.st_size:
-                raise ValueError("The credential file changed during inspection.")
+                raise ValueError("The credential file changed during inspection. Refresh Agents and review the current profile and key names before confirming a new change.")
             return raw.decode("utf-8")
     except FileNotFoundError:
         return ""
@@ -59,11 +59,11 @@ def read_credentials(directory):
 
 def profile_directory(runtime, root, role, name, identities):
     if name not in identities or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name):
-        raise ValueError("The named profile is unavailable.")
+        raise ValueError("The named profile is unavailable. Refresh Agents and review the current profile and key names before confirming a new change.")
     home = runtime.volume(root, role + "-home")
     path = home if name == "default" else home / "profiles" / name
     if path.resolve(strict=True) != path:
-        raise PermissionError("The selected profile path changed.")
+        raise PermissionError("The selected profile path changed. Refresh Agents and review the current profile and key names before confirming a new change.")
     return path
 
 
@@ -73,7 +73,7 @@ def review(runtime, root, role, identities, name, key):
         contents = read_credentials(directory)
     names = keys_in(contents)
     if len(names) > 128 or any(len(item) > 128 for item in names):
-        raise ValueError("The profile has too many credential entries.")
+        raise ValueError("The profile has too many credential entries. Review obsolete keys in the profile’s credential manager before retrying.")
     scope = managed_guard.reference([runtime.installation, role, name, identities[name], contents])
     reference = hmac.new(key.encode(), scope.encode(), hashlib.sha256).hexdigest()
     return {"name": name, "keys": names, "reference": reference}
@@ -99,7 +99,7 @@ def clear(runtime, root, role, name, key, reviewed, selected):
                 os.fchmod(handle, 0o600)
                 os.fsync(handle)
                 if read_credentials(directory) != before:
-                    raise ValueError("The credential file changed before replacement.")
+                    raise ValueError("The credential file changed before replacement. Refresh Agents and review the current profile and key names before confirming a new change.")
                 os.replace(temporary, ".env", src_dir_fd=directory, dst_dir_fd=directory)
                 os.fsync(directory)
             finally:
@@ -108,7 +108,7 @@ def clear(runtime, root, role, name, key, reviewed, selected):
                 except FileNotFoundError:
                     pass
         if read_credentials(directory) != updated:
-            raise ValueError("The credential edit could not be verified.")
+            raise ValueError("The credential edit could not be verified. Keep the profile inactive and compare the private backup and current credential file before continuing.")
 
 
 def removable(runtime, root, role, identities, name, expected, allowed):
@@ -124,13 +124,13 @@ def remove(runtime, root, role, name, expected, allowed, reviewed, backup):
     identities = runtime.profiles(root, role)
     path, reference = removable(runtime, root, role, identities, name, expected, allowed)
     if reviewed != reference or not shutil.rmtree.avoids_symlink_attacks:
-        raise ValueError("The profile identity changed or safe removal is unavailable.")
+        raise ValueError("The profile identity changed or safe removal is unavailable. Preserve the profile and create a fresh verified backup before considering removal.")
     stored = backup / (role + "-home") / "profiles" / name
     if tree_digest(path) != tree_digest(stored):
-        raise ValueError("The private profile backup no longer matches.")
+        raise ValueError("The private profile backup no longer matches. Preserve the profile and create a fresh verified backup before considering removal.")
     with descriptor(path.parent, DIRECTORY) as parent:
         with descriptor(name, DIRECTORY, parent) as target:
             if os.fstat(target).st_ino != identities[name][1]:
-                raise ValueError("The profile changed before removal.")
+                raise ValueError("The profile changed before removal. Refresh Agents and review the current profile and key names before confirming a new change.")
         shutil.rmtree(name, dir_fd=parent)
         os.fsync(parent)

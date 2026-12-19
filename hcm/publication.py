@@ -37,7 +37,7 @@ def mount_identity(fd):
     for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
         if line.startswith("mnt_id:"):
             return int(line.partition(":")[2])
-    raise PublicationError("The Library mount could not be verified.")
+    raise PublicationError("The Library mount could not be verified. Stop transfers and restore separate, protected Library and publication directories before refreshing.")
 
 
 def signature(info):
@@ -61,13 +61,17 @@ def exchange(source, target, parent):
 class Scan:
     def __init__(self, source_mount, max_entries, max_bytes, max_seconds):
         self.source_mount = source_mount
+        self.max_entries = max_entries
+        self.max_bytes = max_bytes
+        self.max_seconds = max_seconds
         self.entries_left = max_entries
         self.bytes_left = max_bytes
         self.deadline = time.monotonic() + max_seconds
 
     def check_time(self):
         if time.monotonic() >= self.deadline:
-            raise PublicationError("The Library refresh exceeded its time limit.")
+            raise PublicationError(f"The Library refresh exceeded its time limit ({self.max_seconds:g} seconds). "
+                                   "Wait for other transfers to finish or publish a smaller Library.")
 
     def names(self, fd):
         names = {}
@@ -76,7 +80,8 @@ class Scan:
                 self.check_time()
                 self.entries_left -= 1
                 if self.entries_left < 0:
-                    raise PublicationError("The Library refresh exceeded its entry limit.")
+                    raise PublicationError(f"The Library refresh exceeded its entry limit ({self.max_entries:,}). "
+                                           "Archive unused files outside the published Library before refreshing.")
                 if not safe_name(entry.name):
                     continue
                 key = entry.name.casefold()
@@ -85,7 +90,7 @@ class Scan:
 
     def tree(self, directory, destination=None, depth=0):
         if depth >= 32:
-            raise PublicationError("The Library refresh exceeded its directory depth limit.")
+            raise PublicationError("The Library refresh exceeded its directory depth limit. Reduce nesting to fewer than 32 levels below the Library root.")
         before = signature(os.fstat(directory))
         entries = {}
         for name in self.names(directory):
@@ -104,9 +109,9 @@ class Scan:
                         self.copy_file(handle, info, target)
                     entries[name] = signature(info)
                 if signature(os.stat(name, dir_fd=directory, follow_symlinks=False)) != signature(info):
-                    raise PublicationError("The Library changed during refresh.")
+                    raise PublicationError("The Library changed during refresh. Stop edits and synchronization, then refresh again before using the copy.")
         if before != signature(os.fstat(directory)):
-            raise PublicationError("The Library changed during refresh.")
+            raise PublicationError("The Library changed during refresh. Stop edits and synchronization, then refresh again before using the copy.")
         if destination is not None:
             with descriptor(destination, os.O_DIRECTORY | os.O_RDONLY) as fd:
                 os.fchmod(fd, 0o755)
@@ -116,7 +121,8 @@ class Scan:
     def copy_file(self, handle, info, destination):
         self.bytes_left -= info.st_size
         if self.bytes_left < 0:
-            raise PublicationError("The Library refresh exceeded its byte limit.")
+            limit = f"{self.max_bytes // 1024**3} GiB" if self.max_bytes % 1024**3 == 0 else f"{self.max_bytes:,} bytes"
+            raise PublicationError(f"The Library refresh exceeded its byte limit ({limit}). Move large files outside the published Library.")
         digest = hashlib.sha256()
         with open(f"/proc/self/fd/{handle}", "rb", buffering=0) as source, destination.open("x+b") as copied:
             remaining = info.st_size
@@ -124,16 +130,16 @@ class Scan:
                 self.check_time()
                 block = source.read(min(remaining, 1024 * 1024))
                 if not block:
-                    raise PublicationError("A Library file changed during refresh.")
+                    raise PublicationError("A Library file changed during refresh. Stop edits and synchronization, then refresh again before using the copy.")
                 digest.update(block)
                 copied.write(block)
                 remaining -= len(block)
             if source.read(1) or signature(os.fstat(source.fileno())) != signature(info):
-                raise PublicationError("A Library file changed during refresh.")
+                raise PublicationError("A Library file changed during refresh. Stop edits and synchronization, then refresh again before using the copy.")
             copied.flush()
             copied.seek(0)
             if hashlib.file_digest(copied, "sha256").digest() != digest.digest():
-                raise PublicationError("The copied file did not match the Library.")
+                raise PublicationError("The copied file did not match the Library. Stop edits and synchronization, then refresh again before using the copy.")
             os.fchmod(copied.fileno(), 0o644)
             os.fsync(copied.fileno())
 
@@ -152,7 +158,7 @@ def refresh(library, publication, *, previous=None, max_entries=100_000,
         target_path_name = Path(os.readlink(f"/proc/self/fd/{target}"))
         if (source_path.is_relative_to(target_path_name)
                 or target_path_name.is_relative_to(source_path)):
-            raise PublicationError("The Library and its copy must have separate roots.")
+            raise PublicationError("The Library and its copy must have separate roots. Stop transfers and restore separate, protected Library and publication directories before refreshing.")
         fcntl.flock(target, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Pin the destination path so a replacement cannot retarget the final rename.
         target_path = Path(f"/proc/self/fd/{target}")
@@ -161,10 +167,10 @@ def refresh(library, publication, *, previous=None, max_entries=100_000,
         staging_info = staging.lstat()
         if (not stat.S_ISDIR(staging_info.st_mode) or staging_info.st_uid != os.geteuid()
                 or stat.S_IMODE(staging_info.st_mode) != 0o700):
-            raise PublicationError("The publication staging directory is not private.")
+            raise PublicationError("The publication staging directory is not private. Stop transfers and restore separate, protected Library and publication directories before refreshing.")
         current = target_path / "current"
         if current.is_symlink() or (current.exists() and not current.is_dir()):
-            raise PublicationError("The existing publication is invalid.")
+            raise PublicationError("The existing publication is invalid. Stop transfers and restore separate, protected Library and publication directories before refreshing.")
         mount = mount_identity(source)
         scan = Scan(mount, max_entries, max_bytes, max_seconds)
         if current.exists() and previous is not None:

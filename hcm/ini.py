@@ -22,10 +22,10 @@ def merge(text, settings=HARDENING):
             if match:
                 sections.append((index, match.group(1).strip().lower()))
             elif line.lstrip().startswith("["):
-                raise ValueError("Malformed section header. Review the configuration before editing.")
+                raise ValueError("Malformed section header. Review the configuration before editing. Back up the file, then keep one section per name and one key=value entry per setting.")
         matches = [i for i, name in sections if name == section.lower()]
         if len(matches) > 1:
-            raise ValueError(f"Duplicate section [{section}].")
+            raise ValueError(f"Duplicate section [{section}]. Back up the file, then keep one section per name and one key=value entry per setting.")
         if not matches:
             if lines and not lines[-1].endswith(("\n", "\r")):
                 lines[-1] += newline
@@ -43,11 +43,11 @@ def merge(text, settings=HARDENING):
                 continue
             match = SETTING.fullmatch(line)
             if not match:
-                raise ValueError(f"Unrecognised configuration entry in [{section}].")
+                raise ValueError(f"Unrecognised configuration entry in [{section}]. Back up the file, then keep one section per name and one key=value entry per setting.")
             if match.group(1).split("=", 1)[0].strip().lower() == key.lower():
                 entries.append((index, raw, line, match))
         if len(entries) > 1:
-            raise ValueError(f"Duplicate key {key} in [{section}].")
+            raise ValueError(f"Duplicate key {key} in [{section}]. Back up the file, then keep one section per name and one key=value entry per setting.")
         if entries:
             index, raw, line, match = entries[0]
             lines[index] = f"{match.group(1)}{value}{match.group(3)}{raw[len(line):]}"
@@ -60,12 +60,12 @@ def merge(text, settings=HARDENING):
 
 def observed_wsl_config(path=Path("/etc/wsl.conf")):
     if path.is_symlink():
-        raise ValueError("Refusing a symlink for /etc/wsl.conf.")
+        raise ValueError("Refusing a symlink for /etc/wsl.conf. Have your administrator verify the link and restore a regular system file.")
     try:
         with path.open("rb") as source:
             content = source.read(65537)
     except FileNotFoundError:
         content = b""
     if len(content) > 65536:
-        raise ValueError("The WSL configuration exceeds the supported size.")
+        raise ValueError("The WSL configuration exceeds the supported size. Back up /etc/wsl.conf and simplify duplicate or obsolete entries.")
     return content.decode("utf-8")

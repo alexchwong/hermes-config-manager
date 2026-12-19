@@ -30,27 +30,27 @@ ROUTES = {("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1
 def restrict_request(method, path, headers, source, model):
     route = urlsplit(path)
     if route.scheme or route.netloc or route.query or route.fragment or (method, route.path) not in ROUTES:
-        raise ModelRefused("Unsupported model operation.")
+        raise ModelRefused("Unsupported model operation. Check the client request format against the supported model API before resubmitting.")
     if method == "GET":
         if headers.get_all("Transfer-Encoding") or headers.get_all("Content-Length", []) not in ([], ["0"]):
-            raise ModelRefused("Model discovery does not take a request body.")
+            raise ModelRefused("Model discovery does not take a request body. Check the client request format against the supported model API before resubmitting.")
         return None
     if headers.get_all("Content-Type") != ["application/json"]:
-        raise ModelRefused("Model requests require JSON.")
+        raise ModelRefused("Model requests require JSON. Check the client request format against the supported model API before resubmitting.")
     length = body_size(headers, REQUEST_LIMIT)
     raw = source.read(length)
     if len(raw) != length:
-        raise ModelRefused("The model request ended early.")
+        raise ModelRefused("The model request ended early. Check the client request format against the supported model API before resubmitting.")
     body = json.loads(raw)
     if not isinstance(body, dict) or body.get("model") != model:
-        raise ModelRefused("This connection serves only the verified model.")
+        raise ModelRefused("This connection serves only the verified model. Check the client request format against the supported model API before resubmitting.")
     allowed = CHAT_FIELDS if path == "/v1/chat/completions" else EMBEDDING_FIELDS
     if body.keys() - allowed:
-        raise ModelRefused("The model request contains an unsupported option.")
+        raise ModelRefused("The model request contains an unsupported option. Check the client request format against the supported model API before resubmitting.")
     if path == "/v1/chat/completions":
         messages = body.get("messages")
         if not isinstance(messages, list) or not messages:
-            raise ModelRefused("A chat request must provide messages.")
+            raise ModelRefused("A chat request must provide messages. Check the client request format against the supported model API before resubmitting.")
         for message in messages:
             verify_message(message)
         tools = body.get("tools", [])
@@ -59,23 +59,23 @@ def restrict_request(method, path, headers, source, model):
             set(tool) != {"type", "function"} or not isinstance(tool["function"], dict)
             for tool in tools
         ):
-            raise ModelRefused("Only client-side function declarations are supported.")
+            raise ModelRefused("Only client-side function declarations are supported. Check the client request format against the supported model API before resubmitting.")
     return json.dumps(body, allow_nan=False).encode("utf-8")
 
 
 def verify_message(message):
     if not isinstance(message, dict) or message.get("role") not in {"system", "developer", "user", "assistant", "tool"}:
-        raise ModelRefused("Unexpected chat message.")
+        raise ModelRefused("Unexpected chat message. Check the client request format against the supported model API before resubmitting.")
     if set(message) - {"role", "content", "name", "tool_calls", "tool_call_id", "reasoning_content"}:
-        raise ModelRefused("Unexpected chat message fields.")
+        raise ModelRefused("Unexpected chat message fields. Check the client request format against the supported model API before resubmitting.")
     content = message.get("content")
     if content is None or isinstance(content, str):
         return
     if not isinstance(content, list):
-        raise ModelRefused("Unexpected chat message content.")
+        raise ModelRefused("Unexpected chat message content. Check the client request format against the supported model API before resubmitting.")
     for part in content:
         if not isinstance(part, dict):
-            raise ModelRefused("Unexpected chat content part.")
+            raise ModelRefused("Unexpected chat content part. Check the client request format against the supported model API before resubmitting.")
         if part.get("type") == "text" and set(part) == {"type", "text"} and isinstance(part["text"], str):
             continue
         if part.get("type") == "image_url" and set(part) == {"type", "image_url"}:
@@ -83,7 +83,7 @@ def verify_message(message):
             if (isinstance(image, dict) and not image.keys() - {"url", "detail"}
                     and isinstance(image.get("url"), str) and IMAGE.fullmatch(image["url"])):
                 continue
-        raise ModelRefused("Model media must be an inline image.")
+        raise ModelRefused("Model media must be an inline image. Check the client request format against the supported model API before resubmitting.")
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -93,7 +93,7 @@ class ModelHandler(BaseHTTPRequestHandler):
         pass
 
     def fixed_error(self, code):
-        value = b'{"error":{"message":"The selected model route is blocked or unavailable."}}'
+        value = b'{"error":{"message":"The selected model route is blocked or unavailable. Check the approved server and loaded model in Models."}}'
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(value)))
@@ -116,16 +116,16 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def deliver(self, model, response):
         if response.status != 200:
-            raise ModelRefused("The model service did not complete the approved operation.")
+            raise ModelRefused("The model service did not complete the approved operation. Check the selected model and local API in Models before repeating the request.")
         mime = response.headers.get_content_type()
         if mime not in {"application/json", "text/event-stream"}:
-            raise ModelRefused("Unexpected model response type.")
+            raise ModelRefused("Unexpected model response type. Check the selected model and local API in Models before repeating the request.")
         if self.command == "GET":
             data = json.loads(response.read(DISCOVERY_LIMIT + 1))
             if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-                raise ModelRefused("The model service did not identify the verified model.")
+                raise ModelRefused("The model service did not identify the verified model. Check the selected model and local API in Models before repeating the request.")
             if not any(isinstance(entry, dict) and entry.get("id") == model for entry in data["data"]):
-                raise ModelRefused("The verified model is unavailable.")
+                raise ModelRefused("The verified model is unavailable. Check the selected model and local API in Models before repeating the request.")
             payload = json.dumps({"object": "list", "data": [{"id": model, "object": "model"}]}).encode("utf-8")
             self.start_response("application/json", len(payload))
             self.wfile.write(payload)
@@ -135,7 +135,7 @@ class ModelHandler(BaseHTTPRequestHandler):
         while True:
             block = response.read1(min(CHUNK, remaining + 1))
             if len(block) > remaining:
-                raise ModelRefused("Model response limit exceeded.")
+                raise ModelRefused("Model response limit exceeded. Reduce the requested output length and try again.")
             if not block:
                 return
             self.wfile.write(block)
@@ -159,7 +159,7 @@ def tcp_entry(address):
     # The kernel renders IPv4 addresses in host byte order in /proc/net/tcp.
     host, port = address
     if host != "127.0.0.1":
-        raise ModelRefused("The model endpoint is outside Linux loopback.")
+        raise ModelRefused("The model endpoint is outside Linux loopback. Check that the approved process alone listens on the local IPv4 loopback port before reconnecting.")
     return f"0100007F:{port:04X}"
 
 
@@ -168,11 +168,11 @@ class VerifiedLoopback:
 
     def __init__(self, pid, executable, port, *, exclusive=False, binary=None):
         if type(pid) is not int or pid < 2 or type(port) is not int or not 0 < port < 65536:
-            raise ModelRefused("Invalid model process identity.")
+            raise ModelRefused("Invalid model process identity. Verify the original model executable and approve a fresh connection in Models.")
         self.process = Path("/proc") / str(pid)
         self.executable = Path(executable)
         if not self.executable.is_absolute():
-            raise ModelRefused("The model executable must be a verified absolute path.")
+            raise ModelRefused("The model executable must be a verified absolute path. Verify the original model executable and approve a fresh connection in Models.")
         self.port = port
         self.exclusive = exclusive
         if binary is None:
@@ -195,13 +195,13 @@ class VerifiedLoopback:
 
     def verify(self):
         if self.pidfd is None:
-            raise ModelRefused("The verified model connection has been closed.")
+            raise ModelRefused("The verified model connection has been closed. Verify the original model executable and approve a fresh connection in Models.")
         executable = self.process.joinpath("exe").stat()
         state = select.poll()
         state.register(self.pidfd, select.POLLIN)
         if (state.poll(0) or self.process_start() != self.start
                 or (executable.st_dev, executable.st_ino) != self.binary):
-            raise ModelRefused("The verified model process changed.")
+            raise ModelRefused("The verified model process changed. Verify the original model executable and approve a fresh connection in Models.")
 
     def close(self):
         if self.pidfd is not None:
@@ -218,7 +218,7 @@ class VerifiedLoopback:
     def verify_binding(self):
         self.verify()
         if not os.path.samefile(self.process / "ns/net", "/proc/self/ns/net"):
-            raise ModelRefused("The model is outside the protected Linux network namespace.")
+            raise ModelRefused("The model is outside the protected Linux network namespace. Check that the approved process alone listens on the local IPv4 loopback port before reconnecting.")
         expected = tcp_entry(("127.0.0.1", self.port))
         listeners = []
         for family in ("tcp", "tcp6"):
@@ -230,14 +230,14 @@ class VerifiedLoopback:
                         listeners.append((family, row[1], f"socket:[{row[9]}]"))
         if (len(listeners) != 1 or listeners[0][:2] != ("tcp", expected)
                 or listeners[0][2] not in self.owned_sockets()):
-            raise ModelRefused("The model must own the only listener on its port and bind to IPv4 loopback.")
+            raise ModelRefused("The model must own the only listener on its port and bind to IPv4 loopback. Check that the approved process alone listens on the local IPv4 loopback port before reconnecting.")
         self.verify()
 
     def verify_connection(self, sock):
         local = tcp_entry(sock.getpeername())
         remote = tcp_entry(sock.getsockname())
         if local != tcp_entry(("127.0.0.1", self.port)):
-            raise ModelRefused("The approved model address changed.")
+            raise ModelRefused("The approved model address changed. Verify the original model executable and approve a fresh connection in Models.")
         limit = time.monotonic() + 1.5
         while time.monotonic() < limit:
             self.verify()
@@ -255,7 +255,7 @@ class VerifiedLoopback:
                     self.verify()
                 return
             time.sleep(0.025)
-        raise ModelRefused("The connected socket is outside the verified model process.")
+        raise ModelRefused("The connected socket is outside the verified model process. Check that the approved process alone listens on the local IPv4 loopback port before reconnecting.")
 
     @contextmanager
     def connection(self):

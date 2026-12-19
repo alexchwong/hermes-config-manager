@@ -31,11 +31,11 @@ def open_gateway(role, operation, key, *, confined=False):
         # the single-user sandbox, the kernel reports unmapped root as overflowuid.
         overflow = int(Path("/proc/sys/kernel/overflowuid").read_text()) if confined else 0
         if peer(connection) not in (0, overflow):
-            raise PermissionError("The managed Desktop service is outside the protected installation.")
+            raise PermissionError("The managed Desktop service is outside the protected installation. Close Desktop and verify the protected service in Agents before reconnecting.")
         reply(connection, {"role": role, "operation": operation, "key": key})
         result = line(connection)
         if "error" in result:
-            raise PermissionError("The selected contained Desktop gateway is unavailable.")
+            raise PermissionError("The selected contained Desktop gateway is unavailable. Verify the selected environment and gateway in Agents before relaunching Desktop.")
         return connection, result
     except BaseException:
         connection.close()
@@ -82,13 +82,13 @@ def stage_application(source, destination, digest):
     with source.open("rb") as package:
         info = os.fstat(package.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > 1024**3 or not info.st_size:
-            raise ValueError("The reviewed Desktop package is invalid.")
+            raise ValueError("The reviewed Desktop package is invalid. Choose a trusted Hermes Light AppImage and verify its SHA-256 again.")
         with destination.open("xb") as staged:
             shutil.copyfileobj(package, staged)
     with destination.open("rb") as staged:
         actual = hashlib.file_digest(staged, "sha256").hexdigest()
     if not hmac.compare_digest(actual, digest.lower()):
-        raise ValueError("The reviewed Desktop package changed.")
+        raise ValueError("The reviewed Desktop package changed. Choose a trusted Hermes Light AppImage and verify its SHA-256 again.")
     destination.chmod(0o500)
 
 
@@ -129,14 +129,14 @@ def display_mounts(env, session):
                            "--ro-bind", str(path), f"{destination}/{wayland}"))
             env.update(WAYLAND_DISPLAY=wayland, XDG_RUNTIME_DIR=destination, XDG_SESSION_TYPE="wayland")
     if not mounts:
-        raise ValueError("A local X11 or Wayland socket is required for managed Desktop.")
+        raise ValueError("A local X11 or Wayland socket is required for managed Desktop. Start HCM from your local graphical desktop. On WSL2, verify WSLg is running.")
     env.pop("DBUS_SESSION_BUS_ADDRESS", None)
     return mounts
 
 
 def launch(state, role, application, digest):
     if os.geteuid() == 0 or not Path(BWRAP).is_file():
-        raise PermissionError("Managed Desktop requires an ordinary Linux login and bubblewrap.")
+        raise PermissionError("Managed Desktop requires an ordinary Linux login and bubblewrap. Start HCM without sudo. If bubblewrap is missing, run sudo apt install bubblewrap in Ubuntu.")
     with tempfile.TemporaryDirectory(prefix="desktop-", dir=state) as scratch:
         directory = Path(scratch)
         executable = directory / "Hermes-Light.AppImage"

@@ -43,7 +43,7 @@ def hermes_details(executable, home):
     if not executable:
         return installer_evidence(executable)
     checkout = home / ".hermes/hermes-agent"
-    detail = "Version unavailable from the standard layout."
+    detail = "Version unavailable from the standard layout. Check the application’s version in its own settings and rescan."
     if Path(executable) == home / ".local/bin/hermes" and (checkout / ".git").exists():
         version = query(["/usr/bin/git", "-C", str(checkout), "describe", "--tags", "--match", "v[0-9]*"])
         if version and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+-g[0-9a-f]+)?", version):
@@ -62,11 +62,11 @@ def desktop_asset(home):
 def unit(name, user=False):
     systemctl = shutil.which("systemctl")
     if not systemctl:
-        return "Unknown. systemctl unavailable."
+        return "Unknown. systemctl unavailable. Check systemctl status in Ubuntu. On WSL2 verify systemd is enabled in /etc/wsl.conf."
     args = [systemctl] + (["--user"] if user else [])
     state = query(args + ["show", "--property=LoadState,ActiveState,UnitFileState", name])
     if state is None:
-        return "Unknown. Service manager unavailable or refused the query."
+        return "Unknown. Service manager unavailable or refused the query. Check systemctl status in Ubuntu. On WSL2 verify systemd is enabled in /etc/wsl.conf."
     fields = dict(line.split("=", 1) for line in state.splitlines() if "=" in line)
     return ", ".join(filter(None, (fields.get("LoadState"), fields.get("ActiveState"),
                                   fields.get("UnitFileState")))) or "Unknown. No unit state provided."
@@ -141,11 +141,11 @@ def diagnostic_report(state, platform):
 
 def dispatch_list(config, known_profiles):
     if not safe_load:
-        return "Unknown. A supported YAML parser is unavailable."
+        return "Unknown. A supported YAML parser is unavailable. Run sudo apt install python3-yaml in Ubuntu and restart HCM."
     try:
         info = config.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 262144:
-            raise ValueError("Unsupported config file.")
+            raise ValueError("Unsupported config file. Back up the profile and check the YAML structure before rescanning.")
         kanban = (safe_load(config.read_text()) or {}).get("kanban") or {}
         if "dispatch_profiles" not in kanban:
             return "Unset. Check effective eligibility on the installed Hermes version."
@@ -155,7 +155,7 @@ def dispatch_list(config, known_profiles):
         if isinstance(selected, str):
             selected = [name.strip() for name in selected.split(",")]
         if not isinstance(selected, list) or any(not isinstance(name, str) for name in selected):
-            raise ValueError("Unsupported list.")
+            raise ValueError("Unsupported list. Back up the profile and check the YAML structure before rescanning.")
         matches = sorted(set(selected) & known_profiles)
         detail = "Configured profiles: " + ", ".join(matches) if matches else "No known profiles listed."
         if set(selected) - known_profiles:
@@ -173,7 +173,7 @@ def profile_assets(home, state):
     candidates = [("default", hermes)]
     try:
         if profiles.is_symlink():
-            raise ValueError("Profile directory is a symlink.")
+            raise ValueError("Profile directory is a symlink. Check that the original profile and credentials belong to your account and use regular files without links.")
         for profile in sorted(profiles.iterdir()):
             if len(candidates) >= 128:
                 break
@@ -190,7 +190,7 @@ def profile_assets(home, state):
         try:
             info = env.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 262144:
-                raise ValueError("Unsupported credential file.")
+                raise ValueError("Unsupported credential file. Check that the original profile and credentials belong to your account and use regular files without links.")
             with env.open() as stream:
                 keys = set()
                 for entry in stream:
@@ -201,7 +201,7 @@ def profile_assets(home, state):
         except FileNotFoundError:
             detail = "No profile credential file."
         except (OSError, ValueError):
-            detail = "Unknown. Credential file could not be inspected without reading an unsupported path."
+            detail = "Unknown. Credential file could not be inspected without reading an unsupported path. Check that the original profile and credentials belong to your account and use regular files without links."
         assets.append(asset(f"Profile {name}", "Detected", detail))
         assets.append(asset(f"Profile {name} Kanban", "Dispatch list", dispatch_list(directory / "config.yaml", names)))
     tools = home / ".local/bin/hermes-agent-setup"
@@ -244,7 +244,7 @@ def model_files(directory):
                     count += 1
                     total += info.st_size
     except OSError:
-        return f"{directory}. Size could not be inspected."
+        return f"{directory}. Size could not be inspected. Check directory access before planning cleanup."
     return f"{directory}. {count} model files, {total:,} bytes."
 
 
@@ -279,7 +279,7 @@ def discover(home, platform, state=None):
         profiles = [p.name for p in profile_root.iterdir() if not p.is_symlink() and p.is_dir()]
         profile_state = ", ".join(sorted(profiles)) or "No named profiles found."
     except OSError:
-        profile_state = "No readable standard profile directory."
+        profile_state = "No readable standard profile directory. Check the profile location and ownership, then rescan."
     local_docker = [docker, "--host", "unix:///var/run/docker.sock"] if docker else None
     engine = query([*local_docker, "version", "--format", "{{.Server.Version}}"]) if local_docker else None
     image = query([*local_docker, "image", "inspect", "--format", "{{.Id}}",
@@ -298,7 +298,7 @@ def discover(home, platform, state=None):
         scope = "User gateway" if user else "System gateway"
         names = gateway_names(user=user)
         if names is None:
-            gateway_assets.append(asset(scope, "Unknown", "The service catalog could not be read."))
+            gateway_assets.append(asset(scope, "Unknown", "The service catalog could not be read. Check systemctl status and rescan."))
         else:
             gateway_assets.extend(asset(scope, "Unit file", name) for name in names)
     return [
@@ -393,7 +393,7 @@ def wsl_hardening():
         else:
             results.append(asset("Windows interop", "Unknown",
                                  "No usable WSLInterop handler was reported." if binfmt
-                                 else "The binfmt handler table could not be inspected."))
+                                 else "The binfmt handler table could not be inspected. Check systemd-binfmt status in Ubuntu before changing WSL settings."))
     except (OSError, IndexError):
-        results.append(asset("WSL mount and interop state", "Unknown", "Could not inspect the running distro."))
+        results.append(asset("WSL mount and interop state", "Unknown", "Could not inspect the running distro. Check wsl --list --verbose in Windows PowerShell and reopen the intended distribution."))
     return results

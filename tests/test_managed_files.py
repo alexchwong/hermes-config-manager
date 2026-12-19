@@ -75,6 +75,16 @@ class ManagedFilesTest(unittest.TestCase):
         self.fixture = FilesFixture(Path(directory.name))
         self.addCleanup(self.fixture.close)
 
+    def test_rejected_ticket_explains_how_to_repeat_upload_without_echoing_secrets(self):
+        secret = "a" * 43
+        status, reply, _ = self.fixture.request("POST", "upload", "safe", "private.md", b"test",
+                                                **{"X-HCM-Upload-Approval": secret})
+        self.assertEqual(status, 409)
+        self.assertIn("Review the destination", reply["error"])
+        self.assertIn("120 seconds", reply["error"])
+        self.assertNotIn(secret, reply["error"])
+        self.assertNotIn("private.md", reply["error"])
+
     def test_browser_auth_and_store_bound_uploads(self):
         fixture = self.fixture
         request = fixture.request

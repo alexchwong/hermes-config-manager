@@ -12,7 +12,7 @@ def private_directory(path):
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) != 0o700):
-        raise ValueError("State directory must be an owner-only directory (mode 700).")
+        raise ValueError("State directory must be an owner-only directory (mode 700). Verify ownership and the real path before setting mode 700 on the private HCM directory only.")
 
 
 def identity(info):
@@ -32,11 +32,11 @@ class Workspace:
         if str(target) != value or self.home not in target.parents or ".." in target.parts:
             raise ValueError("Use an absolute canonical subdirectory of your Linux home.")
         if self.state.resolve() in (target, *target.parents) or target in self.state.resolve().parents:
-            raise ValueError("The workspace cannot contain the app state directory.")
+            raise ValueError("The workspace cannot contain the app state directory. Choose a separate folder such as ~/hermes-work.")
         root_device = self.home.stat().st_dev
         parent = target.parent.resolve(strict=True)
         if parent != target.parent or parent.stat().st_dev != root_device:
-            raise ValueError("Workspace parent must exist inside the Linux home without symlinks or a crossover.")
+            raise ValueError("Workspace parent must exist inside the Linux home without symlinks or a crossover. Choose a normal folder owned by you directly under your Linux home.")
         paths = [target, target / "local-agents", target / "cloud-agents"]
         current = []
         actions = []
@@ -48,7 +48,7 @@ class Workspace:
                 actions.append(f"Create directory {path} (mode 700)")
                 continue
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_dev != root_device:
-                raise ValueError("Refusing a symlink, foreign owner, mount or non-directory workspace entry.")
+                raise ValueError("Refusing a symlink, foreign owner, mount or non-directory workspace entry. Choose a normal folder owned by you directly under your Linux home.")
             current.append(identity(info))
             if path == target and stat.S_IMODE(info.st_mode) != 0o700:
                 actions.append(f"Change {path} permissions to 700")
@@ -86,9 +86,9 @@ class Workspace:
                 parent_fd = os.open(part, flags, dir_fd=parent_fd)
                 stack.callback(os.close, parent_fd)
                 if os.fstat(parent_fd).st_dev != device:
-                    raise ValueError("Workspace boundary changed.")
+                    raise ValueError("Workspace boundary changed. Stop changes to the workspace and review a new folder plan.")
             if identity(os.fstat(parent_fd)) != plan["parent"]:
-                raise ValueError("Workspace parent changed.")
+                raise ValueError("Workspace parent changed. Stop changes to the workspace and review a new folder plan.")
             for index, name in enumerate((target.name, "local-agents", "cloud-agents")):
                 current = plan["entries"][index]
                 created = current is None
@@ -99,11 +99,11 @@ class Workspace:
                 info = os.fstat(fd)
                 if info.st_dev != device or info.st_uid != os.getuid() or (
                         current is not None and identity(info) != current):
-                    raise ValueError("Workspace identity changed during execution.")
+                    raise ValueError("Workspace identity changed during execution. Stop changes to the workspace and review a new folder plan.")
                 if index == 0 or created:
                     os.fchmod(fd, 0o700)
                     if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
-                        raise ValueError("Could not verify workspace permissions.")
+                        raise ValueError("Could not verify workspace permissions. Check ownership and permissions or choose another private directory inside your Linux home.")
                 if index == 0:
                     parent_fd = fd
                 entry["completed"].append(name)

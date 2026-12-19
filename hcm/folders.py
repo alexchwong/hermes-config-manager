@@ -142,9 +142,9 @@ def preview(home, state, request):
         raise ValueError("Select an existing owner profile without symlinks.")
     workspace = Path(entry["workspace"])
     if state == workspace or state in workspace.parents:
-        raise ValueError("Private app state cannot contain the workspace.")
+        raise ValueError("Private app state cannot contain the workspace. Choose an ordinary folder under ~/hermes-work without links or mounted filesystems.")
     if not entry["configured"] or Workspace(home, state).preview(str(workspace))["actions"]:
-        raise ValueError("Configure or repair the agent workspace first.")
+        raise ValueError("Configure or repair the agent workspace first. Review the assigned folder and restore the original owner-controlled workspace.")
     if not entry["folder"]:
         raise ValueError("Identify the profile's inference provider before assigning workspace access.")
     folder = Path(entry["folder"])
@@ -153,12 +153,12 @@ def preview(home, state, request):
     entries, actions = {}, []
     for path in targets:
         if path.resolve() != path or path in mounts or path == state:
-            raise ValueError("Folder assignments cannot cross symlinks or mount points.")
+            raise ValueError("Folder assignments cannot cross symlinks or mount points. Choose an ordinary folder under ~/hermes-work without links or mounted filesystems.")
         try:
             info = path.lstat()
         except FileNotFoundError:
             if path in targets[:2]:
-                raise ValueError("Restore the managed profile workspace first.")
+                raise ValueError("Restore the managed profile workspace first. Review the assigned folder and restore the original owner-controlled workspace.")
             entries[str(path)] = None
             actions.append(f"Create {path} (mode 700)")
             continue
@@ -195,7 +195,7 @@ def apply(home, state, plan):
                 path = parent / leaf
                 if path not in opened:
                     if path == state:
-                        raise ValueError("The state directory cannot be used for agent folders.")
+                        raise ValueError("The state directory cannot be used for agent folders. Choose an ordinary folder under ~/hermes-work without links or mounted filesystems.")
                     if plan["entries"].get(str(path), False) is None:
                         os.mkdir(leaf, mode=0o700, dir_fd=opened[parent])
                     fd = os.open(leaf, flags, dir_fd=opened[parent])

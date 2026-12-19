@@ -34,7 +34,7 @@ def login_groups(owner):
                     result.update(map(int, line.split()[1:]))
         return result
     except (OSError, KeyError, ValueError) as exc:
-        raise EngineRefused("Could not inspect current and configured login rights.") from exc
+        raise EngineRefused("Could not inspect current and configured login rights. Sign out of all Ubuntu sessions, sign back in and rescan. Ask your administrator to check group membership if this persists.") from exc
 
 
 def socket_snapshot(path):
@@ -46,11 +46,11 @@ def socket_snapshot(path):
             if exc.errno not in {errno.ENODATA, errno.ENOTSUP}:
                 raise
         else:
-            raise EngineRefused("The Docker socket has an extended access list.")
+            raise EngineRefused("The Docker socket has an extended access list. Have your administrator restore the restricted system Docker socket. Do not grant your account direct access.")
     except OSError as exc:
-        raise EngineRefused("The service could not verify the Docker socket.") from exc
+        raise EngineRefused("The service could not verify the Docker socket. Check systemctl status docker and verify the Ubuntu engine is running.") from exc
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o007:
-        raise EngineRefused("The Docker socket must be a restricted root-owned socket.")
+        raise EngineRefused("The Docker socket must be a restricted root-owned socket. Have your administrator restore the restricted system Docker socket. Do not grant your account direct access.")
     return info.st_dev, info.st_ino, info.st_gid, info.st_mode
 
 
@@ -61,12 +61,12 @@ def connect(owner):
     configuration, alternate transports and effective access on each platform.
     """
     if os.geteuid() != 0 or type(owner) is not int or owner <= 0:
-        raise EngineRefused("Docker access requires the protected root service and an ordinary owner login.")
+        raise EngineRefused("Docker access requires the protected root service and an ordinary owner login. Launch HCM without sudo and complete protected service setup in Agents.")
     path = DOCKER_SOCKET
     before = socket_snapshot(path)
     groups = login_groups(owner)
     if before[2] in groups and before[3] & stat.S_IWGRP:
-        raise EngineRefused("The selected login or an existing login process can use the Docker socket.")
+        raise EngineRefused("The selected login or an existing login process can use the Docker socket. Review Docker group removal in HCM, then sign out of all Ubuntu sessions and back in. Check for other access grants if this persists.")
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         connection.settimeout(4)
@@ -74,7 +74,7 @@ def connect(owner):
         credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         _, uid, _ = struct.unpack("3i", credentials)
         if uid != 0 or before != socket_snapshot(path):
-            raise EngineRefused("The Docker socket identity changed or its peer is outside the root service.")
+            raise EngineRefused("The Docker socket identity changed or its peer is outside the root service. Have your administrator restore the restricted system Docker socket. Do not grant your account direct access.")
     except BaseException:
         connection.close()
         raise
