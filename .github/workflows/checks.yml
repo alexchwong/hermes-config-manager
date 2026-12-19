@@ -158,6 +158,5 @@ jobs:
       - name: Route contained WSL inference to a paired native Windows fixture
         if: ${{ !cancelled() && steps.wsl-setup.outcome == 'success' }}
         timeout-minutes: 9
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
+        shell: powershell
+        run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
