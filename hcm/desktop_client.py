@@ -92,24 +92,39 @@ def stage_application(source, destination, digest):
     destination.chmod(0o500)
 
 
+def display_socket(path):
+    try:
+        return path.is_absolute() and path.is_socket()
+    except PermissionError:
+        # A session inherited across a user switch can point to another login.
+        return False
+
+
 def display_mounts(env, session):
     mounts = []
     match = re.fullmatch(r":([0-9]+)(?:\.[0-9]+)?", env.get("DISPLAY", ""))
     if match:
         path = Path("/tmp/.X11-unix") / ("X" + match[1])
-        if path.is_socket():
+        if display_socket(path):
             mounts.extend(("--ro-bind", str(path), str(path)))
-            authority = Path(env.get("XAUTHORITY") or Path.home() / ".Xauthority")
+            authority = Path(env.pop("XAUTHORITY", "") or Path.home() / ".Xauthority")
             if authority.is_file():
                 private = session / "Xauthority"
                 private.write_bytes(authority.read_bytes())
                 private.chmod(0o600)
                 env["XAUTHORITY"] = str(private)
-    wayland = env.get("WAYLAND_DISPLAY", "")
-    if re.fullmatch(r"wayland-[0-9]+", wayland) and env.get("XDG_RUNTIME_DIR"):
-        path = Path(env["XDG_RUNTIME_DIR"]) / wayland
-        if path.is_absolute() and path.is_socket():
-            mounts.extend(("--ro-bind", str(path), str(path)))
+    if not mounts:
+        env.pop("DISPLAY", None)
+        env.pop("XAUTHORITY", None)
+    wayland = env.pop("WAYLAND_DISPLAY", "")
+    runtime = env.pop("XDG_RUNTIME_DIR", "")
+    if re.fullmatch(r"wayland-[0-9]+", wayland) and runtime:
+        path = Path(runtime) / wayland
+        if display_socket(path):
+            private = session / "wayland-runtime"
+            private.mkdir(mode=0o700)
+            mounts.extend(("--ro-bind", str(path), str(private / wayland)))
+            env.update(WAYLAND_DISPLAY=wayland, XDG_RUNTIME_DIR=str(private), XDG_SESSION_TYPE="wayland")
     if not mounts:
         raise ValueError("A local X11 or Wayland socket is required for managed Desktop.")
     env.pop("DBUS_SESSION_BUS_ADDRESS", None)
@@ -139,11 +154,11 @@ def launch(state, role, application, digest):
         for path in ("/bin", "/sbin", "/lib", "/lib64"):
             if Path(path).is_symlink():
                 command.extend(("--symlink", os.readlink(path), path))
-        command.extend([*display, "--ro-bind", str(passwd), "/etc/passwd", "--ro-bind", str(group), "/etc/group",
+        command.extend(["--ro-bind", str(passwd), "/etc/passwd", "--ro-bind", str(group), "/etc/group",
                         "--ro-bind", str(SOCKET), str(SOCKET),
                         "--ro-bind", code + "/hcm", "/client/hcm",
                         "--ro-bind", str(executable), "/client/Hermes-Light.AppImage",
-                        "--bind", str(session), str(session), "--chdir", "/client",
+                        "--bind", str(session), str(session), *display, "--chdir", "/client",
                         "/usr/bin/python3", "-I", "-c",
                         "import sys; sys.path.insert(0, '/client'); from hcm.desktop_client import relay; "
                         "raise SystemExit(relay(sys.argv[1], '/client/Hermes-Light.AppImage'))", role])

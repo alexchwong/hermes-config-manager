@@ -2,7 +2,7 @@ name: Foundation checks
 
 on:
   push:
-    branches: [devel]
+    branches: [devel, 'qualify/wsl-*']
   pull_request:
   workflow_dispatch:
 
@@ -128,7 +128,7 @@ jobs:
             export DEBIAN_FRONTEND=noninteractive
             test "$(ps -p 1 -o comm=)" = systemd
             apt-get update
-            apt-get install -y docker.io python3-venv bubblewrap xvfb xauth
+            apt-get install -y docker.io python3-venv bubblewrap xvfb xauth libwayland-client0
             systemctl start docker
             python3 -m venv /var/tmp/hcm-browser
             /var/tmp/hcm-browser/bin/pip install playwright==1.57.0
@@ -137,7 +137,7 @@ jobs:
             mkdir "$src"
             tar -xf "$1" -C "$src"
             cd "$src"
-            HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
+            HCM_TEST_DESKTOP_WSLG=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
           '@
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
       - name: Stop the WSL2 distro and shut down its VM

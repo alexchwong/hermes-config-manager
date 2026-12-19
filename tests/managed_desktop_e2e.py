@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # for the automated check and uses the same loopback connection and token.
 CLIENT = """#!/usr/bin/python3
 import base64
+import ctypes
 import hashlib
 import http.client
 import json
@@ -22,8 +23,31 @@ from urllib.parse import urlencode, urlsplit
 
 assert pwd.getpwuid(os.getuid()).pw_name == "hermes-client"
 assert [row.split(":")[0].strip() for row in Path("/proc/net/dev").read_text().splitlines()[2:]] == ["lo"]
-for path in ("/run/docker.sock", "/run/hermes-config-manager/files.sock", "/mnt/c", HOST_MARKER):
+for path in ("/run/docker.sock", "/run/hermes-config-manager/files.sock", "/mnt/c", "/mnt/wslg", HOST_MARKER):
     assert not Path(path).exists(), path
+if USE_WSLG:
+    assert "DISPLAY" not in os.environ
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    assert runtime.stat().st_mode & 0o777 == 0o700
+    assert list(runtime.iterdir()) == [runtime / os.environ["WAYLAND_DISPLAY"]]
+    wayland = ctypes.CDLL("libwayland-client.so.0")
+    wayland.wl_display_connect.restype = ctypes.c_void_p
+    wayland.wl_display_roundtrip.argtypes = [ctypes.c_void_p]
+    wayland.wl_display_disconnect.argtypes = [ctypes.c_void_p]
+    display = wayland.wl_display_connect(None)
+    assert display, "The client could not connect to WSLg Wayland."
+    assert wayland.wl_display_roundtrip(display) >= 0
+    wayland.wl_display_disconnect(display)
+    print("PASS sandboxed Desktop connected to the WSLg Wayland compositor", flush=True)
+else:
+    assert "WAYLAND_DISPLAY" not in os.environ and "XDG_RUNTIME_DIR" not in os.environ
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    display = x11.XOpenDisplay(None)
+    assert display, "The client could not connect to Xvfb."
+    x11.XCloseDisplay(display)
+    print("PASS sandboxed Desktop connected to X11 with an inaccessible inherited Wayland path", flush=True)
 endpoint = urlsplit(os.environ["HERMES_DESKTOP_REMOTE_URL"])
 assert endpoint.hostname == "127.0.0.1"
 token = os.environ["HERMES_DESKTOP_REMOTE_TOKEN"]
@@ -65,12 +89,23 @@ def exercise(owner, state, role="local"):
         os.chown(root, owner.pw_uid, owner.pw_gid)
         marker = root / "host-only-marker"
         marker.write_text("Outside the Desktop session.")
+        wslg = os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1"
+        if wslg:
+            runtime = Path("/mnt/wslg/runtime-dir")
+            assert (runtime / "wayland-0").is_socket(), "WSLg did not publish its Wayland socket."
+            display = ["XDG_RUNTIME_DIR=" + str(runtime)]
+        else:
+            # Reproduce an inherited Wayland path owned by the root test caller.
+            runtime = root / "root-only-runtime"
+            runtime.mkdir(mode=0o700)
+            display = ["XDG_RUNTIME_DIR=" + str(runtime), "xvfb-run", "-a"]
         fixture = root / "Hermes-Light.AppImage"
-        fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))))
+        fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))).replace("USE_WSLG", repr(wslg)))
         fixture.chmod(0o755)
         digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
         launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(ROOT / "hermes-config-manager")))
-        args = ["runuser", "-u", owner.pw_name, "--", "env", f"XDG_STATE_HOME={state.parent}",
-                "xvfb-run", "-a", str(launcher), "--desktop", role,
+        args = ["runuser", "-u", owner.pw_name, "--", "env", "-u", "DISPLAY", "-u", "XAUTHORITY",
+                "WAYLAND_DISPLAY=wayland-0", f"XDG_STATE_HOME={state.parent}",
+                *display, str(launcher), "--desktop", role,
                 "--desktop-app", str(fixture), "--desktop-sha256", digest]
         subprocess.run(args, check=True, timeout=90, cwd=launcher.parent)
