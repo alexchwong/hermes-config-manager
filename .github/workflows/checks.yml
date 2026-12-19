@@ -129,7 +129,8 @@ jobs:
             export DEBIAN_FRONTEND=noninteractive
             test "$(ps -p 1 -o comm=)" = systemd
             apt-get update
-            apt-get install -y docker.io python3-venv bubblewrap xvfb xauth libwayland-client0
+            systemctl mask ssh.service ssh.socket
+            apt-get install -y docker.io python3-venv bubblewrap xvfb xauth libwayland-client0 openssh-server
             systemctl start docker
             python3 -m venv /var/tmp/hcm-browser
             /var/tmp/hcm-browser/bin/pip install playwright==1.57.0
@@ -159,9 +160,4 @@ jobs:
         timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          Set-Content -LiteralPath (Join-Path $env:USERPROFILE '.wslconfig') -Value @('[wsl2]', 'networkingMode=mirrored') -Encoding ascii
-          wsl.exe --shutdown
-          $networking = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslinfo --networking-mode).Trim()
-          if ($networking -ne 'mirrored') { throw "Expected WSL mirrored networking, found $networking." }
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec systemctl start hermes-config-manager.service
-          python tests/windows_model_route.py --powershell pwsh.exe --installed-wsl Ubuntu-24.04 hcm-browser-owner
+          python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner

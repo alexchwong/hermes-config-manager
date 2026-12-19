@@ -91,11 +91,11 @@ def check(source, powershell, directory, wsl=None):
                     generate(target, directory)
                     expected = ["paired Windows marker"]
                     if wsl:
-                        distro, owner = wsl
-                        subprocess.run(["wsl.exe", "--distribution", distro, "--user", "root",
-                                        "--cd", "/var/tmp/hcm-browser-source", "--exec", "python3",
-                                        "tests/installed_model_route.py", "--disposable-windows", owner, source, str(port)],
-                                       input=code + "\n", text=True, check=True, timeout=240)
+                        from wsl_relay_ssh import wsl_exec
+                        with wsl.connect(port):
+                            subprocess.run(wsl_exec(wsl.distro, "python3", "tests/installed_model_route.py",
+                                                    "--disposable-windows", wsl.owner, source, str(port)),
+                                           input=code + "\n", text=True, check=True, timeout=240)
                         expected.append("installed WSL Windows model marker")
                     assert received.read_text().splitlines() == expected
                     model_file.write_text("4096")
@@ -127,6 +127,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.installed_wsl and os.name != "nt":
         parser.error("--installed-wsl runs from Windows")
-    for selected in ("windows-llmster", "windows-lmstudio"):
-        with tempfile.TemporaryDirectory() as tmp:
-            check(selected, args.powershell, Path(tmp), args.installed_wsl)
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        forward = None
+        if args.installed_wsl:
+            from wsl_relay_ssh import WslRelayForward
+            forward = WslRelayForward(*args.installed_wsl, directory)
+        for selected in ("windows-llmster", "windows-lmstudio"):
+            fixture = directory / selected
+            fixture.mkdir()
+            check(selected, args.powershell, fixture, forward)
