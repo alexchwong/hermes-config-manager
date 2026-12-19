@@ -96,6 +96,9 @@ def exercise(browser, home, platform):
                 click("Confirm")
                 expect(page.locator(".hc-banner")).to_contain_text("verified")
 
+            expect(page.get_by_role("button", name="Agents", exact=True)).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("button", name="Open Local Safe", exact=True)).to_be_visible()
+            click("Components")
             expect(detail).to_contain_text("Hermes Agent")
             assert not page.evaluate("location.hash")
             expect(page.locator(".hc-nav button")).to_have_text(["Components", "Agents", "Inference", "Checks", "File Browser"])

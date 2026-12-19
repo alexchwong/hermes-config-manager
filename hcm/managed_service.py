@@ -645,6 +645,8 @@ def model_reference(boundary, binding):
 
 
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None):
+    if source is not None and role != "local":
+        raise PermissionError("LM Studio and llmster are reserved for Local Hermes. Remove any former Cloud binding in Agents.")
     config = owner_configuration()
     if (int(os.environ.get("SUDO_UID", "0")) != config["owner"]
             or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
@@ -663,7 +665,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             raise ValueError("There is no configured model route to stop. Refresh Models or stop an independent server through its own controls.")
         pairing = None
         if source is not None:
-            if prior and prior["role"] != role:
+            if prior and prior["enabled"] and prior["role"] != role:
                 raise PermissionError("The vendor installation is reserved for its original environment. Select the original environment or configure a separate model source.")
             if prior and prior["enabled"]:
                 raise PermissionError("Stop the current model route before reviewing another process.")
@@ -765,7 +767,7 @@ class RunningModel:
         if not MODEL_ROUTE.exists():
             return
         record = managed_guard.private_record(MODEL_ROUTE)
-        if not record["enabled"]:
+        if not record["enabled"] or record["role"] != "local":
             return
         self.role = record["role"]
         try:
@@ -777,6 +779,8 @@ class RunningModel:
 
     def open(self, record):
         role = self.role
+        if role != "local" or record["role"] != "local":
+            raise PermissionError("The approved model channel is available to Local Hermes only.")
         guard = self.guard
         policy = json.loads(policy_paths()[role].read_bytes())
         evidence = record["evidence"]
@@ -888,12 +892,12 @@ def serve():
         with guard.lock:
             guard.check()
             model.check()
-        guard.copier(CODE)
-        try:
-            runtime.assign_folders(remember, assignments)
-            folder_issue = False
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-            folder_issue = True
+            guard.copier(CODE)
+            try:
+                runtime.assign_folders(remember, assignments)
+                folder_issue = False
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                folder_issue = True
 
     def status():
         if guard.blocked:
@@ -908,7 +912,7 @@ def serve():
         evidence["folderIssue"] = folder_issue
         binding = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
         evidence["modelReference"] = model_reference(guard.expected, binding)
-        if binding:
+        if binding and binding["enabled"]:
             evidence["modelEnvironment"] = binding["role"]
         evidence["backups"] = restore_choices(guard.expected)
         try:
@@ -927,6 +931,9 @@ def serve():
                 row["modelConfigured"] = True
                 row["modelSource"] = binding["source"]
                 row["model"] = binding["evidence"]["model"]
+            if role == "cloud" and binding and binding["role"] == "cloud" and binding["enabled"]:
+                row["modelConfigured"] = True
+                row["reason"] = "Cloud startup is blocked by a former LM Studio or llmster binding. Review model stop to revoke it."
             row["credentials"] = []
             for name in profiles:
                 try:
@@ -977,9 +984,21 @@ def serve():
         session.callback(desktop_thread.join)
         session.callback(desktop.shutdown)
 
+        def quiesce_store(store):
+            return runtime.stop_writers(store, validate=guard.check)
+
+        def reserved_folders(store):
+            role = "cloud" if store == "library" else "local"
+            profiles = runtime.profiles(managed_runtime.verify_daemon(configuration["owner"]), role)
+            recorded = (name.partition("/")[2] for name in assignments if name.startswith(role + "/"))
+            if folder_issue:
+                raise PermissionError("The profile folder assignment is unresolved. Review it in Agents before writing.")
+            return {name.casefold() for name in (*profiles, *recorded)}
+
         with managed_files.FileBroker(
             managed_files.CONTROL_SOCKET, configuration["owner"], configuration["key"], stores,
-            ensure_store, runtime.stop_writers, managed_runtime.AGENT, status=status, supervise=supervise,
+            ensure_store, quiesce_store, managed_runtime.AGENT, status=status, supervise=supervise,
+            mutation_lock=guard.lock, reserved=reserved_folders,
         ) as service:
             guard.revoke = service.revoke
             if guard.blocked:
@@ -991,7 +1010,12 @@ def serve():
                 with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ready:
                     ready.connect("\0" + notification[1:] if notification.startswith("@") else notification)
                     ready.sendall(b"READY=1")
-            service.serve_forever()
+            try:
+                service.serve_forever()
+            finally:
+                # Finish a commit before closing its open store descriptors.
+                with guard.lock:
+                    service.revoke()
 
 
 def main():
@@ -1041,6 +1065,8 @@ def main():
         elif args.operation == "remove-profile" and args.owner_state and args.environment and args.profile:
             maintain(str(args.owner_state), args.environment, remove_profile=args.profile)
         elif args.operation == "model-bind" and args.owner_state and args.environment:
+            if args.environment != "local":
+                raise PermissionError("LM Studio and llmster are reserved for Local Hermes.")
             if not sys.stdin.isatty():
                 raise PermissionError("Use the reviewed password-required terminal to connect the model.")
             source = args.source or input("Model server (lmstudio, llmster, windows-lmstudio or windows-llmster): ").strip()

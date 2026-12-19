@@ -46,6 +46,10 @@ GENERATION = {
 INSTALLER_COMMAND = ["/usr/bin/setpriv", "--no-new-privs", "/bin/bash", "<downloaded official installer>"]
 
 
+class ModelAuthenticationRequired(ValueError):
+    """A protected API answered the anonymous health check."""
+
+
 def request(path, body=None, timeout=3):
     payload = json.dumps(body).encode() if body is not None else None
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -55,6 +59,8 @@ def request(path, body=None, timeout=3):
             headers={"Content-Type": "application/json"}), timeout=timeout) as response:
             return json.loads(response.read(262145))
     except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise ModelAuthenticationRequired("The model API requires authentication. Review Local access in Agents to verify the loaded model.") from None
         raise ValueError(f"Model endpoint returned HTTP {error.code}. Check the local API server, token and loaded model, then repeat the connection test.") from None
     except (OSError, urllib.error.URLError):
         raise ValueError("Model endpoint is unreachable. Start the selected model server, load a model and verify its private API on port 1234.") from None
@@ -684,7 +690,7 @@ def apply_installer(home, state, platform, plan):
                 raise ValueError("The previous service state could not be confirmed. Check systemctl --user status and the model watchdog logs before starting another instance.")
         if plan["before"][SERVICE] == "active":
             entry = current(state)
-            if binding() != ["127.0.0.1:1234"] or entry["model"] not in observed_models():
+            if managed_listener_health(home, binary, state, entry["model"]) not in ("ready", "authentication-required"):
                 raise ValueError("The restored loopback endpoint or selected model could not be verified. Check the loaded model and private API on port 1234, then repeat the connection test.")
 
     try:
@@ -802,7 +808,6 @@ def preview(home, state, platform, data):
             entry["parallel"] = parallel
         generation = generation_settings(data.get("generation", {}))
         if generation:
-            check_hermes_route(home, {"model": name, "context": context, "generation": generation})
             entry["generation"] = generation
     entry.update(model=name, context=context, gpu=gpu)
     record = source_record(state)
@@ -812,7 +817,7 @@ def preview(home, state, platform, data):
     if record.get("presets"):
         plan["presetsBefore"] = hashlib.sha256(json.dumps(record["presets"], sort_keys=True).encode()).hexdigest()
     if entry.get("generation") or (source == "native" and active.get("generation")):
-        plan["warning"] = "Use Apply to default agent to apply or clear generation overrides, then restart the agent session."
+        plan["warning"] = "These generation settings are saved with the preset. Check the effective generation settings in the selected Hermes environment."
     if source in LINUX:
         plan["files"] = [str(unit_path(home, name)) for name in unit_files(state)]
     if source in WINDOWS:
@@ -941,6 +946,21 @@ def apply(home, state, platform, plan, record):
         write_record(record, result)
 
 
+def managed_listener_health(home, binary, state, model):
+    if binding() != ["127.0.0.1:1234"]:
+        return "unreachable"
+    try:
+        return "ready" if model in observed_models() else "model-unverified"
+    except ModelAuthenticationRequired:
+        marker = json.loads(private_text(state / "model-daemon.json", 8192))
+        live = daemon_identity(binary)
+        listener = listener_identity(home)
+        if (live and live == marker and listener and listener[0] == str(live["pid"])
+                and listener[2] == live["startTime"]):
+            return "authentication-required"
+        return "unreachable"
+
+
 def worker(home, state, action):
     entry = current(state)
     if entry["source"] not in LINUX:
@@ -965,7 +985,7 @@ def worker(home, state, action):
                 if binding():
                     break
                 time.sleep(.2)
-            if binding() != ["127.0.0.1:1234"] or entry["model"] not in observed_models():
+            if managed_listener_health(home, binary, state, entry["model"]) not in ("ready", "authentication-required"):
                 raise ValueError("The model or loopback-only binding could not be verified. Check that the selected model is loaded and listening only on 127.0.0.1:1234.")
         except (OSError, ValueError, subprocess.SubprocessError):
             stop_owned_daemon(binary, state)
@@ -983,8 +1003,8 @@ def worker(home, state, action):
         except FileNotFoundError:
             previous = 0
         try:
-            healthy = entry["model"] in observed_models() and binding() == ["127.0.0.1:1234"]
-        except ValueError:
+            healthy = managed_listener_health(home, binary, state, entry["model"]) in ("ready", "authentication-required")
+        except (OSError, ValueError):
             healthy = False
         failures = 0 if healthy else previous + 1
         write_record(counter, {"failures": 0 if failures >= 3 else failures})

@@ -45,7 +45,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 | **Agents** | Review protected setup and inspect the Cloud and Local environments. Create and initialise profiles in Hermes. |
 | **Inference** | Configure and test supported local model services. The managed default agent requires a verified model route. |
 | **Checks** | Inspect host and runtime evidence, review unfinished operations, recover backups and download a sanitized activity report. |
-| **File Browser** | Browse, preview Markdown, upload and download in the Cloud Library and Local Safe. |
+| **File Browser** | Open the Cloud Library or Local Safe. Browse the tree, preview compatible Markdown and text, upload to the store root, download the selected file and move entries within a store. |
 
 ### Installation evidence and maintenance
 
@@ -68,6 +68,9 @@ Image migration replaces both stopped Hermes containers using the approved platf
 If an operation is interrupted during a switch, the protected service keeps access stopped and preserves the verified backup and transaction record. Review the recorded operation as the ordinary owner with `sudo /usr/bin/python3 -I /usr/local/lib/hermes-config-manager/hcm/managed_service.py review-recovery`. Then run the same terminal command with `rollback <review-reference>` in place of `review-recovery` to recover the exact previous installation. Preserve the incident and review potentially exposed credentials if the integrity checks report possible exposure.
 
 Cloud Hermes can use the Cloud Library. Local Hermes uses the read-only independent copy and can write to the Local Safe. The background copier handles ordinary files even when HCM is closed. The File Browser shows the original Cloud Library and the Local Safe separately. Downloads inherit the destination's permissions.
+
+Use **Upload to root** to review the destination and filenames before transferring files. Review replacements individually. **Move to…** supports keyboard and touch. The explorer accepts only same-store moves. If a transfer result is uncertain, refresh the affected locations before trying again. Older service versions may require a reviewed update for text previews or moves.
+
 
 Profiles in one runtime share its files and credentials. Treat Cloud publications as untrusted reference material. Owner credentials, administrator privileges and direct Windows control of WSL are outside the ordinary access boundary.
 
@@ -108,7 +111,7 @@ For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 123
 .\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
 ```
 
-For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, open **Agents**, choose the environment and review **Connect model server**. Select the corresponding Windows source and enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, open **Agents**, choose **Local Hermes** and review **Connect model server**. Select the corresponding Windows source and enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
 The managed Desktop launcher currently runs the Linux Hermes Light client, including under WSLg. A managed native Windows Desktop launcher remains pending.
 

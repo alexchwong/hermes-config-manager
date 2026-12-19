@@ -1,9 +1,12 @@
 """File Browser operations for use inside the protected store service."""
 from contextlib import contextmanager, ExitStack
+import errno
 import os
-from pathlib import PurePosixPath
 import stat
+import subprocess
 import tempfile
+import time
+import unicodedata
 
 from hcm.publication import atomic_rename, descriptor, mount_identity, safe_name, signature
 
@@ -12,11 +15,43 @@ MAX_UPLOAD = 256 * 1024**2
 MAX_PREVIEW = 512 * 1024
 MAX_LISTING = 5000
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+MAX_MOVED_ENTRIES = 100_000
 UPLOAD_PREFIX = "hcm-upload-"
 
 
 class FileRequestError(ValueError):
     """Public File Browser guidance. Never include paths, credentials or exception text."""
+
+
+class FileConflict(FileRequestError):
+    """A destination is already occupied."""
+
+
+class FileCommitUncertain(OSError):
+    """A directory change occurred before durability could be confirmed."""
+
+
+def directory_identity(fd):
+    # One call per opened destination, never per listed entry. Birth time
+    # distinguishes a reused inode while remaining stable as children change.
+    info = os.fstat(fd)
+    try:
+        result = subprocess.run(["/usr/bin/stat", "--format=%w", "--dereference", f"/proc/self/fd/{fd}"],
+                                capture_output=True, text=True, timeout=3, check=True, pass_fds=(fd,),
+                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError) as error:
+        raise FileRequestError("The folder identity is unavailable. Verify that the store uses supported Linux storage.") from error
+    if not result.stdout or result.stdout.strip() == "-":
+        raise FileRequestError("This store cannot identify folder creation times. Check storage in Agents before writing.")
+    return [info.st_dev, info.st_ino, result.stdout]
+
+
+def sync_parents(*directories):
+    try:
+        for directory in set(directories):
+            os.fsync(directory)
+    except OSError as error:
+        raise FileCommitUncertain("The directory changed, but the write could not be confirmed on storage.") from error
 
 
 def components(relative):
@@ -58,12 +93,13 @@ class StoreFiles:
                     raise FileRequestError("The store path crosses a mount. Choose a folder directly inside Library or Safe.")
             yield directory
 
-    def list(self, relative=""):
+    def list(self, relative="", *, reference=None):
         with self.directory(components(relative)) as directory, os.scandir(directory) as entries:
             result = []
+            folder = directory_identity(directory) if reference else None
             for index, entry in enumerate(entries):
                 if index >= MAX_LISTING:
-                    raise FileRequestError(f"This directory exceeds the browsing limit. Split the folder into groups of at most {MAX_LISTING:,} entries.")
+                    raise FileRequestError(f"This directory exceeds the browsing limit. Reorganise it through this store’s Hermes into folders of at most {MAX_LISTING:,} entries and refresh. If Hermes cannot open it, preserve a backup and review recovery in Agents.")
                 if not safe_name(entry.name):
                     continue
                 try:
@@ -75,9 +111,18 @@ class StoreFiles:
                             result.append({"name": entry.name, "directory": True})
                         elif regular_file(info):
                             result.append({"name": entry.name, "directory": False, "size": info.st_size})
+                        else:
+                            continue
+                        if reference:
+                            path = f"{relative}/{entry.name}" if relative else entry.name
+                            result[-1]["sourceRef"] = reference("source", path, signature(info))
                 except FileNotFoundError:
                     continue
-            return sorted(result, key=lambda entry: (not entry["directory"], entry["name"].casefold(), entry["name"]))
+            result.sort(key=lambda entry: (not entry["directory"], entry["name"].casefold(), entry["name"]))
+            if reference:
+                return (result, reference("folder", relative, folder),
+                        reference("source", relative, signature(os.fstat(directory))))
+            return result
 
     @contextmanager
     def download(self, relative):
@@ -95,8 +140,8 @@ class StoreFiles:
                     yield source, before.st_size
 
     def preview(self, relative):
-        if not isinstance(relative, str) or PurePosixPath(relative).suffix.lower() not in {".md", ".markdown"}:
-            raise FileRequestError("Choose a Markdown file.")
+        if not isinstance(relative, str) or not relative.lower().endswith((".md", ".markdown", ".txt")):
+            raise FileRequestError("Preview supports compatible Markdown and plain text. Download the original to read other files.")
         with self.download(relative) as (source, size):
             if size > MAX_PREVIEW:
                 raise FileRequestError(f"This file exceeds the preview limit. Download it or split it into documents of at most {MAX_PREVIEW // 1024} KiB.")
@@ -104,7 +149,16 @@ class StoreFiles:
             text = source.read(MAX_PREVIEW + 1)
             if len(text) != size or before != signature(os.fstat(source.fileno())):
                 raise FileRequestError("The file changed. Try again.")
-            return text.decode("utf-8")
+            try:
+                decoded = text.decode("utf-8-sig")
+            except UnicodeError as error:
+                raise FileRequestError("This file is not compatible UTF-8 text. Download the original instead.") from error
+            for char in decoded:
+                code = ord(char)
+                if ((unicodedata.category(char) == "Cc" and char not in "\t\r\n")
+                        or 0x202a <= code <= 0x202e or 0x2066 <= code <= 0x2069):
+                    raise FileRequestError("This text contains unsupported control characters. Download the original instead.")
+            return decoded
 
     def target_signature(self, directory, name):
         try:
@@ -116,13 +170,15 @@ class StoreFiles:
         except FileNotFoundError:
             return None
 
-    def review_upload(self, relative):
+    def review_upload(self, relative, *, library=False, reserved=()):
         parts = components(relative)
         if not parts:
             raise FileRequestError("Choose a destination file.")
+        if reserved and len(parts) == 1 and parts[0].casefold() in reserved:
+            raise FileRequestError("Choose a name outside the assigned or reserved profile folders.")
         with self.directory(parts[:-1]) as directory:
-            parent = os.fstat(directory)
-            return relative, (parent.st_dev, parent.st_ino), self.target_signature(directory, parts[-1])
+            self.check_capacity(directory, parts[-1], library, replacing=True)
+            return relative, directory_identity(directory), self.target_signature(directory, parts[-1])
 
     @contextmanager
     def stage_upload(self, source, length):
@@ -159,12 +215,12 @@ class StoreFiles:
                 os.unlink(entry.name, dir_fd=self.staging)
         os.fsync(self.staging)
 
-    def commit_upload(self, relative, staged, expected, owner):
+    def commit_upload(self, relative, staged, expected, owner, *, library=False, reserved=(), before_rename=None):
         """Commit a reviewed upload while the protected caller holds writers stopped."""
         parts = components(relative)
         if not parts:
             raise FileRequestError("Choose a destination file.")
-        if self.review_upload(relative) != expected:
+        if self.review_upload(relative, library=library, reserved=reserved) != expected:
             raise FileRequestError("The destination changed. Review the upload again.")
         staged_name = os.path.basename(staged.name)
         saved = os.stat(staged_name, dir_fd=self.staging, follow_symlinks=False)
@@ -176,14 +232,97 @@ class StoreFiles:
         os.fchmod(staged.fileno(), 0o600)
         os.fsync(staged.fileno())
         with self.directory(parts[:-1]) as parent:
-            info = os.fstat(parent)
-            if (relative, (info.st_dev, info.st_ino), self.target_signature(parent, parts[-1])) != expected:
+            self.check_capacity(parent, parts[-1], library, replacing=True)
+            if (relative, directory_identity(parent), self.target_signature(parent, parts[-1])) != expected:
                 raise FileRequestError("The destination changed. Review the upload again.")
+            if before_rename:
+                before_rename()
             if expected[2] is None:
                 # The kernel refuses a racing replacement even if another writer
                 # reaches a destination expected to be absent.
                 atomic_rename(staged_name, parts[-1], self.staging, parent, 1)
             else:
                 os.replace(staged_name, parts[-1], src_dir_fd=self.staging, dst_dir_fd=parent)
-            os.fsync(parent)
-            os.fsync(self.staging)
+            sync_parents(parent, self.staging)
+
+    def check_capacity(self, directory, name, library, *, replacing=False, deadline=None):
+        count = 0
+        exact = False
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                count += 1
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise FileRequestError("The move reached its work limit. Try moving a smaller selection.")
+                if count > MAX_LISTING and not replacing:
+                    raise FileRequestError("The destination folder is at its limit. Choose another folder.")
+                if library and entry.name.casefold() == name.casefold() and entry.name != name:
+                    raise FileConflict("The destination already has a name that differs only in case. Choose another folder.")
+                exact = exact or entry.name == name
+                if count > MAX_LISTING:
+                    raise FileRequestError("The destination exceeds the folder limit. Reorganise it in Hermes before writing.")
+        if count >= MAX_LISTING and not (replacing and exact):
+            raise FileRequestError("The destination folder is at its limit. Choose another folder.")
+
+    def inspect_move_tree(self, fd, parts, deadline, budget, library):
+        if len(parts) > 31:
+            raise FileRequestError("The destination would put a folder below the supported depth.")
+        seen = set()
+        with os.scandir(fd) as entries:
+            for count, entry in enumerate(entries):
+                budget[0] -= 1
+                if count >= MAX_LISTING or budget[0] < 0 or time.monotonic() >= deadline:
+                    raise FileRequestError("The folder exceeds the move inspection limit. Move smaller folders separately.")
+                if not safe_name(entry.name):
+                    raise FileRequestError("The moved folder contains an unsupported name.")
+                if library:
+                    name = entry.name.casefold()
+                    if name in seen:
+                        raise FileRequestError("The moved folder contains conflicting Library names.")
+                    seen.add(name)
+                path = parts + [entry.name]
+                components("/".join(path))
+                with descriptor(entry.name, os.O_PATH | os.O_NOFOLLOW, fd) as item:
+                    info = os.fstat(item)
+                    if mount_identity(item) != self.mount:
+                        raise FileRequestError("The moved folder contains a mounted entry.")
+                    if stat.S_ISDIR(info.st_mode):
+                        with descriptor(f"/proc/self/fd/{item}", os.O_DIRECTORY | os.O_RDONLY) as child:
+                            self.inspect_move_tree(child, path, deadline, budget, library)
+                    elif not regular_file(info):
+                        raise FileRequestError("The moved folder contains a link or special entry.")
+
+    def move(self, relative, reviewed, destination, folder_ref, reference, library, reserved, deadline, before_rename):
+        parts = components(relative)
+        target = components(destination)
+        if (not parts or (len(parts) == 1 and parts[0].casefold() in reserved)
+                or (not target and parts[-1].casefold() in reserved)):
+            raise FileRequestError("Store roots and assigned or reserved profile folders cannot be moved.")
+        if target[:len(parts)] == parts:
+            raise FileRequestError("A folder cannot be moved into itself.")
+        components("/".join(target + parts[-1:]))
+        with self.directory(parts[:-1]) as source, self.directory(target) as folder:
+            if reference("folder", destination, directory_identity(folder)) != folder_ref:
+                raise FileRequestError("The destination folder changed. Select it again.")
+            with descriptor(parts[-1], os.O_PATH | os.O_NOFOLLOW, source) as entry:
+                info = os.fstat(entry)
+                if mount_identity(entry) != self.mount or reference("source", relative, signature(info)) != reviewed:
+                    raise FileRequestError("The source changed. Refresh the explorer and select it again.")
+                if parts[:-1] == target:
+                    return False
+                if stat.S_ISDIR(info.st_mode):
+                    with descriptor(f"/proc/self/fd/{entry}", os.O_DIRECTORY | os.O_RDONLY) as subtree:
+                        self.inspect_move_tree(subtree, target + parts[-1:], deadline, [MAX_MOVED_ENTRIES], library)
+                elif not regular_file(info):
+                    raise FileRequestError("Only ordinary files and folders can be moved.")
+                self.check_capacity(folder, parts[-1], library, deadline=deadline)
+                before_rename()
+                if time.monotonic() >= deadline:
+                    raise FileRequestError("The move reached its work limit. Try moving a smaller selection.")
+                try:
+                    atomic_rename(parts[-1], parts[-1], source, folder, 1)
+                except OSError as error:
+                    if error.errno != errno.EEXIST:
+                        raise
+                    return False
+                sync_parents(source, folder)
+                return True

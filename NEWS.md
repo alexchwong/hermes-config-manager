@@ -1,5 +1,8 @@
 # Development
 
+- Open Agents first. Add a File Browser tree and preview, root uploads and reviewed same-store moves.
+- Reserve managed LM Studio and llmster access for Local Hermes. Keep an owned daemon running when its API asks for authentication.
+
 - Added coordinated restore of both homes and all three stores, reviewed storage generation and platform image migrations, and recovery after interruption.
 
 - Added protected backups, drift checks, and environment-specific reviews for dispatch, profile deletion and credential removal.

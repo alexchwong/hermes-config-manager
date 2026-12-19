@@ -334,6 +334,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
 
     if operation in {"model-bind", "model-stop"}:
+        if operation == "model-bind" and environment != "local":
+            raise ValueError("LM Studio and llmster are reserved for Local Hermes.")
         if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
                 or environment not in ("cloud", "local")):
             raise ValueError("Rescan and choose the managed environment.")

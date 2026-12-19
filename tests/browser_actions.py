@@ -136,6 +136,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 assert detail.get_by_text(label, exact=True).count() == 0, label
 
         try:
+            click("Components")
             p.get_by_text("Hermes Agent", exact=True).wait_for()
             no_replacement()
             click("Manage")
@@ -218,8 +219,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Review image migration", "managed", operation="migrate-image", reference="c" * 64)
             restore_label = p.get_by_role("button", name=" · ffffffff", exact=False).inner_text()
             test(restore_label, "managed", operation="restore", backup="f" * 32, reference="1" * 64)
-            test("Connect model server", "managed", operation="model-bind",
-                 environment="cloud", reference="9" * 64)
+            expect(p.get_by_role("button", name="Connect model server", exact=True)).to_have_count(0)
             test("Review Cloud Hermes dispatch", "managed", operation="dispatch", profiles=[],
                  environment="cloud", reference="a" * 64)
             select("Local Hermes")

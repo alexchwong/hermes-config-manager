@@ -119,3 +119,17 @@ class ModelTuningTest(unittest.TestCase):
         unrelated = raw.replace('"model": "fixture",', '"model": "fixture", "enabled": true,')
         new = edit_profile_model(unrelated, safe_load(unrelated), dict(model="fixture", context=2048))
         self.assertEqual(safe_load(new)["providers"], safe_load(unrelated)["providers"])
+
+class ManagedListenerHealthTest(unittest.TestCase):
+    def test_authentication_challenge_requires_owned_process(self):
+        owner = {"pid": 123, "startTime": "42"}
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            with patch.object(models, "binding", return_value=["127.0.0.1:1234"]), \
+                 patch.object(models, "observed_models", side_effect=models.ModelAuthenticationRequired), \
+                 patch.object(models, "private_text", return_value='{"pid":123,"startTime":"42"}'), \
+                 patch.object(models, "daemon_identity", return_value=owner), \
+                 patch.object(models, "listener_identity", return_value=("123", state / "llmster", "42")) as listener:
+                self.assertEqual(models.managed_listener_health(state, "lms", state, "sample"), "authentication-required")
+                listener.return_value = ("123", state / "llmster", "43")
+                self.assertEqual(models.managed_listener_health(state, "lms", state, "sample"), "unreachable")

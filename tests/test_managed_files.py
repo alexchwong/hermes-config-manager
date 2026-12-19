@@ -1,5 +1,5 @@
 """Exercise the authenticated HTTP and Unix-socket file paths with disposable stores."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import http.client
 import json
 import os
@@ -141,3 +141,63 @@ class ManagedFilesTest(unittest.TestCase):
         self.assertEqual(fixture.request("POST", "upload", "safe", "drift.md", b"refused", **ticket)[0], 409)
         self.assertEqual(fixture.request("GET", "list", "library")[0], 409)
         self.assertFalse((fixture.directory / "safe/drift.md").exists())
+
+    def test_move_binds_source_destination_and_store(self):
+        request = self.fixture.request
+        library = self.fixture.directory / "library"
+        safe = self.fixture.directory / "safe"
+        for root in (library, safe):
+            (root / "Archive").mkdir()
+            (root / "note.txt").write_text(root.name)
+        listing = request("GET", "list")[1]
+        self.assertIn("move-v1", listing["capabilities"])
+        target = request("GET", "list", path="Archive")[1]
+        source = next(entry for entry in listing["entries"] if entry["name"] == "note.txt")
+        plan = {"folderRef": target["folderRef"], "items": [{"path": "note.txt", "sourceRef": source["sourceRef"]}]}
+        body = json.dumps(plan).encode()
+        _, result, _ = request("POST", "move", "safe", "Archive", body)
+        self.assertEqual(result["results"][0]["outcome"], "refused")
+        self.assertEqual((safe / "note.txt").read_text(), "safe")
+        (library / "Archive").rename(library / "Old archive")
+        (library / "Archive").mkdir()
+        _, result, _ = request("POST", "move", path="Archive", body=body)
+        self.assertEqual(result["results"][0]["outcome"], "refused")
+        plan["folderRef"] = request("GET", "list", path="Archive")[1]["folderRef"]
+        body = json.dumps(plan).encode()
+        (library / "Archive/NOTE.txt").write_text("keep")
+        _, result, _ = request("POST", "move", path="Archive", body=body)
+        self.assertEqual(result["results"][0]["outcome"], "skipped")
+        self.assertEqual((library / "Archive/NOTE.txt").read_text(), "keep")
+        (library / "Archive/NOTE.txt").unlink()
+        _, result, _ = request("POST", "move", path="Archive", body=body)
+        self.assertEqual(result["results"][0]["outcome"], "moved")
+        self.assertEqual((library / "Archive/note.txt").read_text(), "library")
+        self.assertFalse((library / "note.txt").exists())
+        self.assertEqual((safe / "note.txt").read_text(), "safe")
+
+    def test_preview_mode_and_unsafe_text(self):
+        safe = self.fixture.directory / "safe"
+        request = self.fixture.request
+        (safe / "body.txt").write_bytes(b"\xef\xbb\xbf# Literal\r\nLine\n")
+        (safe / "body.MD.TXT").write_text("# Heading")
+        (safe / "bad.txt").write_text("safe\u202eoverridden")
+        self.assertEqual(request("GET", "preview", "safe", "body.txt")[1],
+                         {"text": "# Literal\r\nLine\n", "format": "plain"})
+        self.assertEqual(request("GET", "preview", "safe", "body.MD.TXT")[1],
+                         {"text": "# Heading", "format": "markdown"})
+        self.assertEqual(request("GET", "preview", "safe", "bad.txt")[0], 409)
+        self.assertEqual(request("GET", "download", "safe", "body.txt")[1], b"\xef\xbb\xbf# Literal\r\nLine\n")
+
+    def test_saved_upload_reports_writer_recovery_separately(self):
+        @contextmanager
+        def fail_resume(_store):
+            yield
+            raise RuntimeError("simulated resume failure")
+
+        request = self.fixture.request
+        self.fixture.broker.quiesce = fail_resume
+        _, review, _ = request("POST", "review", "safe", "note.txt", b"")
+        status, result, _ = request("POST", "upload", "safe", "note.txt", b"saved",
+                                    **{"X-HCM-Upload-Approval": review["approval"]})
+        self.assertEqual((status, result["uploaded"], result["environment"]), (200, True, "recovery-required"))
+        self.assertEqual((self.fixture.directory / "safe/note.txt").read_bytes(), b"saved")

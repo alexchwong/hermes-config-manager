@@ -168,7 +168,7 @@
   let data,
     jobs = [],
     toastId,
-    tab = 0,
+    tab = 1,
     group = 0,
     focus = "",
     opened = false,
@@ -178,8 +178,6 @@
   let detailCache = {},
     result = null,
     instance = 0;
-  let fileView = { store: "library", path: "", entries: [], note: "" };
-  let fileRequest = null;
   const tabKey = "hcm-session";
   let token = location.hash.slice(1);
   try {
@@ -321,8 +319,8 @@
   }
   async function move(t, g = 0, id = "") {
     if (tab === filesTab && t !== filesTab) {
-      fileRequest?.abort();
-      fileView = { store: fileView.store, path: "", entries: [], note: "" };
+      previewJob?.abort();
+      fileDrag = null;
     }
     tab = t;
     group = g;
@@ -334,7 +332,7 @@
     instance = 0;
     await loadSection();
     render();
-    if (tab === filesTab) void openFiles(fileView.store, fileView.path);
+    if (tab === filesTab && !fileOperation) void openFiles(currentStore);
   }
   function choose(id, open = true) {
     focus = id;
@@ -1102,6 +1100,7 @@
     );
   }
 
+  let managedAgentRelease;
   function agents() {
     const evidence = detailCache[sectionRoute()] || {};
     const roles = [
@@ -1116,15 +1115,19 @@
         observed?.ready ? "Ready" : observed?.modelReady ? "Model ready" : "Blocked");
     });
     return [
-      list(rows.join("")),
+      list(rows.join("")) + actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "lock"),
+        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")),
       title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
-        section(msg(record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
+        section(msg(record?.paused
+          ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
+          : record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
         (data.managedDesktop && record?.modelReady ? actions(btn("Open Hermes Desktop", async () => {
           await api("managed/desktop", { environment: selected[0] });
           toast("Hermes Desktop is launching. Check the HCM terminal if its window does not open.");
         }, "desktop")) : "") +
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
-        (evidence.modelReference && record && (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?
+        (evidence.modelReference && record && (selected[0] === "local" || record.modelConfigured) &&
+          (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?
           actions(reviewBtn(record.modelConfigured ? "Review model stop" : "Connect model server", "managed", {
             operation: record.modelConfigured ? "model-stop" : "model-bind", reference: evidence.modelReference, environment: selected[0],
           }, "shield")) : "") +
@@ -1151,6 +1154,15 @@
             operation: "dispatch", reference: record.dispatchReference, environment: selected[0],
             profiles: record.profiles.filter((_, index) => checked("dispatch" + index)),
           }), "shield"))) : "") +
+        (evidence.image ? section(
+          heading("Hermes Agent", "Version information only. The managed image remains at its approved identity.") +
+          info(["Installed", esc(managedAgentRelease?.installed || evidence.agentVersion || "Unknown")],
+            ["Available", esc(managedAgentRelease ? managedAgentRelease.latest || "Unavailable" : "Not checked")],
+            ["Managed image", esc(evidence.image)]) +
+          actions(btn("Refresh versions", async () => {
+            managedAgentRelease = await api("versions/check", { app: "managed-agent" });
+            render();
+          }, "scan"))) : "") +
         (evidence.backups?.length ? section(
           heading("Restore a private backup", "Review the backup before replacing both environments.") +
           evidence.backups.map(entry => actions(reviewBtn(
@@ -1728,127 +1740,628 @@
     return output.join("");
   }
 
-  async function withFileRequest(action, note = "") {
-    fileRequest?.abort();
-    const request = new AbortController();
-    fileRequest = request;
-    fileView.note = note;
+  const fileStores = new Map(Object.keys(stores).map(store => [store, {
+    folders: new Map(), expanded: new Set([""]), selected: new Set(), active: "", scroll: 0, split: 37,
+  }]));
+  const rowHeight = 34;
+  const fileParent = path => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+  const fileJoin = (parent, name) => parent ? parent + "/" + name : name;
+  const fileName = path => path.split("/").at(-1);
+  const fileLimit = 256 * 1024 * 1024;
+  const moveLimit = 256 * 1024;
+  let currentStore = "library", explorer, filePreview, previewJob, fileNotice = "", fileOperation, fileDrag;
+
+  async function fileApi(action, store, path, options = {}) {
+    const target = new URLSearchParams({ store, path });
+    const headers = { "X-HCM-Token": token };
+    if (options.approval) headers["X-HCM-Upload-Approval"] = options.approval;
+    let response, body;
     try {
-      await action(request);
+      response = await fetch("/api/files/" + action + "?" + target, {
+        method: options.body === undefined ? "GET" : "POST", headers, body: options.body, signal: options.signal,
+      });
+      if (response.ok && action === "download") return await response.blob();
+      body = await response.json();
     } catch (error) {
-      if (fileRequest === request && !request.signal.aborted && tab === filesTab) {
-        fileView.uploading = false;
-        fileView.note = error.message;
-        render();
-      }
-    } finally {
-      if (fileRequest === request) fileRequest = null;
+      if (options.signal?.aborted) throw error;
+      const uncertain = ["upload", "move"].includes(action);
+      throw Object.assign(Error(uncertain
+        ? "The write result is unknown. Check both locations before trying again."
+        : "The file service could not be reached. Refresh the explorer or check Agents."), { uncertain });
+    }
+    if (!response.ok || !body || typeof body !== "object") {
+      const uncertain = ["upload", "move"].includes(action) && body?.outcome !== "refused" && response.status !== 503;
+      throw Object.assign(Error(body?.error || "The file service returned an incomplete result."), { uncertain });
+    }
+    return body;
+  }
+
+  function fileRows(state, path = "", level = 1) {
+    const listed = state.folders.get(path)?.entries || [];
+    return listed.flatMap(entry => {
+      const key = fileJoin(path, entry.name);
+      const row = { ...entry, path: key, level };
+      return entry.directory && state.expanded.has(key)
+        ? [row, ...fileRows(state, key, level + 1)] : [row];
+    });
+  }
+
+  function showFileNotice(message) {
+    fileNotice = message;
+    if (explorer?.isConnected) renderFileBrowser();
+  }
+
+  async function loadFolder(store, path) {
+    const state = fileStores.get(store);
+    const pending = { loading: true };
+    state.folders.set(path, pending);
+    if (store === currentStore) renderFileBrowser();
+    try {
+      const listed = await fileApi("list", store, path);
+      if (state.folders.get(path) === pending) state.folders.set(path, listed);
+    } catch (error) {
+      if (state.folders.get(path) === pending) state.folders.set(path, { error: error.message });
+    }
+    if (store === currentStore) renderFileBrowser();
+    return state.folders.get(path);
+  }
+
+  async function openEnvironmentFiles(store) {
+    currentStore = store;
+    await move(filesTab);
+  }
+
+  async function openFiles(store, path = "", focusStore = false) {
+    if (fileOperation) return;
+    previewJob?.abort();
+    currentStore = store;
+    filePreview = null;
+    fileNotice = "";
+    renderFileBrowser();
+    if (focusStore) explorer?.querySelector('[aria-pressed="true"][data-store]')?.focus();
+    const state = fileStores.get(store);
+    if (!state.folders.has("") || state.folders.get("").error) await loadFolder(store, "");
+    if (path) {
+      state.expanded.add(path);
+      await loadFolder(store, path);
+    }
+    if (store === currentStore && state.selected.size === 1) {
+      const row = fileRows(state).find(item => state.selected.has(item.path));
+      if (row && !row.directory) await inspectFile(store, row);
     }
   }
 
-  async function fileApi(operation, selected, path, signal, body, approval) {
-    const target = new URLSearchParams({store: selected, path});
-    const headers = {"X-HCM-Token": token};
-    if (approval) headers["X-HCM-Upload-Approval"] = approval;
-    const response = await fetch("/api/files/" + operation + "?" + target, {
-      method: body === undefined ? "GET" : "POST",
-      headers,
-      body,
-      signal,
-    });
-    if (!response.ok) throw Error((await response.json()).error || "File operation refused. Reopen the store and check the destination before retrying.");
-    return operation === "download" ? response.blob() : response.json();
+  async function inspectFile(store, row) {
+    previewJob?.abort();
+    const job = new AbortController();
+    previewJob = job;
+    const isText = /\.(?:md|markdown|txt)$/i.test(row.name);
+    filePreview = { row, error: isText ? "Loading preview…" : "Preview supports compatible Markdown and plain text." };
+    renderFileBrowser();
+    if (!isText) return;
+    try {
+      const reply = await fileApi("preview", store, row.path, { signal: job.signal });
+      if (previewJob !== job || job.signal.aborted || store !== currentStore || tab !== filesTab) return;
+      const text = reply.markdown ?? reply.text;
+      if (typeof text !== "string") throw Error("The file service returned an unsupported preview.");
+      filePreview = { row, text, format: reply.format === "plain" ? "plain" : "markdown" };
+    } catch (error) {
+      if (previewJob !== job || job.signal.aborted || store !== currentStore || tab !== filesTab) return;
+      filePreview = { row, error: error.message };
+    }
+    renderFileBrowser();
   }
 
-  function openFiles(store, path, focusStore = false) {
-    fileView = { store, path, entries: [], note: "Loading files…" };
-    render();
-    return withFileRequest(async (request) => {
-      const {entries} = await fileApi("list", store, path, request.signal);
-      if (fileRequest === request && tab === filesTab) {
-        fileView.entries = entries;
-        fileView.loaded = true;
-        render();
-        if (focusStore) view.querySelector('[aria-pressed="true"][data-store]')?.focus();
-      }
-    });
-  }
-
-  function inspectFile(store, path) {
-    return withFileRequest(async (request) => {
-      const {markdown: value} = await fileApi("preview", store, path, request.signal);
-      if (fileRequest === request && tab === filesTab) {
-        fileView.preview = {path, value};
-        render();
-      }
-    });
-  }
-
-  function saveFile(store, path) {
-    return withFileRequest(async (request) => {
-      const contents = await fileApi("download", store, path, request.signal);
-      if (fileRequest !== request || tab !== filesTab) return;
-      const address = URL.createObjectURL(contents);
-      const link = document.createElement("a");
+  async function saveFile(row) {
+    const store = currentStore;
+    try {
+      const contents = await fileApi("download", store, row.path);
+      if (store !== currentStore || tab !== filesTab) return;
+      const address = URL.createObjectURL(contents), link = document.createElement("a");
       link.href = address;
-      link.download = path.split("/").at(-1);
+      link.download = row.name;
       link.click();
       setTimeout(() => URL.revokeObjectURL(address), 0);
-    });
+    } catch (error) {
+      if (store === currentStore) showFileNotice(error.message);
+    }
   }
 
-  function reviewFile(file) {
-    const {store, path} = fileView;
-    const target = path ? path + "/" + file.name : file.name;
-    return withFileRequest(async (request) => {
-      const ticket = await fileApi("review", store, target, request.signal, "");
-      if (fileRequest === request && tab === filesTab) {
-        fileView.upload = {file, target, ticket};
-        render();
+  function selectFile(row, event = {}, toggleFolder = false) {
+    const state = fileStores.get(currentStore);
+    if (!row.path) return;
+    if (event.shiftKey && state.active) {
+      const rows = fileRows(state);
+      const ends = [state.active, row.path].map(path => rows.findIndex(entry => entry.path === path));
+      if (ends.every(index => index >= 0))
+        state.selected = new Set(rows.slice(Math.min(...ends), Math.max(...ends) + 1).map(entry => entry.path));
+    } else if (event.ctrlKey || event.metaKey) {
+      if (state.selected.has(row.path)) state.selected.delete(row.path);
+      else state.selected.add(row.path);
+    } else state.selected = new Set([row.path]);
+    state.active = row.path;
+    previewJob?.abort();
+    filePreview = null;
+    if (toggleFolder && row.directory) {
+      const store = currentStore;
+      if (state.expanded.has(row.path)) state.expanded.delete(row.path);
+      else {
+        state.expanded.add(row.path);
+        if (!state.folders.has(row.path)) void loadFolder(store, row.path);
+      }
+    }
+    if (state.selected.size === 1 && state.selected.has(row.path) && !row.directory) {
+      explorer?.classList.add("hc-preview-open");
+      void inspectFile(currentStore, row);
+    } else renderFileBrowser();
+  }
+
+  function beginUpload(files) {
+    const store = currentStore, state = fileStores.get(store);
+    if (fileOperation || !state.folders.get("")?.entries || !files.length) return;
+    if (files.length > 1 && !state.folders.get("").capabilities?.includes("write-results-v1")) {
+      showFileNotice("This older service supports one reviewed upload at a time. Review the service update in Agents.");
+      return;
+    }
+    const names = new Set();
+    for (const file of files) {
+      const key = store === "library" ? file.name.toLowerCase() : file.name;
+      if (!file.name || file.name === "." || file.name === ".." || file.name.normalize("NFC") !== file.name
+          || /[/\\:\p{C}]/u.test(file.name) || new TextEncoder().encode(file.name).length > 255
+          || names.has(key) || file.size > fileLimit) {
+        showFileNotice("Choose uniquely named files of at most 256 MiB. Review unsupported characters and names that differ only in case.");
+        return;
+      }
+      names.add(key);
+    }
+    previewJob?.abort();
+    filePreview = null;
+    fileOperation = { store, type: "upload", stage: "review", files, index: 0, results: [] };
+    renderFileBrowser();
+    explorer?.querySelector('[data-fs="start-upload"]')?.focus();
+  }
+
+  async function runUpload(choice) {
+    const op = fileOperation;
+    if (!op || op.type !== "upload") return;
+    if (choice === "skip" && op.stage === "conflict") {
+      op.results.push([op.files[op.index++].name, "Skipped"]);
+      op.ticket = null;
+    }
+    if (choice === "stop") {
+      op.stop = true;
+      if (op.stage === "working") return;
+    }
+    op.stage = "working";
+    renderFileBrowser();
+    while (op.index < op.files.length && !op.stop) {
+      const file = op.files[op.index];
+      try {
+        if (!op.ticket) {
+          op.ticket = await fileApi("review", op.store, file.name, { body: "" });
+          if (op.stop) break;
+          if (op.ticket.overwrite) {
+            op.stage = "conflict";
+            renderFileBrowser();
+            explorer?.querySelector('[data-fs="skip"]')?.focus();
+            return;
+          }
+        }
+        const { approval } = op.ticket;
+        const result = await fileApi("upload", op.store, file.name, { body: file, approval });
+        if (result.uploaded !== true) throw Object.assign(Error("The upload result is unknown. Refresh the destination."), { uncertain: true });
+        op.results.push([file.name, "Saved"]);
+        op.index++;
+        op.ticket = null;
+        renderFileBrowser();
+        if (result.environment === "recovery-required") {
+          op.message = "The file was saved. Review the affected writer in Agents before another upload.";
+          break;
+        }
+      } catch (error) {
+        op.results.push([file.name, error.uncertain ? "Uncertain" : "Refused"]);
+        op.message = error.message;
+        op.index++;
+        break;
+      }
+    }
+    op.stage = "done";
+    const saved = op.results.findLast(([, outcome]) => outcome === "Saved");
+    const state = fileStores.get(op.store);
+    if (saved) {
+      state.active = saved[0];
+      state.selected = new Set([saved[0]]);
+    }
+    await loadFolder(op.store, "");
+    renderFileBrowser();
+  }
+
+  async function beginMove(destination) {
+    const store = currentStore, state = fileStores.get(store);
+    if (fileOperation || !state.folders.get("")?.capabilities?.includes("move-v1")) return;
+    const selected = state.selected;
+    const items = fileRows(state).filter(row => selected.has(row.path) && row.sourceRef
+      && !row.path.split("/").slice(0, -1).some((_, i) => selected.has(row.path.split("/").slice(0, i + 1).join("/"))));
+    if (!items.length) return;
+    previewJob?.abort();
+    filePreview = null;
+    fileOperation = { store, type: "move", stage: "review", destination, items, results: [], index: 0 };
+    renderFileBrowser();
+    if (destination !== undefined) {
+      const target = await selectDestination(destination);
+      if (target && fileOperation?.destination === destination) await runMove();
+    } else {
+      explorer?.querySelector('[data-fs="cancel"]')?.focus();
+    }
+  }
+
+  async function selectDestination(path) {
+    const op = fileOperation, state = fileStores.get(op.store);
+    const row = fileRows(state).find(entry => entry.path === path && entry.directory);
+    op.destination = path;
+    op.folderRef = null;
+    op.message = "";
+    const found = state.folders.get(path);
+    const target = found?.folderRef && (!path || found.folderSourceRef === row?.sourceRef)
+      ? found : await loadFolder(op.store, path);
+    if (fileOperation !== op || op.destination !== path) return false;
+    if (!target?.folderRef || (path && target.folderSourceRef !== row?.sourceRef)) {
+      op.message = "The destination changed or cannot be verified. Refresh the explorer and select it again.";
+      renderFileBrowser();
+      return false;
+    }
+    op.folderRef = target.folderRef;
+    renderFileBrowser();
+    return true;
+  }
+
+  async function runMove() {
+    const op = fileOperation;
+    if (!op || op.type !== "move" || op.stage !== "review" || op.destination === undefined) return;
+    const state = fileStores.get(op.store), folderRef = op.folderRef;
+    if (!folderRef) return;
+    op.stage = "working";
+    renderFileBrowser();
+    const snapshots = new Set([op.destination]);
+    const encoder = new TextEncoder();
+    while (op.index < op.items.length && !op.stop) {
+      const batch = [], start = op.index;
+      let packed;
+      for (const row of op.items.slice(start, start + 100)) {
+        if (batch.length && (row.directory || batch[0].directory)) break;
+        const trial = [...batch, row];
+        const json = JSON.stringify({ folderRef, items: trial.map(({ path, sourceRef }) => ({ path, sourceRef })) });
+        if (encoder.encode(json).length > moveLimit) break;
+        packed = json;
+        batch.push(row);
+      }
+      if (!batch.length) break;
+      for (const row of batch) snapshots.add(fileParent(row.path));
+      try {
+        const reply = await fileApi("move", op.store, op.destination, { body: packed });
+        if (!Array.isArray(reply.results) || reply.results.length !== batch.length ||
+            reply.results.some((row, i) => row.index !== i || !["moved", "skipped", "refused", "unstarted", "uncertain"].includes(row.outcome)))
+          throw Object.assign(Error("The move result is unknown. Check both locations."), { uncertain: true });
+        for (const result of reply.results) {
+          const row = batch[result.index];
+          op.results.push([row.path, result.outcome[0].toUpperCase() + result.outcome.slice(1)]);
+          if (result.reason) op.message = result.reason;
+          if (result.outcome === "moved") {
+            state.selected.delete(row.path);
+            const destination = fileJoin(op.destination, row.name);
+            state.selected.add(destination);
+            if (state.active === row.path) state.active = destination;
+          }
+        }
+        op.index += batch.length;
+        renderFileBrowser();
+        if (reply.environment === "recovery-required") {
+          op.message = "Review the affected writer in Agents. Completed moves have been kept.";
+          break;
+        }
+        if (reply.results.some(row => ["unstarted", "uncertain"].includes(row.outcome))) break;
+      } catch (error) {
+        for (const row of batch) op.results.push([row.path, error.uncertain ? "Uncertain" : "Refused"]);
+        op.index += batch.length;
+        op.message = error.message;
+        break;
+      }
+    }
+    op.stage = "done";
+    state.expanded.add(op.destination);
+    await Promise.all([...snapshots].map(path => loadFolder(op.store, path)));
+    renderFileBrowser();
+  }
+
+  const fileButton = (name, action, image = "", attrs = "", variant = "") =>
+    '<button class="hc-btn ' + variant + '" data-fs="' + action + '" ' + attrs + '>' +
+      (image ? icon(image) : "") + esc(name) + '</button>';
+
+  function renderFileOperation() {
+    const op = fileOperation;
+    const dialog = explorer.querySelector(".hc-file-operation");
+    dialog.hidden = !op;
+    if (!op) { dialog.innerHTML = ""; return; }
+    const state = fileStores.get(op.store);
+    const cancel = fileButton("Cancel", "cancel");
+    const stop = fileButton("Stop remaining", "stop");
+    const isUpload = op.type === "upload";
+    const pending = (isUpload ? op.files : op.items).slice(op.index);
+    const label = stores[op.store] + " / " + (isUpload ? "" : op.destination ?? "");
+    let title, content, buttons;
+    if (op.stage === "review") {
+      title = isUpload ? "Upload to " + label : "Move within " + stores[op.store];
+      content = isUpload
+        ? '<ul>' + op.files.map(file => "<li>" + esc(file.name) + "</li>").join("") + '</ul>'
+        : '<label>Destination<select aria-label="Destination" name="moveDestination">' +
+          '<option value="" ' + (op.destination === undefined ? 'selected disabled' : 'disabled') + '>Choose a folder</option>' +
+          ["", ...fileRows(state).filter(row => row.directory).map(row => row.path)].map(path =>
+            '<option value="' + esc(path || "/") + '" ' + (op.destination === path ? "selected" : "") + '>' + esc(path || stores[op.store] + " /") + '</option>').join("") + '</select></label>' +
+          '<p>' + esc(label) + ' · ' + op.items.length + ' selected</p>' +
+          '<p>Existing references may stop working after a move.</p>';
+      buttons = (isUpload ? fileButton("Confirm upload", "start-upload", "up", "", "hc-primary")
+        : fileButton("Move here", "start-move", "folder", op.folderRef ? "" : "disabled", "hc-primary")) + cancel;
+    } else if (op.stage === "conflict") {
+      title = "Replace file in " + label + "?";
+      content = '<p>' + esc(op.files[op.index].name) + ' already exists. Replace applies to this file only.</p>';
+      buttons = fileButton("Confirm replacement", "replace", "check", "", "hc-primary") + fileButton("Skip", "skip") + stop;
+    } else {
+      title = op.stage === "done" ? "Transfer results" : isUpload ? "Uploading to " + label : "Moving to " + label;
+      content = "";
+      buttons = op.stage === "done" ? fileButton("Close", "cancel") : stop;
+    }
+    if (op.stage !== "review") {
+      content += '<ul>' + op.results.map(([name, outcome]) => '<li>' + esc(name) + ' · ' + esc(outcome) + '</li>').join("") +
+        pending.map(row => '<li>' + esc(row.name) + ' · ' + (op.stage === "done" ? 'Unstarted' : 'Pending') + '</li>').join("") + '</ul>';
+    }
+    if (op.message) content += '<p role="alert">' + esc(op.message) + '</p>';
+    dialog.innerHTML = '<h2>' + esc(title) + '</h2>' + content + '<div class="hc-actions">' + buttons + '</div>';
+  }
+
+  function drawFileRows(focusPath) {
+    const state = fileStores.get(currentStore);
+    const tree = explorer.querySelector(".hc-explorer-tree"), paper = tree.firstElementChild;
+    const rows = [{ name: stores[currentStore], path: "", directory: true, level: 0 }, ...fileRows(state)];
+    const top = Math.floor(tree.scrollTop / rowHeight);
+    const end = top + Math.ceil(tree.clientHeight / rowHeight) + 8;
+    const mounted = rows.map((row, i) => ({ row, i })).filter(({ row, i }) =>
+      (i >= Math.max(0, top - 6) && i < end) || row.path === state.active || row.path === fileDrag?.target);
+    paper.style.height = rows.length * rowHeight + "px";
+    const existing = new Map([...paper.children].map(element => [element.dataset.path, element]));
+    for (const { row, i } of mounted) {
+      const button = existing.get(row.path) || document.createElement("button");
+      existing.delete(row.path);
+      button.type = "button";
+      button.className = "hc-tree-row";
+      button.style.top = i * rowHeight + "px";
+      button.style.paddingInlineStart = 10 + 16 * row.level + "px";
+      button.dataset.path = row.path;
+      button.draggable = !!row.path && !fileOperation;
+      button.tabIndex = row.path === state.active ? 0 : -1;
+      button.setAttribute("role", "treeitem");
+      button.setAttribute("aria-level", row.level + 1);
+      button.setAttribute("aria-selected", state.selected.has(row.path));
+      if (row.directory) button.setAttribute("aria-expanded", state.expanded.has(row.path));
+      const label = (row.directory && row.path ? icon(state.expanded.has(row.path) ? "down" : "right") : "") +
+        icon(row.directory ? row.path ? "folder" : currentStore === "safe" ? "lock" : "cloud" : "copy") + esc(row.name);
+      if (button.innerHTML !== label) button.innerHTML = label;
+      if (row.path === fileDrag?.target) button.classList.add("hc-drop-target");
+      if (button.parentElement !== paper) paper.append(button);
+    }
+    for (const [path, button] of existing) if (path !== fileDrag?.source) button.remove();
+    if (focusPath !== undefined) [...paper.children].find(row => row.dataset.path === focusPath)?.focus({ preventScroll: true });
+  }
+
+  function renderFileBrowser() {
+    if (!explorer?.isConnected || tab !== filesTab) return;
+    const state = fileStores.get(currentStore), root = state.folders.get("");
+    const tree = explorer.querySelector(".hc-explorer-tree");
+    const previousFocus = document.activeElement?.dataset.path;
+    const storeChanged = explorer.dataset.store !== currentStore;
+    explorer.dataset.store = currentStore;
+    explorer.style.setProperty("--tree-share", state.split + "%");
+    explorer.querySelector(".hc-file-tabs").innerHTML = ["safe", "library"].map(key =>
+      fileButton(stores[key], "store", key === "safe" ? "lock" : "cloud",
+        'data-store="' + key + '" aria-label="' + stores[key] + '" aria-pressed="' + (key === currentStore) + '"' +
+        (fileOperation ? " disabled" : ""))).join("");
+    const selected = fileRows(state).filter(row => state.selected.has(row.path));
+    const file = selected.length === 1 && !selected[0].directory ? selected[0] : null;
+    explorer.querySelector(".hc-explorer-actions").innerHTML =
+      fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && selected.length && !fileOperation ? "" : "disabled") +
+      fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
+      (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload">' + icon("up") +
+        'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' : "");
+    explorer.querySelector(".hc-explorer-info").textContent = fileNotice || root?.error ||
+      (root?.loading ? "Loading files…" : root?.entries && !root.capabilities?.includes("move-v1")
+        ? "Limited file features. Review the protected service update in Agents."
+        : root?.entries?.length === 0 ? "This folder is empty." : "");
+    const activeFolder = state.folders.get(state.active);
+    const text = filePreview?.text;
+    const pane = explorer.querySelector(".hc-file-preview");
+    pane.innerHTML = '<div class="hc-file-path">' + esc(stores[currentStore] + " / " + state.active) +
+      (filePreview?.format ? '<small>' + (filePreview.format === "plain" ? "Plain text" : "Markdown") + '</small>' : '') +
+      '</div>' + '<div class="hc-preview-body">' +
+      (filePreview && text !== undefined ? filePreview.format === "plain" ? '<pre class="hc-plain-text">' + esc(text) + '</pre>' : markdown(text)
+        : desc(filePreview?.error || activeFolder?.error || (selected.length > 1 ? selected.length + " items selected." : "Select a file to preview it."))) + '</div>';
+    renderFileOperation();
+    if (storeChanged) {
+      explorer.classList.remove("hc-preview-open");
+      tree.scrollTop = state.scroll;
+    }
+    drawFileRows(previousFocus);
+  }
+
+  function wireExplorer() {
+    const tree = explorer.querySelector(".hc-explorer-tree");
+    tree.addEventListener("scroll", () => {
+      fileStores.get(currentStore).scroll = tree.scrollTop;
+      drawFileRows(document.activeElement?.dataset.path);
+    });
+    explorer.addEventListener("click", event => {
+      const hit = event.target.closest("[data-path]");
+      const state = fileStores.get(currentStore);
+      const rows = fileRows(state);
+      if (hit && !fileOperation) {
+        const row = rows.find(row => row.path === hit.dataset.path);
+        if (row) selectFile(row, event, !event.shiftKey && !event.ctrlKey && !event.metaKey);
+        return;
+      }
+      const action = event.target.closest("[data-fs]");
+      if (!action || action.disabled) return;
+      const kind = action.dataset.fs;
+      if (kind === "store") void openFiles(action.dataset.store, "", true);
+      if (kind === "move") void beginMove();
+      if (kind === "download") {
+        const row = rows.find(row => state.selected.has(row.path));
+        if (row) void saveFile(row);
+      }
+      if (kind === "refresh") {
+        state.folders.clear();
+        previewJob?.abort();
+        filePreview = null;
+        void loadFolder(currentStore, "");
+      }
+      if (kind === "back") {
+        explorer.classList.remove("hc-preview-open");
+        drawFileRows(state.active);
+      }
+      if (kind === "cancel" && fileOperation?.stage !== "working") {
+        fileOperation = null;
+        renderFileBrowser();
+      }
+      if (["start-upload", "replace", "skip"].includes(kind)) void runUpload(kind);
+      if (kind === "stop") {
+        if (fileOperation?.type === "upload") void runUpload(kind);
+        else if (fileOperation) fileOperation.stop = true;
+      }
+      if (kind === "start-move") void runMove();
+    });
+    explorer.addEventListener("change", event => {
+      if (event.target.name === "hcmFile") beginUpload([...event.target.files]);
+      if (event.target.name === "moveDestination" && fileOperation?.type === "move") {
+        const path = event.target.value === "/" ? "" : event.target.value;
+        void selectDestination(path);
       }
     });
-  }
-
-  function uploadFile() {
-    const {store, path, upload: {file, target, ticket}} = fileView;
-    fileView.upload = null;
-    fileView.uploading = true;
-    return withFileRequest(async (request) => {
-      render();
-      await fileApi("upload", store, target, request.signal, file, ticket.approval);
-      if (fileRequest === request && tab === filesTab) await openFiles(store, path);
-    }, "Uploading " + target + "…");
+    tree.addEventListener("keydown", event => {
+      if (fileOperation) return;
+      const state = fileStores.get(currentStore), rows = fileRows(state);
+      const path = event.target.dataset.path;
+      const index = rows.findIndex(row => row.path === path);
+      let next;
+      if (event.key === "ArrowDown") next = rows[index + 1];
+      else if (event.key === "ArrowUp") next = rows[index - 1];
+      else if (event.key === "ArrowRight" && rows[index]?.directory) {
+        if (state.expanded.has(path)) next = rows[index + 1];
+        else { selectFile(rows[index], event, true); event.preventDefault(); return; }
+      } else if (event.key === "ArrowLeft") {
+        if (rows[index]?.directory && state.expanded.has(path)) { selectFile(rows[index], event, true); event.preventDefault(); return; }
+        next = rows.find(row => row.path === fileParent(path || ""));
+      } else if (event.key === "Home") next = rows[0];
+      else if (event.key === "End") next = rows.at(-1);
+      if (!next) return;
+      event.preventDefault();
+      state.active = next.path;
+      const y = (rows.indexOf(next) + 1) * rowHeight;
+      if (y < tree.scrollTop || y + rowHeight > tree.scrollTop + tree.clientHeight) tree.scrollTop = y;
+      drawFileRows(next.path);
+    });
+    explorer.addEventListener("dragstart", event => {
+      const row = event.target.closest("[data-path]");
+      if (!row?.dataset.path || fileOperation) { event.preventDefault(); return; }
+      const state = fileStores.get(currentStore);
+      if (!state.selected.has(row.dataset.path)) state.selected = new Set([row.dataset.path]);
+      fileDrag = { store: currentStore, marker: crypto.randomUUID(), source: row.dataset.path };
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.clearData();
+      event.dataTransfer.setData("application/x-hcm-move", fileDrag.marker);
+    });
+    explorer.addEventListener("dragover", event => {
+      if (fileOperation) return;
+      const drag = event.dataTransfer, row = event.target.closest('[aria-expanded][data-path]');
+      const internal = fileDrag?.store === currentStore && drag.types.includes("application/x-hcm-move");
+      if (internal && row) {
+        event.preventDefault();
+        drag.dropEffect = "move";
+        const path = row.dataset.path;
+        if (fileDrag.target !== path) {
+          clearTimeout(fileDrag.hover);
+          fileDrag.target = path;
+          explorer.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+          row.classList.add("hc-drop-target");
+          explorer.querySelector(".hc-explorer-info").textContent =
+            "Move to " + stores[currentStore] + " / " + path + " · Esc to cancel. Existing references may stop working.";
+          if (row.getAttribute("aria-expanded") === "false") fileDrag.hover = setTimeout(() => {
+            fileStores.get(currentStore).expanded.add(path);
+            void loadFolder(currentStore, path);
+          }, 650);
+        }
+        const bounds = tree.getBoundingClientRect();
+        if (event.clientY < bounds.top + 30) tree.scrollTop -= 12;
+        if (event.clientY > bounds.bottom - 30) tree.scrollTop += 12;
+      } else if (!internal && drag.types.length === 1 && drag.types.includes("Files")) {
+        event.preventDefault();
+        drag.dropEffect = "copy";
+        explorer.classList.add("hc-import-target");
+      }
+    });
+    function endDrag() {
+      clearTimeout(fileDrag?.hover);
+      fileDrag = null;
+      explorer?.classList.remove("hc-import-target");
+      explorer?.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+      renderFileBrowser();
+    }
+    explorer.addEventListener("dragend", endDrag);
+    explorer.addEventListener("dragleave", event => {
+      if (!explorer.contains(event.relatedTarget)) explorer.classList.remove("hc-import-target");
+    });
+    explorer.addEventListener("drop", event => {
+      event.preventDefault();
+      if (fileOperation) return;
+      const drag = event.dataTransfer;
+      const folder = event.target.closest('[aria-expanded][data-path]');
+      if (folder && fileDrag?.store === currentStore && drag.getData("application/x-hcm-move") === fileDrag.marker) {
+        const destination = folder.dataset.path;
+        endDrag();
+        void beginMove(destination);
+      } else if (drag.types.length === 1 && drag.types.includes("Files")
+                 && drag.items.length && [...drag.items].every(item => item.kind === "file" && item.webkitGetAsEntry?.()?.isFile)) {
+        beginUpload([...drag.files]);
+      } else showFileNotice("Drop ordinary computer files into the selected store, or move a selection within that store.");
+      endDrag();
+    });
+    explorer.addEventListener("keydown", event => { if (event.key === "Escape") endDrag(); });
+    const divider = explorer.querySelector(".hc-explorer-divider");
+    function resize(share) {
+      const state = fileStores.get(currentStore);
+      state.split = Math.max(24, Math.min(65, share));
+      divider.setAttribute("aria-valuenow", Math.round(state.split));
+      explorer.style.setProperty("--tree-share", state.split + "%");
+    }
+    divider.addEventListener("keydown", event => {
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      resize(fileStores.get(currentStore).split + (event.key === "ArrowLeft" ? -3 : 3));
+    });
+    divider.addEventListener("pointerdown", event => divider.setPointerCapture(event.pointerId));
+    divider.addEventListener("pointermove", event => {
+      if (!divider.hasPointerCapture(event.pointerId)) return;
+      const rect = divider.parentElement.getBoundingClientRect();
+      resize(100 * (event.clientX - rect.left) / rect.width);
+    });
   }
 
   function fileBrowser() {
-    const {store, path, entries, note, preview: current, upload} = fileView;
-    const runFile = (label, fn, iconName = "", attrs = "") =>
-      btn(label, fn, iconName, "hc-btn", "data-file-job " + attrs);
-    const storeTabs = Object.entries(stores).map(([id, label]) =>
-      runFile(label, () => openFiles(id, "", true), "", `aria-pressed="${id === store}" data-store="${id}"`));
-    const listing = (fileView.uploading ? [] : entries).map(({name, directory}) => {
-      const relative = path ? path + "/" + name : name;
-      if (directory)
-        return '<li>' + runFile(name, () => openFiles(store, relative), "folder") + "</li>";
-      const preview = /\.(md|markdown)$/i.test(name)
-        ? runFile("Preview", () => inspectFile(store, relative), "", 'aria-label="Preview ' + esc(name) + '"') : "";
-      return "<li>" + nameValue(name) + actions(preview,
-        runFile("Download", () => saveFile(store, relative), "download", 'aria-label="Download ' + esc(name) + '"')) + "</li>";
-    });
-    const up = path ? runFile("Parent folder", () => openFiles(store, path.split("/").slice(0, -1).join("/")), "back") : "";
-    const review = upload ? `<section class="hc-section" aria-label="Review upload">`
-      + heading(upload.ticket.overwrite ? "Replace file" : "Upload file", stores[store] + " / " + upload.target)
-      + actions(runFile(upload.ticket.overwrite ? "Confirm replacement" : "Confirm upload", uploadFile),
-        runFile("Cancel upload", () => { fileView.upload = null; render(); })) + "</section>" : "";
-    const rendered = current && !fileView.uploading ? '<section class="hc-file-preview">' + heading("Markdown preview", current.path)
-      + markdown(current.value) + "</section>" : "";
-    return `<section class="hc-card hc-files"><h1>File Browser</h1>
-      <div class="hc-file-tabs" role="group" aria-label="File stores">${storeTabs.join("")}</div>
-      <div class="hc-file-path">${esc(stores[store])} / ${esc(path)}</div>
-      <div class="hc-actions">${up}${fileView.loaded && !fileView.uploading ? '<label class="hc-file-upload">Upload file <input name="hcmFile" type="file"></label>' : ""}</div>
-      ${note ? '<p role="status">' + esc(note) + '</p>' : ""}
-      ${listing.length ? '<ul class="hc-file-list">' + listing.join("") + '</ul>' : note ? "" : desc("This folder is empty.")}
-      ${review}${rendered}</section>`;
+    return '<section class="hc-files" aria-label="File Browser">' +
+      '<div class="hc-explorer-toolbar"><div class="hc-file-tabs" role="group" aria-label="File stores"></div>' +
+      '<div class="hc-explorer-actions hc-actions"></div></div>' +
+      '<p class="hc-explorer-info" role="status"></p><section class="hc-file-operation" hidden aria-label="Transfer review"></section>' +
+      '<div class="hc-explorer-split"><div class="hc-explorer-left"><header>Explorer' +
+      fileButton("Refresh", "refresh", "scan") + '</header><div class="hc-explorer-tree" role="tree" aria-label="Store files" aria-multiselectable="true"><div></div></div></div>' +
+      '<div class="hc-explorer-divider" role="separator" tabindex="0" aria-label="Resize explorer" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="65" aria-valuenow="37"></div>' +
+      '<div class="hc-explorer-right">' + fileButton("Back to explorer", "back", "back") +
+      '<section class="hc-file-preview" aria-label="File preview"></section></div></div></section>';
   }
 
   function render() {
@@ -1877,7 +2390,15 @@
     const tools = segments;
     const header = `<header class="hc-header"><div class="hc-top hc-split"><div class="hc-row hc-brand">${logo}<div>Hermes <span>Config Manager</span></div></div><div class="hc-row hc-host">${icon("monitor")}${esc(data.platform)}</div></div><nav class="hc-nav" aria-label="HCM sections">${nav}</nav></header>`;
     if (tab === filesTab) {
-      view.innerHTML = header + fileBrowser();
+      if (!explorer?.isConnected) {
+        view.innerHTML = header + fileBrowser();
+        explorer = view.querySelector(".hc-files");
+        wireExplorer();
+      } else {
+        // Keep the explorer mounted while its data changes. Renew only the main nav handlers.
+        explorer.previousElementSibling.outerHTML = header;
+      }
+      renderFileBrowser();
       return;
     }
     const failed = ["failed", "interrupted"].includes(result?.status);
@@ -1924,10 +2445,10 @@
     if (el.hasAttribute("data-file-job")) void fn(el);
     else task(() => fn(el));
   });
-  view.addEventListener("change", (event) => {
-    if (tab === filesTab && event.target.name === "hcmFile" && event.target.files.length)
-      void reviewFile(event.target.files[0]);
-  });
+  for (const kind of ["dragover", "drop"])
+    document.addEventListener(kind, event => {
+      if (tab === filesTab || event.dataTransfer.types.includes("application/x-hcm-move")) event.preventDefault();
+    });
   view.addEventListener("input", (event) => {
     if (review?.confirmation && event.target.name === "confirmation")
       view.querySelector(".hc-detail .hc-primary").disabled = event.target.value !== review.confirmation;
@@ -1950,6 +2471,7 @@
   async function start() {
     try {
       await readInventory();
+      if (tab === 1) await loadSection();
     } catch (e) {
       result = { status: "failed", message: e.message };
     }

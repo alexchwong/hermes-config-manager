@@ -86,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
         target = self.path.removeprefix("/api/files")
         try:
             operation, _, _ = managed_files.file_request(self.command, target)
-            limit = managed_files.MAX_UPLOAD if operation == "/upload" else 0
+            limit = {"/upload": managed_files.MAX_UPLOAD, "/move": managed_files.MAX_MOVE}.get(operation, 0)
             length = managed_files.body_size(self.headers, limit) if self.command == "POST" else None
         except ValueError as error:
             self.reply(400, {"error": str(error)})
@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "Review this upload before applying it."})
             return
         try:
-            content = self.rfile if operation == "/upload" else None
+            content = self.rfile if operation in ("/upload", "/move") else None
             with self.server.file_client.request(self.command, target, self.server.token,
                                                  approval, content, length) as response:
                 headers = response.headers
@@ -111,8 +111,13 @@ class Handler(BaseHTTPRequestHandler):
                     managed_files.stream(response, self.wfile, size)
                 except (OSError, HTTPException):
                     self.close_connection = True
+        except managed_files.FileServiceUnavailable:
+            self.reply(503, {"error": "The protected file service is unavailable. Check service setup in Agents, then reopen the store."})
         except (OSError, ValueError, HTTPException):
-            self.reply(503, {"error": "The protected file service is unavailable. Check protected service setup in Agents, then reopen the File Browser."})
+            if operation in ("/upload", "/move"):
+                self.reply(504, {"uncertain": True, "error": "The write result could not be verified. Refresh the destination and check the original location before trying again."})
+            else:
+                self.reply(503, {"error": "The file service did not respond. Refresh the store or review its status in Agents."})
 
     def allowed(self, api=False):
         if self.headers.get_all("Host") != [self.server.authority]:
@@ -265,9 +270,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.pop("prerequisite", None)
                 self.reply(410, {"error": "HCM does not change Docker group membership. Existing access is preserved."})
             elif self.path in ("/api/versions/check", "/api/models/detect"):
-                if "WSL2" in self.server.platform:
+                managed_agent = self.path == "/api/versions/check" and request.get("app") == "managed-agent"
+                if "WSL2" in self.server.platform and not managed_agent:
                     raise ValueError("Available on native Ubuntu only. Use the Windows companion for Windows changes.")
-                if self.path == "/api/versions/check":
+                if managed_agent:
+                    if set(request) != {"app"}:
+                        raise ValueError("Review the current managed runtime before checking available releases.")
+                    with self.server.file_client.request("GET", "/status?store=library&path=", self.server.token) as response:
+                        installed = json.load(response) if response.status == 200 else {}
+                    self.reply(200, {"installed": installed.get("agentVersion"), "image": installed.get("image"),
+                                     **versions.check("hermes", installed.get("agentVersion"))})
+                elif self.path == "/api/versions/check":
                     app = request.get("app")
                     release = versions.check(app, request.get("installed"))
                     if app == "llm" and release["status"] == "Newer version available":

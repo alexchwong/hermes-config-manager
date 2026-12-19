@@ -41,3 +41,13 @@ class DesktopEnvironmentTest(unittest.TestCase):
             ):
                 with self.subTest(role=role, port=port), self.assertRaises(ValueError):
                     managed_desktop_environment(directory, role, port, token, {})
+
+class LocalModelAuthorityTest(unittest.TestCase):
+    def test_managed_cloud_binding_refused_before_runtime_access(self):
+        from hcm.managed_service import select_model
+        from hcm.privilege import managed_plan
+
+        with self.assertRaisesRegex(PermissionError, "reserved for Local Hermes"):
+            select_model("0" * 64, role="cloud", source="llmster")
+        with self.assertRaisesRegex(ValueError, "reserved for Local Hermes"):
+            managed_plan(None, "nonce", "model-bind", "0" * 64, "cloud")

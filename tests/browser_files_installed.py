@@ -62,17 +62,22 @@ def exercise(page, address, stored_name=None):
     page.get_by_role("button", name="File Browser", exact=True).click()
     upload = page.locator('input[name="hcmFile"]')
     download = page.get_by_role("button", name=f"Download {name}", exact=True)
-    preview = page.get_by_role("button", name=f"Preview {name}", exact=True)
+    preview = page.get_by_role("treeitem", name=name, exact=True)
 
     def put(heading, button):
         upload.set_input_files({"name": name, "mimeType": "text/markdown",
                                 "buffer": f"# {heading}\n".encode()})
+        if button == "Confirm replacement":
+            page.get_by_role("button", name="Confirm upload", exact=True).click()
         with page.expect_response(lambda response: "/api/files/upload?" in response.url) as result:
             page.get_by_role("button", name=button, exact=True).click()
         assert result.value.status == 200, result.value.status
-        expect(page.get_by_role("region", name="Review upload")).to_have_count(0)
+        page.get_by_role("button", name="Close", exact=True).click()
 
     def check(heading):
+        back = page.get_by_role("button", name="Back to explorer", exact=True)
+        if back.is_visible():
+            back.click()
         with page.expect_response(lambda response: "/api/files/preview?" in response.url) as result:
             preview.click()
         assert result.value.status == 200, result.value.status

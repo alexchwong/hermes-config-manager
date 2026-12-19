@@ -13,7 +13,7 @@ import time
 from hcm import protected_engine
 from hcm.managed_files import UnixConnection
 from hcm.publication import descriptor, mount_identity
-from hcm.store_files import StoreFiles, DIRECTORY
+from hcm.store_files import StoreFiles, DIRECTORY, FileRequestError, directory_identity as store_directory_identity
 
 
 IMAGE = "docker.io/nousresearch/hermes-agent@sha256:31757ca295c4f050a47c2712bf9f2dcb5bc5d0ce3478c9709aa730d81388638b"
@@ -156,15 +156,10 @@ def verify_daemon(owner):
 
 
 def directory_identity(fd):
-    info = os.fstat(fd)
     try:
-        birth = subprocess.run(["/usr/bin/stat", "--format=%w", "--dereference", f"/proc/self/fd/{fd}"],
-                               capture_output=True, text=True, timeout=3, check=True, pass_fds=(fd,), env=ENGINE_ENV)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeRefused("A managed directory identity could not be verified. Use supported native Linux storage. Have your administrator check the original storage layout before moving data.") from exc
-    if not birth.stdout or birth.stdout.strip() == "-":
-        raise RuntimeRefused("This store does not expose stable directory creation identities. Use supported native Linux storage. Have your administrator check the original storage layout before moving data.")
-    return [info.st_dev, info.st_ino, birth.stdout]
+        return store_directory_identity(fd)
+    except FileRequestError as error:
+        raise RuntimeRefused("A managed directory identity could not be verified. Have your administrator check the original Linux storage before moving data.") from error
 
 
 class ManagedDocker:
@@ -409,11 +404,19 @@ class ManagedDocker:
         root = verify_daemon(self.owner)
         image = self.image()
         records = []
+        versions = {}
         for role in ROLES:
             found = self.role(role, image)
             profiles = self.profiles(root, role)
+            state = found["State"]
+            runtime_image = found["Image"]
+            if runtime_image not in versions:
+                labels = inspect("image", runtime_image).get("Config", {}).get("Labels") or {}
+                version = labels.get("org.opencontainers.image.version", "")
+                match = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)", version) if isinstance(version, str) else None
+                versions[runtime_image] = match[1] if match else None
             records.append({"environment": role, "profiles": sorted(profiles),
-                            "running": bool(found.get("State", {}).get("Running")),
+                            "running": bool(state.get("Running")), "paused": bool(state.get("Paused")),
                             "ready": False, "reason": "Model and client execution have not been qualified. Complete environment setup in Agents and verify the connection in Models before launching clients."})
         publication = {"status": "unverified", "lastVerified": None}
         try:
@@ -429,7 +432,9 @@ class ManagedDocker:
                         publication = {"status": state, "lastVerified": observed}
         except (RuntimeRefused, ValueError):
             pass
-        return {"environments": records, "publication": publication}
+        installed = set(versions.values())
+        return {"environments": records, "publication": publication, "image": image,
+                "agentVersion": installed.pop() if len(installed) == 1 else None}
 
     def profiles(self, root, role):
         home = self.volume(root, role + "-home")
@@ -494,18 +499,34 @@ class ManagedDocker:
                         remember(key, {"profile": identity, "folder": folder_id})
 
     @contextmanager
-    def stop_writers(self, store):
+    def stop_writers(self, store, *, validate=None):
         role = "cloud" if store == "library" else "local"
-        container = self.role(role, self.image())
-        paused = container.get("State", {}).get("Running") and not container["State"].get("Paused")
-        if paused:
-            run_engine("pause", container["Id"])
+        image = self.image()
+        writer = self.role(role, image)
+        state = writer["State"]
+        identity = (writer["Id"], state["Pid"], state["StartedAt"])
+
+        def verify(paused):
+            if validate:
+                validate()
+            current = self.role(role, image)
+            current_state = current["State"]
+            if ((current["Id"], current_state["Pid"], current_state["StartedAt"]) != identity
+                    or not current_state["Running"] or current_state["Paused"] != paused):
+                raise RuntimeRefused("The writer state changed. Review the original runtime in Agents before writing again.")
+
+        if state["Paused"]:
+            raise RuntimeRefused("The writer is already paused. Review recovery in Agents before writing again.")
+        if not state["Running"]:
+            yield
+            return
+        if not state["Pid"]:
+            raise RuntimeRefused("The writer identity is unavailable. Review the protected runtime in Agents.")
+        run_engine("pause", identity[0], timeout=10)
+        verify(True)
         try:
             yield
         finally:
-            if paused:
-                self.files_preflight(store)
-                current = self.role(role, self.image())
-                if current["Id"] != container["Id"] or not current["State"].get("Paused"):
-                    raise RuntimeRefused("The original writer no longer matches the reviewed runtime. Stop writes and review the running environment in Agents before transferring files.")
-                run_engine("unpause", container["Id"])
+            verify(True)
+            run_engine("unpause", identity[0], timeout=10)
+            verify(False)

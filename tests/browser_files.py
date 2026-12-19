@@ -11,6 +11,8 @@ from test_managed_files import FilesFixture
 
 def exercise(browser, fixture, width):
     page = browser.new_page(viewport={"width": width, "height": 760}, accept_downloads=True)
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda error: print("Browser error:", error))
     requests = []
     mark = threading.Event()
     release = threading.Event()
@@ -43,7 +45,8 @@ def exercise(browser, fixture, width):
             "buffer": b"# Synthetic heading\n\n- First\n\n<img src=https://example.test/no>\n",
         })
         page.get_by_role("button", name="Confirm upload", exact=True).click()
-        page.get_by_role("button", name="Preview note.md").click()
+        page.get_by_role("button", name="Close", exact=True).click()
+        page.get_by_role("treeitem", name="note.md", exact=True).click()
         expect(page.get_by_role("heading", name="Synthetic heading")).to_be_visible()
         expect(page.get_by_text("<img src=https://example.test/no>", exact=True)).to_be_visible()
         assert not any("example.test" in request for request in requests)
@@ -51,19 +54,26 @@ def exercise(browser, fixture, width):
         page.locator('input[name="hcmFile"]').set_input_files({
             "name": "note.md", "mimeType": "text/markdown", "buffer": b"# Synthetic heading updated\n",
         })
+        page.get_by_role("button", name="Confirm upload", exact=True).click()
+        replace = page.get_by_role("button", name="Confirm replacement", exact=True)
+        expect(replace).to_be_visible()
         fixture.broker.preflight = delay_library
-        page.get_by_role("button", name="Confirm replacement", exact=True).click()
+        replace.click()
         assert mark.wait(5)
-        expect(page.get_by_role("button", name="Preview note.md")).to_have_count(0)
         expect(page.locator('input[name="hcmFile"]')).to_have_count(0)
         release.set()
-        page.get_by_role("button", name="Preview note.md").click()
+        page.get_by_role("button", name="Close", exact=True).click()
+        if width < 650:
+            page.get_by_role("button", name="Back to explorer").click()
+        page.get_by_role("treeitem", name="note.md", exact=True).click()
         expect(page.get_by_role("heading", name="Synthetic heading updated")).to_be_visible()
         mark.clear()
         release.clear()
 
         fixture.broker.preflight = delay_library
-        page.get_by_role("button", name="Preview note.md").click()
+        if width < 650:
+            page.get_by_role("button", name="Back to explorer").click()
+        page.get_by_role("treeitem", name="note.md", exact=True).click()
         assert mark.wait(5)
         safe.focus()
         safe.press("Enter")
@@ -76,11 +86,24 @@ def exercise(browser, fixture, width):
             "name": "note.md", "mimeType": "text/markdown", "buffer": b"# In the Safe\n",
         })
         page.get_by_role("button", name="Confirm upload", exact=True).click()
+        page.get_by_role("button", name="Close", exact=True).click()
+        page.get_by_role("treeitem", name="note.md", exact=True).click()
         with page.expect_download() as download:
             page.get_by_role("button", name="Download note.md").click()
         assert Path(download.value.path()).read_bytes() == b"# In the Safe\n"
         assert (fixture.directory / "library/note.md").read_bytes().startswith(b"# Synthetic heading")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        (fixture.directory / "safe" / "Archive").mkdir()
+        if width < 650:
+            page.get_by_role("button", name="Back to explorer").click()
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        page.get_by_role("treeitem", name="note.md", exact=True).click()
+        page.get_by_role("button", name="Move to…").click()
+        page.get_by_role("combobox", name="Destination").select_option("Archive")
+        page.get_by_role("button", name="Move here", exact=True).click()
+        expect(page.get_by_text("note.md · Moved", exact=True)).to_be_visible()
+        assert (fixture.directory / "safe/Archive/note.md").read_bytes() == b"# In the Safe\n"
+        assert not (fixture.directory / "safe/note.md").exists()
     finally:
         release.set()
         fixture.broker.preflight = previous
