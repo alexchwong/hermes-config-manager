@@ -18,7 +18,7 @@ from hcm import managed_guard, managed_runtime
 from hcm.managed_service import CODE, MODEL_ROUTE, SERVICE, STATE, model_reference
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_vendor_model_route import MODEL, TOKEN, VENDOR
+from vendor_api_fixture import MODEL, TOKEN, VENDOR
 
 
 def command(owner, *arguments):
@@ -31,10 +31,11 @@ def review_route():
     return model_reference(managed_guard.private_record(STATE / "boundary.json"), previous)
 
 
-def binding(owner, source, port, pid, executable):
+def binding(owner, source, port, pid=None, executable=None, pairing=None):
     review = review_route()
-    args = command(owner, "model-bind", review, "--environment", "local", "--source", source, "--pid", str(pid),
-                   "--port", str(port))
+    args = command(owner, "model-bind", review, "--environment", "local", "--source", source, "--port", str(port))
+    if pid is not None:
+        args.extend(("--pid", str(pid)))
     if source == "lmstudio":
         with executable.open("rb") as binary:
             args.extend(("--digest", hashlib.file_digest(binary, "sha256").hexdigest()))
@@ -44,8 +45,11 @@ def binding(owner, source, port, pid, executable):
     try:
         transcript = b""
         deadline = time.monotonic() + 220
-        for prompt, answer in ((b"Exact loaded model ID: ", MODEL), (b"Type the environment name to approve: ", "local"),
-                               (b"Dedicated vendor API token: ", TOKEN)):
+        prompts = [(b"Exact loaded model ID: ", MODEL), (b"Type the environment name to approve: ", "local"),
+                   (b"Dedicated vendor API token: ", TOKEN)]
+        if pairing:
+            prompts.append((b"Windows model pairing code: ", pairing))
+        for prompt, answer in prompts:
             while prompt not in transcript:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
@@ -105,7 +109,7 @@ socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2)
     assert result.returncode
 
 
-def exercise(owner, identity, source):
+def exercise(owner, identity, source, desktop=False):
     home = Path(owner.pw_dir)
     target = home / (".lmstudio/bin/llmster" if source == "llmster" else "lm-studio")
     if target.parent != home:
@@ -129,6 +133,9 @@ def exercise(owner, identity, source):
             control = managed_guard.private_record(STATE / "model-route.json")
             assert control["source"] == source and control["role"] == "local"
             assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
+            if desktop:
+                from managed_desktop_e2e import exercise as verify_desktop
+                verify_desktop(owner, home / ".local/state/hermes-config-manager")
             settings.write_text("4096")
             wait_until_stopped(identity)
             assert received.read_text() == marker + "\n"
@@ -140,14 +147,30 @@ def exercise(owner, identity, source):
 
 
 def main():
-    if os.geteuid() != 0 or len(sys.argv) != 3 or sys.argv[1] != "--disposable":
-        raise SystemExit("Use --disposable OWNER on the disposable installed-service test host.")
+    if (os.geteuid() != 0 or len(sys.argv) not in (3, 4) or sys.argv[1] != "--disposable"
+            or sys.argv[3:] not in ([], ["--desktop"])):
+        raise SystemExit("Use --disposable OWNER [--desktop] on the disposable installed-service test host.")
     owner = pwd.getpwnam(sys.argv[2])
     boundary = managed_guard.private_record(STATE / "boundary.json")
     for source in ("llmster", "lmstudio"):
-        exercise(owner, boundary["roles"]["local"], source)
+        exercise(owner, boundary["roles"]["local"], source, desktop=len(sys.argv) == 4 and source == "llmster")
     assert not (STATE / "incident.json").exists()
 
 
+def windows_route(owner, source, port):
+    pairing = sys.stdin.readline().strip()
+    assert pairing and source in {"windows-llmster", "windows-lmstudio"}
+    boundary = managed_guard.private_record(STATE / "boundary.json")
+    binding(owner, source, port, pairing=pairing)
+    try:
+        confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")
+    finally:
+        subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
+    print(f"PASS installed WSL service used the paired native {source} process", flush=True)
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 5 and sys.argv[1] == "--disposable-windows" and os.geteuid() == 0:
+        windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    else:
+        main()

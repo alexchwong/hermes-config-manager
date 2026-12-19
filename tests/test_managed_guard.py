@@ -197,7 +197,8 @@ class MaintenanceTest(unittest.TestCase):
         module = installed / "managed_service.py"
         module.write_text("release = 1")
         module.chmod(0o644)
-        source = {module.name: b"release = 2", service.SERVICE: service.UNIT.encode()}
+        added = installed / "managed_desktop.py"
+        source = {module.name: b"release = 2", added.name: b"enabled = True", service.SERVICE: service.UNIT.encode()}
         digest = guard.reference(service.digests(source))
         unit = self.state / service.SERVICE
         unit.write_text(service.PREVIOUS_UNIT)
@@ -212,11 +213,14 @@ class MaintenanceTest(unittest.TestCase):
                 service.update_service(control, self.state / "saved", digest)
             self.assertEqual(module.read_text(), "release = 1")
             self.assertEqual(unit.read_text(), service.PREVIOUS_UNIT)
+            self.assertFalse(added.exists())
             self.assertEqual(control.expected, original)
             inspect.side_effect = lambda runtime, files: {"files": guard.fingerprint(files)}
             service.update_service(control, self.state / "saved", digest)
             self.assertEqual(module.read_text(), "release = 2")
             self.assertEqual(unit.read_text(), service.UNIT)
+            self.assertEqual(added.read_text(), "enabled = True")
+            self.assertIn(added, control.files)
             self.assertEqual(systemd.call_count, 3)
             self.assertEqual(guard.private_record(self.state / "boundary.json"), control.expected)
             self.assertFalse((self.state / "pending-policy.json").exists())

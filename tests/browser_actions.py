@@ -70,11 +70,18 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j["parts"]["libatomic"]["status"] = "Installed"
                 j["parts"]["compiler"]["status"] = "Not installed"
                 return route.fulfill(json=j)
+            if path == "overview":
+                response = route.fetch()
+                return route.fulfill(json={**response.json(), "managedDesktop": True})
+            if path == "managed/desktop":
+                assert req.post_data_json == {"environment": "local"}
+                actions.append((path, req.post_data_json))
+                return route.fulfill(status=202, json={"status": "launching"})
             if path.startswith("files/status?"):
                 return route.fulfill(json={"reference": "c" * 64, "modelReference": "9" * 64, "migrationImage": "synthetic",
                                            "backups": [{"backup": "f" * 32, "reference": "1" * 64, "created": 123456}],
                                            "environments": [
-                    {"environment": role, "profiles": ["default", "research"], "dispatch": [],
+                    {"environment": role, "profiles": ["default", "research"], "dispatch": [], "modelReady": role == "local",
                      "dispatchReference": mark * 64, "removable": [{"name": "research", "reference": "d" * 64}],
                      "credentials": [{"name": "research", "keys": ["TEST_KEY"], "reference": "e" * 64}]}
                     for role, mark in (("cloud", "a"), ("local", "b"))
@@ -211,12 +218,15 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Review image migration", "managed", operation="migrate-image", reference="c" * 64)
             restore_label = p.get_by_role("button", name=" · ffffffff", exact=False).inner_text()
             test(restore_label, "managed", operation="restore", backup="f" * 32, reference="1" * 64)
-            test("Connect Linux model server", "managed", operation="model-bind",
+            test("Connect model server", "managed", operation="model-bind",
                  environment="cloud", reference="9" * 64)
             test("Review Cloud Hermes dispatch", "managed", operation="dispatch", profiles=[],
                  environment="cloud", reference="a" * 64)
             select("Local Hermes")
-            test("Connect Linux model server", "managed", operation="model-bind",
+            click("Open Hermes Desktop")
+            expect(p.get_by_text("Hermes Desktop is launching.", exact=False)).to_be_visible()
+            assert actions[-1] == ("managed/desktop", {"environment": "local"})
+            test("Connect model server", "managed", operation="model-bind",
                  environment="local", reference="9" * 64)
             p.locator("[name=dispatch1]").check()
             test("Review Local Hermes dispatch", "managed", operation="dispatch", profiles=["research"],

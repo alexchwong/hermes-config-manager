@@ -1,6 +1,5 @@
 """Point-to-point inference transport. No engine or owner operations are available here."""
 from contextlib import contextmanager
-from http.client import HTTPException
 from http.server import ThreadingHTTPServer
 import hashlib
 import json
@@ -14,11 +13,11 @@ import struct
 import threading
 
 from hcm.managed_files import UnixConnection
-from hcm.model_channel import DISCOVERY_LIMIT, ModelHandler, ModelRefused, VerifiedLoopback
+from hcm.model_channel import ModelHandler, VerifiedLoopback
+from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorModel
 from hcm.publication import descriptor
 
 PORT = 1123
-MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]{0,159}\Z")
 
 
 def policy(role, model, profiles, dispatch):
@@ -75,7 +74,7 @@ def review_linux_vendor(source, owner, executable, *, desktop_digest=None):
         return status.st_dev, status.st_ino
 
 
-class LinuxVendorModel:
+class LinuxVendorModel(VendorModel):
     """Attest Linux LM Studio or llmster before sending private model requests."""
 
     def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None):
@@ -115,64 +114,10 @@ class LinuxVendorModel:
     def close(self):
         self.loopback.close()
 
-    def listing(self, path, authorized):
-        with self.loopback.connection() as client:
-            headers = {"Authorization": "Bearer " + self.secret} if authorized else {}
-            client.sock.settimeout(6)
-            client.request("GET", path, headers=headers)
-            with client.getresponse() as response:
-                if not authorized:
-                    if response.status not in {401, 403}:
-                        raise ModelRefused("The native API permits requests without the dedicated token.")
-                    return None
-                if response.status != 200 or response.headers.get_content_type() != "application/json":
-                    raise ModelRefused("The authenticated native model inventory was refused.")
-                data = response.read(DISCOVERY_LIMIT + 1)
-                if len(data) > DISCOVERY_LIMIT:
-                    raise ModelRefused("The model inventory exceeds the inspection limit.")
-                record = json.loads(data)
-                if not isinstance(record, dict):
-                    raise ModelRefused("The authenticated model inventory is invalid.")
-                return record
+    def transport(self):
+        return self.loopback.connection()
 
-    def probe(self):
-        try:
-            return self.inventory()
-        except HTTPException as error:
-            raise ModelRefused("The native model server returned an invalid HTTP response.") from error
 
-    def inventory(self):
-        # Independently verify both model APIs enforce authentication.
-        for path in ("/api/v1/models", "/v1/models"):
-            self.listing(path, authorized=False)
-        native = self.listing("/api/v1/models", authorized=True).get("models")
-        exposed = self.listing("/v1/models", authorized=True).get("data")
-        if not isinstance(native, list) or not isinstance(exposed, list):
-            raise ModelRefused("The authenticated model inventories are invalid.")
-        if sum(isinstance(row, dict) and row.get("id") == self.model for row in exposed) != 1:
-            raise ModelRefused("The server must publish the exact selected model instance.")
-        # Some vendor releases list downloaded models too. The channel exposes
-        # only the approved loaded model and rejects all other requested IDs.
-        loaded = []
-        for row in native:
-            if not isinstance(row, dict) or not isinstance(row.get("loaded_instances"), list):
-                raise ModelRefused("The native model inventory does not attest loaded instances.")
-            loaded.extend((row, instance) for instance in row["loaded_instances"])
-        if len(loaded) != 1:
-            raise ModelRefused("The native server must have exactly one loaded model instance.")
-        row, instance = loaded[0]
-        if (row.get("type") != "llm" or not isinstance(row.get("key"), str)
-                or not isinstance(instance, dict) or instance.get("id") != self.model
-                or not isinstance(instance.get("config"), dict)):
-            raise ModelRefused("Native inventory did not identify the selected loaded model.")
-        return json.dumps([row["key"], instance], sort_keys=True, allow_nan=False)
-
-    @contextmanager
-    def connection(self):
-        if self.probe() != self.instance:
-            raise ModelRefused("The selected model instance changed after approval.")
-        with self.loopback.connection() as client:
-            yield client
 
 
 class Channel(ThreadingMixIn, UnixStreamServer):
@@ -186,7 +131,7 @@ class Channel(ThreadingMixIn, UnixStreamServer):
         self.namespace = namespace
         self.uid = uid
         self.model = model
-        self.model_headers = {"Content-Type": "application/json", "Authorization": "Bearer " + secret}
+        self.model_headers = {"Content-Type": "application/json", "Authorization": "Bearer " + secret, "Connection": "close"}
         self.slots = threading.BoundedSemaphore(4)
         self.connections = threading.BoundedSemaphore(16)
         self.path = path

@@ -350,8 +350,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
         connect = operation == "model-bind"
-        effect = f"{'Connect a Linux model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
-        settings = ["Enter the vendor process, model ID and API token in the private terminal."] if connect else []
+        effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
+        settings = ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else []
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes",
                 "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}

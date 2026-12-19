@@ -22,7 +22,7 @@ from hcm.workspace import Workspace, private_directory
 
 
 class LocalServer(ThreadingHTTPServer):
-    def __init__(self, home, state, platform):
+    def __init__(self, home, state, platform, desktop=None):
         self.token = secrets.token_urlsafe(32)
         self.workspace = Workspace(home, state)
         self.platform = platform
@@ -30,6 +30,8 @@ class LocalServer(ThreadingHTTPServer):
         self.plans = {}
         self.popup = None
         self.vendor_job = None
+        self.desktop = desktop
+        self.desktop_processes = {}
         self.file_client = managed_files.FileClient(state)
         super().__init__(("127.0.0.1", 0), Handler)
         self.authority = f"127.0.0.1:{self.server_port}"
@@ -179,6 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/overview":
             self.reply(200, {
                 "platform": self.server.platform,
+                "managedDesktop": self.server.desktop is not None,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
                 "defaultPath": str(self.server.workspace.home / "hermes-work"),
                 "pending": self.server.workspace.pending() + pending_operations(self.server.workspace.state),
@@ -211,7 +214,18 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             if not isinstance(request, dict):
                 raise ValueError("Expected a JSON object.")
-            if self.path in ("/api/agents/create/plan", "/api/agents/create/apply",
+            if self.path == "/api/managed/desktop":
+                role = request.get("environment")
+                if role not in ("cloud", "local") or set(request) != {"environment"} or self.server.desktop is None:
+                    raise ValueError("Choose an environment and start HCM with a reviewed Hermes Light AppImage.")
+                current = self.server.desktop_processes.get(role)
+                if current is None or current.poll() is not None:
+                    app, digest = self.server.desktop
+                    self.server.desktop_processes[role] = subprocess.Popen(
+                        [sys.executable, "-m", "hcm.desktop_client", str(self.server.workspace.state),
+                         role, str(app), digest], stdin=subprocess.DEVNULL, start_new_session=True)
+                self.reply(202, {"status": "launching"})
+            elif self.path in ("/api/agents/create/plan", "/api/agents/create/apply",
                              "/api/agents/tooling/plan", "/api/agents/tooling/apply"):
                 self.server.plans.pop("create", None)
                 self.server.plans.pop("tooling", None)
@@ -504,12 +518,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening the browser.")
     parser.add_argument("--report", action="store_true", help="Write a sanitized diagnostic report under report/.")
+    parser.add_argument("--desktop", choices=("cloud", "local"), help="Launch the selected contained Hermes Desktop client.")
+    parser.add_argument("--desktop-app", type=Path, help="Reviewed Linux Hermes Light AppImage.")
+    parser.add_argument("--desktop-sha256", help="Reviewed SHA-256 of the Hermes Light AppImage.")
     args = parser.parse_args()
     try:
         label = platform(require_display=not args.report)
         home = Path.home()
         state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
         private_directory(state)
+        if args.desktop:
+            if args.desktop_app is None or not args.desktop_sha256 or args.report:
+                raise ValueError("Choose one Desktop environment and provide an AppImage path and reviewed SHA-256.")
+            from hcm.desktop_client import launch
+            return launch(state, args.desktop, args.desktop_app, args.desktop_sha256)
         if args.report:
             directory = Path(__file__).resolve().parent.parent / "report"
             private_directory(directory)
@@ -517,12 +539,15 @@ def main():
             write_record(target, diagnostic_report(state, label))
             print(target)
             return 0
+        if bool(args.desktop_app) != bool(args.desktop_sha256):
+            raise ValueError("Provide both the native AppImage and its reviewed SHA-256.")
+        desktop = (args.desktop_app, args.desktop_sha256) if args.desktop_app else None
         with (state / "session.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError("Another Config Manager session is active.") from None
-            return serve(home, state, label, args.no_open)
+            return serve(home, state, label, args.no_open, desktop)
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError, KeyError) as error:
@@ -530,8 +555,8 @@ def main():
         return 1
 
 
-def serve(home, state, label, no_open):
-    with LocalServer(home, state, label) as server:
+def serve(home, state, label, no_open, desktop=None):
+    with LocalServer(home, state, label, desktop) as server:
         url = f"http://{server.authority}/#{server.token}"
         print(url, flush=True)
         wsl = "WSL2" in label

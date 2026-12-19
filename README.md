@@ -81,6 +81,16 @@ The **Context length** slider and exact token field use the model's reported max
 
 The advanced inference fields save per-model tuning values for a managed route. Review protected setup in Agents for current execution evidence. An endpoint generation check uses a fixed prompt.
 
+### Managed Hermes Desktop on Linux
+
+Use the Hermes Light AppImage and its reviewed SHA-256. The launcher needs the Ubuntu `bubblewrap` package and a local X11 or Wayland session. Start HCM with those package details, then open **Agents**, select the running environment, and choose **Open Hermes Desktop**.
+
+```sh
+./hermes-config-manager --desktop-app /absolute/path/Hermes-Light.AppImage --desktop-sha256 SHA256
+```
+
+Add `--desktop local` or `--desktop cloud` to launch directly. HCM gives each launch fresh client configuration and an authenticated connection to the selected contained gateway. The Linux client can run under WSLg.
+
 ## Windows 11 and WSL2
 
 Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking and registers startup for that distro. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.
@@ -92,7 +102,15 @@ Run the Linux app inside the Ubuntu distro you want to manage. The Windows helpe
 
 Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
 
-Windows Desktop requires a verified connection to the selected contained runtime. Check its status in Agents before use.
+For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 1234. Enable API authentication and load exactly one model. Review the SHA-256 of the running listener executable, then start the Windows relay in a private PowerShell terminal.
+
+```powershell
+.\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
+```
+
+For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, open **Agents**, choose the environment and review **Connect model server**. Select the corresponding Windows source and enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+
+The managed Desktop launcher currently runs the Linux Hermes Light client, including under WSLg. A managed native Windows Desktop launcher remains pending.
 
 ## Troubleshooting
 

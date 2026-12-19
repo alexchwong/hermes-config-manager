@@ -11,11 +11,10 @@ import time
 from urllib.parse import urlsplit
 
 from hcm.managed_files import body_size
-from hcm.store_files import MAX_PREVIEW
+from hcm.vendor_model import DISCOVERY_LIMIT, ModelRefused
 
 
 REQUEST_LIMIT = 2 * 1024**2
-DISCOVERY_LIMIT = MAX_PREVIEW
 RESPONSE_LIMIT = 32 * 1024**2
 CHUNK = 64 * 1024
 IMAGE = re.compile(r"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+\Z")
@@ -26,10 +25,6 @@ CHAT_FIELDS = {
 }
 EMBEDDING_FIELDS = {"model", "input", "encoding_format", "dimensions"}
 ROUTES = {("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1/embeddings")}
-
-
-class ModelRefused(ValueError):
-    """A request or model service is outside the approved connection."""
 
 
 def restrict_request(method, path, headers, source, model):

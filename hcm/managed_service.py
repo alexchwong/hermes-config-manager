@@ -23,7 +23,7 @@ import warnings
 # the reviewed source during bootstrap and from the protected copy after install.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard
+from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard, managed_desktop
 from hcm.publication import descriptor, exchange
 from hcm.store_files import DIRECTORY
 
@@ -34,7 +34,7 @@ CODE = Path("/usr/local/lib/hermes-config-manager")
 STATE = Path("/var/lib/hermes-config-manager")
 CONFIG = STATE / "owner.json"
 UNIT_PATH = Path("/etc/systemd/system") / SERVICE
-MODULES = ("managed_service", "managed_profiles", "managed_backup", "managed_guard", "managed_inference", "model_channel", "managed_runtime", "managed_files", "protected_engine", "publication", "store_files")
+MODULES = ("managed_service", "managed_profiles", "managed_backup", "managed_guard", "managed_inference", "model_channel", "managed_runtime", "managed_files", "protected_engine", "publication", "store_files", "managed_desktop", "vendor_model")
 PREVIOUS_UNIT = f"""[Unit]
 Description=Protected Hermes Config Manager
 Requires=docker.service
@@ -158,6 +158,11 @@ def install(owner_state):
         runtime = managed_runtime.ManagedDocker(account.pw_uid, configuration["installation"])
         boundary = STATE / "boundary.json"
         if boundary.exists():
+            files = managed_guard.private_record(boundary)["files"]
+            proposed = {str(UNIT_PATH if name == SERVICE else CODE / "hcm" / name): digest
+                        for name, digest in digests(payload()).items()}
+            if any(files.get(path) != digest for path, digest in proposed.items()):
+                raise PermissionError("Review a service update for the existing installation.")
             managed_guard.Guard(runtime, STATE, installed_files()).check()
         managed_runtime.run_engine("image", "pull", managed_runtime.IMAGE, timeout=900)
         root_directory(managed_runtime.POLICY, 0o700)
@@ -229,6 +234,7 @@ def update_service(guard, saved, reviewed):
     if unit_changed:
         changed[str(UNIT_PATH)] = hashes[SERVICE]
     after = {**previous, "files": {**previous["files"], **changed}}
+    next_files = list(guard.files) + [Path(path) for path in changed if path not in previous["files"]]
     if after == previous:
         raise ValueError("The verified service is already current.")
     journal = STATE / "pending-policy.json"
@@ -251,7 +257,7 @@ def update_service(guard, saved, reviewed):
             if unit_changed:
                 replace_private(UNIT_PATH, UNIT.encode(), 0o644)
                 subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
-            if managed_guard.inventory(guard.runtime, guard.files) != after:
+            if managed_guard.inventory(guard.runtime, next_files) != after:
                 raise PermissionError("The replacement service did not match its reviewed identity.")
             managed_guard.durable_record(STATE / "boundary.json", after)
         except Exception:
@@ -266,6 +272,7 @@ def update_service(guard, saved, reviewed):
                 managed_guard.durable_record(STATE / "boundary.json", previous)
                 journal.unlink()
             raise
+        guard.files = next_files
         guard.expected = after
         guard.check()
         journal.unlink()
@@ -497,7 +504,14 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
     runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
     with descriptor(STATE, DIRECTORY) as state:
         fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        guard = managed_guard.Guard(runtime, STATE, installed_files())
+        files = installed_files()
+        if update:
+            previous = managed_guard.private_record(STATE / "boundary.json")["files"]
+            for name in ("managed_desktop.py", "vendor_model.py"):
+                module = CODE / "hcm" / name
+                if str(module) not in previous:
+                    files.remove(module)
+        guard = managed_guard.Guard(runtime, STATE, files)
         if rollback:
             if managed_guard.reference(managed_guard.private_record(STATE / DATA_JOURNAL)) != reviewed:
                 raise PermissionError("The interrupted transaction changed after review.")
@@ -621,7 +635,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
 
 def model_reference(boundary, binding):
     # Bind the reviewed action to the previous route without exposing the token.
-    selection = {key: value for key, value in (binding or {}).items() if key != "secret"}
+    selection = {key: value for key, value in (binding or {}).items() if key not in {"secret", "pairing"}}
     return managed_guard.reference([boundary, selection])
 
 
@@ -642,6 +656,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             raise PermissionError("The managed installation changed.")
         if source is None and (not prior or not prior["enabled"] or prior["role"] != role):
             raise ValueError("There is no configured model route to stop.")
+        pairing = None
         if source is not None:
             if prior and prior["role"] != role:
                 raise PermissionError("The vendor installation is reserved for its original environment.")
@@ -649,18 +664,27 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                 raise PermissionError("Stop the current model route before reviewing another process.")
             if not sys.stdin.isatty():
                 raise PermissionError("Use a private terminal to review the model and enter its token.")
-            if type(pid) is not int or pid < 2:
+            windows = source in managed_inference.WindowsVendorModel.SOURCES
+            if windows and "wsl2" not in os.uname().release.lower():
+                raise ValueError("A Windows model requires WSL2 and the native Windows helper.")
+            if not windows and (type(pid) is not int or pid < 2):
                 raise ValueError("Select the PID of the vendor's native Linux listener.")
-            executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
+            executable = None if windows else Path(f"/proc/{pid}/exe").resolve(strict=True)
             model = input("Exact loaded model ID: ").strip()
-            print(f"Review {role} → {source}, PID {pid}, {executable}, 127.0.0.1:{port}, model {model}")
+            location = "paired Windows helper" if windows else f"PID {pid}, {executable}"
+            print(f"Review {role} → {source}, {location}, 127.0.0.1:{port}, model {model}")
             if input("Type the environment name to approve: ").strip() != role:
                 raise PermissionError("Model approval was cancelled.")
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
                 secret = getpass("Dedicated vendor API token: ")
-            target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
-                                                        secret, desktop_digest=digest)
+                if windows:
+                    pairing = getpass("Windows model pairing code: ")
+            if windows:
+                target = managed_inference.WindowsVendorModel(source, port, model, secret, pairing)
+            else:
+                target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
+                                                            secret, desktop_digest=digest)
             try:
                 evidence = target.approval()
             finally:
@@ -679,6 +703,8 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
                   if source else {"role": role, "enabled": False})
+        if pairing:
+            record["pairing"] = pairing
         journal = STATE / "pending-policy.json"
         managed_guard.durable_record(journal, {"role": role, "operation": "model-route",
                                                 "reference": reference, "policy": json.loads(original_policy)})
@@ -714,9 +740,11 @@ class RunningModel:
         self.reason = "Configure and verify a model route before starting this environment."
         self.approval = None
         self.target = None
+        self.desktop = None
 
     def close(self):
         self.work.close()
+        self.desktop = None
         self.approval = None
         self.target = None
 
@@ -737,7 +765,7 @@ class RunningModel:
         self.role = record["role"]
         try:
             self.open(record)
-            self.reason = "The approved model route is available. Desktop qualification is pending."
+            self.reason = "The approved model route is available."
         except (OSError, RuntimeError, ValueError, KeyError):
             self.close()
             self.reason = "The approved model process, loaded model or contained route could not be verified."
@@ -751,7 +779,11 @@ class RunningModel:
         profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), role)
         if policy != managed_inference.policy(role, model, profiles, policy["kanban"]["dispatch_profiles"]):
             raise PermissionError("The configured model policy differs from the reviewed route.")
-        self.target = managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"])
+        if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
+            self.target = managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
+                                                              record["secret"], record["pairing"], expected=evidence)
+        else:
+            self.target = managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"])
         self.work.callback(self.target.close)
         identity = guard.expected["roles"][role]
         channel_path = policy_paths()[role].with_name("model.sock")
@@ -785,6 +817,19 @@ class RunningModel:
                     raise
                 time.sleep(0.25)
         self.approval = (identity, state["Pid"], state["StartedAt"])
+
+    def desktop_gateway(self, role, *, start):
+        with self.guard.lock:
+            if self.guard.blocked or role != self.role or self.approval is None:
+                raise PermissionError("The selected contained environment is unavailable.")
+            if start:
+                self.guard.check()
+                if self.desktop is None:
+                    self.desktop = managed_desktop.Dashboard(self.approval)
+                self.desktop.start()
+            if self.desktop is None or not self.desktop.ready:
+                raise PermissionError("Start Desktop for the selected environment first.")
+            return self.desktop
 
     def check(self):
         if self.target is not None:
@@ -920,6 +965,13 @@ def serve():
                     if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
                         raise managed_runtime.RuntimeRefused("The protected store identity changed.")
 
+        desktop = session.enter_context(managed_desktop.Broker(
+            managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway))
+        desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
+        desktop_thread.start()
+        session.callback(desktop_thread.join)
+        session.callback(desktop.shutdown)
+
         with managed_files.FileBroker(
             managed_files.CONTROL_SOCKET, configuration["owner"], configuration["key"], stores,
             ensure_store, runtime.stop_writers, managed_runtime.AGENT, status=status, supervise=supervise,
@@ -950,9 +1002,9 @@ def main():
     parser.add_argument("--digest")
     parser.add_argument("--backup")
     parser.add_argument("--image")
-    parser.add_argument("--source", choices=("lmstudio", "llmster"))
+    parser.add_argument("--source", choices=("lmstudio", "llmster", *sorted(managed_inference.WindowsVendorModel.SOURCES)))
     parser.add_argument("--pid", type=int)
-    parser.add_argument("--port", type=int, default=1234)
+    parser.add_argument("--port", type=int)
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("The protected service operation requires the system installer.")
@@ -986,11 +1038,15 @@ def main():
         elif args.operation == "model-bind" and args.owner_state and args.environment:
             if not sys.stdin.isatty():
                 raise PermissionError("Use the reviewed password-required terminal to connect the model.")
-            source = args.source or input("Linux model server (lmstudio or llmster): ").strip()
-            if source not in {"lmstudio", "llmster"}:
-                raise ValueError("Use a supported native Linux vendor.")
-            pid = args.pid or int(input("PID of the Linux loopback listener: "))
-            port = args.port if args.pid else int(input("Model server port [1234]: ") or "1234")
+            source = args.source or input("Model server (lmstudio, llmster, windows-lmstudio or windows-llmster): ").strip()
+            windows = source in managed_inference.WindowsVendorModel.SOURCES
+            if not windows and source not in {"lmstudio", "llmster"}:
+                raise ValueError("Use a supported native vendor.")
+            pid = None if windows else args.pid or int(input("PID of the Linux loopback listener: "))
+            default_port = 12431 if windows else 1234
+            port = args.port
+            if port is None:
+                port = default_port if args.pid and not windows else int(input(f"Model server port [{default_port}]: ") or default_port)
             digest = args.digest
             if source == "lmstudio" and not digest:
                 digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()

@@ -90,10 +90,10 @@ def role_environment(role):
     return ["HOME=/opt/data", "HERMES_WRITE_SAFE_ROOT=/opt/data:" + store]
 
 
-def run_engine(*arguments, timeout=30):
+def run_engine(*arguments, timeout=30, payload=None):
     try:
         result = subprocess.run([DOCKER, "--host", "unix:///run/docker.sock", *arguments],
-                                timeout=timeout, capture_output=True, check=False, env=ENGINE_ENV)
+                                timeout=timeout, capture_output=True, check=False, env=ENGINE_ENV, input=payload)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeRefused("The protected Docker engine did not respond.") from exc
     if result.returncode or len(result.stdout) > 2 * 1024**2:

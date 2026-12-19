@@ -1115,9 +1115,13 @@
       list(rows.join("")),
       title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
         section(msg(record?.reason || "The protected system service is unavailable.")) +
+        (data.managedDesktop && record?.modelReady ? actions(btn("Open Hermes Desktop", async () => {
+          await api("managed/desktop", { environment: selected[0] });
+          toast("Hermes Desktop is launching. Check the HCM terminal if its window does not open.");
+        }, "desktop")) : "") +
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
         (evidence.modelReference && record && (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?
-          actions(reviewBtn(record.modelConfigured ? "Review model stop" : "Connect Linux model server", "managed", {
+          actions(reviewBtn(record.modelConfigured ? "Review model stop" : "Connect model server", "managed", {
             operation: record.modelConfigured ? "model-stop" : "model-bind", reference: evidence.modelReference, environment: selected[0],
           }, "shield")) : "") +
         section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +

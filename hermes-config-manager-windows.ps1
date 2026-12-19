@@ -5,13 +5,150 @@ param(
     [Parameter(ParameterSetName='Run', Mandatory)][switch]$Run,
     [Parameter(ParameterSetName='Uninstall', Mandatory)][switch]$Uninstall,
     [Parameter(ParameterSetName='InstallLlmster', Mandatory)][switch]$InstallLlmster,
-    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro,
-    [Parameter(ParameterSetName='Setup')][ValidateSet('windows-lmstudio','windows-llmster')][string]$ModelSource,
+    [Parameter(ParameterSetName='ManagedModel', Mandatory)][switch]$ManagedModel,
+    [Parameter(ParameterSetName='Setup', Mandatory)][Parameter(ParameterSetName='Run', Mandatory)]
+    [Parameter(ParameterSetName='Uninstall', Mandatory)][Parameter(ParameterSetName='InstallLlmster', Mandatory)]
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro,
+    [Parameter(ParameterSetName='Setup')][Parameter(ParameterSetName='ManagedModel', Mandatory)]
+    [ValidateSet('windows-lmstudio','windows-llmster')][string]$ModelSource,
     [Parameter(ParameterSetName='Setup')][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$')][string]$Model,
     [Parameter(ParameterSetName='Setup')][ValidateRange(1,262144)][int]$Context = 2048,
-    [Parameter(ParameterSetName='Setup')][ValidateSet('off','max')][string]$Gpu = 'off'
+    [Parameter(ParameterSetName='Setup')][ValidateSet('off','max')][string]$Gpu = 'off',
+    [Parameter(ParameterSetName='ManagedModel', Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ModelDigest,
+    [Parameter(ParameterSetName='ManagedModel')][ValidateRange(1024,65535)][int]$RelayPort = 12431
 )
 $ErrorActionPreference = 'Stop'
+function Get-ModelBindings {
+    return @(Get-NetTCPConnection -State Listen -LocalPort 1234 -ErrorAction SilentlyContinue)
+}
+
+function Get-ManagedModelIdentity([string]$source, [string]$digest) {
+    $listeners = @(Get-ModelBindings)
+    if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1') {
+        throw 'The Windows model must own the only listener on port 1234 and bind to IPv4 loopback.'
+    }
+    $process = Get-Process -Id $listeners[0].OwningProcess
+    $name = if ($source -eq 'windows-lmstudio') { 'LM Studio.exe' } else { 'llmster.exe' }
+    if (-not $process.Path -or [IO.Path]::GetFileName($process.Path) -ine $name -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $process.Path).Hash -ine $digest) {
+        throw 'The approved Windows model executable could not be verified.'
+    }
+    $native = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"
+    $owner = Invoke-CimMethod -InputObject $native -MethodName GetOwnerSid
+    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+        throw 'The model must run under the current Windows login.'
+    }
+    return @{ source = $source; pid = $process.Id; started = [string]$process.StartTime.ToUniversalTime().Ticks; sha256 = $digest.ToLowerInvariant() }
+}
+
+function Connect-ManagedModel($identity) {
+    $client = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
+    try {
+        $client.Connect([Net.IPAddress]::Loopback, 1234)
+        $port = $client.Client.LocalEndPoint.Port
+        $binding = @(Get-NetTCPConnection -LocalPort 1234 -RemotePort $port -State Established -ErrorAction SilentlyContinue)
+        $listeners = @(Get-ModelBindings)
+        $process = Get-Process -Id $identity.pid
+        if ($binding.Count -ne 1 -or $binding[0].LocalAddress -ne '127.0.0.1' -or
+            $binding[0].RemoteAddress -ne '127.0.0.1' -or $binding[0].OwningProcess -ne $identity.pid -or
+            $listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or
+            $listeners[0].OwningProcess -ne $identity.pid -or
+            [string]$process.StartTime.ToUniversalTime().Ticks -cne $identity.started) {
+            throw 'The connected Windows socket is outside the approved model process.'
+        }
+        return $client
+    } catch {
+        $client.Dispose()
+        throw
+    }
+}
+
+function Read-ModelPairing([IO.Stream]$stream) {
+    $buffer = [Collections.Generic.List[byte]]::new()
+    while ($buffer.Count -lt 80) {
+        $value = $stream.ReadByte()
+        if ($value -eq 10) { return [Text.Encoding]::ASCII.GetString($buffer.ToArray()) }
+        if ($value -lt 32 -or $value -gt 126) { break }
+        $buffer.Add([byte]$value)
+    }
+    throw 'Invalid model pairing request.'
+}
+
+function Start-ManagedModelRelay([string]$source, [string]$digest, [int]$port) {
+    $identity = Get-ManagedModelIdentity $source $digest
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+    $listener.Server.ExclusiveAddressUse = $true
+    $active = [Collections.Generic.List[object]]::new()
+    $cert = $null
+    try {
+        $listener.Start(12)
+        $cert = New-SelfSignedCertificate -DnsName localhost -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddDays(1) -KeyExportPolicy NonExportable
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try {
+            $fingerprint = [BitConverter]::ToString($sha256.ComputeHash($cert.RawData)).Replace('-', '').ToLowerInvariant()
+            $bytes = [byte[]]::new(32)
+            $random.GetBytes($bytes)
+            $key = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        } finally {
+            $sha256.Dispose()
+            $random.Dispose()
+        }
+        Write-Output "Windows model relay bound to 127.0.0.1:$port for $source."
+        Write-Output "Pairing code: $fingerprint.$key"
+        $hello = [Text.Encoding]::ASCII.GetBytes(($identity | ConvertTo-Json -Compress) + [char]10)
+        while ($true) {
+            for ($i = $active.Count - 1; $i -ge 0; $i--) {
+                $session = $active[$i]
+                if ($session.upload.IsCompleted -or $session.download.IsCompleted -or $session.deadline -le [DateTime]::UtcNow) {
+                    $session.model.Dispose()
+                    $session.client.Dispose()
+                    $session.tls.Dispose()
+                    $active.RemoveAt($i)
+                }
+            }
+            if (-not $listener.Pending()) { Start-Sleep -Milliseconds 30; continue }
+            $client = $listener.AcceptTcpClient()
+            if ($active.Count -ge 12) { $client.Dispose(); continue }
+            $model = $null
+            $tls = $null
+            try {
+                $client.ReceiveTimeout = 4000
+                $client.SendTimeout = 4000
+                $tls = [Net.Security.SslStream]::new($client.GetStream())
+                $tls.AuthenticateAsServer($cert, $false, [Security.Authentication.SslProtocols]::Tls12, $false)
+                if ((Read-ModelPairing $tls) -cne "HCM Windows Model 1 $key") { throw 'Model pairing refused.' }
+                $model = Connect-ManagedModel $identity
+                $tls.Write($hello, 0, $hello.Length)
+                $tls.Flush()
+                $remote = $model.GetStream()
+                $active.Add(@{client=$client; model=$model; tls=$tls; upload=$tls.CopyToAsync($remote)
+                        download=$remote.CopyToAsync($tls); deadline=[DateTime]::UtcNow.AddMinutes(8)})
+            } catch {
+                if ($model) { $model.Dispose() }
+                $client.Dispose()
+                if ($tls) { $tls.Dispose() }
+            }
+        }
+    } finally {
+        $listener.Stop()
+        foreach ($session in $active) {
+            $session.model.Dispose()
+            $session.client.Dispose()
+            $session.tls.Dispose()
+        }
+        if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
+    }
+}
+
+
+if ($ManagedModel) {
+    if ($PSCmdlet.ShouldProcess("127.0.0.1:$RelayPort", "Start the paired $ModelSource relay")) {
+        Start-ManagedModelRelay $ModelSource $ModelDigest $RelayPort
+    }
+    return
+}
+
 $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
 $config = Join-Path $env:USERPROFILE '.wslconfig'
 $state = Join-Path $env:LOCALAPPDATA 'hermes-config-manager'
@@ -33,10 +170,6 @@ function Read-ModelSettings {
         [int]$selected.context -lt 1 -or [int]$selected.context -gt 262144 -or
         $selected.gpu -notin @('off','max')) { throw 'Invalid Windows model settings.' }
     return $selected
-}
-
-function Get-ModelBindings {
-    return @(Get-NetTCPConnection -State Listen -LocalPort 1234 -ErrorAction SilentlyContinue)
 }
 
 function Get-OwnedWindowsModel {
