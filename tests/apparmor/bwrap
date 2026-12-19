@@ -1,0 +1,8 @@
+# Match Ubuntu's user-namespace profiles for Flatpak and rootless container tools.
+# Apply only to the system Bubblewrap binary on the disposable test runner.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile hcm-test-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}

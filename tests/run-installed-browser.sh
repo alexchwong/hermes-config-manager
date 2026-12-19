@@ -48,6 +48,8 @@ else
     useradd --create-home "$owner"
     owner_home=$(getent passwd "$owner" | cut -d: -f6)
     state="$owner_home/.local/state/hermes-config-manager"
+    runuser -u "$owner" -- /usr/bin/bwrap --unshare-all --cap-drop ALL --ro-bind / / /usr/bin/true
+    echo "PASS Bubblewrap initialized private loopback as the ordinary owner"
     runuser -u "$owner" -- mkdir -m 0700 -p "$state"
     python3 tools/build-zip.py "$fixture/candidate.zip"
     python3 -m zipfile -e "$fixture/candidate.zip" "$fixture/candidate"
