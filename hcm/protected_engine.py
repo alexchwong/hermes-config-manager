@@ -10,9 +10,45 @@ import struct
 
 DOCKER_SOCKET = Path("/run/docker.sock")
 
+# Only these fixed descriptions may travel from the protected process to Activity.
+FAILURES = {
+    "docker-access": ("Protected Hermes setup requires a login without direct Docker access. "
+                      "Review Docker & sandbox → Docker group before choosing Disable. Removing membership "
+                      "can break other Docker tools. After a change, sign out of all Ubuntu sessions "
+                      "or save your work and restart the WSL distribution, then rescan. If membership "
+                      "is already off, check for old sessions or other access grants."),
+    "docker-groups": "Could not verify login groups. Sign out of all Ubuntu sessions, sign back in and rescan.",
+    "docker-socket": "Cannot verify the Docker socket. Check systemctl status docker and socket ownership and permissions in Ubuntu.",
+    "docker-policy": "Docker must be rootful with seccomp and without live restore. Review the engine configuration before setup.",
+    "docker-tcp": "Docker has a TCP listener. Ask your administrator to disable Docker TCP access before protected setup.",
+    "docker-operation": "Docker could not complete the operation. Check systemctl status docker and available disk space, then rescan Agents.",
+    "docker-pull": "The approved Hermes image could not be pulled. Check registry connectivity and Docker storage, then rescan Agents.",
+    "storage-full": "Storage is full. Check df -h in Ubuntu and free space before rescanning.",
+    "protected-service": "Protected service verification failed. Check Docker and review service setup and recovery in Agents before retrying.",
+    "administrator-step": "An administrator command failed. Review completed steps and rescan before repeating any changes.",
+}
+
+
+def direct_access():
+    """Advisory only: the privileged check also inspects other login processes."""
+    try:
+        info = DOCKER_SOCKET.lstat()
+        if not stat.S_ISSOCK(info.st_mode):
+            return False
+        if os.access(DOCKER_SOCKET, os.W_OK):
+            return True
+        account = pwd.getpwuid(os.getuid())
+        return bool(info.st_mode & stat.S_IWGRP and info.st_gid in os.getgrouplist(account.pw_name, account.pw_gid))
+    except (OSError, KeyError):
+        return False
+
 
 class EngineRefused(RuntimeError):
     """The service must leave runtime setup and execution blocked."""
+
+    def __init__(self, message, code="docker-socket"):
+        super().__init__(message)
+        self.code = code
 
 
 def login_groups(owner):
@@ -34,7 +70,7 @@ def login_groups(owner):
                     result.update(map(int, line.split()[1:]))
         return result
     except (OSError, KeyError, ValueError) as exc:
-        raise EngineRefused("Could not inspect current and configured login rights. Sign out of all Ubuntu sessions, sign back in and rescan. Ask your administrator to check group membership if this persists.") from exc
+        raise EngineRefused(FAILURES["docker-groups"], "docker-groups") from exc
 
 
 def socket_snapshot(path):
@@ -66,7 +102,7 @@ def connect(owner):
     before = socket_snapshot(path)
     groups = login_groups(owner)
     if before[2] in groups and before[3] & stat.S_IWGRP:
-        raise EngineRefused("The selected login or an existing login process can use the Docker socket. Review Docker group removal in HCM, then sign out of all Ubuntu sessions and back in. Check for other access grants if this persists.")
+        raise EngineRefused(FAILURES["docker-access"], "docker-access")
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         connection.settimeout(4)

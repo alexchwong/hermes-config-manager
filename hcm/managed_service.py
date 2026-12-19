@@ -1,5 +1,6 @@
 """System-owned service entry point for the two provisioned Hermes environments."""
 import argparse
+import errno
 from contextlib import ExitStack
 import fcntl
 from getpass import getpass, GetPassWarning
@@ -23,7 +24,7 @@ import warnings
 # the reviewed source during bootstrap and from the protected copy after install.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard, managed_desktop
+from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard, managed_desktop, protected_engine
 from hcm.publication import descriptor, exchange
 from hcm.store_files import DIRECTORY
 
@@ -164,7 +165,10 @@ def install(owner_state):
             if any(files.get(path) != digest for path, digest in proposed.items()):
                 raise PermissionError("Review a service update for the existing installation.")
             managed_guard.Guard(runtime, STATE, installed_files()).check()
-        managed_runtime.run_engine("image", "pull", managed_runtime.IMAGE, timeout=900)
+        try:
+            managed_runtime.run_engine("image", "pull", managed_runtime.IMAGE, timeout=900)
+        except managed_runtime.RuntimeRefused as error:
+            raise protected_engine.EngineRefused(protected_engine.FAILURES["docker-pull"], "docker-pull") from error
         root_directory(managed_runtime.POLICY, 0o700)
         for role in managed_runtime.ROLES:
             path = managed_runtime.POLICY / role
@@ -1057,8 +1061,17 @@ def main():
             serve()
         else:
             parser.error("Supply a private owner state directory only for installation.")
-    except (OSError, RuntimeError, ValueError, KeyError, EOFError, GetPassWarning, subprocess.SubprocessError):
-        raise SystemExit("The protected service could not be verified. Check the protected service and runtime state before retrying.")
+    except (OSError, RuntimeError, ValueError, KeyError, EOFError, GetPassWarning, subprocess.SubprocessError) as error:
+        code = "protected-service"
+        if isinstance(error, protected_engine.EngineRefused) and error.code in protected_engine.FAILURES:
+            code = error.code
+        elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
+            code = "storage-full"
+        elif isinstance(error, managed_runtime.RuntimeRefused):
+            code = "docker-operation"
+        # Never send arbitrary exception text, subprocess output or paths to the caller.
+        print(f"HCM-FAILURE:{code}", file=sys.stderr)
+        raise SystemExit(protected_engine.FAILURES[code]) from None
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ import time
 import urllib.error
 import urllib.request
 
+from hcm.protected_engine import FAILURES
+
 try:
     from yaml import YAMLError, safe_load
 except ImportError:
@@ -133,6 +135,11 @@ def diagnostic_report(state, platform):
         for key in ("completed", "remaining"):
             if isinstance(entry.get(key), list):
                 row[key] = len(entry[key])
+        failure = entry.get("failure")
+        if kind == "privilege" and status == "failed" and isinstance(failure, str) and failure in FAILURES:
+            row["reason"] = FAILURES[failure]
+            if type(entry.get("exitCode")) is int and -255 <= entry["exitCode"] <= 255:
+                row["exitCode"] = entry["exitCode"]
         operations.append(row)
     return {"timeUtc": datetime.now(timezone.utc).isoformat(), "platform": platform,
             "appVersion": (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip(),

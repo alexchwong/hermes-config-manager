@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from hcm import ssh_setup
+from hcm import protected_engine, ssh_setup
 from hcm.ini import HARDENING, merge, observed_wsl_config
 from hcm.workspace import private_directory
 
@@ -458,6 +458,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "warnings": ["A failed backup can leave file access stopped. Earlier backups and live files are preserved."]}
     if operation != "install" or reference is not None:
         raise ValueError("Unknown managed operation. Refresh HCM and request a new preview.")
+    if protected_engine.direct_access():
+        raise ValueError(protected_engine.FAILURES["docker-access"])
     source = Path(__file__).resolve().parent
     fingerprints = {name: hashlib.sha256((source / (name + ".py")).read_bytes()).hexdigest() for name in MODULES}
     action = ["/usr/bin/python3", "-I", str(source / "managed_service.py"), "install", str(state)]
@@ -890,9 +892,17 @@ def run(state, code):
             timeout = 3600 if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"} else 900
             process = invoke([SUDO, "-n", "--", *action], capture=plan.get("operation") != "model-bind", timeout=timeout)
             if process.returncode:
-                raise ValueError(f"Administrator step {index + 1} of {len(plan['actions'])} failed "
-                                 f"(exit code {process.returncode}). Check completed steps in Activity "
-                                 "and rescan before repeating any changes.")
+                failure = "administrator-step"
+                if plan["kind"] == "managed":
+                    for line in (process.stderr or "").splitlines():
+                        marker, _, code_name = line.partition(":")
+                        if marker == "HCM-FAILURE" and code_name in protected_engine.FAILURES:
+                            failure = code_name
+                            break
+                result["failure"] = failure
+                result["exitCode"] = process.returncode
+                raise ValueError(f"{protected_engine.FAILURES[failure]} Administrator step {index + 1} "
+                                 f"of {len(plan['actions'])} failed (exit code {process.returncode}).")
             if plan["kind"] == "ssh" and action == plan["effective_check"]:
                 ssh_setup.verify_effective(process.stdout, plan["port"])
             if plan["kind"] == "wsl-restore" and action == plan["backup_check"]:
@@ -1079,16 +1089,25 @@ def run(state, code):
             except (OSError, ValueError, subprocess.SubprocessError):
                 result["message"] += " SSH recovery was interrupted. Inspect the remaining service state."
         try:
-            if invoke([SUDO, "-k"], capture=True).returncode:
-                result.update(status="failed", message="Could not invalidate the sudo ticket. Run sudo -k in Ubuntu. Check the operation result separately before retrying.")
+            cleared = invoke([SUDO, "-k"], capture=True).returncode == 0
         except (OSError, subprocess.SubprocessError):
-            result.update(status="failed", message="Could not invalidate the sudo ticket. Run sudo -k in Ubuntu. Check the operation result separately before retrying.")
-        finally:
-            if payload is not None:
-                payload.unlink(missing_ok=True)
-            write_record(record, result)
+            cleared = False
+        if not cleared:
+            result["status"] = "failed"
+            result["message"] += " Could not invalidate the sudo ticket. Run sudo -k in Ubuntu before retrying."
+        if payload is not None:
+            payload.unlink(missing_ok=True)
+        write_record(record, result)
     print(result["message"], flush=True)
-    return 0 if result["status"] in ("verified", "restart required") else 1
+    if result["status"] in ("verified", "restart required"):
+        return 0
+    if not cleared:
+        return 1
+    try:
+        input("Press Enter to close this window.")
+    except (EOFError, OSError, KeyboardInterrupt):
+        pass
+    return 1
 
 
 def main():

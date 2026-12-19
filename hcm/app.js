@@ -1608,6 +1608,8 @@
               info(
                 ["Operation", esc(row.category)],
                 ["Status", esc(row.status)],
+                ...(row.reason ? [["Reason", esc(row.reason)]] : []),
+                ...(Number.isInteger(row.exitCode) ? [["Exit code", esc(row.exitCode)]] : []),
                 ["Completed", esc(row.completed ?? "—")],
                 ["Remaining", esc(row.remaining ?? "—")],
               ),

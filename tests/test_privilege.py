@@ -77,6 +77,77 @@ class PrivilegeTest(unittest.TestCase):
         self.assertFalse(supported_listing(default + tagged, "operator", rust=True))
 
 
+    def test_access_preflight_checks_current_and_configured_groups(self):
+        import stat
+        from types import SimpleNamespace
+        from hcm import protected_engine
+
+        socket = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_gid=101)
+        with (patch.object(protected_engine, "DOCKER_SOCKET") as path,
+              patch("os.access", return_value=False) as access,
+              patch("os.getgrouplist", return_value=[100]) as groups):
+            path.lstat.return_value = socket
+            self.assertFalse(protected_engine.direct_access())
+            groups.return_value = [100, 101]
+            self.assertTrue(protected_engine.direct_access())
+            groups.return_value = [100]
+            access.return_value = True
+            self.assertTrue(protected_engine.direct_access())
+
+    def test_protected_refusal_emits_only_safe_reason(self):
+        import io
+        import stat
+        from hcm import managed_service, protected_engine
+
+        with (patch("sys.argv", ["managed_service.py", "install", "/private"]),
+              patch("os.geteuid", return_value=0),
+              patch.object(managed_service, "install", side_effect=lambda state: protected_engine.connect(1000)),
+              patch.object(protected_engine, "socket_snapshot", return_value=(1, 2, 101, stat.S_IFSOCK | 0o660)),
+              patch.object(protected_engine, "login_groups", return_value={101}),
+              patch("sys.stderr", new_callable=io.StringIO) as err):
+            with self.assertRaisesRegex(SystemExit, "direct Docker access"):
+                managed_service.main()
+            self.assertEqual(err.getvalue(), "HCM-FAILURE:docker-access\n")
+
+    @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
+    def test_failed_step_saves_safe_reason_and_clears_ticket_before_pause(self):
+        import json
+        from pathlib import Path
+        import tempfile
+        from hcm import privilege, discovery
+
+        for marker, reason in [("docker-access", "Docker group"), ("unknown", "administrator command failed")]:
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                state = Path(directory)
+                plan = {**privilege.with_sudo([["/usr/bin/false"]], "Test"), "kind": "managed"}
+                code = privilege.code_for(plan)
+                record = state / f"privilege-{code}.json"
+                privilege.write_record(record, {"status": "pending", "plan": plan})
+
+                def acknowledge(prompt):
+                    self.assertIn("Enter", prompt)
+                    self.assertEqual(invoke.call_args.args[0], [SUDO, "-k"])
+                    saved = json.loads(record.read_text())
+                    self.assertEqual(saved["status"], "failed")
+                    self.assertIn(reason, saved["message"])
+                    self.assertNotIn("secret", record.read_text())
+                    saved["message"] = "secret"
+                    privilege.write_record(record, saved)
+                    report = discovery.diagnostic_report(state, "test")
+                    self.assertNotIn("secret", json.dumps(report))
+                    row = report["operations"][0]
+                    self.assertEqual((row["exitCode"], row["completed"], row["remaining"]), (1, 0, 1))
+                    self.assertIn(reason, row["reason"])
+
+                failure = result(1, stdout="secret", stderr=f"secret\nHCM-FAILURE:{marker}\n")
+                with (patch("builtins.open", mock_open()), patch("builtins.print"),
+                      patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True),
+                      patch("signal.signal"), patch.object(privilege, "current_plan", return_value=plan),
+                      patch.object(privilege, "verify_policy"), patch.object(privilege, "invoke", side_effect=[failure, result()]) as invoke,
+                      patch("builtins.input", side_effect=acknowledge) as pause):
+                    self.assertEqual(privilege.run(state, code), 1)
+                    pause.assert_called_once()
+
     @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
     def test_batch_executes_every_confirmed_command_in_order(self):
         import json

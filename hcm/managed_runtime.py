@@ -133,14 +133,14 @@ def verify_daemon(owner):
     security = info.get("SecurityOptions", [])
     if (not any("seccomp" in item for item in security) or
             any("rootless" in item for item in security) or info.get("LiveRestoreEnabled")):
-        raise RuntimeRefused("Docker must be rootful with seccomp and without live restore. Have your administrator review the Ubuntu engine configuration before starting protected environments.")
+        raise protected_engine.EngineRefused(protected_engine.FAILURES["docker-policy"], "docker-policy")
     try:
         listeners = subprocess.run(["/usr/bin/ss", "-lntpH"], capture_output=True, check=True,
                                    timeout=10, env=ENGINE_ENV)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeRefused("Could not verify Docker's listening endpoints. Have your administrator check Docker listeners and disable TCP access before protected setup.") from exc
     if b'"dockerd"' in listeners.stdout:
-        raise RuntimeRefused("A Docker TCP listener conflicts with protected setup. Have your administrator check Docker listeners and disable TCP access before protected setup.")
+        raise protected_engine.EngineRefused(protected_engine.FAILURES["docker-tcp"], "docker-tcp")
     root = Path(info.get("DockerRootDir", "/"))
     if not root.is_absolute() or root == Path("/") or root.resolve(strict=True) != root:
         raise RuntimeRefused("Docker's storage root could not be verified. Preserve the data and have your administrator verify Docker’s storage path and ownership.")
