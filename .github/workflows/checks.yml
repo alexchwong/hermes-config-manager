@@ -119,7 +119,8 @@ jobs:
           wsl.exe --distribution Ubuntu-24.04 --user root --exec uname -r
           wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r | grep -qi wsl2; test -d /mnt/wslg; printf "[boot]\nsystemd=true\n" > /etc/wsl.conf'
           wsl.exe --terminate Ubuntu-24.04
-      - name: Test the packaged File Browser inside WSL2 Ubuntu
+      - name: Install WSL2 test dependencies and unpack the source
+        id: wsl-setup
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
@@ -136,10 +137,12 @@ jobs:
             src=/var/tmp/hcm-browser-source
             mkdir "$src"
             tar -xf "$1" -C "$src"
-            cd "$src"
-            HCM_TEST_DESKTOP_WSLG=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
           '@
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
+      - name: Test the packaged File Browser and Desktop inside WSL2 Ubuntu
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
       - name: Stop the WSL2 distro and shut down its VM
         timeout-minutes: 2
         run: |
@@ -152,10 +155,13 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
       - name: Route contained WSL inference to a paired native Windows fixture
+        if: ${{ !cancelled() && steps.wsl-setup.outcome == 'success' }}
         timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Set-Content -LiteralPath (Join-Path $env:USERPROFILE '.wslconfig') -Value @('[wsl2]', 'networkingMode=mirrored') -Encoding ascii
           wsl.exe --shutdown
+          $networking = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslinfo --networking-mode).Trim()
+          if ($networking -ne 'mirrored') { throw "Expected WSL mirrored networking, found $networking." }
           wsl.exe --distribution Ubuntu-24.04 --user root --exec systemctl start hermes-config-manager.service
           python tests/windows_model_route.py --powershell pwsh.exe --installed-wsl Ubuntu-24.04 hcm-browser-owner

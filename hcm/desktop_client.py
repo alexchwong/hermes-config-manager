@@ -123,8 +123,11 @@ def display_mounts(env, session):
         if display_socket(path):
             private = session / "wayland-runtime"
             private.mkdir(mode=0o700)
-            mounts.extend(("--ro-bind", str(path), str(private / wayland)))
-            env.update(WAYLAND_DISPLAY=wayland, XDG_RUNTIME_DIR=str(private), XDG_SESSION_TYPE="wayland")
+            # The real home and state path can exceed Unix socket path limits.
+            destination = "/run/hermes-desktop"
+            mounts.extend(("--bind", str(private), destination,
+                           "--ro-bind", str(path), f"{destination}/{wayland}"))
+            env.update(WAYLAND_DISPLAY=wayland, XDG_RUNTIME_DIR=destination, XDG_SESSION_TYPE="wayland")
     if not mounts:
         raise ValueError("A local X11 or Wayland socket is required for managed Desktop.")
     env.pop("DBUS_SESSION_BUS_ADDRESS", None)

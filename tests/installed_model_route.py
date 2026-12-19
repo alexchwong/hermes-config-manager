@@ -127,20 +127,23 @@ def exercise(owner, identity, source, desktop=False):
             assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
             port, pid = map(int, process.stdout.readline().split())
             binding(owner, source, port, pid, target)
-            marker = f"private {source} marker"
-            confirm_generation(identity, port, marker)
-            assert received.read_text() == marker + "\n"
-            control = managed_guard.private_record(STATE / "model-route.json")
-            assert control["source"] == source and control["role"] == "local"
-            assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
-            if desktop:
-                from managed_desktop_e2e import exercise as verify_desktop
-                verify_desktop(owner, home / ".local/state/hermes-config-manager")
-            settings.write_text("4096")
-            wait_until_stopped(identity)
-            assert received.read_text() == marker + "\n"
-            subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True)
-            subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
+            try:
+                marker = f"private {source} marker"
+                confirm_generation(identity, port, marker)
+                assert received.read_text() == marker + "\n"
+                control = managed_guard.private_record(STATE / "model-route.json")
+                assert control["source"] == source and control["role"] == "local"
+                assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
+                if desktop:
+                    from managed_desktop_e2e import exercise as verify_desktop
+                    verify_desktop(owner, home / ".local/state/hermes-config-manager")
+                settings.write_text("4096")
+                wait_until_stopped(identity)
+                assert received.read_text() == marker + "\n"
+                subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True)
+            finally:
+                subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
+                               check=True, timeout=220)
             print(f"PASS installed service protected {source} generation and stopped on model drift", flush=True)
         finally:
             process.terminate()
