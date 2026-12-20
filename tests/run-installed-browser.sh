@@ -164,7 +164,15 @@ from hcm.managed_guard import private_record, reference
 print(reference(private_record(Path(sys.argv[1]) / "boundary.json")))
 PYTEST
 )
-SUDO_UID=$(id -u "$owner") python3 -I "$service_dir/hcm/managed_service.py" remove-managed "$removal"
+if ! SUDO_UID=$(id -u "$owner") python3 -I "$service_dir/hcm/managed_service.py" remove-managed "$removal"; then
+    test ! -e "$protected/retained.json" || echo "Managed removal wrote the retained-data record."
+    for volume in hcm-local-home hcm-cloud-home; do
+        root=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
+        sockets=$(find "$root" -xdev -type s -printf '%f\n' | wc -l)
+        echo "Remaining runtime socket count in $volume is $sockets."
+    done
+    exit 1
+fi
 test ! -e "/etc/systemd/system/$unit"
 test ! -e "$service_dir/hcm/managed_service.py"
 test -z "$(docker ps -aq --filter name='^/hcm-local-hermes$' --filter name='^/hcm-cloud-hermes$')"

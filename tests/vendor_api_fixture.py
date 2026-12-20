@@ -27,14 +27,18 @@ class SimulatedVendor(BaseHTTPRequestHandler):
             assert submitted["model"] == "approved"
             local_test = any(message.get("role") == "user" and message.get("content") == "Respond with exactly OK."
                              for message in submitted["messages"])
+            desktop_test = any(message.get("role") == "user" and message.get("content") == "Official Desktop synthetic marker"
+                               for message in submitted["messages"])
             if local_test:
                 with open(sys.argv[3] + "-generation", "w") as log:
                     json.dump({name: submitted.get(name) for name in
                                ("temperature", "top_p", "top_k", "repeat_penalty", "seed")}, log)
-            else:
+            elif desktop_test:
+                pathlib.Path(sys.argv[3] + "-desktop").write_text("Received the Desktop chat.\\n")
+            elif len(submitted["messages"]) == 1 and submitted["messages"][0].get("role") == "user":
                 with open(sys.argv[3], "a") as log:
                     log.write(submitted["messages"][0]["content"] + "\\n")
-            answer = {"role": "assistant", "content": "OK" if local_test else "PINE"}
+            answer = {"role": "assistant", "content": "OK" if local_test else "Cedar answer ready" if desktop_test else "PINE"}
             data = {"id": "chatcmpl-test", "model": "approved", "created": 1, "object": "chat.completion",
                     "choices": [{"index": 0, "message": answer, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}}

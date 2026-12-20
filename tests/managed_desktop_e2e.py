@@ -87,7 +87,7 @@ print("PASS sandboxed Desktop client reached the authenticated contained Hermes 
 """
 
 
-def exercise(owner, state, role="local"):
+def exercise(owner, state, role="local", *, received=None):
     with tempfile.TemporaryDirectory(prefix="hcm-desktop-qualification-", dir=owner.pw_dir) as directory:
         root = Path(directory)
         os.chown(root, owner.pw_uid, owner.pw_gid)
@@ -119,10 +119,10 @@ def exercise(owner, state, role="local"):
                 str(state), role, str(bundle), str(root)]
         subprocess.run(args, check=True, timeout=130, cwd=launcher.parent)
         if os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
-            exercise_official(owner, state, root, launcher, role)
+            exercise_official(owner, state, root, launcher, role, received)
 
 
-def exercise_official(owner, state, root, launcher, role):
+def exercise_official(owner, state, root, launcher, role, received):
     # These bytes and metadata were independently verified against the official
     # feed on the runner. Exercise the actual packaged launch CLI and its second
     # verification. The deterministic control above remains useful on WSLg.
@@ -142,7 +142,12 @@ def exercise_official(owner, state, root, launcher, role):
     display = (["-u", "DISPLAY", "-u", "XAUTHORITY", "WAYLAND_DISPLAY=wayland-0",
                 "XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir"] if os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1"
                else ["-u", "WAYLAND_DISPLAY", "-u", "XDG_RUNTIME_DIR"])
-    command_prefix = [] if os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1" else ["xvfb-run", "-a"]
+    capture_path = os.environ.get("HCM_TEST_DESKTOP_SCREENSHOT")
+    session_display = root / "test-display"
+    command_prefix = [] if os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1" else [
+        "xvfb-run", "-a", "sh", "-ec", 'printf "%s\\n%s\\n" "$DISPLAY" "$XAUTHORITY" >"$1"; shift; exec "$@"',
+        "sh", str(session_display),
+    ]
     args = ["runuser", "-u", owner.pw_name, "--", "env", *display,
             f"XDG_STATE_HOME={state.parent}", *command_prefix, str(launcher), "--desktop", role]
     command = """
@@ -163,6 +168,8 @@ print(result["status"])
                 result = subprocess.run(probe, cwd=launcher.parent, capture_output=True, timeout=20)
                 if result.returncode == 0 and result.stdout.strip() == b"connected":
                     print("PASS installed HCM launched the verified official Desktop through the managed gateway", flush=True)
+                    if capture_path and session_display.is_file() and received is not None:
+                        exercise_chat(session_display, str(received) + "-desktop", Path(capture_path))
                     return
                 time.sleep(1)
             log.flush()
@@ -174,3 +181,35 @@ print(result["status"])
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
             process.wait(timeout=20)
+
+
+def exercise_chat(session_display, received, screenshot):
+    display, authority = session_display.read_text().splitlines()
+    environment = {**os.environ, "DISPLAY": display, "XAUTHORITY": authority}
+
+    def xdo(*args):
+        return subprocess.run(["xdotool", *args], env=environment, check=True, capture_output=True, text=True, timeout=10).stdout
+
+    def capture():
+        subprocess.run(["import", "-window", "root", str(screenshot)], env=environment, check=True, timeout=15)
+        screenshot.chmod(0o644)
+
+    try:
+        window = xdo("search", "--onlyvisible", "--class", "Xephyr").splitlines()[-1]
+        xdo("windowfocus", "--sync", window)
+        xdo("key", "--clearmodifiers", "ctrl+n")
+        time.sleep(2)
+        xdo("type", "--clearmodifiers", "Official Desktop synthetic marker")
+        xdo("key", "--clearmodifiers", "Return")
+        deadline = time.monotonic() + 50
+        while time.monotonic() < deadline:
+            if Path(received).is_file():
+                capture()
+                viewed = subprocess.run(["tesseract", str(screenshot), "stdout"], capture_output=True, text=True, timeout=15)
+                if "cedar answer ready" in " ".join(viewed.stdout.lower().split()):
+                    print("PASS official Desktop displayed the protected Local model response", flush=True)
+                    return
+            time.sleep(2)
+        raise AssertionError("The official Desktop chat did not display the approved model response.")
+    finally:
+        capture()

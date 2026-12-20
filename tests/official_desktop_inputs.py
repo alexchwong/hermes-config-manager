@@ -50,31 +50,16 @@ def verify_linux(package, output):
 
 def verify_windows(release, arch):
     """Verify the signed-package bytes through the upstream final release receipt."""
-    tag = release["tag_name"]
-    assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Expected a stable release tag."
-    with request(PROJECT + "git/ref/tags/" + tag) as response:
-        ref = json.load(response)["object"]
-    assert ref["type"] == "tag" and re.fullmatch(r"[a-f0-9]{40}", ref["sha"])
-    with request(PROJECT + "git/tags/" + ref["sha"]) as response:
-        annotation = json.load(response)
-    assert annotation["tag"] == tag and annotation["object"]["type"] == "commit"
-    receipt = json.loads(annotation["message"])
-    assert receipt["schema"] == 1 and receipt["releaseId"] == release["id"]
-    assert receipt["version"] == tag.removeprefix("v") and receipt["commit"] == annotation["object"]["sha"]
-    archive = receipt["archive"]
-    assert archive == f"releases/tag/{receipt['claimTag']}/" and re.fullmatch(r"releases/tag/[A-Za-z0-9.-]+/", archive)
-    origin = "https://" + ASSETS + "/" + archive
-    with request(origin + "release-candidates.json") as response:
-        data = response.read((1 << 20) + 1)
-    assert len(data) <= 1 << 20 and hashlib.sha256(data).hexdigest() == receipt["candidateManifestSha256"]
-    manifest = json.loads(data)
-    assert (manifest["schema"], manifest["tag"], manifest["commit"], manifest["archive"]) == (
-        2, tag, receipt["commit"], receipt["claimTag"],
-    )
-    rows = [item for item in manifest["packages"] if item["platform"] == "windows" and item["arch"] == arch]
-    assert len(rows) == 1
-    package = rows[0]["artifact"]
-    assert re.fullmatch(re.escape(origin) + r"[A-Za-z0-9.-]+\.msixbundle", package["url"])
+    from hcm.windows_desktop import windows_desktop_package
+
+    def read(host, path):
+        with request("https://" + host + path) as response:
+            body = response.read((1 << 20) + 1)
+        if len(body) > 1 << 20:
+            raise ValueError("The Windows release receipt exceeds the supported size.")
+        return body.decode("utf-8")
+
+    package = windows_desktop_package(release, arch, read)
     digest = hashlib.sha256()
     size = 0
     with request(package["url"]) as response:

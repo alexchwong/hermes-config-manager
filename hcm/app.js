@@ -780,7 +780,10 @@
       }, "scan") + btn(data.desktopVersion ? "Review Desktop repair or update" : "Review Desktop installation",
         () => show("desktop-package"), "shield");
     else if (id === "windesktop")
-      main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Review managed setup", go(1), "shield");
+      main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Check official Windows release", async () => {
+        p.officialRelease = await api("versions/check", { app: "desktop-windows" });
+        render();
+      }, "scan") + btn("Review managed setup", go(1), "shield");
     else if (id === "docker" && installed)
       main = primary("View sandbox image", go(0, 0, "image"), "box");
     else if (id === "units") {
@@ -852,6 +855,8 @@
       if (p.officialRelease?.architecture) rows.push(["Architecture", esc(p.officialRelease.architecture)]);
       rows.push(["Managed client", esc(p.officialRelease?.status || "Package verification required.")]);
     } else if (id === "windesktop") {
+      rows.push(["Observed Windows package", p.desktopPackages?.map(item => esc(item.version) + " · " + esc(item.architecture)).join(", ") || "Not verified"]);
+      rows.push(["Official Windows release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
       rows.push(["Managed client", "Native Windows confinement verification required."]);
     }
     if (!data.wsl && id === "gateway") {

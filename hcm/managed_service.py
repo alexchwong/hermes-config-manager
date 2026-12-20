@@ -356,13 +356,29 @@ def no_volume_writers():
 
 
 def snapshot_installation(guard, roots):
+    # The stopped Agent can leave its host-control socket behind after a
+    # forced stop. This exact runtime endpoint has no persistent contents.
+    for role in managed_runtime.ROLES:
+        with descriptor(roots[role + "-home"], DIRECTORY) as home:
+            try:
+                info = os.stat("gateway.sock", dir_fd=home, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISSOCK(info.st_mode) and info.st_uid == managed_runtime.AGENT[0] and info.st_nlink == 1:
+                os.unlink("gateway.sock", dir_fd=home)
+                os.fsync(home)
     with tempfile.TemporaryDirectory(dir=STATE) as directory:
         metadata = Path(directory)
         for path in [*installed_files(), STATE / "boundary.json", STATE / "profile-folders.json"]:
             if path.exists():
                 name = path.parent.name + "-config.yaml" if path.name == "config.yaml" else path.name
                 (metadata / name).write_bytes(path.read_bytes())
-        return managed_backup.snapshot(STATE, {**roots, "installation": metadata}, guard.expected)
+        try:
+            return managed_backup.snapshot(STATE, {**roots, "installation": metadata}, guard.expected)
+        except ValueError as error:
+            if str(error).startswith("Stop open services and review special objects"):
+                print("Backup refused an unrecognized special object in protected storage.", file=sys.stderr, flush=True)
+            raise
 
 
 def verify_retained(runtime, record):
@@ -1132,6 +1148,12 @@ class RunningModel:
             self.cloud_fingerprint = None
 
     def halt(self, identity):
+        current = managed_runtime.inspect("container", identity)
+        if current["Id"] == identity and current["State"]["Running"] and not current["State"]["Paused"]:
+            try:
+                managed_runtime.run_engine("stop", "--timeout", "8", identity, timeout=20)
+            except managed_runtime.RuntimeRefused:
+                pass
         if not managed_guard.halt([identity]):
             raise managed_runtime.RuntimeRefused("The approved environment could not be stopped. Close Desktop and active Hermes sessions before stopping the environment in Agents.")
 

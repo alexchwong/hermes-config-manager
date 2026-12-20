@@ -214,7 +214,7 @@ def exercise(owner, identity, source, desktop=False):
                 assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
                 if desktop:
                     from managed_desktop_e2e import exercise as verify_desktop
-                    verify_desktop(owner, home / ".local/state/hermes-config-manager")
+                    verify_desktop(owner, home / ".local/state/hermes-config-manager", received=received)
                     cloud = managed_guard.private_record(STATE / "boundary.json")["roles"]["cloud"]
                     activate_role(owner, "cloud", rejected=True)
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]

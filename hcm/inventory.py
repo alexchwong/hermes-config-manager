@@ -290,6 +290,19 @@ def windows(state):
             and not re.search(r"[\x00-\x1f]", path)
         ]
         result[key] = component(paths)
+    packages = payload.get("desktopPackages") if isinstance(payload, dict) else None
+    if isinstance(packages, list):
+        observed = []
+        for item in packages[:8]:
+            if (not isinstance(item, dict) or item.get("name") not in ("NousResearch.HermesBundled", "NousResearchInc.HermesAgent")
+                    or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){3}", str(item.get("version", "")))
+                    or item.get("architecture") not in ("x64", "arm64") or not isinstance(item.get("location"), str)
+                    or not PureWindowsPath(item["location"]).is_absolute() or re.search(r"[\x00-\x1f]", item["location"])):
+                continue
+            observed.append({key: item[key] for key in ("name", "version", "architecture", "location")})
+        if observed:
+            part = result["windesktop"]
+            part.update(component([*part["paths"], *(item["location"] for item in observed)]), desktopPackages=observed)
     return result
 
 

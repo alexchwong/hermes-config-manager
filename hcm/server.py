@@ -408,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(410, {"error": "HCM does not change Docker group membership. Existing access is preserved."})
             elif self.path in ("/api/versions/check", "/api/models/detect"):
                 app = request.get("app") if self.path == "/api/versions/check" else None
-                if "WSL2" in self.server.platform and app not in ("managed-agent", "desktop-linux"):
+                if "WSL2" in self.server.platform and app not in ("managed-agent", "desktop-linux", "desktop-windows"):
                     raise ValueError("Available on native Ubuntu only. Use the Windows companion for Windows changes.")
                 if app == "desktop-linux":
                     if set(request) != {"app"}:
@@ -420,6 +420,19 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         self.reply(200, {"latest": package["version"], "architecture": package["architecture"],
                                          "status": "Official Linux package identified. Verify package bytes before installation."})
+                elif app == "desktop-windows":
+                    if set(request) != {"app"} or "WSL2" not in self.server.platform:
+                        raise ValueError("Check Windows Desktop from its managed WSL2 distribution.")
+                    from hcm.windows_desktop import windows_desktop_package
+
+                    arch = {"x86_64": "x64", "aarch64": "arm64"}.get(os.uname().machine)
+                    try:
+                        release, _ = versions.official_hermes_release()
+                        package = windows_desktop_package(release, arch, versions.fetch) if release else None
+                    except (OSError, ValueError, HTTPException, KeyError, TypeError):
+                        package = None
+                    self.reply(200, {"latest": package["version"] if package else None, "architecture": arch,
+                                     "status": "Official Windows package identified." if package else "Official Windows release metadata unavailable."})
                 elif app == "managed-agent":
                     if set(request) != {"app"}:
                         raise ValueError("Review the current managed runtime before checking available releases.")

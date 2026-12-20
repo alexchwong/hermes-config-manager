@@ -329,6 +329,17 @@ function Send-Status([string]$configured) {
             ForEach-Object { $_.FullName })
         helper = @($link | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
     }
+    if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
+        $packages = @(Get-AppxPackage -Name NousResearch.HermesBundled -ErrorAction SilentlyContinue
+                      Get-AppxPackage -Name NousResearchInc.HermesAgent -ErrorAction SilentlyContinue)
+        $status.desktopPackages = @($packages | Where-Object {
+            $_.Name -in @('NousResearch.HermesBundled', 'NousResearchInc.HermesAgent') -and
+            $_.Status -eq 'Ok' -and $_.InstallLocation
+        } | ForEach-Object {
+            @{ name = $_.Name; version = $_.Version.ToString(); location = $_.InstallLocation
+               architecture = $_.Architecture.ToString().ToLowerInvariant() }
+        })
+    }
     $activeModel = Read-ModelSettings
     if ($activeModel) {
         $bindings = @(Get-ModelBindings)
