@@ -15,7 +15,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
 
 from hcm import versions
 from hcm.agent_tooling import write_file
@@ -501,13 +500,10 @@ def managed_runtime(home):
 
 
 def update_script():
-    try:
-        text = versions.fetch("lmstudio.ai", "/install.sh")
-    except (OSError, http.client.HTTPException) as error:
-        raise ValueError("The official llmster installer could not be verified. Do not run an unverified download. Check your connection and use a trusted HCM or vendor update.") from error
-    if not text.startswith("#!") or not versions.llmster_release(text):
-        raise ValueError("The official llmster installer did not declare a supported version. Do not run an unverified download. Check your connection and use a trusted HCM or vendor update.")
-    return text.encode("utf-8")
+    source = versions.llmster_installer()
+    if not versions.llmster_release(source.decode("utf-8")):
+        raise ValueError("The official llmster installer did not declare a supported version. Check the vendor release before retrying.")
+    return source
 
 
 def installer_plan(home, state, platform, action, source, target=None, script=None):
@@ -565,23 +561,13 @@ def installer_plan(home, state, platform, action, source, target=None, script=No
     return plan
 
 
-class InstallerRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, destination):
-        url = urlsplit(destination)
-        if url.scheme != "https" or url.username is not None or url.password is not None:
-            raise ValueError("The official installer attempted an unsupported URL redirect. Do not run an unverified download. Check your connection and use a trusted HCM or vendor update.")
-        return super().redirect_request(request, response, code, message, headers, destination)
-
-
 def run_installer(home, state, source=None):
     with tempfile.TemporaryDirectory(prefix="hcm-llmster-", dir=state) as directory:
         root = Path(directory)
         tools = root / "tools"
         tool_path(tools)
         if source is None:
-            opener = urllib.request.build_opener(InstallerRedirect())
-            with opener.open(INSTALLER_URL, timeout=30) as response:
-                source = response.read(1024 * 1024 + 1)
+            source = update_script()
         if not source.startswith(b"#!") or len(source) > 1024 * 1024:
             raise ValueError("The official installer did not return a supported shell script. Do not run an unverified download. Check your connection and use a trusted HCM or vendor update.")
         script = root / "install.sh"

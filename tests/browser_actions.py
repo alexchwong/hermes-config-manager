@@ -231,7 +231,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Open Hermes Desktop")
             expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
             assert actions[-1] == ("managed/desktop", {"environment": "local"})
-            test("Connect model server", "managed", operation="model-bind",
+            test("Review Local launch", "managed", operation="model-bind",
                  environment="local", reference="9" * 64)
             p.locator("[name=dispatch1]").check()
             test("Review Local Hermes dispatch", "managed", operation="dispatch", profiles=["research"],

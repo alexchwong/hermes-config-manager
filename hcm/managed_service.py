@@ -10,6 +10,7 @@ from pathlib import Path
 import json
 import os
 import pwd
+import re
 import secrets
 import signal
 import socket
@@ -295,7 +296,18 @@ def update_service(guard, saved, reviewed):
                 raise PermissionError("The replacement service did not match its reviewed identity. Keep both environments stopped. Preserve the recovery data and review the verified pre-change backup in Agents before proceeding.")
             managed_guard.durable_record(STATE / "boundary.json", after)
         except Exception:
-            recover_service_update(guard, record)
+            if unit_changed:
+                replace_private(UNIT_PATH, previous_unit, 0o644)
+                subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
+            package_hashes = {path: changed[path] for path in changed if path != str(UNIT_PATH)}
+            if managed_guard.fingerprint([Path(path) for path in package_hashes]) == package_hashes:
+                exchange(stage.name, "hcm", parent)
+                os.fsync(parent)
+                guard.check()
+                managed_guard.durable_record(STATE / "boundary.json", previous)
+                journal.unlink()
+                with descriptor(STATE, DIRECTORY) as state:
+                    os.fsync(state)
             raise
         guard.files = next_files
         guard.expected = after
@@ -1605,6 +1617,7 @@ def serve():
             role = row["environment"]
             row.update(model.plan(role, observed)[0])
             row["stopReference"] = model.stop_reference(role)
+            row["gatewayReady"] = bool(model.role == role and model.desktop is not None and model.desktop.ready)
             row["desktopConnected"] = bool(model.role == role and model.desktop is not None and
                                            model.desktop.client_status() == "connected")
             profiles, reference = dispatch_target(runtime, root, role, guard.expected)

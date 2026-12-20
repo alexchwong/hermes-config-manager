@@ -390,6 +390,19 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
             raise ValueError("Rescan and choose the managed environment.")
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
+        observed = []
+        if connect:
+            from hcm import models
+
+            selected = models.source_record(state)
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            listener = models.listener_identity(home) if selected["source"] in models.LINUX else None
+            if listener:
+                pid, _, _ = listener
+                action.extend(("--source", "llmster", "--pid", pid, "--port", "1234"))
+                observed.append(f"Owned llmster listener on 127.0.0.1:1234, PID {pid}.")
+                if model is None and selected.get("model"):
+                    model = selected["model"]
         if connect and model is not None:
             from hcm.managed_inference import MODEL
             if not isinstance(model, str) or not MODEL.fullmatch(model) or ".." in model:
@@ -405,7 +418,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     "settings": ["Keep the files and completed transfers.", next_step],
                     "warnings": ["Active sessions in the affected environment will end."]}
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
-        settings = ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else []
+        settings = [*observed, "Confirm the selected model and enter the dedicated API token in the private terminal."] if observed else (
+            ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else [])
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
                 "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}

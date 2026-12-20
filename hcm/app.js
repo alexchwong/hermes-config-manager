@@ -364,7 +364,7 @@
     if (route === "maintenance" && plan.action === "backups") return "REMOVE BACKUPS";
     return "";
   }
-  async function preview(label, route, body = {}) {
+  async function preview(label, route, body = {}, afterVerified = null) {
     const draft = Array.from(view.querySelectorAll(".hc-detail [name]"), (el) => [el.name, el.value, el.checked]);
     const plan = await api(route + "/plan", body);
     result = null;
@@ -374,6 +374,7 @@
       route,
       plan,
       draft,
+      afterVerified,
       confirmation: confirmText(route, plan),
     };
     render();
@@ -501,7 +502,7 @@
     );
   }
   async function apply() {
-    const { route, plan, confirmation } = review;
+    const { route, plan, confirmation, afterVerified } = review;
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     const command = plan.windowsCommand;
@@ -558,6 +559,7 @@
       result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
     }
     render();
+    if (response.status === "verified" && afterVerified) await afterVerified();
   }
 
   const catalog = {
@@ -1110,6 +1112,15 @@
   let switchReview = null;
   let stopReview = null;
 
+  function reviewLocalLaunch(evidence) {
+    return preview("Approve model and launch Local Hermes", "managed", {
+      operation: "model-bind", environment: "local", reference: evidence.modelReference,
+    }, async () => {
+      const local = detailCache[sectionRoute()]?.environments?.find(record => record.environment === "local");
+      if (local?.actionReference && !local.switchReference && data.managedDesktop) await openManagedDesktop("local", local);
+    });
+  }
+
   async function openManagedDesktop(role, evidence = {}, switched = false) {
     if (desktopLaunches.has(role)) return;
     if (evidence.switchReference && !switched) {
@@ -1210,7 +1221,10 @@
           ["Managed Hermes", verified ? "Verified" : data.managedServiceInstalled ? "Check required" : "Missing"],
           ["Hermes Desktop", esc(data.desktopVersion || "Official package required")],
           ["Client isolation", !data.clientIsolation ? "Install bubblewrap" : data.x11IsolationRequired ? "Install Xephyr" : "Ready"]) +
-        msg("Existing independent software will stay in place.") + actions(next) + "</section></div>" +
+        msg("Existing independent software will stay in place.") +
+        (verified && !data.managedDesktop ? fold("Package details", field("Local AppImage path (optional)", "desktopPath", "") +
+          actions(reviewBtn("Review matching local copy", "desktop", () => ({ source: val("desktopPath") }), "shield"))) : "") +
+        actions(next) + "</section></div>" +
         actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "folder", "hc-link"),
           btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
     }
@@ -1219,6 +1233,8 @@
       const record = evidence.environments.find(item => item.environment === role) || {};
       const local = role === "local";
       const ready = !evidence.incident && !!record.actionReference;
+      const needsApproval = local && !ready && !active && !record.paused && !record.modelConfigured &&
+        !evidence.incident && !evidence.modelEnvironment && !!evidence.modelReference && !record.launchReason?.includes("migration");
       const starting = desktopLaunches.has(role);
       const disconnected = desktopProblem?.role === role && record.running && !record.desktopConnected;
       const label = starting ? "Starting…" : record.desktopConnected ? "Show session" : disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
@@ -1235,8 +1251,8 @@
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
         (record.launchReason ? desc(record.launchReason) : "") +
         actions(btn(label, () => record.desktopConnected
-          ? toast(name + " is already open. Switch to its Desktop window.") : openManagedDesktop(role, record),
-        "play", "hc-btn hc-primary hc-role-launch", !starting && (ready || record.desktopConnected) ? "" : "disabled")) +
+          ? toast(name + " is already open. Switch to its Desktop window.") : needsApproval ? reviewLocalLaunch(evidence) : openManagedDesktop(role, record),
+        "play", "hc-btn hc-primary hc-role-launch", !starting && (ready || record.desktopConnected || needsApproval) ? "" : "disabled")) +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
           local ? btn("Model settings", go(2), "sliders", "hc-link") : provider) + "</section>";
     });
@@ -1318,11 +1334,14 @@
           ? actions(reviewBtn("Review Local reconnect", "managed", {
             operation: "model-reconnect", reference: evidence.modelReference, environment: "local",
           }, "shield")) : "") +
-        (evidence.modelReference && record && !record.paused && (selected[0] === "local" || record.modelConfigured) &&
-          (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?
-          actions(reviewBtn(record.modelConfigured ? "Review model stop" : "Connect model server", "managed", {
-            operation: record.modelConfigured ? "model-stop" : "model-bind", reference: evidence.modelReference, environment: selected[0],
+        (evidence.modelReference && record?.modelConfigured && !record.paused && evidence.modelEnvironment === selected[0] ?
+          actions(reviewBtn("Review model stop", "managed", {
+            operation: "model-stop", reference: evidence.modelReference, environment: selected[0],
           }, "shield")) : "") +
+        (evidence.modelReference && selected[0] === "local" && record && !record.modelConfigured && !record.paused &&
+          (!evidence.modelEnvironment || evidence.modelEnvironment === "local") && !evidence.incident && data.managedDesktop &&
+          !evidence.environments.some(item => item.environment === "cloud" && item.running)
+          ? actions(primary("Review Local launch", () => reviewLocalLaunch(evidence), "shield")) : "") +
         section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +
         section(desc("Owner credentials and administrator access can override ordinary access controls. Windows owners retain control of WSL. Local can act on misleading material published to the Library.")) +
         (evidence.folderIssue ? msg("A profile folder requires review. Its original files were preserved.", "note") : "") +

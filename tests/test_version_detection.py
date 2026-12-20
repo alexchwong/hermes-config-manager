@@ -57,10 +57,11 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(versions.check("studio", "0.4.31")["status"], "Comparison unavailable")
         fetch.return_value = fetch.return_value.replace("x64.AppImage", "arm64.AppImage")
         self.assertIsNone(versions.latest("studio"))
-        fetch.return_value = 'APP_NAME="llmster"\nAPP_VERSION="0.1.5-1"\n'
-        self.assertEqual(versions.check("llm", "0.1.5-1")["status"], "Up to date")
-        fetch.return_value += 'APP_VERSION="0.1.5-2"\n'
-        self.assertIsNone(versions.latest("llm"))
+        installer = SimpleNamespace(stdout=b'#!/bin/bash\nAPP_NAME="llmster"\nAPP_VERSION="0.1.5-1"\n')
+        with patch.object(versions.subprocess, "run", return_value=installer):
+            self.assertEqual(versions.check("llm", "0.1.5-1")["status"], "Up to date")
+            installer.stdout += b'APP_VERSION="0.1.5-2"\n'
+            self.assertIsNone(versions.latest("llm"))
         fetch.return_value = '{"tag_name":"v1.2.9","draft":false,"prerelease":false}'
         self.assertEqual(versions.check("hermes", "1.2.10")["status"], "Installed version is newer")
         self.assertEqual(versions.check("hermes", None)["status"], "Installed version unknown")

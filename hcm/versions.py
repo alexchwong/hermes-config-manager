@@ -82,6 +82,22 @@ def llmster_release(text):
     return None
 
 
+def llmster_installer():
+    url = "https://lmstudio.ai/install.sh"
+    try:
+        result = subprocess.run(["/usr/bin/curl", "--fail", "--silent", "--location", "--disallow-username-in-url", "--proto", "=https",
+                                 "--proto-redir", "=https", "--max-filesize", str(1024**2), "--max-time", "30", url],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                check=True, timeout=40)
+        source = result.stdout
+        valid = source.startswith(b"#!") and len(source) <= 1024**2
+    except (OSError, ValueError, subprocess.SubprocessError):
+        valid = False
+    if not valid:
+        raise ValueError("The official llmster installer is unavailable or could not be verified. Check the vendor site and retry the download.")
+    return source
+
+
 def official_hermes_release():
     data = json.loads(fetch("api.github.com", HERMES_RELEASE_PATH))
     if isinstance(data, dict) and data.get("prerelease") is False and data.get("draft") is False:
@@ -151,7 +167,7 @@ def latest(app):
     if app == "studio":
         return studio_release()[0]
     elif app == "llm":
-        return llmster_release(fetch("lmstudio.ai", "/install.sh"))
+        return llmster_release(llmster_installer().decode("utf-8"))
     elif app == "hermes":
         return official_hermes_release()[1]
     return None

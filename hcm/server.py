@@ -183,10 +183,22 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError, HTTPException):
                 payload = {}
             observed = {row["environment"]: row for row in payload.get("environments", [])}
-            self.reply(200, {"profiles": [{
-                "name": name, "result": "NOT RUN",
-                "detail": observed.get(role, {}).get("reason", "The protected runtime service is unavailable."),
-            } for role, name in (("cloud", "Cloud Hermes"), ("local", "Local Hermes"))]})
+            verified = bool(payload.get("checkedAt") and not payload.get("incident"))
+            findings = []
+            for role, name in (("cloud", "Cloud Hermes"), ("local", "Local Hermes")):
+                row = observed.get(role, {})
+                gateway = "Verified" if row.get("gatewayReady") else "Waiting for verification" if row.get("running") else "Stopped"
+                findings.append({"name": name, "result": "PASS" if verified and row else "FAIL" if payload.get("incident") else "NOT RUN",
+                                 "detail": f"Container identity, network and mounts verified. Gateway {gateway.lower()}." if verified and row
+                                 else row.get("reason", "The protected runtime service is unavailable.")})
+            if verified:
+                publication = payload.get("publication", {}).get("status")
+                findings.extend([
+                    {"name": "Local Safe", "result": "PASS", "detail": "The verified Cloud container has no Safe mount."},
+                    {"name": "Library publication", "result": "PASS" if publication == "fresh" else "WARN",
+                     "detail": "The read-only Library copy is current." if publication == "fresh" else "Refresh publication status and review the Library copy in Agents."},
+                ])
+            self.reply(200, {"profiles": findings})
         elif self.path == "/api/inventory":
             try:
                 self.reply(200, inventory.scan(self.server.workspace.home, self.server.workspace.state,
