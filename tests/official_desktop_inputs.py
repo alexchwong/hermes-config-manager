@@ -1,5 +1,8 @@
-"""Check availability of the official Desktop inputs on a disposable runner."""
+"""Check availability and integrity of official Desktop inputs on a disposable runner."""
 
+import argparse
+import base64
+import hashlib
 import json
 import platform
 import re
@@ -25,7 +28,34 @@ def request(url, method="GET"):
     }), timeout=45)
 
 
+def verify_linux(package, version, metadata):
+    import yaml
+
+    document = yaml.safe_load(metadata)
+    assert document["version"] == version.removeprefix("v"), "The stable feed and release versions differ."
+    filename = urlsplit(package).path.rsplit("/", 1)[1]
+    files = [entry for entry in document["files"] if entry["url"] in {package, filename}]
+    assert len(files) == 1, "The stable feed did not identify one official package."
+    expected_digest = base64.b64decode(files[0]["sha512"], validate=True)
+    expected_size = files[0]["size"]
+    assert len(expected_digest) == 64 and type(expected_size) is int and 0 < expected_size <= 2 * 1024**3
+    digest = hashlib.sha512()
+    size = 0
+    with request(package) as response:
+        while chunk := response.read(1 << 20):
+            size += len(chunk)
+            if size > expected_size:
+                raise ValueError("The package exceeds the stable feed's reviewed size.")
+            digest.update(chunk)
+    if size != expected_size or digest.digest() != expected_digest:
+        raise ValueError("Package bytes differ from the official stable feed.")
+    print(f"Verified official Linux package ({size} bytes) against the matched release entry.")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-linux", action="store_true")
+    args = parser.parse_args()
     with request(API) as response:
         release = json.load(response)
     system = platform.system()
@@ -51,6 +81,8 @@ def main():
         if filename not in metadata or not re.search(r"(?m)^\s*sha512:\s*\S+\s*$", metadata):
             raise ValueError("The official stable feed did not include the package name and SHA-512 metadata.")
         print("Official Linux release metadata available", flush=True)
+        if args.verify_linux:
+            verify_linux(package, release["tag_name"], metadata)
     with request(package, method="HEAD") as response:
         print(f"Official package available at {response.url}, bytes {response.headers.get('Content-Length')}")
 

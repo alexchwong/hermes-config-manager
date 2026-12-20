@@ -55,7 +55,7 @@ def exercise(browser, fixture, width):
             "name": "note.md", "mimeType": "text/markdown", "buffer": b"# Synthetic heading updated\n",
         })
         page.get_by_role("button", name="Confirm upload", exact=True).click()
-        replace = page.get_by_role("button", name="Confirm replacement", exact=True)
+        replace = page.get_by_role("button", name="Replace", exact=True)
         expect(replace).to_be_visible()
         fixture.broker.preflight = delay_library
         replace.click()
@@ -93,16 +93,18 @@ def exercise(browser, fixture, width):
         assert Path(download.value.path()).read_bytes() == b"# In the Safe\n"
         assert (fixture.directory / "library/note.md").read_bytes().startswith(b"# Synthetic heading")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        (fixture.directory / "safe" / "Archive").mkdir()
+        (fixture.directory / "safe" / "Archive" / "2026").mkdir(parents=True)
         if width < 650:
             page.get_by_role("button", name="Back to explorer").click()
         page.get_by_role("button", name="Refresh", exact=True).click()
         page.get_by_role("treeitem", name="note.md", exact=True).click()
         page.get_by_role("button", name="Move to…").click()
-        page.get_by_role("combobox", name="Destination").select_option("Archive")
+        picker = page.get_by_role("group", name="Destination folders")
+        picker.get_by_role("button", name="Expand Archive", exact=True).press("Enter")
+        picker.get_by_role("button", name="2026", exact=True).press("Enter")
         page.get_by_role("button", name="Move here", exact=True).click()
         expect(page.get_by_text("note.md · Moved", exact=True)).to_be_visible()
-        assert (fixture.directory / "safe/Archive/note.md").read_bytes() == b"# In the Safe\n"
+        assert (fixture.directory / "safe/Archive/2026/note.md").read_bytes() == b"# In the Safe\n"
         assert not (fixture.directory / "safe/note.md").exists()
     finally:
         release.set()

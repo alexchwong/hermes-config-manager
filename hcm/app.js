@@ -1776,13 +1776,14 @@
     return body;
   }
 
-  function fileRows(state, path = "", level = 1) {
+  function fileRows(state, path = "", level = 1, expanded = state.expanded, foldersOnly = false) {
     const listed = state.folders.get(path)?.entries || [];
     return listed.flatMap(entry => {
+      if (foldersOnly && !entry.directory) return [];
       const key = fileJoin(path, entry.name);
       const row = { ...entry, path: key, level };
-      return entry.directory && state.expanded.has(key)
-        ? [row, ...fileRows(state, key, level + 1)] : [row];
+      return entry.directory && expanded.has(key)
+        ? [row, ...fileRows(state, key, level + 1, expanded, foldersOnly)] : [row];
     });
   }
 
@@ -1955,6 +1956,7 @@
         op.ticket = null;
         renderFileBrowser();
         if (result.environment === "recovery-required") {
+          op.recovery = true;
           op.message = "The file was saved. Review the affected writer in Agents before another upload.";
           break;
         }
@@ -1985,19 +1987,21 @@
     if (!items.length) return;
     previewJob?.abort();
     filePreview = null;
-    fileOperation = { store, type: "move", stage: "review", destination, items, results: [], index: 0 };
+    fileOperation = { store, type: "move", stage: "review", destination, items, results: [], index: 0,
+      openFolders: new Set([""]), refreshPaths: new Set() };
     renderFileBrowser();
     if (destination !== undefined) {
       const target = await selectDestination(destination);
       if (target && fileOperation?.destination === destination) await runMove();
     } else {
-      explorer?.querySelector('[data-fs="cancel"]')?.focus();
+      explorer?.querySelector('[data-fs="destination"]')?.focus();
     }
   }
 
   async function selectDestination(path) {
     const op = fileOperation, state = fileStores.get(op.store);
-    const row = fileRows(state).find(entry => entry.path === path && entry.directory);
+    const row = [...fileRows(state), ...fileRows(state, "", 1, op.openFolders, true)]
+      .find(entry => entry.path === path && entry.directory);
     op.destination = path;
     op.folderRef = null;
     op.message = "";
@@ -2023,6 +2027,7 @@
     op.stage = "working";
     renderFileBrowser();
     const snapshots = new Set([op.destination]);
+    op.refreshPaths = snapshots;
     const encoder = new TextEncoder();
     while (op.index < op.items.length && !op.stop) {
       const batch = [], start = op.index;
@@ -2044,7 +2049,7 @@
           throw Object.assign(Error("The move result is unknown. Check both locations."), { uncertain: true });
         for (const result of reply.results) {
           const row = batch[result.index];
-          op.results.push([row.path, result.outcome[0].toUpperCase() + result.outcome.slice(1)]);
+          op.results.push([row.path, result.outcome[0].toUpperCase() + result.outcome.slice(1), result.reason]);
           if (result.reason) op.message = result.reason;
           if (result.outcome === "moved") {
             state.selected.delete(row.path);
@@ -2056,6 +2061,7 @@
         op.index += batch.length;
         renderFileBrowser();
         if (reply.environment === "recovery-required") {
+          op.recovery = true;
           op.message = "Review the affected writer in Agents. Completed moves have been kept.";
           break;
         }
@@ -2073,15 +2079,66 @@
     renderFileBrowser();
   }
 
+  async function revealOriginal(path) {
+    const op = fileOperation, store = op.store, state = fileStores.get(store);
+    const parents = path.split("/").slice(0, -1);
+    for (let depth = 0; depth <= parents.length; depth++) {
+      const parent = parents.slice(0, depth).join("/");
+      state.expanded.add(parent);
+      await loadFolder(store, parent);
+      if (fileOperation !== op || tab !== filesTab) return;
+    }
+    const index = fileRows(state).findIndex(row => row.path === path);
+    if (index === -1) {
+      op.message = "The original is no longer visible. Check the source folder before making another change.";
+      renderFileBrowser();
+      return;
+    }
+    closeFileOperation(true);
+    state.selected = new Set([path]);
+    state.active = path;
+    explorer.querySelector(".hc-explorer-tree").scrollTop = (index + 1) * rowHeight;
+    renderFileBrowser();
+    drawFileRows(path);
+  }
+
+  function closeFileOperation(showTree = false) {
+    const type = fileOperation.type;
+    fileOperation = null;
+    if (showTree) explorer.classList.remove("hc-preview-open");
+    renderFileBrowser();
+    explorer.querySelector(type === "move" ? '[data-fs="move"]' : '[name="hcmFile"]')?.focus();
+  }
+
   const fileButton = (name, action, image = "", attrs = "", variant = "") =>
     '<button class="hc-btn ' + variant + '" data-fs="' + action + '" ' + attrs + '>' +
       (image ? icon(image) : "") + esc(name) + '</button>';
 
+  function renderDestinationPicker(op, state) {
+    const rows = [{ path: "", name: stores[op.store], level: 0 },
+      ...fileRows(state, "", 1, op.openFolders, true)];
+    return '<div class="hc-destination-tree" role="group" aria-label="Destination folders">' + rows.map(row => {
+      const open = op.openFolders.has(row.path);
+      const path = 'data-folder="' + esc(row.path) + '"';
+      const unavailable = op.items.some(item => item.directory &&
+        (row.path === item.path || row.path.startsWith(item.path + "/")));
+      const expanded = ' aria-expanded="' + open + '"';
+      const issue = open ? state.folders.get(row.path)?.error : "";
+      return '<div class="hc-destination-row" style="--depth:' + row.level + '">' +
+        fileButton((open ? "Collapse " : "Expand ") + row.name, "destination-toggle", open ? "down" : "right",
+          path + expanded + ' aria-label="' + esc((open ? "Collapse " : "Expand ") + row.name) + '"', "hc-folder-toggle") +
+        fileButton(row.name, "destination", "folder", path + ' aria-pressed="' +
+          (op.destination === row.path) + '"' + (unavailable ? " disabled" : "")) +
+        '</div>' + (issue ? '<p role="status">' + esc(issue) + '</p>' : '');
+    }).join("") + '</div>';
+  }
+
   function renderFileOperation() {
     const op = fileOperation;
-    const dialog = explorer.querySelector(".hc-file-operation");
-    dialog.hidden = !op;
-    if (!op) { dialog.innerHTML = ""; return; }
+    const panel = explorer.querySelector(".hc-file-operation");
+    panel.hidden = !op;
+    if (!op) { panel.innerHTML = ""; return; }
+    const focused = panel.contains(document.activeElement) ? document.activeElement.dataset : null;
     const state = fileStores.get(op.store);
     const cancel = fileButton("Cancel", "cancel");
     const stop = fileButton("Stop remaining", "stop");
@@ -2092,30 +2149,52 @@
     if (op.stage === "review") {
       title = isUpload ? "Upload to " + label : "Move within " + stores[op.store];
       content = isUpload
-        ? '<ul>' + op.files.map(file => "<li>" + esc(file.name) + "</li>").join("") + '</ul>'
-        : '<label>Destination<select aria-label="Destination" name="moveDestination">' +
-          '<option value="" ' + (op.destination === undefined ? 'selected disabled' : 'disabled') + '>Choose a folder</option>' +
-          ["", ...fileRows(state).filter(row => row.directory).map(row => row.path)].map(path =>
-            '<option value="' + esc(path || "/") + '" ' + (op.destination === path ? "selected" : "") + '>' + esc(path || stores[op.store] + " /") + '</option>').join("") + '</select></label>' +
-          '<p>' + esc(label) + ' · ' + op.items.length + ' selected</p>' +
+        ? '<ul class="hc-transfer-list">' + op.files.map(file => '<li><span>' + esc(file.name) +
+          '</span><strong>' + file.size.toLocaleString() + ' bytes</strong></li>').join("") + '</ul>' +
+          '<p class="hc-transfer-info">Files go to the store root. Review each existing file separately.</p>'
+        : '<ul class="hc-transfer-list">' + op.items.map(item => '<li>' + esc(item.path) + '</li>').join("") +
+          '</ul><h3>Move to…</h3>' + renderDestinationPicker(op, state) +
+          '<p>' + esc(op.destination === undefined ? "Choose a destination folder." : label) + '</p>' +
           '<p>Existing references may stop working after a move.</p>';
       buttons = (isUpload ? fileButton("Confirm upload", "start-upload", "up", "", "hc-primary")
         : fileButton("Move here", "start-move", "folder", op.folderRef ? "" : "disabled", "hc-primary")) + cancel;
     } else if (op.stage === "conflict") {
-      title = "Replace file in " + label + "?";
-      content = '<p>' + esc(op.files[op.index].name) + ' already exists. Replace applies to this file only.</p>';
-      buttons = fileButton("Confirm replacement", "replace", "check", "", "hc-primary") + fileButton("Skip", "skip") + stop;
+      title = "Upload to " + label;
+      content = '<p>' + op.results.filter(([, outcome]) => outcome === "Saved").length + ' of ' +
+        op.files.length + ' uploaded · Waiting for your decision</p>';
+      buttons = fileButton("Replace", "replace", "check") + fileButton("Skip", "skip", "", "", "hc-primary") + stop;
     } else {
       title = op.stage === "done" ? "Transfer results" : isUpload ? "Uploading to " + label : "Moving to " + label;
       content = "";
       buttons = op.stage === "done" ? fileButton("Close", "cancel") : stop;
     }
     if (op.stage !== "review") {
-      content += '<ul>' + op.results.map(([name, outcome]) => '<li>' + esc(name) + ' · ' + esc(outcome) + '</li>').join("") +
-        pending.map(row => '<li>' + esc(row.name) + ' · ' + (op.stage === "done" ? 'Unstarted' : 'Pending') + '</li>').join("") + '</ul>';
+      content += '<ul class="hc-transfer-list">' + op.results.map(([name, outcome, reason]) =>
+        '<li><span>' + esc(name) + ' · ' + esc(outcome) + (reason ? '<small>' + esc(reason) + '</small>' : '') +
+        '</span>' + (!isUpload && outcome === "Skipped" && op.stage === "done"
+          ? fileButton("Show original", "original", "folder", 'data-original="' + esc(name) + '"') : '') + '</li>').join("") +
+        pending.map((row, index) => {
+          const conflict = op.stage === "conflict" && index === 0;
+          return '<li' + (conflict ? ' class="hc-transfer-conflict"' : '') + '><span>' + esc(row.name) + '</span><strong>' +
+            (conflict ? 'Already exists' : op.stage === "done" ? 'Unstarted' : 'Waiting') + '</strong></li>';
+        }).join("") + '</ul>';
+      if (op.stage === "conflict") content += '<h3>Replace ' + esc(label + op.files[op.index].name) +
+        '?</h3><p>Replace overwrites this file. Skip keeps the existing copy.</p>';
     }
     if (op.message) content += '<p role="alert">' + esc(op.message) + '</p>';
-    dialog.innerHTML = '<h2>' + esc(title) + '</h2>' + content + '<div class="hc-actions">' + buttons + '</div>';
+    if (op.recovery) buttons = fileButton("Review recovery in Agents", "recovery") + buttons;
+    if (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain")) {
+      buttons = fileButton(isUpload ? "Refresh destination" : "Refresh both folders", "refresh-transfer") + buttons;
+    }
+    const html = '<h2 id="hc-transfer-heading">' + esc(title) + '</h2>' + content +
+      '<div class="hc-actions">' + buttons + '</div>';
+    if (panel.innerHTML === html) return;
+    const scroll = panel.scrollTop;
+    panel.innerHTML = html;
+    panel.scrollTop = scroll;
+    if (focused) [...panel.querySelectorAll("[data-fs]")].find(button =>
+      button.dataset.fs === focused.fs && button.dataset.folder === focused.folder &&
+      button.dataset.original === focused.original)?.focus({ preventScroll: true });
   }
 
   function drawFileRows(focusPath) {
@@ -2159,6 +2238,8 @@
     const previousFocus = document.activeElement?.dataset.path;
     const storeChanged = explorer.dataset.store !== currentStore;
     explorer.dataset.store = currentStore;
+    explorer.classList.toggle("hc-transfer-open", !!fileOperation);
+    explorer.querySelector(".hc-explorer-left").inert = !!fileOperation;
     explorer.style.setProperty("--tree-share", state.split + "%");
     explorer.querySelector(".hc-file-tabs").innerHTML = ["safe", "library"].map(key =>
       fileButton(stores[key], "store", key === "safe" ? "lock" : "cloud",
@@ -2178,6 +2259,7 @@
     const activeFolder = state.folders.get(state.active);
     const text = filePreview?.text;
     const pane = explorer.querySelector(".hc-file-preview");
+    pane.hidden = !!fileOperation;
     pane.innerHTML = '<div class="hc-file-path">' + esc(stores[currentStore] + " / " + state.active) +
       (filePreview?.format ? '<small>' + (filePreview.format === "plain" ? "Plain text" : "Markdown") + '</small>' : '') +
       '</div>' + '<div class="hc-preview-body">' +
@@ -2226,8 +2308,23 @@
         drawFileRows(state.active);
       }
       if (kind === "cancel" && fileOperation?.stage !== "working") {
-        fileOperation = null;
+        closeFileOperation();
+      }
+      if (kind === "destination") void selectDestination(action.dataset.folder);
+      if (kind === "destination-toggle") {
+        const path = action.dataset.folder, open = fileOperation.openFolders;
+        if (open.has(path)) open.delete(path);
+        else {
+          open.add(path);
+          if (!state.folders.get(path)?.entries) void loadFolder(currentStore, path);
+        }
         renderFileBrowser();
+      }
+      if (kind === "original") void revealOriginal(action.dataset.original);
+      if (kind === "recovery") void move(1);
+      if (kind === "refresh-transfer") {
+        const op = fileOperation;
+        void Promise.all((op.type === "upload" ? [""] : [...op.refreshPaths]).map(path => loadFolder(op.store, path)));
       }
       if (["start-upload", "replace", "skip"].includes(kind)) void runUpload(kind);
       if (kind === "stop") {
@@ -2238,10 +2335,6 @@
     });
     explorer.addEventListener("change", event => {
       if (event.target.name === "hcmFile") beginUpload([...event.target.files]);
-      if (event.target.name === "moveDestination" && fileOperation?.type === "move") {
-        const path = event.target.value === "/" ? "" : event.target.value;
-        void selectDestination(path);
-      }
     });
     tree.addEventListener("keydown", event => {
       if (fileOperation) return;
@@ -2331,7 +2424,11 @@
       } else showFileNotice("Drop ordinary computer files into the selected store, or move a selection within that store.");
       endDrag();
     });
-    explorer.addEventListener("keydown", event => { if (event.key === "Escape") endDrag(); });
+    explorer.addEventListener("keydown", event => {
+      if (event.key !== "Escape") return;
+      if (fileOperation?.stage === "review") closeFileOperation();
+      else if (fileDrag) endDrag();
+    });
     const divider = explorer.querySelector(".hc-explorer-divider");
     function resize(share) {
       const state = fileStores.get(currentStore);
@@ -2356,12 +2453,13 @@
     return '<section class="hc-files" aria-label="File Browser">' +
       '<div class="hc-explorer-toolbar"><div class="hc-file-tabs" role="group" aria-label="File stores"></div>' +
       '<div class="hc-explorer-actions hc-actions"></div></div>' +
-      '<p class="hc-explorer-info" role="status"></p><section class="hc-file-operation" hidden aria-label="Transfer review"></section>' +
+      '<p class="hc-explorer-info" role="status"></p>' +
       '<div class="hc-explorer-split"><div class="hc-explorer-left"><header>Explorer' +
       fileButton("Refresh", "refresh", "scan") + '</header><div class="hc-explorer-tree" role="tree" aria-label="Store files" aria-multiselectable="true"><div></div></div></div>' +
       '<div class="hc-explorer-divider" role="separator" tabindex="0" aria-label="Resize explorer" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="65" aria-valuenow="37"></div>' +
       '<div class="hc-explorer-right">' + fileButton("Back to explorer", "back", "back") +
-      '<section class="hc-file-preview" aria-label="File preview"></section></div></div></section>';
+      '<section class="hc-file-preview" aria-label="File preview"></section>' +
+      '<section class="hc-file-operation" aria-labelledby="hc-transfer-heading" hidden></section></div></div></section>';
   }
 
   function render() {

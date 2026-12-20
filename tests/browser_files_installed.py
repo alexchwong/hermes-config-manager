@@ -67,7 +67,7 @@ def exercise(page, address, stored_name=None):
     def put(heading, button):
         upload.set_input_files({"name": name, "mimeType": "text/markdown",
                                 "buffer": f"# {heading}\n".encode()})
-        if button == "Confirm replacement":
+        if button == "Replace":
             page.get_by_role("button", name="Confirm upload", exact=True).click()
         with page.expect_response(lambda response: "/api/files/upload?" in response.url) as result:
             page.get_by_role("button", name=button, exact=True).click()
@@ -94,7 +94,7 @@ def exercise(page, address, stored_name=None):
             check(f"{label} original")
             interrupt_upload(url, store, name)
             check(f"{label} original")
-            put(f"{label} replacement", "Confirm replacement")
+            put(f"{label} replacement", "Replace")
         check(f"{label} replacement")
         print(f"PASS {label} bytes through installed service", flush=True)
 

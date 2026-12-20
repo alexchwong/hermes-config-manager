@@ -1120,16 +1120,59 @@ body {
   overflow-wrap: anywhere;
 }
 #hcm-studio .hc-file-operation {
-  padding: 14px 18px;
-  border: 1px solid var(--edge);
-  border-radius: 10px;
-  background: light-dark(#fff, #182328);
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  overflow-wrap: anywhere;
 }
-#hcm-studio .hc-file-operation ul {
+#hcm-studio .hc-file-operation h2 {
+  margin-block: 0 12px;
+}
+#hcm-studio .hc-transfer-list {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
   max-height: 200px;
   overflow: auto;
-  overflow-wrap: anywhere;
-  padding-inline-start: 20px;
+}
+#hcm-studio .hc-transfer-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+#hcm-studio .hc-transfer-list strong {
+  flex-shrink: 0;
+}
+#hcm-studio .hc-transfer-info,
+#hcm-studio .hc-transfer-conflict {
+  background: light-dark(#fff4df, #40301c);
+  border-radius: 6px;
+}
+#hcm-studio .hc-transfer-info {
+  padding: 10px;
+  background: light-dark(#e7f0ff, #1c344d);
+}
+#hcm-studio .hc-transfer-open .hc-explorer-left {
+  opacity: .55;
+}
+#hcm-studio .hc-destination-row {
+  display: flex;
+  align-items: center;
+  padding-inline-start: min(calc(16px * var(--depth)), 36%);
+}
+#hcm-studio .hc-destination-row .hc-folder-toggle {
+  padding-inline: 7px;
+}
+#hcm-studio .hc-folder-toggle {
+  font-size: 0;
+}
+#hcm-studio .hc-destination-row [aria-pressed="true"] {
+  border-color: var(--accent);
+  background: light-dark(#e7f0ff, #1c344d);
 }
 #hcm-studio .hc-explorer-right > [data-fs="back"] {
   display: none;
@@ -1150,6 +1193,13 @@ body {
     display: none;
   }
   #hcm-studio .hc-preview-open .hc-explorer-right {
+    display: flex;
+  }
+  #hcm-studio .hc-transfer-open .hc-explorer-left,
+  #hcm-studio .hc-transfer-open [data-fs="back"] {
+    display: none;
+  }
+  #hcm-studio .hc-transfer-open .hc-explorer-right {
     display: flex;
   }
   #hcm-studio .hc-explorer-right > [data-fs="back"] {

@@ -30,20 +30,27 @@ jobs:
           df -h /var/lib/docker
           image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
           docker pull "$image"
-          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" version
+          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" --version
           docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --help
           docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" model --help
           docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
             cd /opt/hermes
-            for source in gateway/run_api.py gateway/platforms/api_server.py gateway/run.py; do
+            for source in gateway/run_api.py gateway/platforms/api_server.py gateway/run.py gateway/config.py hermes_cli/__init__.py; do
               if test -f "$source"; then
-                grep -E -n "start_gateway_api|HERMES_.*API|API_SERVER_|/api/ws|/api/profiles" "$source" || true
+                printf "\n--- %s ---\n" "$source"
+                grep -E -n "start_gateway_api|webapp|HERMES_.*API|API_SERVER_|/api/ws|/api/profiles|__version__" "$source" || true
               fi
             done
           '
       - name: Check official release and package availability
         if: always()
         run: python tests/official_desktop_inputs.py
+      - name: Verify the Linux package against the official stable feed
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          python -m venv "$RUNNER_TEMP/hcm-release-probe"
+          "$RUNNER_TEMP/hcm-release-probe/bin/pip" install 'PyYAML==6.0.3'
+          "$RUNNER_TEMP/hcm-release-probe/bin/python" tests/official_desktop_inputs.py --verify-linux
   loopback:
     runs-on: ubuntu-24.04
     env:
