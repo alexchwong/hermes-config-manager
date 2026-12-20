@@ -120,9 +120,9 @@ int wmain(int argc, wchar_t** argv) {
         caps.Capabilities = capability;
         restrictNetwork(caps.AppContainerSid, address.S_un.S_addr);
         SIZE_T size = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
         start.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, size);
-        check(InitializeProcThreadAttributeList(start.lpAttributeList, 1, 0, &size), "attributes");
+        check(InitializeProcThreadAttributeList(start.lpAttributeList, 2, 0, &size), "attributes");
         check(UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
                                         &caps, sizeof(caps), nullptr, nullptr), "capabilities");
         start.StartupInfo.cb = sizeof(start);
@@ -136,7 +136,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!job) command += L" descendant";
     auto run = [&](const wchar_t* exe, std::wstring line, wchar_t* environment, bool desktop) {
         PROCESS_INFORMATION child{};
-        check(CreateProcessW(exe, line.data(), nullptr, nullptr, FALSE, flags | CREATE_UNICODE_ENVIRONMENT, environment, L"C:\\Windows",
+        check(CreateProcessW(exe, line.data(), nullptr, nullptr, desktop, flags | CREATE_UNICODE_ENVIRONMENT, environment, L"C:\\Windows",
                              &start.StartupInfo, &child), "create suspended");
         if (job) check(AssignProcessToJobObject(job, child.hProcess), "assign job");
         HANDLE token;
@@ -189,17 +189,29 @@ int wmain(int argc, wchar_t** argv) {
             add(L"TEMP=C:\\hcm-session");
             add(L"TMP=C:\\hcm-session");
             add(L"USERPROFILE=C:\\hcm-session");
-            // Electron cannot open the Windows NUL device in this AppContainer. Do not grant device access.
+            // Electron cannot open NUL here. Pass only empty input and a disposable output file.
+            SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+            HANDLE streams[] = {
+                CreateFileW(L"C:\\hcm-probe\\input", GENERIC_READ, FILE_SHARE_READ, &sa, CREATE_NEW, 0, nullptr),
+                CreateFileW(L"C:\\hcm-probe\\output", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_NEW, 0, nullptr)
+            };
+            check(streams[0] != INVALID_HANDLE_VALUE && streams[1] != INVALID_HANDLE_VALUE, "private stdio");
+            start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            start.StartupInfo.hStdInput = streams[0];
+            start.StartupInfo.hStdOutput = start.StartupInfo.hStdError = streams[1];
+            check(UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                            streams, sizeof(streams), nullptr, nullptr), "only stdio handles");
             result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --no-sandbox --no-stdio-init "
                          L"--user-data-dir=C:\\hcm-session\\desktop --disable-crash-reporter "
-                         L"--enable-logging --log-file=C:\\hcm-session\\client.log", env.data(), true);
-            {
-                std::ifstream log(L"C:\\hcm-session\\client.log");
-                std::string line;
-                for (int i = 0; i < 20 && std::getline(log, line); ++i) {
-                    if (line.find("FATAL") != std::string::npos || line.find("ERROR") != std::string::npos)
-                        fprintf(stderr, "%.300s\n", line.c_str());
-                }
+                         L"--enable-logging=stderr", env.data(), true);
+            CloseHandle(streams[0]);
+            CloseHandle(streams[1]);
+            std::ifstream log(L"C:\\hcm-probe\\output");
+            std::string line;
+            for (int i = 0; i < 40 && std::getline(log, line); ++i) {
+                if (line.find("FATAL") != std::string::npos || line.find("ERROR") != std::string::npos ||
+                    line.find("Error:") != std::string::npos || line.find("failed") != std::string::npos)
+                    fprintf(stderr, "Client diagnostic: %.300s\n", line.c_str());
             }
         }
     }
