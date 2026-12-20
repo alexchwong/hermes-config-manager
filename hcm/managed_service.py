@@ -664,6 +664,48 @@ def paused_writer_reference(guard, binding, role):
     return None
 
 
+def cloud_setup_reference(guard):
+    observed = []
+    for role in managed_runtime.ROLES:
+        item = guard.runtime.role(role, guard.expected["image"])
+        state = item["State"]
+        observed.append((role, item["Id"], state["Pid"], state["StartedAt"], state["Running"], state["Paused"]))
+    home = guard.runtime.cloud_home()
+    fingerprint = managed_runtime.cloud_policy_fingerprint(home)
+    return managed_guard.reference(["cloud-provider", guard.expected, observed, fingerprint])
+
+
+def configure_cloud(reviewed):
+    config = owner_configuration()
+    if (int(os.environ.get("SUDO_UID", "0")) != config["owner"] or not sys.stdin.isatty()
+            or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
+        raise PermissionError("Review Cloud provider setup from the verified owner terminal.")
+    runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
+    with descriptor(STATE, DIRECTORY) as state:
+        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        guard = managed_guard.Guard(runtime, STATE, installed_files())
+        if (guard.blocked or pending_maintenance() or
+                managed_guard.inventory(runtime, installed_files()) != guard.expected or
+                cloud_setup_reference(guard) != reviewed):
+            raise PermissionError("Cloud setup or the running environment changed. Rescan before continuing.")
+        subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
+        guard.check()
+        home = runtime.cloud_home()
+        try:
+            subprocess.run([
+                managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "run", "--rm", "-it",
+                "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--user", f"{managed_runtime.AGENT[0]}:{managed_runtime.AGENT[1]}",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
+                "--mount", f"type=bind,src={home},dst=/opt/data",
+                "--mount", f"type=bind,src={managed_runtime.POLICY / 'cloud'},dst=/etc/hermes,readonly",
+                "--env", "HOME=/opt/data", "--entrypoint", managed_runtime.GATEWAY, managed_runtime.IMAGE, "model",
+            ], env=managed_runtime.ENGINE_ENV, check=True)
+        finally:
+            guard.check()
+            start_after_review()
+
+
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *, recover_writer=False):
     if source is not None and role != "local":
         raise PermissionError("LM Studio and llmster are reserved for Local Hermes. Remove any former Cloud binding in Agents.")
@@ -778,13 +820,18 @@ class RunningModel:
         self.target = None
         self.desktop = None
         self.gateway_token = None
+        self.cloud_fingerprint = None
 
     def close(self):
-        self.work.close()
-        self.desktop = None
-        self.gateway_token = None
-        self.approval = None
-        self.target = None
+        try:
+            self.work.close()
+        finally:
+            self.desktop = None
+            self.gateway_token = None
+            self.approval = None
+            self.target = None
+            self.role = None
+            self.cloud_fingerprint = None
 
     def halt(self, identity):
         if not managed_guard.halt([identity]):
@@ -794,36 +841,96 @@ class RunningModel:
         state = current["State"]
         return self.approval == (current["Id"], state["Pid"], state["StartedAt"])
 
-    def start(self):
-        if not MODEL_ROUTE.exists():
-            return
-        record = managed_guard.private_record(MODEL_ROUTE)
-        if not record["enabled"] or record["role"] != "local":
-            return
-        self.role = record["role"]
+    def observed(self):
+        boundary = self.guard.expected
+        return {role: self.guard.runtime.role(role, boundary["image"]) for role in managed_runtime.ROLES}
+
+    def plan(self, role, observed=None):
+        current = observed if observed is not None else self.observed()
+        record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
+        identities = {name: (item["Id"], *(item["State"].get(field) for field in ("Pid", "StartedAt", "Running", "Paused")))
+                      for name, item in current.items()}
+        fingerprint = None
+        provider = None
+        notes = None
+        if current[role]["Config"]["Cmd"] != managed_runtime.GATEWAY_ARGS:
+            notes = "Review the compatible runtime migration in Agents to enable the gateway listener."
+        elif current[role]["State"].get("Paused"):
+            notes = "Review paused writer recovery in Agents."
+        elif role == "local" and (not record or not record["enabled"] or record["role"] != "local"):
+            notes = "Review the Local model connection before launching."
+        elif role == "cloud":
+            if record and record["enabled"] and record["role"] == "cloud":
+                provider = "blocked"
+            else:
+                try:
+                    fingerprint, provider = self.guard.runtime.cloud_provider()
+                except (OSError, ValueError, managed_runtime.RuntimeRefused):
+                    provider = "invalid"
+            notes = {
+                "blocked": "Cloud cannot use LM Studio or llmster. Configure an allowed provider in Hermes.",
+                "invalid": "Cloud provider routing could not be verified. Review the Cloud configuration before launching.",
+            }.get(provider)
+        active = [name for name, item in current.items() if item["State"]["Running"]]
+        if len(active) > 1 or (active and (active[0] != self.role or not self.approved(current[active[0]]))):
+            notes = "The active roles could not be reconciled. Review the protection incident in Agents."
+        reference = (managed_guard.reference([role, model_reference(self.guard.expected, record), identities, fingerprint])
+                     if notes is None else None)
+        other = active[0] if len(active) == 1 and active[0] != role else None
+        switch = managed_guard.reference(["switch", reference, other]) if reference and other else None
+        return {"actionReference": reference, "switchReference": switch, "switchFrom": other,
+                "launchReason": notes, "providerState": provider}, record, fingerprint
+
+    def start(self, role, record, cloud_fingerprint=None):
+        self.role = role
         try:
-            self.open(record)
-            self.reason = "The approved model route is available."
+            if role == "local":
+                self.open(record)
+                self.reason = "The approved Local model route is available."
+            else:
+                self.open_cloud(cloud_fingerprint)
+                self.reason = "The managed Cloud gateway is running."
         except (OSError, RuntimeError, ValueError, KeyError):
             self.close()
-            self.reason = "The approved model process, loaded model or contained route could not be verified. Check the local server and loaded model in Models, then review the route again."
+            self.reason = "Could not verify the selected Hermes workload. Rescan Agents and review the model or provider before retrying."
+            raise
 
-    def open(self, record):
-        role = self.role
-        if role != "local" or record["role"] != "local":
+    def open_cloud(self, fingerprint):
+        runtime = self.guard.runtime
+        if fingerprint is None or managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != fingerprint:
+            raise PermissionError("Cloud provider settings changed after review.")
+        self.gateway_token = provision_gateway_token("cloud")
+        identity = self.guard.expected["roles"]["cloud"]
+        self.work.callback(self.halt, identity)
+        managed_runtime.run_engine("start", identity, timeout=90)
+        item = runtime.role("cloud", self.guard.expected["image"])
+        state = item["State"]
+        if item["Id"] != identity or not state["Running"] or not state["Pid"]:
+            raise managed_runtime.RuntimeRefused("The reviewed Cloud process did not start.")
+        if managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != fingerprint:
+            raise PermissionError("Cloud provider settings changed during startup.")
+        self.cloud_fingerprint = fingerprint
+        self.approval = (identity, state["Pid"], state["StartedAt"])
+
+    def local_target(self, record):
+        if record["role"] != "local":
             raise PermissionError("The approved model channel is available to Local Hermes only.")
         guard = self.guard
-        policy = json.loads(policy_paths()[role].read_bytes())
+        policy = json.loads(policy_paths()["local"].read_bytes())
         evidence = record["evidence"]
         model = evidence["model"]
-        profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), role)
-        if policy != managed_inference.policy(role, model, profiles, policy["kanban"]["dispatch_profiles"]):
+        profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), "local")
+        if policy != managed_inference.policy("local", model, profiles, policy["kanban"]["dispatch_profiles"]):
             raise PermissionError("The configured model policy differs from the reviewed route. Review the current model source and approve the intended route again.")
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
-            self.target = managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
-                                                              record["secret"], record["pairing"], expected=evidence)
-        else:
-            self.target = managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"])
+            return managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
+                                                        record["secret"], record["pairing"], expected=evidence)
+        return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"])
+
+    def open(self, record):
+        role, guard = self.role, self.guard
+        model = record["evidence"]["model"]
+        self.target = self.local_target(record)
         self.work.callback(self.target.close)
         identity = guard.expected["roles"][role]
         channel_path = policy_paths()[role].with_name("model.sock")
@@ -860,22 +967,65 @@ class RunningModel:
                 time.sleep(0.25)
         self.approval = (identity, state["Pid"], state["StartedAt"])
 
-    def desktop_gateway(self, role, *, start):
+    def desktop_gateway(self, role, *, start, reference=None, switch=None):
         with self.guard.lock:
-            if self.guard.blocked or role != self.role or self.approval is None:
-                raise PermissionError("The selected contained environment is unavailable. Complete setup or recovery in Agents before connecting the model.")
             if start:
                 self.guard.check()
-                if self.gateway_token is None:
-                    raise PermissionError("Review the compatible runtime migration in Agents to enable the gateway listener.")
-                if self.desktop is None:
-                    self.desktop = managed_desktop.Gateway(self.approval, self.gateway_token)
-                self.desktop.start()
+                plan, record, fingerprint = self.plan(role)
+                running = self.role == role and self.approval is not None
+                if (not plan["actionReference"] or (not running and reference != plan["actionReference"])
+                        or (reference is not None and reference != plan["actionReference"])
+                        or plan["switchReference"] != switch):
+                    raise PermissionError(plan["launchReason"] or "The observed role changed. Review the new launch or switch.")
+                if not running:
+                    if self.approval is not None:
+                        if role == "local":
+                            self.local_target(record).close()
+                        self.close()
+                        self.guard.check()
+                    self.start(role, record, fingerprint)
+                try:
+                    if self.gateway_token is None:
+                        raise PermissionError("Review the compatible runtime migration in Agents to enable the gateway listener.")
+                    if self.desktop is None:
+                        self.desktop = managed_desktop.Gateway(self.approval, self.gateway_token)
+                    self.desktop.start()
+                except (OSError, ValueError, RuntimeError):
+                    if not running:
+                        self.close()
+                    raise
+            if self.guard.blocked or role != self.role or self.approval is None:
+                raise PermissionError("No verified Desktop session for this environment.")
             if self.desktop is None or not self.desktop.ready:
                 raise PermissionError("Start Desktop for the selected environment first.")
             return self.desktop
 
+    def stop_reference(self, role):
+        if role == self.role and self.approval is not None:
+            item = self.guard.runtime.role(role, self.guard.expected["image"])
+            if item["State"]["Running"] and self.approved(item):
+                return managed_guard.reference(["stop", self.guard.expected, role, self.approval, item["State"]["Paused"]])
+        return None
+
+    def stop(self, role, reference):
+        with self.guard.lock:
+            self.guard.check()
+            if not reference or reference != self.stop_reference(role):
+                raise PermissionError("The running role changed. Rescan Agents before confirming Stop.")
+            self.close()
+            self.guard.check()
+
     def check(self):
+        if self.role == "cloud" and self.cloud_fingerprint is not None:
+            try:
+                item = self.guard.runtime.role("cloud", self.guard.expected["image"])
+                if (not item["State"]["Running"] or not self.approved(item)
+                        or managed_runtime.cloud_policy_fingerprint(self.guard.runtime.cloud_home()) != self.cloud_fingerprint):
+                    self.close()
+                    self.reason = "Cloud settings changed. Review the provider before launching again."
+            except (OSError, ValueError, RuntimeError):
+                self.close()
+                self.reason = "Cloud settings could not be verified. Review the provider in Agents."
         if self.target is not None:
             try:
                 role = self.guard.runtime.role(self.role, self.guard.expected["image"])
@@ -935,6 +1085,10 @@ def serve():
                 folder_issue = True
 
     def status():
+        with guard.lock:
+            return read_status()
+
+    def read_status():
         if guard.blocked:
             reason = "Both Hermes homes, Library and Safe may have been exposed. Stop using both environments, revoke potentially exposed credentials, review stored files and restore protection before confirming the incident review."
             return {"incident": managed_guard.incident_reference(guard),
@@ -942,6 +1096,7 @@ def serve():
                                       "ready": False, "reason": reason} for role in managed_runtime.ROLES]}
         guard.check()
         evidence = runtime.status()
+        observed = model.observed()
         evidence["checkedAt"] = guard.checked
         evidence["reference"] = managed_guard.reference(guard.expected)
         evidence["folderIssue"] = folder_issue
@@ -957,10 +1112,12 @@ def serve():
         root = managed_runtime.verify_daemon(configuration["owner"])
         for row in evidence["environments"]:
             role = row["environment"]
+            row.update(model.plan(role, observed)[0])
+            row["stopReference"] = model.stop_reference(role)
             profiles, reference = dispatch_target(runtime, root, role, guard.expected)
             if sorted(profiles) != row["profiles"]:
                 raise PermissionError("Profiles changed during the scan. Refresh Agents, check the current selection and approve a new plan.")
-            if role == model.role and binding and binding["enabled"]:
+            if role == "local" and binding and binding["enabled"] and binding["role"] == role:
                 row["reason"] = model.reason
                 row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
                 row["modelConfigured"] = True
@@ -971,6 +1128,13 @@ def serve():
             if role == "cloud" and binding and binding["role"] == "cloud" and binding["enabled"]:
                 row["modelConfigured"] = True
                 row["reason"] = "Cloud startup is blocked by a former LM Studio or llmster binding. Review model stop to revoke it."
+            if role == "cloud" and row["providerState"] == "absent":
+                row["reason"] = "No provider configured. Cloud Desktop is available. Configure a provider in Hermes before using inference."
+            if role == "cloud":
+                try:
+                    row["providerReference"] = cloud_setup_reference(guard)
+                except (OSError, ValueError, managed_runtime.RuntimeRefused):
+                    pass
             row["credentials"] = []
             for name in profiles:
                 try:
@@ -999,7 +1163,6 @@ def serve():
         stores = session.enter_context(runtime.stores())
         session.callback(model.close)
         if not guard.blocked:
-            model.start()
             guard.approved_running = model.approved
             for files in stores.values():
                 files.discard_interrupted_uploads()
@@ -1015,7 +1178,7 @@ def serve():
                         raise managed_runtime.RuntimeRefused("The protected store identity changed. Stop changes. Preserve the protected records and review service recovery with your administrator.")
 
         desktop = session.enter_context(managed_desktop.Broker(
-            managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway))
+            managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
         desktop_thread.start()
         session.callback(desktop_thread.join)
@@ -1059,7 +1222,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "rollback",
-                                              "model-bind", "model-stop", "recover-writer"))
+                                              "model-bind", "model-stop", "recover-writer", "cloud-provider"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
     parser.add_argument("--profiles")
@@ -1101,6 +1264,8 @@ def main():
             maintain(str(args.owner_state), args.environment, json.loads(args.keys), args.profile)
         elif args.operation == "remove-profile" and args.owner_state and args.environment and args.profile:
             maintain(str(args.owner_state), args.environment, remove_profile=args.profile)
+        elif args.operation == "cloud-provider" and args.owner_state:
+            configure_cloud(str(args.owner_state))
         elif args.operation == "model-bind" and args.owner_state and args.environment:
             if args.environment != "local":
                 raise PermissionError("LM Studio and llmster are reserved for Local Hermes.")

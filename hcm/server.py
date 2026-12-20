@@ -6,6 +6,7 @@ import json
 import fcntl
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -260,15 +261,37 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             if not isinstance(request, dict):
                 raise ValueError("Expected a JSON object. Reload HCM and submit the form again.")
-            if self.path == "/api/managed/desktop":
+            if self.path == "/api/managed/desktop/stop":
+                role, reference = request.get("environment"), request.get("reference")
+                if (role not in ("cloud", "local") or set(request) != {"environment", "reference"}
+                        or not isinstance(reference, str) or not re.fullmatch(r"[0-9a-f]{64}", reference)):
+                    raise ValueError("Review the running environment before confirming Stop.")
+                from hcm.desktop_client import open_gateway
+                connection, result = open_gateway(role, "stop", managed_files.owner_token(self.server.workspace.state),
+                                                  action={"actionReference": reference})
+                connection.close()
+                process = self.server.desktop_processes.get(role)
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                self.reply(200, result)
+            elif self.path == "/api/managed/desktop":
                 role = request.get("environment")
-                if role not in ("cloud", "local") or set(request) != {"environment"} or self.server.desktop is None:
+                refs = {"actionReference", "switchReference"}
+                if (role not in ("cloud", "local") or request.keys() - ({"environment"} | refs)
+                        or self.server.desktop is None):
                     raise ValueError("Choose an environment and configure the official Hermes Agent Desktop package.")
+                args = [sys.executable, "-m", "hcm.desktop_client", str(self.server.workspace.state),
+                        role, str(self.server.desktop)]
+                for key, flag in (("actionReference", "--action-reference"), ("switchReference", "--switch-reference")):
+                    if key in request:
+                        value = request[key]
+                        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+                            raise ValueError("Rescan and review the current environment before launching.")
+                        args.extend((flag, value))
                 current = self.server.desktop_processes.get(role)
                 if current is None or current.poll() is not None:
                     self.server.desktop_processes[role] = subprocess.Popen(
-                        [sys.executable, "-m", "hcm.desktop_client", str(self.server.workspace.state),
-                         role, str(self.server.desktop)], stdin=subprocess.DEVNULL, start_new_session=True)
+                        args, stdin=subprocess.DEVNULL, start_new_session=True)
                 self.reply(202, {"status": "launching"})
             elif self.path in ("/api/agents/create/plan", "/api/agents/create/apply",
                              "/api/agents/tooling/plan", "/api/agents/tooling/apply"):

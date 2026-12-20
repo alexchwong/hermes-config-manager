@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import stat
 from socketserver import ThreadingMixIn, UnixStreamServer
 import struct
 import threading
+from urllib.parse import urlsplit
 
 from hcm.managed_files import UnixConnection
 from hcm.model_channel import ModelHandler, VerifiedLoopback
@@ -18,6 +20,69 @@ from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorMode
 from hcm.publication import descriptor
 
 PORT = 1123
+
+
+def cloud_provider_state(settings):
+    """Classify provider settings without resolving credentials or sending a request."""
+    if not isinstance(settings, dict):
+        return "invalid"
+    configured = False
+    route_names = {"model", "provider", "name", "alias", "base_url", "api_base", "endpoint", "url"}
+    route_blocks = {"model", "providers", "custom_providers", "fallback_model", "fallback_providers",
+                    "auxiliary", "named_models", "model_profiles"}
+
+    def check(value, field=""):
+        nonlocal configured
+        if isinstance(value, dict):
+            for key, value in value.items():
+                if not isinstance(key, str):
+                    return "invalid"
+                if key.casefold().replace("-", "").replace("_", "").replace(" ", "") in {"lmstudio", "llmster"}:
+                    return "blocked"
+                result = check(value, key.casefold())
+                if result:
+                    return result
+        elif isinstance(value, list):
+            for item in value:
+                result = check(item, field)
+                if result:
+                    return result
+        elif isinstance(value, str) and field in route_names | route_blocks | {"default"} and value.strip():
+            route = value.strip()
+            if "${" in route or any(ord(char) < 32 for char in route):
+                return "invalid"
+            normalized = re.sub(r"[^a-z0-9]", "", route.casefold().removeprefix("custom:"))
+            if normalized in {"lmstudio", "llmster"} or re.match(r"(?i)^(lm[-_ ]?studio|llmster)[/:]", route):
+                return "blocked"
+            if "://" in route or field in {"base_url", "api_base", "endpoint", "url"}:
+                try:
+                    endpoint = urlsplit(route)
+                    host = (endpoint.hostname or "").rstrip(".").lower()
+                    port = endpoint.port
+                except ValueError:
+                    return "invalid"
+                if endpoint.scheme not in {"http", "https"} or not host or endpoint.username or endpoint.password or endpoint.fragment:
+                    return "invalid"
+                local = host in {"localhost", "host.docker.internal", "gateway.docker.internal"} or host.endswith(".localhost")
+                try:
+                    ip = ipaddress.ip_address(host)
+                    local |= ip.is_loopback or ip.is_private or ip.is_unspecified
+                except ValueError:
+                    pass
+                if (local and port in {PORT, 1234, 12431}) or host == "lmstudio.ai" or host.endswith(".lmstudio.ai"):
+                    return "blocked"
+            if route.casefold() not in {"auto", "inherit", "none", "default", "unbound"}:
+                configured = True
+        return None
+
+    for field in route_blocks.intersection(settings):
+        value = settings[field]
+        if value is not None and not isinstance(value, (str, dict, list)):
+            return "invalid"
+        verdict = check(value, field)
+        if verdict:
+            return verdict
+    return "configured" if configured else "absent"
 
 
 def policy(role, model, profiles, dispatch):

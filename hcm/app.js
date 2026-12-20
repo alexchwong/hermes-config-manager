@@ -1110,12 +1110,24 @@
 
   let managedAgentRelease;
   const desktopLaunches = new Set();
+  let switchReview = null;
+  let stopReview = null;
 
-  async function openManagedDesktop(role) {
+  async function openManagedDesktop(role, evidence = {}, switched = false) {
     if (desktopLaunches.has(role)) return;
+    if (evidence.switchReference && !switched) {
+      switchReview = { role, evidence };
+      render();
+      return;
+    }
+    switchReview = null;
     desktopLaunches.add(role);
     try {
-      await api("managed/desktop", { environment: role });
+      await api("managed/desktop", {
+        environment: role,
+        ...(evidence.actionReference ? { actionReference: evidence.actionReference } : {}),
+        ...(switched ? { switchReference: evidence.switchReference } : {}),
+      });
       toast("Hermes Desktop is launching. Waiting for the verified gateway session.");
       const deadline = Date.now() + 180000;
       while (Date.now() < deadline) {
@@ -1144,22 +1156,48 @@
     ];
     const selected = roles.find(([role]) => role === focus) || roles[0];
     const record = evidence.environments?.find(({environment}) => environment === selected[0]);
+    const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
     const rows = roles.map(([role, name, sub]) => {
       const observed = evidence.environments?.find(({environment}) => environment === role);
-      return item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn",
-        observed?.ready ? "Ready" : observed?.modelReady ? "Model ready" : "Blocked");
+      const readiness = observed?.paused ? "Paused" : observed?.running ? "Running" :
+        observed?.providerState === "absent" ? "No provider" : observed?.actionReference ? "Ready" :
+          observed?.modelReady ? "Model ready" : "Setup required";
+      const launch = (data.managedDesktop && observed?.actionReference && !evidence.incident
+        ? actions(btn((observed.running ? "Open " : "Launch ") + name,
+          () => openManagedDesktop(role, observed), "desktop", role === "local" ? "hc-primary" : "hc-blue")) : "");
+      return section(item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn", readiness) +
+        (observed?.launchReason ? desc(observed.launchReason) : "") + launch +
+        (role === "cloud" && observed?.providerReference ? actions(reviewBtn("Configure provider", "managed", {
+          operation: "cloud-provider", environment: "cloud", reference: observed.providerReference,
+        }, "wrench")) : ""));
     });
+    const switching = switchReview ? section(heading("Switch to " + names[switchReview.role],
+      names[switchReview.evidence.switchFrom] + " will stop. Its Desktop and active work will disconnect.") +
+      actions(primary("Confirm switch", () => openManagedDesktop(switchReview.role, switchReview.evidence, true), "check"),
+        btn("Cancel", () => { switchReview = null; render(); }))) : "";
+    const stopping = stopReview ? section(heading("Stop " + names[stopReview.role],
+      "Active Hermes work will stop and Desktop will disconnect. Files and model settings are kept.") +
+      actions(primary("Confirm stop", async () => {
+        const { role, reference } = stopReview;
+        stopReview = null;
+        await api("managed/desktop/stop", { environment: role, reference });
+        await move(1, 0, role);
+      }, "stop"), btn("Cancel", () => { stopReview = null; render(); }))) : "";
     return [
       list(rows.join("")) + actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "lock"),
         btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")),
-      title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+      switching + stopping + title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
         section(msg(record?.paused
           ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
           : record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
+        (record?.stopReference && !record.paused ? actions(btn("Stop " + selected[1], () => {
+          stopReview = { role: selected[0], reference: record.stopReference };
+          render();
+        }, "stop")) : "") +
         (record?.pausedWriterReference ? actions(reviewBtn("Review paused writer recovery", "managed", {
           operation: "recover-writer", reference: record.pausedWriterReference, environment: selected[0],
         }, "shield")) : "") +
-        (data.managedDesktop && record?.modelReady && !record.paused
+        (data.managedDesktop && record?.modelReady && !record.actionReference && !record.paused
           ? actions(btn("Open Hermes Desktop", () => openManagedDesktop(selected[0]), "desktop")) : "") +
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
         (evidence.modelReference && record && !record.paused && (selected[0] === "local" || record.modelConfigured) &&

@@ -184,8 +184,9 @@ class Gateway:
 class Broker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, owner, key, gateway):
+    def __init__(self, path, owner, key, gateway, stop):
         self.path, self.owner, self.key, self.gateway = path, owner, key, gateway
+        self.stop = stop
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(str(path), Handler)
         path.chmod(0o666)
@@ -220,11 +221,18 @@ class Handler(BaseRequestHandler):
         try:
             request = line(self.request)
             role = request.get("role")
-            if role not in ("cloud", "local") or set(request) != {"role", "operation", "key"}:
+            keys = {"role", "operation", "key"}
+            allowed = keys | {"actionReference", "switchReference"} if request.get("operation") in {"open", "stop"} else keys
+            if role not in ("cloud", "local") or not keys <= request.keys() <= allowed:
                 raise ValueError("Choose one Desktop environment.")
             if request["operation"] == "open" and token_matches(request["key"], self.server.key):
-                gateway = self.server.gateway(role, start=True)
+                gateway = self.server.gateway(role, start=True, reference=request.get("actionReference"),
+                                              switch=request.get("switchReference"))
                 reply(self.request, gateway.authorize())
+                return
+            if request["operation"] == "stop" and token_matches(request["key"], self.server.key):
+                self.server.stop(role, request.get("actionReference"))
+                reply(self.request, {"status": "stopped"})
                 return
             if request["operation"] == "status" and token_matches(request["key"], self.server.key):
                 try:

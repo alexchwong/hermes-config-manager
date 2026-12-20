@@ -76,6 +76,38 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None):
         assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0, "The reviewed binding was refused."
     finally:
         os.close(terminal)
+    active = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
+    assert not managed_runtime.inspect("container", active)["State"]["Running"], "Approval unexpectedly started Local Hermes."
+    activate_role(owner, "local")
+
+
+def activate_role(owner, role, *, switch=False, rejected=False):
+    # The ordinary owner uses the same protected observation and authorization
+    # used by the production Desktop launcher.
+    code = """
+import json, secrets, sys
+from pathlib import Path
+from hcm.desktop_client import open_gateway
+from hcm.managed_files import FileClient, owner_token
+state, role, switch = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "yes"
+with FileClient(state).request("GET", "/status?store=library&path=", secrets.token_urlsafe(32)) as response:
+    assert response.status == 200, response.status
+    info = json.load(response)
+entry = next(row for row in info["environments"] if row["environment"] == role)
+reference = entry.get("actionReference")
+assert reference, entry.get("launchReason")
+action = {"actionReference": reference}
+if switch:
+    assert entry["switchReference"]
+    action["switchReference"] = entry["switchReference"]
+connection, _ = open_gateway(role, "open", owner_token(state), action=action)
+connection.close()
+"""
+    state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
+    result = subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", code,
+                             str(state), role, "yes" if switch else "no"], check=not rejected, timeout=145)
+    if rejected:
+        assert result.returncode, "An unconfirmed switch unexpectedly activated the target role."
 
 
 def wait_until_stopped(identity):
@@ -159,6 +191,17 @@ def exercise(owner, identity, source, desktop=False):
                 if desktop:
                     from managed_desktop_e2e import exercise as verify_desktop
                     verify_desktop(owner, home / ".local/state/hermes-config-manager")
+                    cloud = managed_guard.private_record(STATE / "boundary.json")["roles"]["cloud"]
+                    activate_role(owner, "cloud", rejected=True)
+                    assert managed_runtime.inspect("container", identity)["State"]["Running"]
+                    assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
+                    activate_role(owner, "cloud", switch=True)
+                    assert not managed_runtime.inspect("container", identity)["State"]["Running"]
+                    assert managed_runtime.inspect("container", cloud)["State"]["Running"]
+                    activate_role(owner, "local", switch=True)
+                    assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
+                    assert managed_runtime.inspect("container", identity)["State"]["Running"]
+                    print("PASS confirmed switch Local → providerless Cloud → Local with only one running gateway", flush=True)
                 settings.write_text("4096")
                 wait_until_stopped(identity)
                 assert received.read_text() == marker + "\n"

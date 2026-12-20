@@ -23,7 +23,7 @@ PORT = 19119
 BWRAP = "/usr/bin/bwrap"
 
 
-def open_gateway(role, operation, key, *, confined=False):
+def open_gateway(role, operation, key, *, confined=False, action=None):
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         connection.settimeout(120 if operation == "open" else 15)
@@ -33,7 +33,7 @@ def open_gateway(role, operation, key, *, confined=False):
         overflow = int(Path("/proc/sys/kernel/overflowuid").read_text()) if confined else 0
         if peer(connection) not in (0, overflow):
             raise PermissionError("The managed Desktop service is outside the protected installation. Close Desktop and verify the protected service in Agents before reconnecting.")
-        reply(connection, {"role": role, "operation": operation, "key": key})
+        reply(connection, {"role": role, "operation": operation, "key": key, **(action or {})})
         result = line(connection)
         if "error" in result:
             raise PermissionError("The selected contained Desktop gateway is unavailable. Verify the selected environment and gateway in Agents before relaunching Desktop.")
@@ -165,7 +165,7 @@ def unpack(executable, directory):
     return bundle
 
 
-def launch_confined(state, role, bundle, directory):
+def launch_confined(state, role, bundle, directory, action=None):
     session = directory / "session"
     session.mkdir(mode=0o700)
     # Check the display before obtaining any authority or starting a runtime.
@@ -173,7 +173,7 @@ def launch_confined(state, role, bundle, directory):
     display_state.mkdir(mode=0o700)
     display_env = dict(os.environ)
     display = display_mounts(display_env, display_state)
-    connection, ticket = open_gateway(role, "open", owner_token(state))
+    connection, ticket = open_gateway(role, "open", owner_token(state), action=action)
     connection.close()
     env = managed_desktop_environment(session, role, PORT, ticket["token"], display_env)
     if env.get("WAYLAND_DISPLAY"):
@@ -198,7 +198,7 @@ def launch_confined(state, role, bundle, directory):
     return subprocess.run(command, env=env, check=False).returncode
 
 
-def launch(state, role, application, release=None):
+def launch(state, role, application, release=None, action=None):
     if os.geteuid() == 0 or not Path(BWRAP).is_file():
         raise PermissionError("Managed Desktop requires an ordinary Linux login and bubblewrap. Start HCM without sudo. If bubblewrap is missing, run sudo apt install bubblewrap in Ubuntu.")
     if release is None:
@@ -209,7 +209,7 @@ def launch(state, role, application, release=None):
         stage_application(Path(application), executable, release)
         extracted = directory / "unpack"
         extracted.mkdir(mode=0o700)
-        return launch_confined(state, role, unpack(executable, extracted), directory)
+        return launch_confined(state, role, unpack(executable, extracted), directory, action)
 
 
 def entry():
@@ -217,9 +217,13 @@ def entry():
     parser.add_argument("state", type=Path)
     parser.add_argument("role", choices=("cloud", "local"))
     parser.add_argument("app", type=Path)
+    parser.add_argument("--action-reference")
+    parser.add_argument("--switch-reference")
     args = parser.parse_args()
     try:
-        return launch(args.state, args.role, args.app)
+        action = {name: value for name, value in (("actionReference", args.action_reference),
+                                                  ("switchReference", args.switch_reference)) if value}
+        return launch(args.state, args.role, args.app, action=action)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         return 1

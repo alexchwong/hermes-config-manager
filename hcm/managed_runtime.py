@@ -4,6 +4,7 @@ from http.client import HTTPException
 from io import BytesIO
 from urllib.parse import quote
 import json
+import inspect as python_inspect
 import os
 from pathlib import Path
 import re
@@ -204,6 +205,96 @@ def installed_agent_version(container):
     return bundled_agent_version(bundle)
 
 
+def cloud_policy_fingerprint(home):
+    # Check directory identities and bounded config contents without following
+    # links supplied by a managed profile. No secret leaves the protected service.
+    with ExitStack() as stack:
+        root = stack.enter_context(descriptor(home, DIRECTORY))
+        profiles = []
+        try:
+            parent = stack.enter_context(descriptor("profiles", DIRECTORY, root))
+        except FileNotFoundError:
+            pass
+        else:
+            with os.scandir(parent) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= 500:
+                        raise RuntimeRefused("The Cloud profile list exceeds its inspection limit.")
+                    if entry.is_dir(follow_symlinks=False) and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", entry.name):
+                        profiles.append(entry.name)
+                    elif entry.is_symlink():
+                        raise RuntimeRefused("A Cloud profile is a symbolic link. Review the configuration in Agents.")
+        fingerprint = []
+        for name in ["", *sorted(profiles)]:
+            with ExitStack() as profile:
+                fd = profile.enter_context(descriptor(name, DIRECTORY, parent)) if name else root
+                files = []
+                for file in ("config.yaml", ".env", "auth.json"):
+                    try:
+                        stream = profile.enter_context(descriptor(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, fd))
+                    except FileNotFoundError:
+                        continue
+                    info = os.fstat(stream)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 1024**2:
+                        raise RuntimeRefused("Cloud provider settings cannot be verified. Review the managed Cloud home.")
+                    # ctime changes even when a writer restores the old mtime.
+                    files.append((file, info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns))
+                fingerprint.append((name, tuple(files)))
+        return tuple(fingerprint)
+
+
+CLOUD_REVIEW = """
+import contextlib
+import json
+import os
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit
+import ipaddress
+import re
+
+from hermes_cli.config import load_config_readonly, load_env, require_parseable_user_config, read_user_config_raw
+from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+PORT = 1123
+
+def review(names):
+    verdict = "absent"
+    for name in names:
+        home = Path("/opt/data") / "profiles" / name if name else Path("/opt/data")
+        scope = set_hermes_home_override(home)
+        try:
+            require_parseable_user_config()
+            raw = read_user_config_raw() or {}
+            effective = dict(load_config_readonly())
+            env = dict(os.environ) | load_env()
+            provider = env.get("HERMES_INFERENCE_PROVIDER", "")
+            additions = {"model": {"provider": provider}, "providers": [
+                {"base_url": value} for key, value in env.items()
+                if value and (key.endswith(("_BASE_URL", "_API_BASE", "_ENDPOINT"))
+                              or key in {"OLLAMA_HOST", "OPENAI_BASE_URL"})
+            ]}
+            checks = [cloud_provider_state(raw), cloud_provider_state(effective), cloud_provider_state(additions)]
+            if "blocked" in checks:
+                return "blocked"
+            if "invalid" in checks:
+                return "invalid"
+            # Upstream's default model/provider fields alone are not an owner configuration.
+            if checks[0] == "configured" or checks[2] == "configured":
+                verdict = "configured"
+        finally:
+            reset_hermes_home_override(scope)
+    return verdict
+
+try:
+    with contextlib.redirect_stdout(sys.stderr):
+        verdict = review(json.loads(sys.argv[1]))
+    print(verdict)
+except Exception:
+    print("invalid")
+"""
+
+
 class ManagedDocker:
     def __init__(self, owner, installation):
         if type(owner) is not int or owner <= 0 or not re.fullmatch(r"[0-9a-f]{32}", installation):
@@ -211,6 +302,32 @@ class ManagedDocker:
         self.owner = owner
         self.installation = installation
         self.agent_versions = {}
+        self.cloud_review = None
+
+    def cloud_home(self):
+        return self.volume(verify_daemon(self.owner), "cloud-home")
+
+    def cloud_provider(self):
+        from hcm.managed_inference import cloud_provider_state
+
+        home = self.cloud_home()
+        starting = cloud_policy_fingerprint(home)
+        if self.cloud_review is not None and self.cloud_review[0] == starting:
+            return self.cloud_review
+        names = [name for name, _ in starting]
+        verdict = run_engine(
+            "run", "--rm", "--network", "none", "--read-only", "--user", f"{AGENT[0]}:{AGENT[1]}",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
+            "--mount", f"type=bind,src={home},dst=/opt/data,readonly",
+            "--mount", f"type=bind,src={POLICY / 'cloud'},dst=/etc/hermes,readonly",
+            "--env", "HOME=/opt/data", "--entrypoint", "/opt/hermes/.venv/bin/python", IMAGE,
+            "-I", "-c", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
+            json.dumps(names), timeout=24,
+        ).decode("ascii").strip()
+        if verdict not in {"absent", "configured", "blocked", "invalid"} or cloud_policy_fingerprint(home) != starting:
+            raise RuntimeRefused("Cloud provider settings changed during review. Rescan Agents before activating Cloud.")
+        self.cloud_review = (starting, verdict)
+        return self.cloud_review
 
     def label(self):
         return f"{LABEL}={self.installation}"

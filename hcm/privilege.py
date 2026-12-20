@@ -333,6 +333,16 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
 
+    if operation == "cloud-provider":
+        if environment != "cloud" or not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):
+            raise ValueError("Rescan and review the Cloud provider configuration in Agents.")
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference]
+        return {**with_sudo([action], "Open Hermes provider settings in the private Cloud home."),
+                "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
+                "environment": environment, "target": "Cloud Hermes",
+                "warnings": ["The active managed environment will stop. Launch it explicitly after setup.",
+                             "The setup process has no network access. Review the provider status after closing the terminal."]}
+
     if operation in {"model-bind", "model-stop", "recover-writer"}:
         if operation == "model-bind" and environment != "local":
             raise ValueError("LM Studio and llmster are reserved for Local Hermes.")
@@ -893,7 +903,7 @@ def run(state, code):
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
             process = invoke([SUDO, "-n", "--", *action],
-                             capture=not stream_install and plan.get("operation") != "model-bind",
+                             capture=not stream_install and plan.get("operation") not in {"model-bind", "cloud-provider"},
                              stream_stdout=stream_managed, timeout=timeout)
             if process.returncode:
                 failure = "administrator-step"

@@ -43,6 +43,22 @@ class DesktopEnvironmentTest(unittest.TestCase):
                     managed_desktop_environment(directory, role, port, token, {})
 
 class LocalModelAuthorityTest(unittest.TestCase):
+    def test_cloud_provider_policy_checks_primary_fallback_and_aliases(self):
+        from hcm.managed_inference import cloud_provider_state
+
+        for settings in (
+            {"model": {"provider": "LM Studio"}},
+            {"fallback_providers": [{"provider": "llmster"}]},
+            {"custom_providers": [{"name": "other", "base_url": "http://127.0.0.1:1234/v1"}]},
+            {"auxiliary": {"vision": {"provider": "custom:LM-Studio"}}},
+        ):
+            with self.subTest(settings=settings):
+                self.assertEqual(cloud_provider_state(settings), "blocked")
+        self.assertEqual(cloud_provider_state({}), "absent")
+        self.assertEqual(cloud_provider_state({"model": {"provider": "ollama",
+                                                       "base_url": "http://127.0.0.1:11434/v1"}}), "configured")
+        self.assertEqual(cloud_provider_state({"model": {"base_url": "${UNRESOLVED}"}}), "invalid")
+
     def test_paused_writer_review_is_bound_to_the_observed_process(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
