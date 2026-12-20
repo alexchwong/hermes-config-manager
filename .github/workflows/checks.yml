@@ -313,6 +313,18 @@ jobs:
           wsl.exe --distribution Ubuntu-24.04 --user root --exec uname -r
           wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r | grep -qi wsl2; test -d /mnt/wslg; printf "[boot]\nsystemd=true\n" > /etc/wsl.conf'
           wsl.exe --terminate Ubuntu-24.04
+      - name: Verify native Windows client isolation prerequisites
+        id: boundary
+        continue-on-error: true
+        if: contains(github.event.head_commit.message, '[qualify native boundary]')
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          mkdir C:\hcm-probe
+          cl /std:c++17 /EHsc tests\windows_desktop_boundary.cpp /Fe:C:\hcm-probe\probe.exe || exit /b 1
+          icacls C:\hcm-probe /grant "*S-1-15-2-1:(OI)(CI)RX" /T || exit /b 1
+          echo marker > "%USERPROFILE%\hcm-host-marker.txt"
+          C:\hcm-probe\probe.exe "%USERPROFILE%\hcm-host-marker.txt"
       - name: Install WSL2 test dependencies and unpack the source
         id: wsl-setup
         run: |
@@ -346,8 +358,17 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $desktop = @()
+          if ('${{ contains(github.event.head_commit.message, '[qualify mixed versions]') }}' -eq 'true') {
+            $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
+            git fetch --depth=1 origin $baseline
+            git archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
+            $archive = (wsl.exe -d Ubuntu-24.04 -u root -- wslpath -a "$env:RUNNER_TEMP/hcm-baseline.tar").Trim()
+            wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
+            wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
+            $desktop += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline'
+          }
           if ('${{ contains(github.event.head_commit.message, '[qualify production desktop]') }}' -eq 'true') {
-            $desktop = @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
+            $desktop += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
           }
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
       - name: Stop the WSL2 distro and shut down its VM
@@ -366,3 +387,6 @@ jobs:
         timeout-minutes: 9
         shell: powershell
         run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
+      - name: Require successful native probe when selected
+        if: steps.boundary.outcome == 'failure'
+        run: throw 'Native Desktop isolation prerequisite failed'
