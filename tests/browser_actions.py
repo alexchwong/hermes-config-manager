@@ -214,6 +214,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             manage("build-essential")
             test("Install", "prerequisite", kind="compiler")
             click("Agents")
+            click("Manage")
             test("Review protected setup", "managed")
             test("Back up both environments", "managed", operation="backup", reference="c" * 64)
             test("Review service update", "managed", operation="update", reference="c" * 64)

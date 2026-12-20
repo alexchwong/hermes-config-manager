@@ -1,6 +1,8 @@
 """Launch the native Linux client with only its selected gateway reachable."""
 import argparse
 import base64
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import hmac
 from http.client import HTTPSConnection
@@ -139,6 +141,49 @@ def open_gateway(role, operation, key, *, confined=False, action=None):
     except BaseException:
         connection.close()
         raise
+
+
+@contextmanager
+def desktop_lock(state, role):
+    path = state / f"desktop-{role}.lock"
+    flags = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, 0o600), "rb") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("Verify the private Desktop session directory before launching.")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def desktop_removal_target(state):
+    directory = state / "desktop-packages"
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError("Check the private Desktop package directory before reviewing removal.")
+    with desktop_lock(state, "local") as local, desktop_lock(state, "cloud") as cloud:
+        if not (local and cloud):
+            raise PermissionError("Close managed Desktop before reviewing its removal.")
+    return [info.st_dev, info.st_ino]
+
+
+def retire_desktop(state, target, nonce):
+    if target is None:
+        return
+    with desktop_lock(state, "local") as local, desktop_lock(state, "cloud") as cloud:
+        directory = state / "desktop-packages"
+        info = directory.lstat()
+        destination = state / ("retired-desktop-" + nonce)
+        if (not (local and cloud) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or [info.st_dev, info.st_ino] != target or os.path.lexists(destination)):
+            raise PermissionError("The reviewed Desktop package changed. Close managed Desktop and review the remaining items.")
+        os.rename(directory, destination)
 
 
 def relay(role, application):
@@ -288,18 +333,22 @@ def launch_confined(state, role, bundle, directory, action=None):
 def launch(state, role, application, release=None, action=None):
     if os.geteuid() == 0 or not Path(BWRAP).is_file():
         raise PermissionError("Managed Desktop requires an ordinary Linux login and bubblewrap. Start HCM without sudo. If bubblewrap is missing, run sudo apt install bubblewrap in Ubuntu.")
-    if application is None:
-        application, release = installed_package(state)
-    elif release is None:
-        release = linux_desktop_release()
-    package_name(release)
-    with tempfile.TemporaryDirectory(prefix="desktop-", dir=state) as scratch:
-        directory = Path(scratch)
-        executable = directory / "Hermes.AppImage"
-        stage_application(Path(application), executable, release)
-        extracted = directory / "unpack"
-        extracted.mkdir(mode=0o700)
-        return launch_confined(state, role, unpack(executable, extracted), directory, action)
+    with desktop_lock(state, role) as acquired:
+        if not acquired:
+            print("Desktop is already open or starting for this environment.")
+            return 0
+        if application is None:
+            application, release = installed_package(state)
+        elif release is None:
+            release = linux_desktop_release()
+        package_name(release)
+        with tempfile.TemporaryDirectory(prefix="desktop-", dir=state) as scratch:
+            directory = Path(scratch)
+            executable = directory / "Hermes.AppImage"
+            stage_application(Path(application), executable, release)
+            extracted = directory / "unpack"
+            extracted.mkdir(mode=0o700)
+            return launch_confined(state, role, unpack(executable, extracted), directory, action)
 
 
 def entry():

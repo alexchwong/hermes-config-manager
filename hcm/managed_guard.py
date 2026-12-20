@@ -51,7 +51,7 @@ def fingerprint(files):
     return result
 
 
-def inventory(runtime, files):
+def retained_inventory(runtime, files):
     root = engine.verify_daemon(runtime.owner)
     image = runtime.image()
     stores = {}
@@ -59,13 +59,15 @@ def inventory(runtime, files):
         path = runtime.volume(root, key)
         with descriptor(path, DIRECTORY) as fd:
             stores[key] = engine.directory_identity(fd)
-    roles = {}
-    for name in engine.ROLES:
-        found = runtime.role(name, image)
-        roles[name] = found["Id"]
     return {"schema": 1, "installation": runtime.installation, "owner": runtime.owner,
             "image": image, "network": runtime.network(), "volumes": stores,
-            "roles": roles, "files": fingerprint(files)}
+            "files": fingerprint(files)}
+
+
+def inventory(runtime, files):
+    retained = retained_inventory(runtime, files)
+    retained["roles"] = {name: runtime.role(name, retained["image"])["Id"] for name in engine.ROLES}
+    return retained
 
 
 def halt(identities):

@@ -134,13 +134,14 @@ def prerequisite_plan(kind):
             raise ValueError("The package solver did not find an isolated removal of the selected prerequisite. Review dependencies in Ubuntu’s package manager before considering a manual change.")
         return {**with_sudo([[APT, *args]], f"Remove only the selected {package} package."),
                 "kind": kind, "target": package}
-    names = {"libatomic": "libatomic1", "compiler": "build-essential"}
+    names = {"libatomic": "libatomic1", "compiler": "build-essential", "bubblewrap": "bubblewrap"}
     if kind in names:
         name = names[kind]
         result = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
         if result.returncode == 0 and result.stdout == "installed":
             raise ValueError(f"{name} is already installed. Rescan prerequisites instead of reinstalling it.")
-        return {**with_sudo([[APT, "install", "-y", name]], f"Install the {name} package."), "kind": kind}
+        return {**with_sudo([[APT, "install", "-y", "--no-remove", name]], f"Install the {name} package."),
+                "kind": kind, "target": name}
     owner = pwd.getpwuid(os.getuid()).pw_name
     if not re.fullmatch("[a-z_][a-z0-9_-]{0,31}", owner):
         raise ValueError("The current Linux account name is unsupported for this operation. Ask your administrator to review the Ubuntu account name.")
@@ -310,7 +311,7 @@ def current_plan(state, plan):
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"), plan.get("port", ssh_setup.PORT))
     if plan.get("kind") in PACKAGE_REFRESH or plan.get("kind") in {
-        "linger", "libatomic", "compiler", "remove-linger",
+        "linger", "libatomic", "compiler", "bubblewrap", "remove-linger",
         "remove-libatomic", "remove-compiler",
     }:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
@@ -332,6 +333,30 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                  profile=None, keys=None, backup=None, *, model=None, generation=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
+
+    if operation in {"remove-managed", "resume-removal", "reinstall", "recover-transaction"}:
+        from hcm.desktop_client import desktop_removal_target
+
+        removal = operation in {"remove-managed", "resume-removal"}
+        installed = CODE / "hcm/managed_service.py"
+        entry = Path(__file__).resolve().with_name("managed_service.py") if operation in {"resume-removal", "reinstall"} else installed
+        action = ["/usr/bin/python3", "-I", str(entry), operation]
+        if operation == "remove-managed":
+            if not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):
+                raise ValueError("Rescan the protected installation before reviewing removal.")
+            action.append(reference)
+        elif operation == "reinstall":
+            action.append(str(state))
+        target = desktop_removal_target(state) if removal else None
+        effects = {
+            "remove-managed": "Remove the reviewed managed runtimes, system service and client. Keep both homes, all stores and a verified backup.",
+            "resume-removal": "Review the recorded identities and finish managed removal in the terminal.",
+            "reinstall": "Verify the retained volume identities and backup, then reinstall the protected service.",
+            "recover-transaction": "Review the interrupted operation and return to the recorded state in the terminal.",
+        }
+        return {**with_sudo([action], effects[operation]), "kind": "managed", "operation": operation,
+                "reference": reference, "nonce": nonce, "target": "Managed Hermes", "desktopTarget": target,
+                "settings": [*VOLUMES.values(), "Existing independent applications, Docker and models stay in place."]}
 
     if operation == "local-generation":
         from hcm.managed_inference import generation_settings
@@ -855,6 +880,9 @@ def run(state, code):
         verify_policy(plan)
         if current_plan(state, plan) != plan:
             raise ValueError("Target state changed during authentication. Rescan and approve a new plan.")
+        operation = plan.get("operation")
+        if plan["kind"] == "managed" and operation in {"remove-managed", "resume-removal"}:
+            write_record(state / "managed-retained.json", {"status": "removing"})
         if plan["kind"] == "wsl":
             payload = materialize_wsl(state, plan)
         elif plan["kind"] == "ssh":
@@ -915,13 +943,16 @@ def run(state, code):
                 migration_started = True
             if plan["kind"] == "ssh":
                 started = True
-            timeout = 3600 if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"} else 900
+            timeout = 3600 if operation in {"restore", "migrate-storage", "migrate-image", "remove-managed",
+                                            "resume-removal", "reinstall"} else 900
             stream_install = action[:2] == [APT, "install"]
             stream_managed = plan["kind"] == "managed" and plan.get("operation", "install") == "install"
+            interactive = operation in {"model-bind", "model-reconnect", "cloud-provider", "resume-removal",
+                                        "reinstall", "recover-transaction"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
             process = invoke([SUDO, "-n", "--", *action],
-                             capture=not stream_install and plan.get("operation") not in {"model-bind", "model-reconnect", "cloud-provider"},
+                             capture=not stream_install and not interactive,
                              stream_stdout=stream_managed, timeout=timeout)
             if process.returncode:
                 failure = "administrator-step"
@@ -958,6 +989,16 @@ def run(state, code):
                 message = "Credential removal verified for " + plan["target"] + "."
             if plan.get("operation") == "dispatch":
                 message = "Protected dispatch policy saved for " + plan["target"] + "."
+            if operation in {"remove-managed", "resume-removal"}:
+                from hcm.desktop_client import retire_desktop
+                retire_desktop(state, plan["desktopTarget"], plan["nonce"])
+                write_record(state / "managed-retained.json", {"status": "retained"})
+                message = "Managed software removed. Both homes, all stores and private backups are retained."
+            if operation == "reinstall":
+                (state / "managed-retained.json").unlink(missing_ok=True)
+                message = "Retained data verified and the protected service reinstalled. Review Desktop and model setup before launching."
+            if operation == "recover-transaction":
+                message = "The interrupted operation returned to the verified saved state. Both environments remain stopped."
             result.update(status="verified", message=message)
         elif plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)

@@ -99,7 +99,8 @@ reference = entry.get("actionReference")
 assert reference, entry.get("launchReason")
 action = {"actionReference": reference}
 if switch:
-    assert entry["switchReference"]
+    assert entry["switchReference"], [(item["environment"], item["running"], item.get("providerState"),
+                                      item.get("reason")) for item in info["environments"]]
     action["switchReference"] = entry["switchReference"]
 try:
     connection, result = open_gateway(role, "test-local" if operation == "test" else "open", owner_token(state), action=action)

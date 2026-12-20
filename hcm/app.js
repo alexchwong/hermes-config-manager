@@ -322,6 +322,8 @@
       previewJob?.abort();
       fileDrag = null;
     }
+    switchReview = null;
+    stopReview = null;
     tab = t;
     group = g;
     focus = id;
@@ -355,6 +357,7 @@
     if (route === "managed" && plan.operation === "recheck") return "REVIEWED";
     if (route === "managed" && plan.operation === "remove-profile") return plan.profile;
     if (route === "managed" && plan.operation === "restore") return "RESTORE";
+    if (route === "managed" && plan.operation === "remove-managed") return "REMOVE";
     if (route === "managed" && ["migrate-storage", "migrate-image"].includes(plan.operation)) return "MIGRATE";
     if (route === "docker-remove") return plan.package;
     if (route === "ssh-remove" && plan.package) return "openssh-server";
@@ -1132,17 +1135,26 @@
     switchReview = null;
     desktopLaunches.add(role);
     try {
-      await api("managed/desktop", {
+      const started = await api("managed/desktop", {
         environment: role,
         ...(evidence.actionReference ? { actionReference: evidence.actionReference } : {}),
         ...(switched ? { switchReference: evidence.switchReference } : {}),
       });
+      if (started.status === "already-open") {
+        toast("Desktop is already open for " + (role === "local" ? "Local" : "Cloud") + " Hermes.");
+        return;
+      }
       toast("Hermes Desktop is launching. Waiting for the verified gateway session.");
       const deadline = Date.now() + 180000;
       while (Date.now() < deadline) {
         const { status } = await api("managed/desktop/" + role);
         if (status === "connected") {
           toast("Hermes Desktop connected to " + (role === "local" ? "Local" : "Cloud") + " Hermes.");
+          if (tab === 1) {
+            delete detailCache[sectionRoute()];
+            await loadSection();
+            render();
+          }
           return;
         }
         if (["failed", "closed"].includes(status)) {
@@ -1155,6 +1167,73 @@
     } finally {
       desktopLaunches.delete(role);
     }
+  }
+
+  function agentsHome(evidence) {
+    const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
+    const manage = btn("Manage", () => choose("cloud"), "sliders", "hc-link");
+    if (!evidence.environments?.length || !data.managedDesktop && !evidence.incident) {
+      const verified = !!evidence.reference;
+      const setup = data.managedServiceInstalled ? "Check installation" : "Review installation";
+      const docker = data.parts.docker;
+      const steps = list(
+        item(focus, "Install Hermes", "Desktop included", "box", "accent", "", "", () => choose("", false)) +
+        item("inference", "On-device model", "Required for Local only", "cpu", "accent", "", "", go(2)) +
+        item("open", "Launch Hermes", "Check the installation first", "play", "accent", "", "", () => choose("cloud"))
+      );
+      const next = data.managedRetained === "removing"
+        ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield")
+        : data.managedRetained === "retained"
+          ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield")
+          : !data.clientIsolation
+        ? reviewBtn("Review bubblewrap installation", "prerequisite", { kind: "bubblewrap" }, "shield")
+        : verified
+          ? reviewBtn("Review Desktop installation", "desktop", {}, "download")
+          : docker?.status === "Not installed"
+            ? reviewBtn("Review Docker installation", "docker", {}, "shield")
+            : reviewBtn(setup, "managed", {}, "shield");
+      return split("<h1>Get Hermes running</h1>", actions(manage, btn("Rescan", scan, "scan", "hc-link")), "hc-head") +
+        `<div class="hc-setup-steps">${steps}<section class="hc-card hc-setup-review">` +
+        `<h2>${data.managedRetained === "retained" ? "Retained installation found" :
+          data.managedRetained === "removing" ? "Removal interrupted" :
+          verified ? "Prepare Hermes Desktop" : "Review installation"}</h2>` +
+        info(["Docker Engine", esc(docker?.compatibility || docker?.status || "Unknown")],
+          ["Managed Hermes", verified ? "Verified" : data.managedServiceInstalled ? "Check required" : "Missing"],
+          ["Hermes Desktop", esc(data.desktopVersion || "Official package required")],
+          ["Client isolation", data.clientIsolation ? "Ready" : "Install bubblewrap"]) +
+        msg("Existing independent software will stay in place.") + actions(next) + "</section></div>" +
+        actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "folder", "hc-link"),
+          btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
+    }
+    const active = evidence.environments.find(record => record.running);
+    const cards = Object.entries(names).map(([role, name]) => {
+      const record = evidence.environments.find(item => item.environment === role) || {};
+      const local = role === "local";
+      const ready = !evidence.incident && !!record.actionReference;
+      const label = record.desktopConnected ? "Show session" : (record.running ? "Open " : "Launch ") + name;
+      const state = evidence.incident ? "Incident" : record.desktopConnected ? "Already open" : record.paused ? "Paused" :
+        record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
+      const provider = record.providerReference && !evidence.incident
+        ? btn("Configure provider", () => preview("Configure provider", "managed", {
+          operation: "cloud-provider", environment: "cloud", reference: record.providerReference,
+        }), "terminal", "hc-link") : "";
+      return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
+        split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
+          status(state, ready ? local ? "good" : "blue" : "warn")) +
+        desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
+        (record.launchReason ? desc(record.launchReason) : "") +
+        actions(btn(label, () => record.desktopConnected
+          ? toast(name + " is already open. Switch to its Desktop window.") : openManagedDesktop(role, record),
+        "play", "hc-btn hc-primary hc-role-launch", ready || record.desktopConnected ? "" : "disabled")) +
+        split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
+          local ? btn("Model settings", go(2), "sliders", "hc-link") : provider) + "</section>";
+    });
+    const notice = evidence.incident ? "Both environments require a security review in Manage."
+      : active?.desktopConnected ? `${names[active.environment]} is running. Desktop is already open. Switch to its window to continue.`
+      : active?.running ? `${names[active.environment]} is running. Open it to reconnect Desktop.`
+      : "Choose one environment. Confirm a switch before HCM stops the current session.";
+    return split("<h1>Agents</h1>", manage, "hc-head") +
+      `<div class="hc-role-cards">${cards.join("")}</div>` + msg(notice);
   }
 
   function agents() {
@@ -1258,11 +1337,15 @@
             "managed", { operation: "restore", backup: entry.backup, reference: entry.reference }, "shield"))).join("")
         ) : "") +
         actions(reviewBtn("Review protected setup", "managed", {}, "shield"),
+          !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review interrupted maintenance", "managed", { operation: "recover-transaction" }, "shield") : "",
+          data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") : "",
+          data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") : "",
           evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "",
           evidence.reference && evidence.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: evidence.reference }, "shield") : "",
           evidence.reference ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "",
           evidence.incident ? reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield") : "",
           evidence.reference ? reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "shield") : "",
+          evidence.reference ? reviewBtn("Review removal", "managed", { operation: "remove-managed", reference: evidence.reference }, "remove") : "",
           btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan")),
     ];
   }
@@ -2665,6 +2748,12 @@
           "hc-banner" + (failed ? " hc-danger" : ""),
         )
       : "";
+    if (tab === 1 && !opened && !review && !switchReview && !stopReview) {
+      view.innerHTML = header + notice + '<main class="hc-agents-home">' +
+        agentsHome(detailCache[sectionRoute()] || {}) + '<div class="hc-error" role="alert"></div>' +
+        '<div class="hc-progress" role="status"></div></main>';
+      return;
+    }
     const name = tab === 2 ? "Model source" : tabs[tab];
     const total = Object.values(data.parts).filter((p) => p.status === "Installed").length;
     view.innerHTML =

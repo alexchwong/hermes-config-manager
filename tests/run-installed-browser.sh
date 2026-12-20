@@ -154,3 +154,22 @@ echo "PASS service identity drift revoked both stores until reviewed recovery"
 python3 tests/installed_maintenance.py --disposable
 HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop
 browser_test --verify "$fixture/created"
+
+# Remove only the verified managed software, then reconnect to the same volumes.
+removal=$(python3 - "$protected" <<'PYTEST'
+from pathlib import Path
+import sys
+from hcm.managed_guard import private_record, reference
+print(reference(private_record(Path(sys.argv[1]) / "boundary.json")))
+PYTEST
+)
+SUDO_UID=$(id -u "$owner") python3 -I "$service_dir/hcm/managed_service.py" remove-managed "$removal"
+test ! -e "/etc/systemd/system/$unit"
+test ! -e "$service_dir/hcm/managed_service.py"
+test -z "$(docker ps -aq --filter name='^/hcm-local-hermes$' --filter name='^/hcm-cloud-hermes$')"
+browser_test --expect-unavailable
+owner_state="$(getent passwd "$owner" | cut -d: -f6)/.local/state/hermes-config-manager"
+printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$PWD/hcm/managed_service.py' reinstall '$owner_state'" /dev/null
+test ! -e "$protected/retained.json"
+browser_test --verify "$fixture/created"
+echo "PASS reviewed managed removal and reinstall preserved the original stored bytes and backups"

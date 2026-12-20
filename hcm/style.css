@@ -260,6 +260,55 @@ body {
   min-width: 0;
   position: relative;
 }
+#hcm-studio .hc-agents-home {
+  padding: clamp(14px, 3vw, 30px);
+}
+#hcm-studio .hc-agents-home .hc-head .hc-actions {
+  margin: 0;
+}
+#hcm-studio :is(.hc-role-cards, .hc-setup-steps) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+#hcm-studio .hc-setup-steps {
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr);
+}
+#hcm-studio :is(.hc-role-card, .hc-setup-review) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: clamp(14px, 2vw, 22px);
+}
+#hcm-studio .hc-role-card .hc-stat {
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 10%, var(--paper));
+  padding: 4px 9px;
+}
+#hcm-studio .hc-role-card .hc-stat::before {
+  display: none;
+}
+#hcm-studio .hc-role-card .hc-actions {
+  margin: auto 0 0;
+  padding-top: 14px;
+}
+#hcm-studio .hc-role-card .hc-role-launch {
+  min-height: 48px;
+  font-size: 15px;
+}
+#hcm-studio .hc-role-cloud .hc-role-launch {
+  --solid: light-dark(#2555c7, #97baff);
+  --contrast: light-dark(white, #12234b);
+}
+#hcm-studio .hc-setup-steps .hc-list button {
+  min-height: 72px;
+}
+@container (max-width: 600px) {
+  #hcm-studio :is(.hc-role-cards, .hc-setup-steps) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 #hcm-studio .hc-list {
   padding: 5px;
 }

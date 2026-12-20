@@ -212,6 +212,7 @@ def exercise(browser, home, platform):
             click("Support")
             expect(page.get_by_text("Spawn agent", exact=True)).to_have_count(0)
             click("Agents")
+            click("Manage")
             expect(detail).to_contain_text("Cloud Hermes")
             select("Local Hermes")
             expect(detail).to_contain_text("Library copy read only and Safe read and write")

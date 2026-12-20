@@ -215,32 +215,45 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self.reply(409, {"error": "The selected model source could not be read. Check the model installation, then refresh Models and select the source again."})
         elif self.path in ("/api/managed/desktop/local", "/api/managed/desktop/cloud"):
+            from hcm.desktop_client import desktop_lock, open_gateway
+
             role = self.path.rsplit("/", 1)[1]
             process = self.server.desktop_processes.get(role)
-            status = "closed"
-            if process is not None:
-                if process.poll() is not None:
-                    status = "failed" if process.returncode else "closed"
-                else:
+            status = "failed" if process and process.poll() not in (None, 0) else "closed"
+            try:
+                with desktop_lock(self.server.workspace.state, role) as acquired:
+                    live = not acquired or (process is not None and process.poll() is None)
+                if live:
                     status = "launching"
-                    try:
-                        from hcm.desktop_client import open_gateway
-                        connection, state = open_gateway(role, "status", managed_files.owner_token(self.server.workspace.state))
-                        connection.close()
-                        if state.get("status") == "connected":
-                            status = "connected"
-                    except (OSError, ValueError):
-                        pass
+                    connection, state = open_gateway(role, "status", managed_files.owner_token(self.server.workspace.state))
+                    connection.close()
+                    if state.get("status") == "connected":
+                        status = "connected"
+            except (OSError, ValueError):
+                pass
             self.reply(200, {"status": status})
         elif self.path in ("/api/agents/dispatch", "/api/agents/privacy"):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
-            from hcm.desktop_client import installed_version
-            desktop_version = installed_version(self.server.workspace.state)
+            from hcm.confinement import private_text
+            from hcm.desktop_client import BWRAP, installed_version
+            from hcm.managed_service import UNIT_PATH
+            state = self.server.workspace.state
+            desktop_version = installed_version(state)
+            retained = None
+            try:
+                marker = json.loads(private_text(state / "managed-retained.json", 128)).get("status")
+                if marker in {"removing", "retained"}:
+                    retained = marker
+            except (OSError, AttributeError, ValueError):
+                pass
             self.reply(200, {
                 "platform": self.server.platform,
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
+                "clientIsolation": os.access(BWRAP, os.X_OK),
+                "managedServiceInstalled": UNIT_PATH.is_file(),
+                "managedRetained": retained,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
                 "defaultPath": str(self.server.workspace.home / "hermes-work"),
                 "pending": self.server.workspace.pending() + pending_operations(self.server.workspace.state),
@@ -289,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/managed/desktop":
                 role = request.get("environment")
                 refs = {"actionReference", "switchReference"}
-                from hcm.desktop_client import installed_version
+                from hcm.desktop_client import desktop_lock, installed_version, open_gateway
                 if (role not in ("cloud", "local") or request.keys() - ({"environment"} | refs)
                         or (self.server.desktop is None and installed_version(self.server.workspace.state) is None)):
                     raise ValueError("Choose an environment and configure the official Hermes Agent Desktop package.")
@@ -303,9 +316,20 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("Rescan and review the current environment before launching.")
                         args.extend((flag, value))
                 current = self.server.desktop_processes.get(role)
-                if current is None or current.poll() is not None:
+                with desktop_lock(self.server.workspace.state, role) as acquired:
+                    launching = not acquired or (current is not None and current.poll() is None)
+                if not launching:
                     self.server.desktop_processes[role] = subprocess.Popen(
                         args, stdin=subprocess.DEVNULL, start_new_session=True)
+                else:
+                    try:
+                        connection, result = open_gateway(role, "status", managed_files.owner_token(self.server.workspace.state))
+                        connection.close()
+                        if result.get("status") == "connected":
+                            self.reply(200, {"status": "already-open"})
+                            return
+                    except (OSError, ValueError):
+                        pass
                 self.reply(202, {"status": "launching"})
             elif self.path in ("/api/desktop/plan", "/api/desktop/apply"):
                 from hcm.desktop_client import install_package, installed_version
@@ -626,6 +650,8 @@ class Handler(BaseHTTPRequestHandler):
                     confirmation = "RESTORE" if plan["operation"] == "restore" else "MIGRATE"
                     if request.get("confirmation") != confirmation:
                         raise ValueError("Type the exact maintenance confirmation.")
+                if kind == "managed" and plan.get("operation") == "remove-managed" and request.get("confirmation") != "REMOVE":
+                    raise ValueError("Type REMOVE to confirm removal of the reviewed managed software.")
                 if kind == "docker-remove" and request.get("confirmation") != plan["package"]:
                     raise ValueError("Type the package name exactly to confirm removal.")
                 if kind == "ssh-remove" and plan["package"] and request.get("confirmation") != "openssh-server":

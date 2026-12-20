@@ -449,12 +449,14 @@ class ManagedDocker:
             arguments.extend(("--label", "io.hermes-config-manager.migration=" + transaction))
         run_engine(*arguments, image or IMAGE, *GATEWAY_ARGS)
 
-    def prepare(self):
+    def prepare(self, *, retained=False):
         root = verify_daemon(self.owner)
         image = self.image()
         existing = set(run_engine("volume", "ls", "--format", "{{.Name}}").decode().splitlines())
         for key, name in VOLUMES.items():
             if name not in existing:
+                if retained:
+                    raise RuntimeRefused("A retained volume is missing. Preserve the original data and review the backup before reinstalling.")
                 run_engine("volume", "create", "--driver", "local", "--label", self.label(), name)
             volume = self.volume(root, key)
             if key in {"library", "safe"}:
@@ -478,6 +480,8 @@ class ManagedDocker:
                         raise RuntimeRefused("The publication directory changed its owner or permissions. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         networks = set(run_engine("network", "ls", "--format", "{{.Name}}").decode().splitlines())
         if CLOUD_NETWORK not in networks:
+            if retained:
+                raise RuntimeRefused("The retained Cloud network is missing. Review the original installation before reinstalling.")
             run_engine("network", "create", "--driver", "bridge", "--label", self.label(), CLOUD_NETWORK)
         self.network()
         containers = set(run_engine("container", "ls", "--all", "--format", "{{.Names}}").decode().splitlines())

@@ -35,6 +35,7 @@ SYSTEMD = "/usr/bin/systemctl"
 CODE = Path("/usr/local/lib/hermes-config-manager")
 STATE = Path("/var/lib/hermes-config-manager")
 CONFIG = STATE / "owner.json"
+RETAINED = STATE / "retained.json"
 UNIT_PATH = Path("/etc/systemd/system") / SERVICE
 MODULES = ("managed_service", "managed_profiles", "managed_backup", "managed_guard", "managed_inference", "model_channel", "managed_runtime", "managed_files", "protected_engine", "publication", "store_files", "managed_desktop", "vendor_model")
 PREVIOUS_UNIT = f"""[Unit]
@@ -121,7 +122,7 @@ def publish_file(directory, name, data, mode, owner=(0, 0)):
             os.unlink(staged.name)
 
 
-def install(owner_state):
+def install(owner_state, *, reinstall=False):
     account = pwd.getpwuid(int(os.environ.get("SUDO_UID", "0")))
     if account.pw_uid <= 0:
         raise PermissionError("Run setup in the existing password-required terminal.")
@@ -159,7 +160,20 @@ def install(owner_state):
 
         runtime = managed_runtime.ManagedDocker(account.pw_uid, configuration["installation"])
         boundary = STATE / "boundary.json"
-        if boundary.exists():
+        retained = managed_guard.private_record(RETAINED) if RETAINED.exists() else None
+        if retained:
+            if not reinstall or not sys.stdin.isatty() or not retained["removed"]:
+                raise PermissionError("Review the retained installation before reinstalling the protected service.")
+            verify_retained(runtime, retained)
+            verify_removal_backup(retained)
+            print(f"Restore the protected service using the same two homes, three stores and private backup {retained['backup']}.")
+            if input("Type REINSTALL to confirm: ").strip() != "REINSTALL":
+                raise PermissionError("Reinstallation cancelled.")
+            verify_retained(runtime, retained)
+            no_volume_writers()
+        elif reinstall:
+            raise PermissionError("A completed managed removal could not be verified. Rescan the existing installation.")
+        elif boundary.exists():
             files = managed_guard.private_record(boundary)["files"]
             proposed = {str(UNIT_PATH if name == SERVICE else CODE / "hcm" / name): digest
                         for name, digest in digests(payload()).items()}
@@ -181,7 +195,7 @@ def install(owner_state):
             policy_dir = stack.enter_context(descriptor(path, DIRECTORY))
             if not boundary.exists():
                 publish_file(policy_dir, "config.yaml", json.dumps(policy, sort_keys=True).encode(), 0o644)
-        runtime.prepare()
+        runtime.prepare(retained=bool(retained))
         package = stack.enter_context(descriptor(CODE / "hcm", DIRECTORY))
         for module in MODULES:
             source = Path(__file__).with_name(module + ".py")
@@ -189,7 +203,14 @@ def install(owner_state):
         unit = stack.enter_context(descriptor(UNIT_PATH.parent, DIRECTORY))
         publish_file(unit, UNIT_PATH.name, UNIT.encode("utf-8"), 0o644)
         snapshot = managed_guard.inventory(runtime, installed_files())
-        if boundary.exists():
+        if retained:
+            verify_retained(runtime, retained)
+            worker = STATE / "copier.json"
+            worker.unlink(missing_ok=True)
+            managed_guard.durable_record(boundary, snapshot)
+            RETAINED.unlink()
+            os.fsync(state)
+        elif boundary.exists():
             if snapshot != managed_guard.private_record(boundary):
                 raise PermissionError("The previous installation changed during setup. Refresh Agents, check the current selection and approve a new plan.")
         else:
@@ -332,6 +353,106 @@ def no_volume_writers():
     for name in managed_runtime.VOLUMES.values():
         if managed_runtime.run_engine("container", "ls", "--filter", "volume=" + name, "--quiet").strip():
             raise PermissionError("A container still holds a protected storage mount. Close active clients, stop affected environments and wait for Library transfers to finish before maintenance.")
+
+
+def snapshot_installation(guard, roots):
+    with tempfile.TemporaryDirectory(dir=STATE) as directory:
+        metadata = Path(directory)
+        for path in [*installed_files(), STATE / "boundary.json", STATE / "profile-folders.json"]:
+            if path.exists():
+                name = path.parent.name + "-config.yaml" if path.name == "config.yaml" else path.name
+                (metadata / name).write_bytes(path.read_bytes())
+        return managed_backup.snapshot(STATE, {**roots, "installation": metadata}, guard.expected)
+
+
+def verify_retained(runtime, record):
+    paths = [CONFIG, *policy_paths().values()]
+    before = record["before"]
+    retained = {name: value for name, value in before.items() if name != "roles"}
+    retained["files"] = {str(path): before["files"][str(path)] for path in paths}
+    if managed_guard.retained_inventory(runtime, paths) != retained:
+        raise PermissionError("The retained data or ownership changed. Preserve the original installation and backup for review.")
+
+
+def verify_removal_backup(record):
+    name = record["backup"]
+    saved = managed_backup.backup_record(STATE, name)
+    if saved["boundary"] != record["before"]:
+        raise PermissionError("The retained backup belongs to a different installation.")
+    for key, expected in saved["digests"].items():
+        if managed_backup.tree_digest(STATE / "backups" / name / key) != expected:
+            raise PermissionError("The retained backup changed. Preserve it for review.")
+
+
+def remove_managed(reviewed=None):
+    config = owner_configuration()
+    if int(os.environ.get("SUDO_UID", "0")) != config["owner"]:
+        raise PermissionError("Run the reviewed removal from the original owner login.")
+    runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
+    with descriptor(STATE, DIRECTORY) as state:
+        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if pending_maintenance() or (STATE / "incident.json").exists():
+            raise PermissionError("Recover the interrupted maintenance or security incident before removal.")
+        if RETAINED.exists():
+            record = managed_guard.private_record(RETAINED)
+            if reviewed is not None or not sys.stdin.isatty():
+                raise PermissionError("Review remaining managed removal in the owner terminal.")
+            print("Stop and remove the remaining verified managed containers and service. Retain all data.")
+            print("Private backup " + record["backup"])
+            if input("Type REMOVE to continue: ").strip() != "REMOVE":
+                raise PermissionError("Removal cancelled.")
+        else:
+            if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
+                raise PermissionError("Start removal using the installed protected service.")
+            guard = managed_guard.Guard(runtime, STATE, installed_files())
+            if (managed_guard.reference(guard.expected) != reviewed or
+                    managed_guard.inventory(runtime, installed_files()) != guard.expected):
+                raise PermissionError("The installation changed. Review the current managed installation in Agents.")
+            subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
+            if guard.worker and not managed_guard.halt([guard.worker]):
+                raise PermissionError("The reviewed Library copier could not be stopped.")
+            guard.check()
+            no_volume_writers()
+            root = managed_runtime.verify_daemon(runtime.owner)
+            roots = {key: runtime.volume(root, key) for key in managed_runtime.VOLUMES}
+            saved = snapshot_installation(guard, roots)
+            record = {"before": guard.expected, "copier": guard.worker, "backup": saved.name, "removed": False}
+            managed_guard.durable_record(RETAINED, record)
+
+        verify_retained(runtime, record)
+        verify_removal_backup(record)
+        files = [path for path in installed_files() if path not in [CONFIG, *policy_paths().values()]]
+        for path in files:
+            if os.path.lexists(path) and managed_guard.fingerprint([path])[str(path)] != record["before"]["files"][str(path)]:
+                raise PermissionError("The protected service files changed after review. Preserve them for recovery.")
+        if UNIT_PATH.exists():
+            subprocess.run([SYSTEMD, "disable", "--now", SERVICE], check=True, timeout=190)
+        no_volume_writers()
+        current = dict(line.split(" ", 1) for line in managed_runtime.run_engine(
+            "container", "ls", "--all", "--no-trunc", "--format", "{{.Names}} {{.ID}}").decode().splitlines())
+        targets = [(policy["name"], record["before"]["roles"][role]) for role, policy in managed_runtime.ROLES.items()]
+        targets.append((managed_runtime.COPIER, record["copier"]))
+        for name, identity in targets:
+            if name not in current and identity not in current.values():
+                continue
+            if current.get(name) != identity:
+                raise PermissionError("A managed container changed identity. Preserve it for administrator review.")
+            container = managed_runtime.inspect("container", identity)
+            if (container["Id"] != identity or container["Name"] != "/" + name or container["State"]["Running"]
+                    or container["Config"]["Labels"].get(managed_runtime.LABEL) != runtime.installation):
+                raise PermissionError("The selected container is not the reviewed stopped managed container.")
+            managed_runtime.run_engine("container", "rm", identity)
+        for role in managed_runtime.ROLES:
+            (policy_paths()[role].with_name(managed_runtime.GATEWAY_TOKEN_FILE)).unlink(missing_ok=True)
+        if MODEL_ROUTE.exists():
+            managed_guard.durable_record(MODEL_ROUTE, {"role": "local", "enabled": False})
+        verify_retained(runtime, record)
+        for path in sorted(files, key=lambda item: item == UNIT_PATH):
+            path.unlink(missing_ok=True)
+            with descriptor(path.parent, DIRECTORY) as parent:
+                os.fsync(parent)
+        subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
+        managed_guard.durable_record(RETAINED, {**record, "removed": True})
 
 
 def replace_private(path, data, mode, owner=None):
@@ -585,8 +706,6 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                     or not managed_backup.compatible(backup["boundary"], guard.expected)):
                 raise PermissionError("The selected backup is incompatible or has changed. Select a verified backup matching the installation, storage format and security policy.")
         binding = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
-        if binding and binding["enabled"] and not recheck:
-            raise PermissionError("Stop the managed model route before maintenance.")
         if update:
             proposed = digests(payload())
             if (managed_guard.reference(proposed) != update
@@ -618,7 +737,8 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                 dispatch_policy(runtime, root, role, reviewed, names, guard.expected)
         elif data_operation != "restore" and managed_guard.reference(guard.expected) != reviewed:
             raise PermissionError("Review the changed installation before maintenance.")
-        guard.check()
+        if guard.blocked or managed_guard.inventory(runtime, files) != guard.expected:
+            raise PermissionError("The protected installation changed. Review its current state before maintenance.")
         if data_operation == "migrate-image":
             target = managed_runtime.platform_image()
             if target != image:
@@ -629,22 +749,16 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                 raise ValueError("Both verified runtimes already use the approved platform manifest. Rescan Agents instead of migrating the same image again.")
             managed_runtime.run_engine("image", "pull", target, timeout=900)
             runtime.compatible_platform_image(guard.expected["image"])
-            guard.check()
-        worker = guard.copier(CODE)
+            if managed_guard.inventory(runtime, files) != guard.expected:
+                raise PermissionError("The protected installation changed while preparing maintenance.")
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
-        if not managed_guard.halt([worker]):
+        if guard.worker and not managed_guard.halt([guard.worker]):
             raise PermissionError("Could not quiesce the Library copier. Close active clients, stop affected environments and wait for Library transfers to finish before maintenance.")
         guard.check()
         root = managed_runtime.verify_daemon(config["owner"])
         roots = {key: runtime.volume(root, key) for key in managed_runtime.VOLUMES}
         no_volume_writers()
-        with tempfile.TemporaryDirectory(dir=STATE) as directory:
-            metadata = Path(directory)
-            for path in [*installed_files(), STATE / "boundary.json", STATE / "profile-folders.json"]:
-                if path.exists():
-                    name = path.parent.name + "-config.yaml" if path.name == "config.yaml" else path.name
-                    (metadata / name).write_bytes(path.read_bytes())
-            saved = managed_backup.snapshot(STATE, {**roots, "installation": metadata}, guard.expected)
+        saved = snapshot_installation(guard, roots)
         guard.check()
         if data_operation in DATA_OPERATIONS:
             source = STATE / "backups" / restore if data_operation == "restore" else saved
@@ -1089,10 +1203,17 @@ class RunningModel:
         state = item["State"]
         if item["Id"] != identity or not state["Running"] or not state["Pid"]:
             raise managed_runtime.RuntimeRefused("The reviewed Cloud process did not start.")
-        if managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != fingerprint:
-            raise PermissionError("Cloud provider settings changed during startup.")
         self.cloud_fingerprint = fingerprint
+        self.verify_cloud_provider()
         self.approval = (identity, state["Pid"], state["StartedAt"])
+
+    def verify_cloud_provider(self):
+        runtime = self.guard.runtime
+        if managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != self.cloud_fingerprint:
+            fingerprint, verdict = runtime.cloud_provider()
+            if verdict not in {"absent", "configured"}:
+                raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
+            self.cloud_fingerprint = fingerprint
 
     def local_target(self, record):
         if record["role"] != "local":
@@ -1180,6 +1301,12 @@ class RunningModel:
                 raise PermissionError("No verified Desktop session for this environment.")
             if self.desktop is None or not self.desktop.ready:
                 raise PermissionError("Start Desktop for the selected environment first.")
+            if role == "cloud":
+                try:
+                    self.verify_cloud_provider()
+                except (OSError, ValueError, RuntimeError):
+                    self.close()
+                    raise
             return self.desktop
 
     def stop_reference(self, role):
@@ -1222,10 +1349,9 @@ class RunningModel:
         if self.role == "cloud" and self.cloud_fingerprint is not None:
             try:
                 item = self.guard.runtime.role("cloud", self.guard.expected["image"])
-                if (not item["State"]["Running"] or not self.approved(item)
-                        or managed_runtime.cloud_policy_fingerprint(self.guard.runtime.cloud_home()) != self.cloud_fingerprint):
-                    self.close()
-                    self.reason = "Cloud settings changed. Review the provider before launching again."
+                if not item["State"]["Running"] or not self.approved(item):
+                    raise PermissionError("The Cloud process changed.")
+                self.verify_cloud_provider()
             except (OSError, ValueError, RuntimeError):
                 self.close()
                 self.reason = "Cloud settings could not be verified. Review the provider in Agents."
@@ -1242,7 +1368,7 @@ class RunningModel:
 def serve():
     if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
         raise PermissionError("Start the installed service copy through systemd.")
-    if pending_maintenance():
+    if pending_maintenance() or os.path.lexists(RETAINED):
         raise PermissionError("Interrupted maintenance. Preserve the verified backup for recovery. Review the interrupted change in Agents and complete recovery before making further changes.")
     configuration = owner_configuration()
     runtime = managed_runtime.ManagedDocker(configuration["owner"], configuration["installation"])
@@ -1317,6 +1443,8 @@ def serve():
             role = row["environment"]
             row.update(model.plan(role, observed)[0])
             row["stopReference"] = model.stop_reference(role)
+            row["desktopConnected"] = bool(model.role == role and model.desktop is not None and
+                                           model.desktop.client_status() == "connected")
             profiles, reference = dispatch_target(runtime, root, role, guard.expected)
             if sorted(profiles) != row["profiles"]:
                 raise PermissionError("Profiles changed during the scan. Refresh Agents, check the current selection and approve a new plan.")
@@ -1426,7 +1554,8 @@ def serve():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
-                                              "restore", "migrate-storage", "migrate-image", "review-recovery", "rollback",
+                                              "restore", "migrate-storage", "migrate-image", "review-recovery", "recover-transaction", "rollback",
+                                              "remove-managed", "resume-removal", "reinstall",
                                               "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "local-generation"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
@@ -1445,8 +1574,12 @@ def main():
     if os.geteuid() != 0:
         raise SystemExit("The protected service operation requires the system installer. Launch protected setup from Agents as the original owner.")
     try:
-        if args.operation == "install" and args.owner_state is not None:
-            install(args.owner_state)
+        if args.operation in {"install", "reinstall"} and args.owner_state is not None:
+            install(args.owner_state, reinstall=args.operation == "reinstall")
+        elif args.operation == "remove-managed" and args.owner_state is not None:
+            remove_managed(str(args.owner_state))
+        elif args.operation == "resume-removal" and args.owner_state is None:
+            remove_managed()
         elif args.operation == "update" and args.owner_state and args.digest:
             maintain(str(args.owner_state), update=args.digest)
         elif args.operation == "recheck" and args.owner_state:
@@ -1457,7 +1590,7 @@ def main():
             maintain(str(args.owner_state), data_operation=args.operation, restore=args.backup, image=args.image)
         elif args.operation == "rollback" and args.owner_state:
             maintain(str(args.owner_state), rollback=True)
-        elif args.operation == "review-recovery" and args.owner_state is None:
+        elif args.operation in {"review-recovery", "recover-transaction"} and args.owner_state is None:
             if (Path(__file__).resolve() != CODE / "hcm/managed_service.py"
                     or int(os.environ.get("SUDO_UID", "0")) != owner_configuration()["owner"]):
                 raise PermissionError("Use the installed service and the verified owner login.")
@@ -1466,7 +1599,13 @@ def main():
                 print("Restore the previous Local default generation settings and the reviewed connection.")
             else:
                 print(f"{record['operation']} / Private rollback backup {record['backup']}")
-            print(managed_guard.reference(record))
+            reviewed = managed_guard.reference(record)
+            if args.operation == "review-recovery":
+                print(reviewed)
+            elif sys.stdin.isatty() and input("Type ROLLBACK to restore the recorded state: ").strip() == "ROLLBACK":
+                maintain(reviewed, rollback=True)
+            else:
+                raise PermissionError("Recovery cancelled.")
         elif args.operation == "dispatch" and args.owner_state and args.environment and args.profiles:
             maintain(str(args.owner_state), args.environment, json.loads(args.profiles))
         elif (args.operation == "credentials" and args.owner_state and args.environment
