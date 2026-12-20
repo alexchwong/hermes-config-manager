@@ -718,7 +718,11 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
-                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"), request.get("reference"), request.get("environment"), request.get("profiles"), request.get("profile"), request.get("keys"), request.get("backup"), model=request.get("model"), generation=request.get("generation"))
+                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"),
+                                        request.get("reference"), request.get("environment"), request.get("profiles"),
+                                        request.get("profile"), request.get("keys"), request.get("backup"),
+                                        model=request.get("model"), generation=request.get("generation"),
+                                        model_vendor=request.get("modelVendor"))
                 elif kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
                 elif kind == "wsl-restore":

@@ -374,6 +374,22 @@ def exercise(browser, home, platform):
                     click("Manage")
                     expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
                     click("Back")
+                def local_models(route):
+                    response = route.fetch().json()
+                    route.fulfill(json={**response, "modelReference": "c" * 64})
+
+                def review_studio_connection(route):
+                    assert route.request.post_data_json == {"operation": "model-bind", "environment": "local",
+                                                           "reference": "c" * 64, "modelVendor": "lmstudio"}
+                    route.fulfill(json={"code": "fixture", "effect": "Approve the Linux LM Studio listener"})
+
+                page.route("**/api/models", local_models)
+                page.route("**/api/managed/plan", review_studio_connection)
+                click("Inference")
+                select("LM Studio")
+                click("Review Local model access")
+                expect(detail).to_contain_text("Approve the Linux LM Studio listener")
+                click("Cancel")
             assert not errors, errors
             print("PASS", platform)
         except Exception:

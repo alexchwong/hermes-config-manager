@@ -1678,7 +1678,7 @@
         fold("Advanced performance settings", (controls.parallel ? optionalNumber("Parallel predictions", "parallel", saved?.parallel, 1, 8, 1,
           "Maximum simultaneous requests; higher values may increase memory use.") : desc("This llmster CLI does not expose parallel predictions.")) +
           desc("Flash attention and KV-cache offload use llmster defaults on this managed CLI load path.")),
-        controls.generation ? fold("Advanced generation settings", grid(...generation.slice(1))) : "",
+        controls.generation ? fold("Advanced generation settings", `<div class="hc-inference-fields">${generation.slice(1).join("")}</div>`) : "",
         actions(btn("Reset overrides", reset)),
         formEnd("Review source", configure),
       );
@@ -1693,16 +1693,20 @@
             "windows-lmstudio": ["LM Studio", "Windows", "wave", "purple"],
             "windows-llmster": ["llmster", "Windows", "server", "blue"],
           }
-        : {}),
+        : { "native-lmstudio": ["LM Studio", "Local Linux", "wave", "purple"] }),
     };
     if (!Object.hasOwn(sources, focus))
-      focus = Object.hasOwn(sources, settings.source) ? settings.source : modelSource();
-    const active = focus === settings.source,
+      focus = !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" :
+        Object.hasOwn(sources, settings.source) ? settings.source : modelSource();
+    const nativeStudio = focus === "native-lmstudio";
+    const selected = !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" : settings.source;
+    const active = focus === selected,
+      savedSource = focus === settings.source,
       local = focus === modelSource();
     const [name, host, i, t] = sources[focus],
-      component = local ? "llm" : focus === "windows-lmstudio" ? "studio" : "winllm";
+      component = local ? "llm" : nativeStudio || focus === "windows-lmstudio" ? "studio" : "winllm";
     const rows = Object.entries(sources)
-      .map(([id, [name, host, i, t]]) => item(id, name, host, i, t, id === settings.source ? "Selected" : ""))
+      .map(([id, [name, host, i, t]]) => item(id, name, host, i, t, id === selected ? "Selected" : ""))
       .join("");
     const left = list(rows) + footer(small(message));
     if (mode === "managed-generation") {
@@ -1715,7 +1719,7 @@
         formHead("Configure and Test Local Hermes", "Blank generation fields use the model defaults.") +
         info(["Loaded model", esc(managedLocal?.model || "Unknown")],
           ["Context", settings.model === managedLocal?.model ? tokenCount(settings.context) : "Unknown"]) +
-        grid(...fields) +
+        `<div class="hc-inference-fields">${fields.join("")}</div>` +
         formEnd("Review overrides", () => preview("Apply default Local generation settings", "managed", {
           operation: "local-generation", environment: "local", reference: modelReference,
           generation: Object.fromEntries(generationFields.flatMap(([id]) => val(id) ? [[id, Number(val(id))]] : [])),
@@ -1766,7 +1770,10 @@
             formEnd("Review source", configure),
           ),
       ];
-    const sourceButton = primary(active ? "Edit settings" : "Configure",
+    const sourceButton = nativeStudio ? (modelReference ? reviewBtn("Review Local model access", "managed", {
+      operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
+      reference: modelReference, modelVendor: "lmstudio",
+    }, "shield") : btn("Open Agents", go(1), "people")) : primary(focus === settings.source ? "Edit settings" : "Configure",
       () => focus === "native" ? detectModels() : show("configure"), "sliders");
     let right = title(i, t, name, host);
     const running = data.parts.units.runtime === "active" || data.parts.units.timer === "active";
@@ -1774,9 +1781,9 @@
       actions(sourceButton, btn("Component", go(0, 0, component), "box")) +
       section(
         info(
-          ["Source", status(active ? "Selected" : "Not selected")],
+          ["Source", status(active ? "Selected" : savedSource ? "Saved preset" : "Not selected")],
           ["Installation", status(data.parts[component].status)],
-          ...(active
+          ...(nativeStudio && active ? [["Model", esc(managedLocal?.model || "Unknown")]] : savedSource
             ? [
                 ["Model", esc(settings.model)],
                 ["Context", esc(settings.context) + " tokens"],
@@ -1787,6 +1794,7 @@
         ),
       );
     if (local) right += inferenceObservations();
+    if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (managedLocal?.modelConfigured) {
       right += section(heading("Managed Local default agent", "Generation settings apply to this agent. Model presets are saved separately.") +
         info(["Loaded model", esc(managedLocal.model || "Unknown")],
@@ -1804,7 +1812,7 @@
             render();
           }, "bolt")] : [])));
     }
-    if (active) {
+    if (savedSource && !nativeStudio) {
       right += options(
         local
           ? run(
@@ -1820,7 +1828,7 @@
         right += actions(
           btn("Stop managed services", () => preview("Stop source", "models", { action: "stop" }), "stop"),
         );
-    } else right += desc("Save this source to enable its generation test.");
+    } else if (!nativeStudio) right += desc("Save this source to enable its generation test.");
     return [left, right];
   }
 

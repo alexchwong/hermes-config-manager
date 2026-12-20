@@ -75,11 +75,14 @@ class LocalModelAuthorityTest(unittest.TestCase):
         writer["State"]["Paused"] = False
         self.assertIsNone(paused_writer_reference(guard, binding, "local"))
 
-    def test_managed_cloud_binding_refused_before_runtime_access(self):
+    def test_managed_binding_keeps_the_selected_local_vendor(self):
         from hcm.managed_service import select_model
-        from hcm.privilege import managed_plan
+        from hcm.privilege import current_plan, managed_plan
 
         with self.assertRaisesRegex(PermissionError, "reserved for Local Hermes"):
             select_model("0" * 64, role="cloud", source="llmster")
         with self.assertRaisesRegex(ValueError, "reserved for Local Hermes"):
             managed_plan(None, "nonce", "model-bind", "0" * 64, "cloud")
+        plan = managed_plan(None, "nonce", "model-bind", "0" * 64, "local", model_vendor="lmstudio")
+        self.assertEqual(plan["actions"][0][-2:], ["--source", "lmstudio"])
+        self.assertEqual(current_plan(None, plan), plan)

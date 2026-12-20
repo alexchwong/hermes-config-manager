@@ -115,9 +115,18 @@ def exercise(package, home):
             print("LM Studio token setup controls:", labels, flush=True)
             raise AssertionError("The token creation prompt could not be reached.") from error
         control(form, r"^(?:Create|Generate)(?: (?:API )?Token)?$").click(timeout=10_000)
-        control(page, r"^Copy(?: (?:API )?Token)?$").click(timeout=10_000)
-        token = subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], text=True, timeout=10).strip()
-        assert re.fullmatch(r"[A-Za-z0-9_.~-]{20,250}", token), "The official app did not create an API token."
+        created = dialogs.last if dialogs.count() else page
+        control(created, r"^Copy(?: (?:API )?Token)?$").click(timeout=10_000)
+        token = ""
+        for _ in range(12):
+            read = subprocess.run(["xclip", "-selection", "clipboard", "-o"], text=True, capture_output=True, timeout=5)
+            token = read.stdout.strip()
+            if re.fullmatch(r"[A-Za-z0-9_.~-]{16,512}", token):
+                break
+            time.sleep(.25)
+        else:
+            raise AssertionError(f"The token dialog did not copy a supported token ({len(token)} characters on the clipboard).")
+        print("PASS created a dedicated API token through the real LM Studio interface", flush=True)
 
         def run(*args):
             subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

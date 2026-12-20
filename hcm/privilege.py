@@ -301,7 +301,10 @@ def wsl_restore_plan(state, nonce, source_code=None):
 
 def current_plan(state, plan):
     if plan.get("kind") == "managed":
-        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"), plan.get("backup"), model=plan.get("model"), generation=plan.get("generation"))
+        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"),
+                            plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"),
+                            plan.get("backup"), model=plan.get("model"), generation=plan.get("generation"),
+                            model_vendor=plan.get("modelVendor"))
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
@@ -330,9 +333,12 @@ def current_plan(state, plan):
 
 
 def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None,
-                 profile=None, keys=None, backup=None, *, model=None, generation=None):
+                 profile=None, keys=None, backup=None, *, model=None, generation=None, model_vendor=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
+
+    if model_vendor is not None and (model_vendor != "lmstudio" or operation not in {"model-bind", "model-reconnect"}):
+        raise ValueError("Choose a supported Local model server before reviewing the connection.")
 
     if operation in {"remove-managed", "resume-removal", "reinstall", "recover-transaction"}:
         from hcm.desktop_client import desktop_removal_target
@@ -391,7 +397,9 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
         observed = []
-        if connect:
+        if model_vendor == "lmstudio":
+            action.extend(("--source", "lmstudio"))
+        elif connect:
             from hcm import models
 
             selected = models.source_record(state)
@@ -420,8 +428,11 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
         settings = [*observed, "Confirm the selected model and enter the dedicated API token in the private terminal."] if observed else (
             ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else [])
+        if model_vendor == "lmstudio":
+            settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
+                "modelVendor": model_vendor,
                 "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}
     if operation in DATA_OPERATIONS:
         from hcm.managed_runtime import platform_image
