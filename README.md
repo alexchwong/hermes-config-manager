@@ -42,8 +42,8 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 | Tab | What you can do |
 | --- | --- |
 | **Components** | Inspect and maintain **Hermes**, **LM Studio & llmster**, and **Docker & sandbox**. Select a part to see its status, paths and actions. **Support** includes prerequisites, linger, legacy services and WSL setup. |
-| **Agents** | Set up and launch either environment. Use **Manage** for profiles, dispatch, service updates, backup and recovery. |
-| **Inference** | Configure and test supported local model services. The managed default agent requires a verified model route. |
+| **Agents** | Set up and launch either environment. Use **Manage** to inspect the running environment, profiles, dispatch, service updates, backup and recovery. |
+| **Inference** | Configure local model services. Compare detected values with saved presets. Choose **Return to setup** to continue first launch. |
 | **Checks** | Inspect host and runtime evidence, review unfinished operations, recover backups and download a sanitized activity report. |
 | **File Browser** | Open the Cloud Library or Local Safe. Browse the tree, preview compatible Markdown and text, upload to the store root, download the selected file and move entries within a store. |
 
@@ -66,6 +66,8 @@ In **Agents**, choose a compatible private backup to restore both homes, all thr
 Image migration replaces both stopped Hermes containers using the approved platform manifest of the pinned image. The service requires identical resolved image content and verifies the existing mounts and data. Other image versions and storage formats require their own compatibility support. Agent activation still requires separate qualification.
 
 If an operation is interrupted during a switch, the protected service keeps access stopped and preserves the verified backup and transaction record. Review the recorded operation as the ordinary owner with `sudo /usr/bin/python3 -I /usr/local/lib/hermes-config-manager/hcm/managed_service.py review-recovery`. Then run the same terminal command with `rollback <review-reference>` in place of `review-recovery` to recover the exact previous installation. Preserve the incident and review potentially exposed credentials if the integrity checks report possible exposure.
+
+After a Library transfer, choose **Check publication in Agents** to see the copier’s latest status and verification time. A completed transfer can precede publication. If a move stops with unstarted items, check both folders and select a smaller group.
 
 Cloud Hermes can use the Cloud Library. Local Hermes uses the read-only independent copy and can write to the Local Safe. The background copier handles ordinary files even when HCM is closed. The File Browser shows the original Cloud Library and the Local Safe separately. Downloads inherit the destination's permissions.
 

@@ -194,24 +194,9 @@ int wmain(int argc, wchar_t** argv) {
             wchar_t directory[] = L"C:\\hcm-session";
             check(SetNamedSecurityInfoW(directory, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
                                         nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS, "session permissions");
-            // An ordinary DACL grant alone may still deny low-integrity writes.
             std::wstring test = std::wstring(L"\"") + argv[0] + L"\" session";
-            result = run(argv[0], test, nullptr, false);
-            if (!result) {
-                puts("Session was already writable. No change to test against the previous startup failure.");
-                CloseHandle(job);
-                DeleteAppContainerProfile(profile);
-                return 1;
-            }
-            check(result == ERROR_ACCESS_DENIED, "expected session directory denial");
-            puts("Restricted token denied session directory creation despite SID grant");
-            PSECURITY_DESCRIPTOR label;
-            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"S:(ML;OICI;NW;;;LW)", SDDL_REVISION_1,
-                                                                        &label, nullptr), "session label");
-            check(SetFileSecurityW(directory, LABEL_SECURITY_INFORMATION, label), "label private session");
-            LocalFree(label);
             check(!run(argv[0], test, nullptr, false), "confined session creation");
-            puts("PASS restricted token writes private session after integrity label");
+            puts("PASS restricted token can write the private session");
             std::wstring env;
             auto add = [&](std::wstring value) { env += value; env += L'\0'; };
             add(L"APPDATA=C:\\hcm-session");

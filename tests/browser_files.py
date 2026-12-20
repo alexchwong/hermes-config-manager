@@ -45,6 +45,9 @@ def exercise(browser, fixture, width):
             "buffer": b"# Synthetic heading\n\n- First\n\n<img src=https://example.test/no>\n",
         })
         page.get_by_role("button", name="Confirm upload", exact=True).click()
+        page.get_by_role("button", name="Check publication in Agents").click()
+        expect(page.get_by_text("Library copy", exact=True)).to_be_visible()
+        page.get_by_role("button", name="File Browser", exact=True).click()
         page.get_by_role("button", name="Close", exact=True).click()
         page.get_by_role("treeitem", name="note.md", exact=True).click()
         expect(page.get_by_role("heading", name="Synthetic heading")).to_be_visible()

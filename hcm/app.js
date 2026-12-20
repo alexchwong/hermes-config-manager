@@ -60,7 +60,6 @@
         : i
           ? `<svg class="hc-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[i] || icons.box}"/></svg>`
           : "";
-  const art = `<svg class="hc-art" viewBox="0 0 300 100" preserveAspectRatio="none" fill="none" aria-hidden="true">${Array.from({ length: 32 }, (_, i) => `<path d="M-15 ${66 + i * 0.9} C94 ${-33 + i * 0.7} 99 ${140 - i * 2.5} 202 ${44 - i * 1.2} S309 ${76 - i * 2} 365 ${52 - i * 1.5}" stroke="currentColor" stroke-width=".85" opacity="${0.26 - i * 0.0076}"/>`).join("")}</svg>`;
   const tabs = ["Components", "Agents", "Inference", "Checks", "File Browser"],
     tabIcons = ["box", "people", "cpu", "shield", "folder"];
   const groupNames = [["Core", "Support"], [], [], ["Health", "Recovery", "Activity"], []];
@@ -90,8 +89,8 @@
           : "dim";
   const status = (s, t) =>
     `<span class="hc-stat ${s === "Update" ? "hc-new" : ""} tone-${t || statusTone(s)}">${s === "Update" ? icon("up") : ""}${esc(s)}</span>`;
-  const symbol = (i, t = "accent", initial = "", big = false) =>
-    `<span class="hc-symbol ${big ? "hc-big" : ""} tone-${t}">${initial ? esc(initial) : icon(i)}</span>`;
+  const symbol = (i, t = "accent", initial = "") =>
+    `<span class="hc-symbol tone-${t}">${initial ? esc(initial) : icon(i)}</span>`;
   const act = (fn) => jobs.push(fn) - 1;
   const btn = (text, fn, i = "", cls = "hc-btn", attrs = "") =>
     `<button type="button" class="${cls}" data-job="${act(fn)}" ${attrs}>${icon(i)}${esc(text)}</button>`;
@@ -109,8 +108,6 @@
   const labelPath = (k, v) =>
     `<div class="hc-pathlabel">${esc(k)}</div><div class="hc-path"><samp>${esc(v)}</samp>${btn("", (el) => copy(el, v), "copy", "", 'aria-label="Copy ' + esc(k) + '"')}</div>`;
   const stack = (...items) => `<div class="hc-block hc-space">${items.join("")}</div>`;
-  const title = (i, t, name, sub = "", initial = "") =>
-    `${art}${symbol(i, t, initial, true)}<h2 class="hc-title">${esc(name)}</h2>${sub ? desc(sub) : ""}`;
   const textblock = (s) => `<pre class="hc-text">${esc(s)}</pre>`;
   const item = (id, label, sub, i, t, s, initial = "", fn) =>
     `<button type="button" data-job="${act(fn || (() => choose(id)))}" aria-pressed="${focus === id}">${symbol(i, t, initial)}${nameValue(label, sub)}${s ? status(s) : ""}${icon("right")}</button>`;
@@ -322,6 +319,7 @@
   }
   async function move(t, g = 0, id = "") {
     if (tab === filesTab && t !== filesTab) {
+      delete detailCache[managedStatusRoute];
       previewJob?.abort();
       fileDrag = null;
     }
@@ -336,6 +334,8 @@
     result = null;
     instance = 0;
     await loadSection();
+    if (tab === 1 && !opened && setupStep === "model" && !installationPending(detailCache[managedStatusRoute] || {}))
+      await showSetup("model", false);
     render();
     if (tab === filesTab && !fileOperation) void openFiles(currentStore);
   }
@@ -516,10 +516,13 @@
       return back("Agents", () => choose("", false)) + heading("Configure provider",
         "Open hermes model in a private terminal. You choose the provider and enter credentials there.") +
         info(["Environment", "Cloud Hermes"], ["Current provider", cloud?.providerDetail === "ollama" ? "Ollama" : cloudProviderLabel(cloud?.providerState)],
-          ["Configuration", "Private Cloud home"]) +
+          ["Configuration", "Private Cloud home"],
+          ["Local model access", "LM Studio and llmster denied"]) +
         msg(environments.some(row => row.running)
           ? "Save your work. The active Hermes environment will stop when you open the terminal."
-          : "Cloud Desktop can open with no provider configured.", "note") +
+          : ["blocked", "invalid"].includes(cloud?.providerState)
+            ? "Cloud stays stopped until the repaired settings pass review."
+            : "Cloud Desktop can open with no provider configured.", "note") +
         actions(primary("Open terminal", apply, "terminal"), btn("Back to Agents", () => choose("", false)));
     }
     const guidance = plan.windowsCommand
@@ -528,6 +531,8 @@
         ? "Enter your password only in the separate terminal window. Keep it open until the operation finishes."
         : "Only the reviewed operation will run.";
     const recoveryScope = {
+      "recover-transaction": [["Recovery", "Interrupted maintenance"], ["Service and data", "Verify before resuming"]],
+      "recover-writer": [["Writer", "Paused · Identity check required"], ["File changes", "Blocked until recovery"]],
       backup: [["Includes", "Both homes and three stores"], ["Settings", "Policies and protected state"],
         ["Destination", "Protected backup storage"]],
       restore: [["Scope", "Both homes and three stores"], ["Credentials", "Included · review required"],
@@ -818,7 +823,7 @@
         const row = observed.environments?.find(item => item.environment === role);
         return row?.paused ? "Paused" : row?.running === true ? "Running" : row?.running === false ? "Stopped" : "Unknown";
       }).join(" / ");
-      return title("shield", "accent", "Managed Hermes", "One protected installation for Local and Cloud.") +
+      return heading("Managed Hermes", "One protected installation for Local and Cloud.") +
         info(["Local / Cloud", runtime], ["Official Linux Desktop", esc(data.desktopVersion || "Not verified")],
           ["Protected service", esc(data.managedInstallation || (data.managedServiceInstalled ? "Installed" : "Missing"))],
           ["Hermes Agent", esc(observed.agentVersion || "Unknown")], ["HCM", esc(data.appVersion || "Unknown")]) +
@@ -1009,7 +1014,7 @@
         .join("");
     if (!p.installations && p.paths.length > 4) locations = fold("View all " + p.paths.length + " paths", locations);
     return (
-      title(i, t, name, sub) +
+      heading(name, sub) +
       actions(main, showManage ? manage() : "") +
       releaseGuide(id) +
       section(info(...rows)) +
@@ -1361,8 +1366,10 @@
     return split("<h1>Get Hermes running</h1>",
       actions(btn("Manage", go(1, 0, "cloud"), "sliders", "hc-link"), btn("Rescan", scan, "scan", "hc-link")), "hc-head") +
       `<div class="hc-setup-steps"><nav aria-label="Setup steps" class="hc-list">` +
-      steps.map(([id, title, detail, iconName]) => btn(title, () => showSetup(id), iconName, "hc-setup-step",
-        `${setupStep === id ? 'aria-current="step"' : ""} ${id !== "install" && pending ? "disabled" : ""} aria-label="${title}. ${detail}"`)).join("") +
+      steps.map(([id, title, detail, iconName]) =>
+        `<button type="button" data-job="${act(() => showSetup(id))}" ${setupStep === id ? 'aria-current="step"' : ""}
+          ${id !== "install" && pending ? "disabled" : ""} aria-label="${title}. ${detail}">` +
+        symbol(iconName) + nameValue(title, detail) + icon("right") + "</button>").join("") +
       `</nav><section class="hc-card hc-setup-review" aria-label="${reviewing ? "Review setup change" : "Setup step"}">${panel}</section></div>` +
       actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "folder", "hc-link"),
         btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
@@ -1422,7 +1429,8 @@
   }
   function agentsHome(evidence) {
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
-    const manage = btn("Manage", go(1, 0, "cloud"), "sliders", "hc-link");
+    const active = evidence.environments?.find(record => record.running);
+    const manage = btn("Manage", go(1, 0, active?.environment || "cloud"), "sliders", "hc-link");
     if (!evidence.incident && installationPending(evidence)) {
       setupStep = "install";
     }
@@ -1434,12 +1442,12 @@
       return setupShell(evidence, '<h2 tabindex="-1">On-device model</h2>' +
         info(["LM Studio", esc(data.parts.studio?.status || "Unknown")],
           ["llmster", esc(data.parts.llm?.status || "Unknown")],
+          ["Saved model", esc(models?.error ? "Unverified" : models?.settings?.model || "None selected")],
           ["Saved presets", models && !models.error ? Object.keys(models.presets || {}).length : "Unverified"]) +
         msg("Only Local needs an on-device model. Cloud providers are configured in Hermes.") +
         actions(primary("Choose Local source", go(2), "sliders"),
           btn("Continue to launch", () => showSetup("launch"), "right")));
     }
-    const active = evidence.environments?.find(record => record.running);
     const cards = Object.entries(names).map(([role, name]) => {
       const record = evidence.environments?.find(item => item.environment === role) || {};
       const local = role === "local";
@@ -1470,7 +1478,7 @@
           render();
         }, "scan", "hc-link") : "";
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
-      const activate = incident ? () => choose(role) : recover ? () => preview("Recover paused writer", "managed", {
+      const activate = incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
       }) : providerRepair ? configure : () => record.desktopConnected
         ? toast(name + " is already open. Switch to its Desktop window.")
@@ -1481,7 +1489,10 @@
           status(state, ready ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
         (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
-        (record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
+        (providerRepair ? msg(record.providerState === "blocked"
+          ? "Cloud launch blocked. Replace LM Studio or llmster in Hermes, then check again."
+          : "Cloud settings need attention. Repair the configuration in Hermes or review a backup.", "note") : "") +
+        (providerRepair ? "" : record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
           ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
             ? desc(record.endpointStatus === "unreachable" ? "Cloud endpoint unreachable. Check the provider in Hermes." :
                 record.endpointStatus === "reachable" ? "Cloud endpoint reachable. Authentication and inference unverified." :
@@ -1498,7 +1509,7 @@
           view.querySelector('[data-restore-points] button')?.focus();
         }, "shield", "hc-link") : "") + "</section>";
     });
-    const notice = evidence.incident ? "Both environments require a security review in Manage."
+    const notice = evidence.incident ? "Both environments are blocked. Review the incident in Checks before continuing."
       : active?.paused ? `${names[active.environment]} is paused. Review recovery before continuing.`
       : active?.desktopConnected ? `${names[active.environment]} is running. Desktop is already open. Switch to its window to continue.`
       : active?.running ? `${names[active.environment]} is running.${active.environment === "local" && active.model
@@ -1610,7 +1621,8 @@
         section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +
         section(desc("Owner credentials and administrator access can override ordinary access controls. Windows owners retain control of WSL. Local can act on misleading material published to the Library.")) +
         (evidence.folderIssue ? msg("A profile folder requires review. Its original files were preserved.", "note") : "") +
-        (evidence.publication ? section(info(["Library copy", esc(evidence.publication.status)])) : "") +
+        (selected[0] === "cloud" ? section(info(["Library copy", esc(evidence.publication?.status || "Unverified")],
+          ["Last verified", evidence.publication?.lastVerified ? esc(new Date(evidence.publication.lastVerified * 1000).toLocaleString()) : "Unknown"])) : "") +
         (record?.profiles.length ? section(info(["Detected profiles", esc(record.profiles.join(", "))])) : "") +
         (record?.removable || []).map(entry => actions(btn("Remove " + entry.name,
           () => preview("Remove " + entry.name, "managed", { operation: "remove-profile",
@@ -1664,7 +1676,7 @@
             btn("Model settings", go(2), "sliders"), btn("Support tools", go(0, 1), "wrench"),
             btn("Checks and recovery", go(3), "shield"))),
       switching + stopping + back("Agents", () => choose("", false)) +
-        title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+        heading(selected[1], selected[2]) +
         '<div class="hc-mobile">' +
         actions(btn(selected[0] === "cloud" ? "Manage Local Hermes" : "Manage Cloud Hermes",
           () => choose(selected[0] === "cloud" ? "local" : "cloud"), "sliders")) + "</div>" +
@@ -1825,8 +1837,9 @@
           [...new Set([...catalog.models.map((item) => item.key), ...Object.keys(presets || {})]), manualModel],
           model?.key || (saved ? key : manualModel)) : "") +
         field("Model key", "model", key, model || saved ? "readonly" : "") + `</div>`,
+        !catalog.models.length ? msg("Check API authentication first. Use lms ls to find an existing key. If you need a model, download it in LM Studio, then refresh models.") : "",
         saved && !model ? msg("Saved model not detected. Its settings are retained.", "note") : "",
-        model ? fold("Detected model details", info(
+        model ? '<details open><summary>Detected model details</summary>' + info(
           ["Model status", count == null ? "Unknown" : count === 0 ? "Not loaded" : count === 1 ? "Loaded" : "Multiple loaded instances"],
           ["Quantization", esc(model.quant || "Unknown")],
           ...(model.format ? [["Format", esc(model.format.toUpperCase())]] : []),
@@ -1837,7 +1850,7 @@
           ["Loaded parallel predictions", esc(model.parallel ?? "Unknown")],
           ["Flash attention", model.flash == null ? "Unknown" : model.flash ? "Enabled" : "Disabled"],
           ["GPU KV-cache offload", model.kv == null ? "Unknown" : model.kv ? "Enabled" : "Disabled"],
-        )) : "",
+        ) + "</details>" : "",
         saved ? small(`Saved preset · ${tokens(saved.context)} · ${gpuPercent(saved.gpu)}% GPU`) : "",
         contextControl(context, model?.maximum),
         `<span class="hc-small" id="context-note">${context > limit ? "Requested context exceeds the limit; choose a new value to save." : model?.loaded && context > model.loaded ? "Requested context exceeds loaded context." : ""}</span>`,
@@ -1896,7 +1909,7 @@
       return [left, back("Inference", () => show()) +
         formHead("Configure and Test Local Hermes", "Blank generation fields use the model defaults.") +
         info(["Loaded model", esc(managedLocal?.model || "Unknown")],
-          ["Context", settings.model === managedLocal?.model ? tokenCount(settings.context) : "Unknown"]) +
+          ["Saved context", settings.model === managedLocal?.model ? tokenCount(settings.context) : "Unknown"]) +
         `<div class="hc-inference-fields">${fields.join("")}</div>` +
         formEnd("Review overrides", () => preview("Apply default Local generation settings", "managed", {
           operation: "local-generation", environment: "local", reference: modelReference,
@@ -1956,7 +1969,7 @@
       reference: modelReference, modelVendor: "lmstudio",
     }, "shield") : btn("Open Agents", go(1), "people")) : primary(focus === settings.source ? "Edit settings" : "Configure",
       () => focus === "native" ? detectModels() : show("configure"), "sliders");
-    let right = title(i, t, name, host);
+    let right = heading(name, host);
     const running = data.parts.units.runtime === "active" || data.parts.units.timer === "active";
     right +=
       actions(sourceButton, btn("Component", go(0, 0, component), "box")) +
@@ -1967,8 +1980,8 @@
           ...(nativeStudio && active ? [["Model", esc(managedLocal?.model || "Unknown")]] : savedSource
             ? [
                 ["Model", esc(settings.model)],
-                ["Context", esc(settings.context) + " tokens"],
-                ["GPU", typeof settings.gpu === "number" ? (settings.gpu * 100).toFixed(2).replace(/\.?0+$/, "") + "%" : esc(settings.gpu)],
+                ["Saved context", esc(settings.context) + " tokens"],
+                ["Saved GPU offload", typeof settings.gpu === "number" ? (settings.gpu * 100).toFixed(2).replace(/\.?0+$/, "") + "%" : esc(settings.gpu)],
               ]
             : []),
           ...(local && !data.parts.units.scopes ? [["Service", status(runtime(data.parts.units))]] : []),
@@ -2039,7 +2052,7 @@
   function systemDetail(id) {
     const { linger, member, assets } = data;
     const [name, i, t, sub] = catalog[id];
-    let right = title(i, t, name, sub);
+    let right = heading(name, sub);
     if (id === "group" || id === "linger") {
       const docker = id === "group";
       const enabled = docker ? member : linger === "yes";
@@ -2247,7 +2260,7 @@
           item("@report", "Diagnostic report", "No operations recorded", "archive", "accent", ""),
       );
       const right =
-        title("clock", "accent", "Activity", "HCM " + appVersion + " · " + data.platform) +
+        heading("Activity", "HCM " + appVersion + " · " + data.platform) +
         (row
           ? section(
               info(
@@ -2275,7 +2288,7 @@
     ];
     const [id, name, sub, i, t] = entries.find((a) => a[0] === focus) || entries[0];
     focus = id;
-    let right = title(i, t, name, sub);
+    let right = heading(name, sub);
     if (id === "protected") {
       const evidence = detailCache[managedStatusRoute] || {};
       const verified = !!evidence.checkedAt && !evidence.incident;
@@ -2286,7 +2299,9 @@
       };
       const paused = evidence.environments?.find(row => row.paused && row.pausedWriterReference);
       if (evidence.incident) {
-        right += msg("Protection stopped managed Hermes. Review the recorded boundary before starting either environment.", "note") +
+        right += heading("Protection stopped Hermes", "Both environments require review.") +
+          info(["Launch", "Blocked"], ["Affected stores", "Local Safe, Cloud Library and the published copy"]) +
+          msg("Review possible exposure and revoke affected credentials before restoring protection.", "note") +
           actions(reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield"));
       } else if (paused) {
         right += msg("A writer is paused. Review recovery before changing files in the affected store.", "note") +
@@ -2326,7 +2341,7 @@
     if (focus === "copies")
       return [
         left,
-        title("folder", "accent", "Hermes recovery", "Restore the selected code to its original paths.") +
+        heading("Hermes recovery", "Restore the selected code to its original paths.") +
           (copies.length
             ? stack(
                 select("Recovery copy", "recovery", copies, copies[0]),
@@ -2339,7 +2354,7 @@
       ];
     return [
       left,
-      title("archive", "blue", "Private backups", "Choose individual files to permanently delete.") +
+      heading("Private backups", "Choose individual files to permanently delete.") +
         (backups.length
           ? stack(
               ...backups.map((b, i) =>
@@ -2844,7 +2859,7 @@
       buttons = fileButton("Replace", "replace", "check") + fileButton("Skip", "skip", "", "", "hc-primary") + stop;
     } else {
       title = op.stage === "done" ? "Transfer results" : isUpload ? "Uploading to " + label : "Moving to " + label;
-      content = "";
+      content = op.stage === "done" ? desc("Destination · " + label) : "";
       buttons = op.stage === "done" ? fileButton("Close", "cancel") : stop;
     }
     if (op.stage !== "review") {
@@ -2864,6 +2879,12 @@
       if (op.stage === "done" && op.stop && pending.length)
         content += '<p>Stopped after ' + op.index + ' of ' + (isUpload ? op.files.length : op.items.length) +
           '. Completed files have been kept.</p>';
+      if (op.stage === "done" && !isUpload) {
+        const remaining = pending.length + op.results.filter(([, outcome]) => outcome === "Unstarted").length;
+        if (remaining) content += msg(remaining + " unstarted. Review the source folders and select a smaller group to continue.", "note");
+        if (op.results.some(([, outcome]) => outcome === "Uncertain"))
+          content += msg("Move result unknown. Check both locations before retrying.", "note");
+      }
       if (op.stage === "done" && op.store === "library" &&
           op.results.some(([, outcome]) => outcome === "Saved" || outcome === "Moved")) {
         content += '<p class="hc-transfer-info">Local read-only copy · Publication awaiting verification</p>';
@@ -3026,9 +3047,9 @@
         renderFileBrowser();
       }
       if (kind === "reveal") void revealTransferFile(action.dataset.file);
-      if (kind === "publication") void move(1, 0, "cloud");
+      if (kind === "publication") void move(1, 1, "cloud");
       if (kind === "backups") void task(async () => {
-        await move(1, 0, currentStore === "safe" ? "local" : "cloud");
+        await move(1, 3, currentStore === "safe" ? "local" : "cloud");
         view.querySelector('[data-restore-points] button')?.focus();
       });
       if (kind === "service-update") void task(async () => {
@@ -3246,10 +3267,12 @@
       showSwitchDialog();
       return;
     }
-    const name = tab === 2 ? "Model source" : tabs[tab];
+    const name = tab === 2 ? "Local inference" : tab === 1 ? "Manage" : tab === 3 ? "Checks and recovery" : tabs[tab];
+    const returnToSetup = tab === 2 && setupStep === "model" && !review
+      ? actions(btn("Return to setup", go(1), "back", "hc-link")) : "";
     view.innerHTML =
       header +
-      notice +
+      notice + returnToSetup +
       `<div class="hc-main ${opened ? "hc-open" : ""}">
   <div class="hc-master">${split("<h1>" + name + "</h1>", tools, "hc-head")}${left}</div>
   <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>

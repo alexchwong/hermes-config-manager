@@ -412,16 +412,6 @@ body {
   height: 21px;
   width: 21px;
 }
-#hcm-studio .hc-symbol.hc-big {
-  width: 48px;
-  height: 48px;
-  border-radius: 13px;
-  font-size: 18px;
-}
-#hcm-studio .hc-big svg {
-  width: 29px;
-  height: 29px;
-}
 #hcm-studio .hc-stat {
   color: var(--tone, var(--dim));
   font-size: 12px;
@@ -514,23 +504,6 @@ body {
   isolation: isolate;
   overflow: hidden;
   align-self: stretch;
-}
-#hcm-studio .hc-art {
-  position: absolute;
-  width: 74%;
-  height: 88px;
-  right: 0;
-  top: 0;
-  z-index: -1;
-  color: var(--accent);
-  mask-image: linear-gradient(90deg, transparent, black 40%);
-  pointer-events: none;
-}
-#hcm-studio .hc-title {
-  margin: 11px 0 3px;
-  font-size: 21px;
-  font-weight: 650;
-  letter-spacing: -0.6px;
 }
 #hcm-studio .hc-actions {
   display: flex;

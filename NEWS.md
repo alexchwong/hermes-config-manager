@@ -1,5 +1,8 @@
 # Development
 
+- Show detected model details separately from presets and return to setup from Inference. Open Manage on the running role.
+- Refresh publication and recovery status from transfer results. Reduce repeated Linux process launches and Docker inspection during protected moves.
+
 - Resume Local launch after a reviewed reconnect. Show observed Kanban worker counts during switches and check explicit Cloud endpoints from the running Cloud environment.
 - Identify changed or missing backup data before restore and offer another protected copy.
 - Report newer Agent releases while keeping the approved image version. Only equivalent image migrations are available in 0.1.0.

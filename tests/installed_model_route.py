@@ -259,6 +259,65 @@ def wait_until_stopped(identity):
     raise AssertionError("The changed source or provider did not stop the approved environment.")
 
 
+def verify_closed_publication(owner, cloud):
+    # run-installed-browser.sh has closed the dashboard. Only the service and
+    # approved containers are needed for publication and access enforcement.
+    runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])
+    root = managed_runtime.verify_daemon(owner.pw_uid)
+    published = runtime.volume(root, "copy") / "current" / "hcm-publication.txt"
+    worker = managed_guard.private_record(STATE / "copier.json")["id"]
+
+    def wait_for(state, expected):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            lines = managed_runtime.run_engine("logs", "--tail", "1", worker).splitlines()
+            if (lines and json.loads(lines[-1])["publication"] == state
+                    and published.is_file() and published.read_text() == expected):
+                return
+            time.sleep(1)
+        raise AssertionError(f"Expected {state} publication with the {expected} marker")
+
+    def write_library(program):
+        managed_runtime.run_engine("exec", cloud, managed_runtime.COPIER_ENTRY, "-I", "-c", """
+from pathlib import Path
+import os, shutil
+assert os.getuid() != 0
+assert not Path('/safe').exists() and not Path('/copy').exists()
+assert not Path('/run/docker.sock').exists()
+library = Path('/library/files')
+marker = library / 'hcm-publication.txt'
+deep = library / 'hcm-over-depth'
+""" + program)
+
+    write_library("with marker.open('x') as output: output.write('previous')")
+    wait_for("fresh", "previous")
+    # Exceed the real copier depth bound before altering the source.
+    write_library("(deep / ('d/' * 32)).mkdir(parents=True)\nmarker.write_text('replacement')")
+    wait_for("stale", "previous")
+    write_library("shutil.rmtree(deep)")
+    wait_for("fresh", "replacement")
+    print("PASS Cloud published with HCM closed, retained the previous copy on failed scan and recovered", flush=True)
+
+
+def verify_read_only_copy(local):
+    managed_runtime.run_engine("exec", local, managed_runtime.COPIER_ENTRY, "-I", "-c", """
+from pathlib import Path
+import errno, os
+assert os.getuid() != 0 and not Path('/library').exists()
+marker = Path('/copy/current/hcm-publication.txt')
+assert marker.read_text() == 'replacement'
+try:
+    marker.write_text('reverse')
+except OSError as error:
+    assert error.errno in (errno.EROFS, errno.EACCES)
+else:
+    raise AssertionError('Local changed the Library copy')
+with Path('/safe/files/hcm-private.txt').open('x') as output:
+    output.write('safe-only')
+""")
+    print("PASS Local read the new copy, could not write back and wrote only to Safe", flush=True)
+
+
 def verify_cloud_drift(owner, cloud, local):
     config = owner_configuration()
     runtime = managed_runtime.ManagedDocker(owner.pw_uid, config["installation"])
@@ -269,6 +328,8 @@ def verify_cloud_drift(owner, cloud, local):
         program = '''
 from pathlib import Path
 assert all(not Path(value).exists() for value in ('/safe', '/copy', '/etc/hermes/model.sock', '/run/docker.sock'))
+assert Path('/library/files/hcm-publication.txt').read_text() == 'replacement'
+assert not Path('/library/files/hcm-private.txt').exists()
 from hermes_constants import get_hermes_home
 (get_hermes_home() / 'config.yaml').write_text('{"model":{"provider":"lmstudio"}}')
 '''
@@ -473,6 +534,7 @@ def exercise(owner, identity, source, desktop=False):
                     activate_role(owner, "cloud", switch=True)
                     assert not managed_runtime.inspect("container", identity)["State"]["Running"]
                     assert managed_runtime.inspect("container", cloud)["State"]["Running"]
+                    verify_closed_publication(owner, cloud)
                     if os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
                         from managed_desktop_e2e import exercise_official_cloud
                         launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(candidate_source() / "hermes-config-manager")))
@@ -488,6 +550,7 @@ def exercise(owner, identity, source, desktop=False):
                     print("PASS confirmed switch Local → providerless Cloud → Local with only one running gateway", flush=True)
                     if os.environ.get("HCM_QUALIFY_WRITER_TIMING") == "1":
                         measure_installed_writer_pauses(owner, identity)
+                    verify_read_only_copy(identity)
                     verify_local_defaults(owner, identity, received)
                     before = managed_runtime.inspect("container", identity)["State"]["StartedAt"]
                     activate_role(owner, "local", restart=True)
