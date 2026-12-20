@@ -92,6 +92,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash tests/qualify-real-llmster.sh
+  real-lm-studio:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify real studio]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the official Linux LM Studio AppImage
+        run: PYTHONPATH=. python3 tests/official_studio_input.py "$RUNNER_TEMP"
   ubuntu-popup:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
