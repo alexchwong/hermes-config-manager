@@ -526,14 +526,10 @@ def windows_route(owner, source, port, *, real):
         token = sys.stdin.readline(514).strip()
         assert valid_vendor_token(token)
         binding(owner, source, port, pairing=pairing, token=token, model="hcm-qwen", start=False)
-    else:
-        binding(owner, source, port, pairing=pairing)
+        return real_agent_test(owner, source, "hcm-qwen", token)
+    binding(owner, source, port, pairing=pairing)
     try:
-        if real:
-            activate_role(owner, "local", test=True)
-            print(f"PASS installed WSL pinned Agent generated through real authenticated {source}", flush=True)
-        else:
-            confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")
+        confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")
     finally:
         subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
@@ -547,6 +543,11 @@ def real_linux_route(source, pid, model):
     assert valid_vendor_token(token) and source in {"lmstudio", "llmster"}
     executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
     binding(owner, source, 1234, pid, executable, model=model, token=token, start=False)
+    real_agent_test(owner, source, model, token)
+
+
+def real_agent_test(owner, source, model, token):
+    started = time.time()
     try:
         try:
             activate_role(owner, "local", test=True)
@@ -554,7 +555,17 @@ def real_linux_route(source, pid, model):
             identity = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
             result = subprocess.run([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "logs", "--tail", "24", identity],
                                     timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            print(result.stdout.replace(token, "[redacted]")[-4096:], flush=True)
+            if source.startswith("windows-"):
+                # Docker events distinguish an exec timeout from an unexpected reply.
+                events = managed_runtime.run_engine("events", "--since", str(int(started)), "--until", str(int(time.time()) + 1),
+                    "--filter", f"container={identity}", "--format", "{{json .}}")
+                for event in map(json.loads, events.splitlines()):
+                    action = event["Action"].partition(":")[0]
+                    if action in {"start", "stop", "exec_start", "exec_die", "kill"}:
+                        print(source, action, round(event["timeNano"] / 1e9 - started, 2),
+                              event["Actor"]["Attributes"].get("exitCode", ""), flush=True)
+            else:
+                print(result.stdout.replace(token, "[redacted]")[-4096:], flush=True)
             # Diagnose the stream inside the same protected runtime without rerunning the Agent prompt.
             activate_role(owner, "local")
             code = '''

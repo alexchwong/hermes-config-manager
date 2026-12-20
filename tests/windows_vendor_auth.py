@@ -49,6 +49,7 @@ def exercise(directory):
     if os.getenv("HCM_REAL_WINDOWS_WSL") == "1":
         from wsl_relay_ssh import WslRelayForward
         forward = WslRelayForward("Ubuntu-24.04", "hcm-browser-owner", directory)
+    studio_failure = None
     with sync_playwright() as playwright:
         browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:19337")
         page = browser.contexts[0].pages[0]
@@ -65,7 +66,11 @@ def exercise(directory):
             page.wait_for_timeout(800)
         token = create_token(page)
         subprocess.run(["pwsh", "-NoProfile", "-Command", "Set-Clipboard -Value ''"], check=True)
-        verify("windows-lmstudio", token, forward)
+        try:
+            verify("windows-lmstudio", token, forward)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            studio_failure = error
+            print("Studio route failed. Continuing with standalone llmster.", flush=True)
         browser.close()
     cli = Path.home() / ".lmstudio/bin/lms.exe"
     subprocess.run([cli, "server", "stop"], check=True)
@@ -79,6 +84,8 @@ def exercise(directory):
                  ["server", "start", "--bind", "127.0.0.1", "--port", "1234"]):
         subprocess.run([cli, *args], check=True, timeout=180)
     verify("windows-llmster", token, forward)
+    if studio_failure:
+        raise studio_failure
 
 if __name__ == "__main__":
     assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
