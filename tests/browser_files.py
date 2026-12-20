@@ -138,6 +138,15 @@ def exercise(browser, fixture, width):
         refresh.click()
         expect(leaf).to_be_visible()
         expect(folder).to_have_attribute("aria-selected", "true")
+        if width >= 650:
+            tree = page.get_by_role("tree")
+            bounds = tree.bounding_box()
+            drag = page.evaluate_handle("new DataTransfer()")
+            leaf.dispatch_event("dragstart", {"dataTransfer": drag})
+            leaf.dispatch_event("dragover", {"dataTransfer": drag, "clientY": int(bounds["y"] + bounds["height"] - 1)})
+            assert tree.evaluate("tree => tree.scrollTop") > 0
+            leaf.press("Escape")
+            assert (oversized / "Entry 0000.txt").exists()
         expect(page.get_by_role("button", name="Backups", exact=True)).to_have_count(0)
     finally:
         release.set()

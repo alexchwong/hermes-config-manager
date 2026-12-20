@@ -392,30 +392,31 @@ class ManagedDocker:
     def label(self):
         return f"{LABEL}={self.installation}"
 
-    def resolve_image(self, reference):
+    def resolve_image(self, reference, images=None):
+        if images is not None and reference in images:
+            return images[reference]
         image = inspect("image", reference)
         accepted = {reference, reference.removeprefix("docker.io/")}
         if not accepted.intersection(image.get("RepoDigests", [])) or not HASH.fullmatch(image.get("Id", "")):
             raise RuntimeRefused("The pinned Hermes image could not be verified. Check registry access and Docker storage, then prepare the approved image in Agents.")
-        return image["Id"]
+        if images is not None:
+            images[reference] = image
+        return image
 
     def image(self):
-        return self.resolve_image(IMAGE)
+        return self.resolve_image(IMAGE)["Id"]
 
-    def compatible_platform_image(self, current):
-        if self.image() != current:
-            raise RuntimeRefused("The indexed image changed after verification. Do not run this image. Rescan Agents and prepare the approved image again.")
-        selected = self.resolve_image(platform_image())
-        original = inspect("image", IMAGE)
-        platform = inspect("image", platform_image())
+    def compatible_platform_image(self, current, images=None):
+        original = self.resolve_image(IMAGE, images)
+        platform = self.resolve_image(platform_image(), images)
         fields = ("Os", "Architecture", "Variant", "Config", "RootFS")
         layers = original.get("RootFS") or {}
-        if (original.get("Id") != current or platform.get("Id") != selected
+        if (original["Id"] != current
                 or original.get("Os") != "linux" or not original.get("Architecture")
                 or not isinstance(original.get("Config"), dict) or not layers.get("Layers")
                 or any(original.get(key) != platform.get(key) for key in fields)):
             raise RuntimeRefused("The platform manifest does not match the indexed image contents. Do not run this image. Rescan Agents and prepare the approved image again.")
-        return selected
+        return platform["Id"]
 
     def volume(self, root, role):
         name = VOLUMES[role]
@@ -439,7 +440,7 @@ class ManagedDocker:
             raise RuntimeRefused("An independent workload is attached to the Cloud network. Stop Cloud activity and have your administrator restore the approved network without unrelated containers.")
         return network["Id"]
 
-    def role(self, role, image):
+    def role(self, role, image, *, images=None):
         policy = ROLES[role]
         container = inspect("container", policy["name"])
         host = container.get("HostConfig", {})
@@ -447,7 +448,7 @@ class ManagedDocker:
         selected = container.get("Image")
         if selected != image:
             if (config.get("Image", "").removeprefix("docker.io/") != platform_image().removeprefix("docker.io/")
-                    or selected != self.compatible_platform_image(image)):
+                    or selected != self.compatible_platform_image(image, images)):
                 raise RuntimeRefused("The selected runtime image differs from the reviewed image contents. Do not run this image. Rescan Agents and prepare the approved image again.")
         mounts = {(entry.get("Type"), entry.get("Name") or entry.get("Source"), entry.get("Destination"), entry.get("RW")) for entry in container.get("Mounts", [])}
         expected = {("volume", VOLUMES[key], target, write) for key, (target, write) in policy["volumes"].items()}

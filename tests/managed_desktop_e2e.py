@@ -178,6 +178,7 @@ connection.close()
 print(result["status"])
 """
     probe = ["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", command, str(state), role]
+    existing = set(state.glob("desktop-*/nested-authority"))
     with (root / "official-launch.log").open("w") as log:
         process = subprocess.Popen(args, cwd=launcher.parent, start_new_session=True, stdout=log, stderr=log)
         try:
@@ -187,11 +188,13 @@ print(result["status"])
                 if result.returncode == 0 and result.stdout.strip() == b"connected":
                     print(f"PASS installed HCM launched the verified official Desktop through the managed {role} gateway", flush=True)
                     if capture_path and session_display.is_file():
+                        # A terminated earlier launcher can leave its display file behind.
+                        authority, = set(state.glob("desktop-*/nested-authority")) - existing
                         screenshot = Path(capture_path)
                         if role == "cloud":
-                            exercise_chat(state, None, screenshot.with_name("hcm-official-cloud.png"))
+                            exercise_chat(authority, None, screenshot.with_name("hcm-official-cloud.png"))
                         elif received is not None:
-                            exercise_chat(state, str(received) + "-desktop", screenshot)
+                            exercise_chat(authority, str(received) + "-desktop", screenshot)
                     return
                 time.sleep(1)
             log.flush()
@@ -205,10 +208,9 @@ print(result["status"])
             process.wait(timeout=20)
 
 
-def exercise_chat(state, received, screenshot):
+def exercise_chat(authority, received, screenshot):
     # The disposable test owns this display and holds the exact Xauthority
     # location. Drive the renderer from inside Xephyr instead of its host frame.
-    authority, = state.glob("desktop-*/nested-authority")
     display = subprocess.run(["xauth", "-f", str(authority), "list"], check=True, capture_output=True,
                              text=True, timeout=10).stdout.split()[0].rsplit(":", 1)[1]
     assert display.isdecimal()

@@ -51,10 +51,10 @@ def fingerprint(files):
     return result
 
 
-def retained_inventory(runtime, files, *, root=None):
+def retained_inventory(runtime, files, *, root=None, images=None):
     if root is None:
         root = engine.verify_daemon(runtime.owner)
-    image = runtime.image()
+    image = runtime.resolve_image(engine.IMAGE, images)["Id"]
     stores = {}
     for key in engine.VOLUMES:
         path = runtime.volume(root, key)
@@ -65,9 +65,11 @@ def retained_inventory(runtime, files, *, root=None):
 
 
 def inventory(runtime, files, *, root=None):
-    retained = retained_inventory(runtime, files, root=root)
+    # Share only digest-pinned image records within this one preflight.
+    images = {}
+    retained = retained_inventory(runtime, files, root=root, images=images)
     retained["network"] = runtime.network()
-    retained["roles"] = {name: runtime.role(name, retained["image"])["Id"] for name in engine.ROLES}
+    retained["roles"] = {name: runtime.role(name, retained["image"], images=images)["Id"] for name in engine.ROLES}
     return retained
 
 

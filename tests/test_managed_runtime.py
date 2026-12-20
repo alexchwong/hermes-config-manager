@@ -76,7 +76,7 @@ class RuntimeInspectionTest(unittest.TestCase):
         with patch("hcm.managed_runtime.inspect", return_value=alternative), \
              patch.object(controller, "compatible_platform_image", return_value=manifest_id) as verify:
             self.assertEqual(controller.role("local", image), alternative)
-            verify.assert_called_once_with(image)
+            verify.assert_called_once_with(image, None)
             alternative["Config"]["Image"] = "unapproved:latest"
             with self.assertRaises(RuntimeRefused):
                 controller.role("local", image)

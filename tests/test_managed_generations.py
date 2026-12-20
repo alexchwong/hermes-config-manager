@@ -97,13 +97,15 @@ class GenerationTest(unittest.TestCase):
         target = managed_runtime.platform_image()
         image = {"Id": "index-id", "Os": "linux", "Architecture": "amd64",
                  "Config": {"Env": ["EXAMPLE=1"]}, "RootFS": {"Type": "layers", "Layers": ["layer-id"]}}
-        equivalent = {**image, "Id": "manifest-id"}
-        with patch.object(runtime, "resolve_image", side_effect=lambda ref: {
-            managed_runtime.IMAGE: image["Id"], target: equivalent["Id"]
-        }[ref]), patch.object(managed_runtime, "inspect", side_effect=lambda _, ref: {
+        image.update(Id="sha256:" + "a" * 64, RepoDigests=[managed_runtime.IMAGE])
+        equivalent = {**image, "Id": "sha256:" + "b" * 64, "RepoDigests": [target]}
+        with patch.object(managed_runtime, "inspect", side_effect=lambda _, ref: {
             managed_runtime.IMAGE: image, target: equivalent
-        }[ref]):
-            self.assertEqual(runtime.compatible_platform_image("index-id"), "manifest-id")
+        }[ref]) as inspect:
+            images = {}
+            for _ in managed_runtime.ROLES:
+                self.assertEqual(runtime.compatible_platform_image(image["Id"], images), equivalent["Id"])
+            self.assertEqual(inspect.call_count, 2)
             equivalent["RootFS"] = {"Type": "layers", "Layers": ["different-layer"]}
             with self.assertRaises(managed_runtime.RuntimeRefused):
-                runtime.compatible_platform_image("index-id")
+                runtime.compatible_platform_image(image["Id"], {})

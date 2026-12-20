@@ -3112,6 +3112,19 @@
       if (fileOperation) return;
       const drag = event.dataTransfer, row = event.target.closest('[aria-expanded][data-path]');
       const internal = fileDrag?.store === currentStore && drag.types.includes("application/x-hcm-move");
+      // Measure before the destination hint can move the edge. File rows
+      // also scroll, but only a folder can accept the drop.
+      if (internal && tree.contains(event.target)) {
+        const bounds = tree.getBoundingClientRect();
+        if (event.clientY < bounds.top + 30) tree.scrollTop -= 12;
+        if (event.clientY > bounds.bottom - 30) tree.scrollTop += 12;
+      }
+      if (internal && !row && fileDrag.target !== undefined) {
+        clearTimeout(fileDrag.hover);
+        fileDrag.target = undefined;
+        explorer.querySelector(".hc-explorer-info").textContent = "Drop on a folder in this store. Esc to cancel.";
+        explorer.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+      }
       if (internal && row) {
         event.preventDefault();
         drag.dropEffect = "move";
@@ -3128,9 +3141,6 @@
             void loadFolder(currentStore, path);
           }, 650);
         }
-        const bounds = tree.getBoundingClientRect();
-        if (event.clientY < bounds.top + 30) tree.scrollTop -= 12;
-        if (event.clientY > bounds.bottom - 30) tree.scrollTop += 12;
       } else if (!internal && drag.types.length === 1 && drag.types.includes("Files")) {
         event.preventDefault();
         drag.dropEffect = "copy";
