@@ -171,6 +171,37 @@ managed_service.maintain(sys.argv[2], data_operation="migrate-image", image=mana
     assert boundary() == new
     print("PASS both runtime containers migrated to the approved platform manifest with unchanged storage", flush=True)
 
+    update_fault = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from hcm import managed_guard, managed_service
+payload = managed_service.payload()
+payload['managed_guard.py'] += b'\\n# disposable replacement\\n'
+managed_service.payload = lambda: payload
+original = managed_service.exchange
+def power_loss(*args):
+    original(*args)
+    os._exit(75)
+managed_service.exchange = power_loss
+managed_service.maintain(sys.argv[2], update=managed_guard.reference(managed_service.digests(payload)))
+"""
+    run(sys.executable, "-I", "-c", update_fault, str(CODE), reference(), expected=75, env=env)
+    journal = managed_guard.private_record(state / "pending-policy.json")
+    assert journal["operation"] == "service-update"
+    assert (CODE / "hcm/managed_guard.py").read_bytes().endswith(b"# disposable replacement\n")
+    reviewed = call("review-recovery").splitlines()[-1]
+    call("rollback", reviewed)
+    assert not (state / "pending-policy.json").exists() and boundary() == new
+    assert subprocess.run(["systemctl", "is-active", "--quiet", service]).returncode != 0
+    expect("migrate")
+    digest = managed_guard.reference(managed_service.digests(managed_service.payload()))
+    subprocess.run(["script", "-qefc", f"{sys.executable} -I {entry} repair-service --digest {digest}", "/dev/null"],
+                   input="REPAIR\n", env=env, text=True, timeout=240, check=True)
+    healthy()
+    assert all(not runtime.role(role, new["image"])["State"]["Running"] for role in managed_runtime.ROLES)
+    expect("migrate")
+    print("PASS interrupted service update restored the exact previous package and reviewed repair verified the stores", flush=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -1363,6 +1363,7 @@
         ) : "") +
         actions(reviewBtn("Review protected setup", "managed", {}, "shield"),
           !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review interrupted maintenance", "managed", { operation: "recover-transaction" }, "shield") : "",
+          !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review compatible service repair", "managed", { operation: "repair-service" }, "shield") : "",
           data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") : "",
           data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") : "",
           evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "",
@@ -1427,10 +1428,20 @@
     syncContext();
   }
 
-  function syncGpu() {
+  function syncGpu(exactChanged = false) {
     const output = view.querySelector("#gpu-value");
     if (!output) return;
     const gpu = view.querySelector('[name="gpu"]');
+    const exact = view.querySelector('[name="gpuExact"]');
+    if (exactChanged) {
+      if (!exact.value || !exact.validity.valid) {
+        output.textContent = "Enter an offload percentage from 0 to 100.";
+        return;
+      }
+      gpu.value = exact.value;
+    } else {
+      exact.value = gpu.value;
+    }
     gpu.setAttribute("aria-valuetext", gpu.value + "%");
     output.textContent = gpu.value + "% GPU offload requested";
   }
@@ -1529,6 +1540,7 @@
         contextControl(context, model?.maximum),
         `<span class="hc-small" id="context-note">${context > limit ? "Requested context exceeds the limit; choose a new value to save." : model?.loaded && context > model.loaded ? "Requested context exceeds loaded context." : ""}</span>`,
         field("Requested GPU offload", "gpu", gpu, `type="range" class="hc-range" min="0" max="100" step="0.01" aria-valuetext="${gpu}%"`),
+        field("GPU offload (%)", "gpuExact", gpu, 'type="number" min="0" max="100" step="0.01" required'),
         `<span class="hc-small" id="gpu-value">${gpu}% GPU offload requested</span>`,
         ...(controls.generation ? [select("Temperature mode", "temperatureMode", ["Use default", "Custom"],
           saved?.generation?.temperature == null ? "Use default" : "Custom"),
@@ -1600,7 +1612,9 @@
         }
         return val(id) ? [[id, Number(val(id))]] : [];
       }));
-      const gpu = native ? Number(val("gpu")) : null;
+      const exactGpu = native ? view.querySelector('[name="gpuExact"]') : null;
+      if (exactGpu && (!exactGpu.value || !exactGpu.validity.valid)) throw Error("Enter a GPU offload percentage from 0 to 100.");
+      const gpu = exactGpu ? Number(exactGpu.value) : null;
       return preview("Save model source", "models", {
         action: "configure",
         source: focus,
@@ -2820,6 +2834,7 @@
     if (event.target.name === "context") syncContext();
     if (event.target.name === "contextRange") setContext(event.target.value);
     if (event.target.name === "gpu") syncGpu();
+    if (event.target.name === "gpuExact") syncGpu(true);
     if (event.target.dataset.generationRange)
       view.querySelector(`[name="${event.target.dataset.generationRange}"]`).value = event.target.value;
     if (event.target.name === "temperatureMode" && val("temperatureMode") === "Use default")

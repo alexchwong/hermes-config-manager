@@ -396,11 +396,13 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 raise ValueError("Select the exact supported model ID.")
             action.extend(("--model", model))
         if operation == "recover-writer":
-            effect = f"Stop the reviewed paused writer for {environment.title()} Hermes and clear its model approval."
+            effect = f"Stop the reviewed paused writer for {environment.title()} Hermes."
+            next_step = ("Review Local model access again before starting Hermes." if environment == "local"
+                         else "Review the configured Cloud provider before starting Hermes.")
             return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
                     "nonce": nonce, "reference": reference, "environment": environment,
                     "target": environment.title() + " Hermes",
-                    "settings": ["Keep the files and completed transfers. Review model access again before starting Hermes."],
+                    "settings": ["Keep the files and completed transfers.", next_step],
                     "warnings": ["Active sessions in the affected environment will end."]}
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
         settings = ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else []
@@ -432,6 +434,17 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
                 "backup": backup, "reference": reference, "nonce": nonce, "target": "Both environments",
                 "settings": settings, "warnings": warnings}
+    if operation == "repair-service":
+        from hcm.managed_guard import reference as package_reference
+        from hcm.managed_service import digests, payload
+
+        files = digests(payload())
+        digest = package_reference(files)
+        entry = Path(__file__).resolve().with_name("managed_service.py")
+        action = ["/usr/bin/python3", "-I", str(entry), operation, "--digest", digest]
+        return {**with_sudo([action], "Verify and repair the protected service using the reviewed package."),
+                "kind": "managed", "operation": operation, "nonce": nonce, "target": str(CODE), "sourceDigests": files,
+                "settings": ["Package " + digest, "Preserve all homes, stores and backups."]}
     if operation == "update":
         from hcm.managed_guard import reference as package_reference
         from hcm.managed_service import digests, payload
@@ -948,7 +961,7 @@ def run(state, code):
             stream_install = action[:2] == [APT, "install"]
             stream_managed = plan["kind"] == "managed" and plan.get("operation", "install") == "install"
             interactive = operation in {"model-bind", "model-reconnect", "cloud-provider", "resume-removal",
-                                        "reinstall", "recover-transaction"}
+                                        "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
             process = invoke([SUDO, "-n", "--", *action],
@@ -998,7 +1011,9 @@ def run(state, code):
                 (state / "managed-retained.json").unlink(missing_ok=True)
                 message = "Retained data verified and the protected service reinstalled. Review Desktop and model setup before launching."
             if operation == "recover-transaction":
-                message = "The interrupted operation returned to the verified saved state. Both environments remain stopped."
+                message = "The interrupted operation returned to the saved state. Review service status before reopening either environment."
+            if operation == "repair-service":
+                message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
             result.update(status="verified", message=message)
         elif plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)

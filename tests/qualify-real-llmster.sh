@@ -17,13 +17,18 @@ vendor() {
 }
 trap 'if test -x "$binary"; then vendor server stop >/dev/null 2>&1 || true; vendor daemon down >/dev/null 2>&1 || true; fi' EXIT
 
+sudo -u "$owner" -H curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --max-time 90 -o "$home/official-installer.sh" https://lmstudio.ai/install.sh
 sudo -u "$owner" -H env PYTHONPATH="$candidate" python3 -c '
 from pathlib import Path
 from hcm.models import run_installer
+from hcm.versions import llmster_release
 home = Path.home()
 state = home / "hcm-test-state"
 state.mkdir(mode=0o700)
-run_installer(home, state)
+source = (home / "official-installer.sh").read_bytes()
+assert llmster_release(source.decode("utf-8")), "Official installer version could not be verified."
+run_installer(home, state, source)
 '
 vendor --version
 vendor daemon up

@@ -275,7 +275,8 @@ def review(names):
             env = dict(os.environ) | load_env()
             provider = env.get("HERMES_INFERENCE_PROVIDER", "")
             additions = {"model": {"provider": provider}, "providers": [
-                {"base_url": value} for key, value in env.items()
+                {"base_url": 'http://' + value if key == 'OLLAMA_HOST' and '://' not in value else value}
+                for key, value in env.items()
                 if value and (key.endswith(("_BASE_URL", "_API_BASE", "_ENDPOINT"))
                               or key in {"OLLAMA_HOST", "OPENAI_BASE_URL"})
             ]}

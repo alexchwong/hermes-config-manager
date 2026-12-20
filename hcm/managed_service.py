@@ -169,7 +169,7 @@ def install(owner_state, *, reinstall=False):
             old_network = retained["before"]["network"]
             if old_network in network.values() or managed_runtime.CLOUD_NETWORK in network and not retained.get("reinstalling"):
                 raise PermissionError("A Cloud network is already present. Review its ownership before reconnecting the retained data.")
-            verify_removal_backup(retained)
+            verify_private_backup(retained)
             print(f"Restore the protected service using the same two homes, three stores and private backup {retained['backup']}.")
             if input("Type REINSTALL to confirm: ").strip() != "REINSTALL":
                 raise PermissionError("Reinstallation cancelled.")
@@ -282,7 +282,9 @@ def update_service(guard, saved, reviewed):
         os.fchmod(target, 0o755)
         os.fsync(target)
         guard.check()
-        managed_guard.durable_record(journal, {"backup": saved.name, "package": stage.name, "reference": reviewed})
+        record = {"operation": "service-update", "backup": saved.name, "package": stage.name,
+                  "before": previous, "after": after}
+        managed_guard.durable_record(journal, record)
         exchange(stage.name, "hcm", parent)
         os.fsync(parent)
         try:
@@ -293,16 +295,7 @@ def update_service(guard, saved, reviewed):
                 raise PermissionError("The replacement service did not match its reviewed identity. Keep both environments stopped. Preserve the recovery data and review the verified pre-change backup in Agents before proceeding.")
             managed_guard.durable_record(STATE / "boundary.json", after)
         except Exception:
-            if unit_changed:
-                replace_private(UNIT_PATH, previous_unit, 0o644)
-                subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
-            package_hashes = {path: changed[path] for path in changed if path != str(UNIT_PATH)}
-            if managed_guard.fingerprint([Path(path) for path in package_hashes]) == package_hashes:
-                exchange(stage.name, "hcm", parent)
-                os.fsync(parent)
-                guard.check()
-                managed_guard.durable_record(STATE / "boundary.json", previous)
-                journal.unlink()
+            recover_service_update(guard, record)
             raise
         guard.files = next_files
         guard.expected = after
@@ -395,7 +388,7 @@ def verify_retained(runtime, record):
         raise PermissionError("The retained data or ownership changed. Preserve the original installation and backup for review.")
 
 
-def verify_removal_backup(record):
+def verify_private_backup(record):
     name = record["backup"]
     saved = managed_backup.backup_record(STATE, name)
     if saved["boundary"] != record["before"]:
@@ -446,7 +439,7 @@ def remove_managed(reviewed=None):
             managed_guard.durable_record(RETAINED, record)
 
         verify_retained(runtime, record)
-        verify_removal_backup(record)
+        verify_private_backup(record)
         files = [path for path in installed_files() if path not in [CONFIG, *policy_paths().values()]]
         for path in files:
             if os.path.lexists(path) and managed_guard.fingerprint([path])[str(path)] != record["before"]["files"][str(path)]:
@@ -662,37 +655,87 @@ def interrupted_change():
     journal = STATE / "pending-policy.json"
     if os.path.lexists(journal):
         record = managed_guard.private_record(journal)
-        if record.get("operation") != "local-generation" or os.path.lexists(STATE / DATA_JOURNAL):
+        if (record.get("operation") not in {"local-generation", "model-route", "service-update"} or "before" not in record
+                or os.path.lexists(STATE / DATA_JOURNAL)):
             raise PermissionError("Preserve the protected installation records and review service recovery in Agents.")
         return record
     return managed_guard.private_record(STATE / DATA_JOURNAL)
 
 
-def recover_generation(guard, record):
+def recover_model_policy(guard, record):
     if guard.blocked:
-        raise PermissionError("An independent security incident requires review before restoring generation settings.")
+        raise PermissionError("An independent security incident requires review before restoring model settings.")
     runtime = guard.runtime
     root = managed_runtime.verify_daemon(runtime.owner)
+    if guard.worker and not managed_guard.halt([guard.worker]):
+        raise PermissionError("Could not quiesce the reviewed Library copier for model recovery.")
     no_volume_writers()
-    policy = policy_paths()["local"]
+    policy = policy_paths()[record.get("role", "local")]
     previous = record["before"]
     expected_policy = previous["files"][str(policy)]
     policy_bytes = base64.b64decode(record["policy"], validate=True)
     current = managed_guard.inventory(runtime, installed_files())
     current["files"][str(policy)] = expected_policy
     if current != previous or hashlib.sha256(policy_bytes).hexdigest() != expected_policy:
-        raise PermissionError("The protected boundary changed. Preserve the recorded Local settings for recovery.")
-    config = runtime.volume(root, "local-home") / "config.yaml"
-    previous_config = record["previousConfig"]
-    if previous_config is None:
-        config.unlink(missing_ok=True)
-        with descriptor(config.parent, DIRECTORY) as parent:
-            os.fsync(parent)
-    else:
-        replace_private(config, base64.b64decode(previous_config, validate=True), 0o600, managed_runtime.AGENT)
+        raise PermissionError("The protected boundary changed. Preserve the recorded model settings for recovery.")
+    if record["operation"] == "local-generation":
+        config = runtime.volume(root, "local-home") / "config.yaml"
+        previous_config = record["previousConfig"]
+        if previous_config is None:
+            config.unlink(missing_ok=True)
+            with descriptor(config.parent, DIRECTORY) as parent:
+                os.fsync(parent)
+        else:
+            replace_private(config, base64.b64decode(previous_config, validate=True), 0o600, managed_runtime.AGENT)
     replace_private(policy, policy_bytes, 0o644)
-    managed_guard.durable_record(MODEL_ROUTE, record["binding"])
+    if record["binding"] is None:
+        MODEL_ROUTE.unlink(missing_ok=True)
+    else:
+        managed_guard.durable_record(MODEL_ROUTE, record["binding"])
     publish_data_boundary(guard, STATE / "pending-policy.json", previous)
+
+
+def recover_service_update(guard, record):
+    if guard.blocked or not re.fullmatch(r"\.service-[a-z0-9_]{8}", record["package"]):
+        raise PermissionError("Review the protected service incident before recovering its previous package.")
+    if guard.worker and not managed_guard.halt([guard.worker]):
+        raise PermissionError("Could not quiesce the reviewed Library copier for service recovery.")
+    no_volume_writers()
+    verify_private_backup(record)
+    before, after = record["before"], record["after"]
+    live = CODE / "hcm"
+    stage = CODE / record["package"]
+    unit = str(UNIT_PATH)
+    old_modules = {Path(path).name: digest for path, digest in before["files"].items() if Path(path).parent == live}
+    new_modules = {Path(path).name: digest for path, digest in after["files"].items() if Path(path).parent == live}
+    untouched = [Path(path) for path in before["files"] if path != unit and Path(path).parent != live]
+    expected = {**before, "files": {str(path): before["files"][str(path)] for path in untouched}}
+    if managed_guard.inventory(guard.runtime, untouched) != expected:
+        raise PermissionError("The data or runtime changed independently of the service update.")
+    current_unit = managed_guard.fingerprint([UNIT_PATH])[unit]
+    old_unit = (STATE / "backups" / record["backup"] / "installation" / SERVICE).read_bytes()
+    if (current_unit not in (before["files"][unit], after["files"][unit])
+            or hashlib.sha256(old_unit).hexdigest() != before["files"][unit]):
+        raise PermissionError("The system service definition differs from both verified package states.")
+
+    def modules(directory):
+        with descriptor(directory, DIRECTORY):
+            files = [directory / name for name in new_modules if os.path.lexists(directory / name)]
+            return {Path(path).name: digest for path, digest in managed_guard.fingerprint(files).items()}
+
+    current = modules(live)
+    if current != old_modules:
+        if current != new_modules or modules(stage) != old_modules:
+            raise PermissionError("The service files differ from both reviewed package states.")
+        with descriptor(CODE, DIRECTORY) as parent:
+            exchange(stage.name, live.name, parent)
+            os.fsync(parent)
+    if current_unit != before["files"][unit]:
+        replace_private(UNIT_PATH, old_unit, 0o644)
+    subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
+    subprocess.run([SYSTEMD, "disable", SERVICE], check=True, timeout=30)
+    guard.files = [Path(path) for path in before["files"]]
+    publish_data_boundary(guard, STATE / "pending-policy.json", before)
 
 
 def start_after_review(*, restart=False):
@@ -700,6 +743,35 @@ def start_after_review(*, restart=False):
     # systemd's normal limits for automatic retries and failed startups.
     subprocess.run([SYSTEMD, "reset-failed", SERVICE], check=True, timeout=30)
     subprocess.run([SYSTEMD, "restart" if restart else "start", SERVICE], check=True, timeout=190)
+
+
+def repair_service(reviewed_package):
+    config = owner_configuration()
+    if (not sys.stdin.isatty() or int(os.environ.get("SUDO_UID", "0")) != config["owner"]
+            or managed_guard.reference(digests(payload())) != reviewed_package):
+        raise PermissionError("Review the exact compatible repair package in the owner terminal.")
+    expected = managed_guard.private_record(STATE / "boundary.json")
+    print("Verify and restore the protected service while both gateways remain stopped.")
+    print("Repair package " + reviewed_package)
+    if input("Type REPAIR to continue: ").strip() != "REPAIR":
+        raise PermissionError("Service repair cancelled.")
+    reference = managed_guard.reference(expected)
+    proposed = {str(UNIT_PATH if file == SERVICE else CODE / "hcm" / file): digest
+                for file, digest in digests(payload()).items()}
+    if any(expected["files"].get(path) != digest for path, digest in proposed.items()):
+        maintain(reference, update=reviewed_package)
+        return
+    runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
+    with descriptor(STATE, DIRECTORY) as state:
+        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if pending_maintenance() or RETAINED.exists():
+            raise PermissionError("Recover the interrupted change before attempting service repair.")
+        guard = managed_guard.Guard(runtime, STATE, installed_files())
+        if guard.expected != expected:
+            raise PermissionError("The installation changed after repair was reviewed.")
+        guard.check()
+        subprocess.run([SYSTEMD, "enable", SERVICE], check=True, timeout=30)
+        start_after_review()
 
 
 def maintain(reviewed, role=None, names=None, credential_profile=None, remove_profile=None, recheck=False,
@@ -725,8 +797,12 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
             if managed_guard.reference(record) != reviewed:
                 raise PermissionError("The interrupted transaction changed after review. Refresh Agents, check the current selection and approve a new plan.")
             subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
-            if record["operation"] == "local-generation":
-                recover_generation(guard, record)
+            if record["operation"] in {"local-generation", "model-route"}:
+                recover_model_policy(guard, record)
+            elif record["operation"] == "service-update":
+                recover_service_update(guard, record)
+                print("The previous package is restored. Review a compatible service repair before reopening either environment.")
+                return
             else:
                 recover_data(guard, reviewed)
             start_after_review()
@@ -807,6 +883,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                 raise
         elif update:
             update_service(guard, saved, update)
+            subprocess.run([SYSTEMD, "enable", SERVICE], check=True, timeout=30)
         elif remove_profile:
             journal = STATE / "pending-policy.json"
             if journal.exists():
@@ -1019,7 +1096,7 @@ print(json.dumps(raw))
         managed_guard.durable_record(MODEL_ROUTE, updated_record)
         managed_guard.durable_record(STATE / "boundary.json", updated)
     except Exception:
-        recover_generation(guard, record)
+        recover_model_policy(guard, record)
         raise
     journal.unlink()
     os.fsync(state)
@@ -1043,12 +1120,20 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         if managed_guard.inventory(runtime, installed_files()) != guard.expected:
             guard.trip()
             raise PermissionError("The managed installation changed. Refresh Agents, check the current selection and approve a new plan.")
-        if source is None and (not prior or not prior["enabled"] or prior["role"] != role):
+        if source is None and not (recover_writer and role == "cloud") and (not prior or not prior["enabled"] or prior["role"] != role):
             raise ValueError("There is no configured model route to stop. Refresh Models or stop an independent server through its own controls.")
         expected = (paused_writer_reference(guard, prior, role) if recover_writer
                     else model_reference(guard.expected, prior))
         if expected is None or expected != reference:
             raise PermissionError("The reviewed route or paused process changed. Refresh Agents and review the current affected environment.")
+        if recover_writer and role == "cloud" and (not prior or prior["role"] != "cloud" or not prior["enabled"]):
+            subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
+            guard.check()
+            stopped = runtime.role(role, guard.expected["image"])
+            if stopped["State"]["Running"] or stopped["State"]["Paused"]:
+                raise PermissionError("The reviewed Cloud writer could not be verified stopped.")
+            start_after_review()
+            return
         if role == "local" and runtime.role("cloud", guard.expected["image"])["State"]["Running"]:
             raise PermissionError("Stop Cloud through Agents before changing Local model authority.")
         if reconnect and (not prior or not prior["enabled"] or prior["role"] != "local"):
@@ -1113,8 +1198,9 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         if kept:
             record.update(generation=kept, generationProvider=prior.get("generationProvider"))
         journal = STATE / "pending-policy.json"
-        managed_guard.durable_record(journal, {"role": role, "operation": "model-route",
-                                                "reference": reference, "policy": json.loads(original_policy)})
+        rollback = {"role": role, "operation": "model-route", "before": guard.expected,
+                    "binding": prior, "policy": base64.b64encode(original_policy).decode("ascii")}
+        managed_guard.durable_record(journal, rollback)
         try:
             managed_guard.durable_record(path, next_policy, 0o644)
             managed_guard.durable_record(MODEL_ROUTE, record)
@@ -1124,14 +1210,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                 raise PermissionError("The boundary changed during model activation. Stop affected work and review the security incident in Agents before continuing.")
             managed_guard.durable_record(STATE / "boundary.json", updated)
         except Exception:
-            replace_private(path, original_policy, 0o644)
-            if prior is None:
-                MODEL_ROUTE.unlink(missing_ok=True)
-            else:
-                managed_guard.durable_record(MODEL_ROUTE, prior)
-            guard.check()
-            journal.unlink()
-            os.fsync(state)
+            recover_model_policy(guard, rollback)
             start_after_review()
             raise
         journal.unlink()
@@ -1346,6 +1425,8 @@ class RunningModel:
             if self.desktop is None or not self.desktop.ready:
                 raise PermissionError("Start Desktop for the selected environment first.")
             if role == "cloud":
+                if row["paused"]:
+                    row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
                 try:
                     self.verify_cloud_provider()
                 except (OSError, ValueError, RuntimeError) as error:
@@ -1624,7 +1705,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "recover-transaction", "rollback",
-                                              "remove-managed", "resume-removal", "reinstall",
+                                              "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "local-generation"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
@@ -1651,6 +1732,8 @@ def main():
             remove_managed(str(args.owner_state))
         elif args.operation == "resume-removal" and args.owner_state is None:
             remove_managed()
+        elif args.operation == "repair-service" and args.digest:
+            repair_service(args.digest)
         elif args.operation == "update" and args.owner_state and args.digest:
             maintain(str(args.owner_state), update=args.digest)
         elif args.operation == "recheck" and args.owner_state:
@@ -1668,6 +1751,8 @@ def main():
             record = interrupted_change()
             if record["operation"] == "local-generation":
                 print("Restore the previous Local default generation settings and the reviewed connection.")
+            elif record["operation"] == "model-route":
+                print("Restore the previous managed model policy and its reviewed connection.")
             else:
                 print(f"{record['operation']} / Private rollback backup {record['backup']}")
             reviewed = managed_guard.reference(record)
