@@ -16,11 +16,18 @@ from unittest.mock import patch
 from hcm.managed_files import UnixConnection
 from hcm.managed_inference import Channel, LinuxVendorModel
 from hcm.model_channel import ModelRefused
+from hcm.vendor_model import valid_vendor_token
 
 from vendor_api_fixture import MODEL, TOKEN, VENDOR
 
 
 class VendorRouteTest(unittest.TestCase):
+    def test_vendor_token_accepts_opaque_punctuation_and_refuses_header_breaks(self):
+        self.assertTrue(valid_vendor_token(TOKEN))
+        for token in (None, "short", TOKEN + "\r\nBad", TOKEN + "\u200b", "two words " + TOKEN, TOKEN + "\x7f"):
+            with self.subTest(token=token):
+                self.assertFalse(valid_vendor_token(token))
+
     @contextmanager
     def vendor(self, source, host="127.0.0.1"):
         with tempfile.TemporaryDirectory() as directory:

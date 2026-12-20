@@ -16,8 +16,9 @@ from urllib.request import urlopen
 
 from playwright.sync_api import Error, expect, sync_playwright
 
-from hcm.managed_inference import LinuxVendorModel
+from hcm.vendor_model import valid_vendor_token
 from official_studio_input import verify_package
+from vendor_inference_live import exercise as exercise_protected_channel
 
 
 MODEL = "hcm-studio-qwen"
@@ -74,19 +75,7 @@ def verify_hcm_route(token):
     binary = Path(f"/proc/{pid}/exe").resolve(strict=True)
     with binary.open("rb") as process:
         digest = hashlib.file_digest(process, "sha256").hexdigest()
-    route = LinuxVendorModel("lmstudio", os.getuid(), pid, binary, PORT, MODEL, token, desktop_digest=digest)
-    try:
-        assert route.approval()["model"] == MODEL
-        with route.connection() as connection:
-            connection.request("POST", "/v1/chat/completions", json.dumps({
-                "model": MODEL, "messages": [{"role": "user", "content": "What is two plus two?"}],
-                "temperature": 0, "max_tokens": 24,
-            }), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-            with connection.getresponse() as response:
-                assert response.status == 200 and json.load(response)["choices"][0]["message"]["content"].strip()
-        print("PASS HCM's production native vendor verifier accepted the real LM Studio listener and loaded model", flush=True)
-    finally:
-        route.close()
+    exercise_protected_channel("lmstudio", pid, PORT, MODEL, token, digest)
 
 
 def exercise(package, home):
@@ -153,13 +142,12 @@ def exercise(package, home):
         control(created, r"^Copy(?: (?:API )?Token)?$").click(timeout=10_000)
         fields = created.locator("input[readonly], textarea[readonly], code, pre").evaluate_all(
             "fields => fields.map(field => field.value || field.innerText || '')")
-        token_shape = re.compile(r"[\x21-\x7e]{16,512}")
         token = ""
         for _ in range(12):
             read = subprocess.run(["xclip", "-selection", "clipboard", "-o"], text=True, capture_output=True, timeout=5)
             token = read.stdout.strip()
             match = next((value.strip().strip('`"') for value in [token, *fields]
-                          if token_shape.fullmatch(value.strip().strip('`"'))), None)
+                          if valid_vendor_token(value.strip().strip('`"'))), None)
             if match:
                 token = match
                 break

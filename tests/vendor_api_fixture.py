@@ -1,5 +1,5 @@
 """Deterministic vendor HTTP API process for the installed transport tests."""
-TOKEN = "synthetic-test-token-01"
+TOKEN = "synthetic:test-token+01="
 MODEL = "approved"
 VENDOR = """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +13,7 @@ class SimulatedVendor(BaseHTTPRequestHandler):
         status = 200
         mime = "application/json"
         raw = None
-        if self.headers.get("Authorization") != "Bearer synthetic-test-token-01":
+        if self.headers.get("Authorization") != "Bearer __FIXTURE_TOKEN__":
             data = {}
             status = 401
         elif self.path == "/api/v1/models":
@@ -62,4 +62,4 @@ class SimulatedVendor(BaseHTTPRequestHandler):
 with ThreadingHTTPServer((sys.argv[1], 0), SimulatedVendor) as server:
     print(server.server_port, os.getpid(), flush=True)
     server.serve_forever()
-"""
+""".replace("__FIXTURE_TOKEN__", TOKEN)

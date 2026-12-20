@@ -16,6 +16,12 @@ class ModelRefused(ValueError):
     """A request or model service is outside the approved connection."""
 
 
+def valid_vendor_token(secret):
+    # Vendor tokens are opaque. Require one safe HTTP header value, including
+    # the punctuation used by current LM Studio permission tokens.
+    return isinstance(secret, str) and re.fullmatch(r"[\x21-\x7e]{16,512}", secret) is not None
+
+
 class VendorModel:
     """A fixed, authenticated vendor API with one approved loaded instance."""
 
@@ -88,7 +94,7 @@ class WindowsVendorModel(VendorModel):
 
     def __init__(self, source, port, model, secret, pairing, *, expected=None):
         if (source not in self.SOURCES or type(port) is not int or not 1024 <= port < 65536
-                or not MODEL.fullmatch(model) or not re.fullmatch(r"[A-Za-z0-9._~-]{16,512}", secret)):
+                or not MODEL.fullmatch(model) or not valid_vendor_token(secret)):
             raise ModelRefused("Choose a supported Windows source, model and API token.")
         match = re.fullmatch(r"([0-9a-f]{64})[.]([A-Za-z0-9_-]{43})", pairing)
         if not match:

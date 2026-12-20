@@ -28,17 +28,15 @@ def token_from_file(path):
         return os.read(fd, 514).decode("ascii").strip()
 
 
-def main(args):
+def exercise(source, pid, port, model, secret, desktop_digest=None):
     owner = os.getuid()
-    target = Path(f"/proc/{args.pid}/exe").resolve(strict=True)
-    secret = token_from_file(args.token_file)
-    route = LinuxVendorModel(args.source, owner, args.pid, target, args.port, args.model, secret,
-                             desktop_digest=args.desktop_sha256)
+    target = Path(f"/proc/{pid}/exe").resolve(strict=True)
+    route = LinuxVendorModel(source, owner, pid, target, port, model, secret, desktop_digest=desktop_digest)
     namespace = Path("/proc/self/ns/pid").stat().st_ino
     with tempfile.TemporaryDirectory(prefix="hcm-vendor-test-") as directory, ExitStack() as stack:
         stack.callback(route.close)
         path = Path(directory) / "infer.sock"
-        broker = stack.enter_context(Channel(path, route, args.model, secret, namespace, uid=owner))
+        broker = stack.enter_context(Channel(path, route, model, secret, namespace, uid=owner))
         thread = threading.Thread(target=broker.serve_forever)
         thread.start()
         stack.callback(thread.join)
@@ -55,15 +53,19 @@ def main(args):
                 client.close()
 
         status, listing = request("GET", "/v1/models")
-        assert status == 200 and [row["id"] for row in listing["data"]] == [args.model]
+        assert status == 200 and [row["id"] for row in listing["data"]] == [model]
         marker = {"messages": [{"role": "user", "content": "Reply with a single word about a tree."}],
                   "max_tokens": 12, "temperature": 0}
         assert request("POST", "/v1/chat/completions", json.dumps({**marker, "model": "unapproved"}))[0] == 403
-        assert request("POST", "/api/v1/models/load", json.dumps({**marker, "model": args.model}))[0] == 403
-        status, response = request("POST", "/v1/chat/completions", json.dumps({**marker, "model": args.model}))
+        assert request("POST", "/api/v1/models/load", json.dumps({**marker, "model": model}))[0] == 403
+        status, response = request("POST", "/v1/chat/completions", json.dumps({**marker, "model": model}))
         assert status == 200 and response["choices"][0]["message"]["content"].strip()
-        assert response["model"] == args.model
-    print(f"PASS {args.source} authenticated native generation and route denials")
+        assert response["model"] == model
+    print(f"PASS {source} authenticated native generation and route denials through HCM's protected model channel", flush=True)
+
+
+def main(args):
+    exercise(args.source, args.pid, args.port, args.model, token_from_file(args.token_file), args.desktop_sha256)
 
 
 if __name__ == "__main__":

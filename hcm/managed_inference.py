@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from hcm.managed_files import UnixConnection
 from hcm.model_channel import ModelHandler, VerifiedLoopback
-from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorModel
+from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
 from hcm.publication import descriptor
 
 PORT = 1123
@@ -165,7 +165,7 @@ class LinuxVendorModel(VendorModel):
     """Attest Linux LM Studio or llmster before sending private model requests."""
 
     def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None):
-        if not MODEL.fullmatch(model) or not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9._~-]{16,512}", secret):
+        if not MODEL.fullmatch(model) or not valid_vendor_token(secret):
             raise ModelRefused("An approved model and a dedicated API token are required. Create a dedicated token in the model server and approve the selected model in HCM.")
         approved = review_linux_vendor(source, owner, executable, desktop_digest=desktop_digest)
         self.bind(owner, pid, executable, port, model, secret, approved)
