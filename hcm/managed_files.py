@@ -108,13 +108,16 @@ def body_size(headers, maximum):
     return length
 
 
-def stream(source, target, length):
+def stream(source, target, length, *, expected=None):
     while length:
         block = source.read(min(CHUNK_SIZE, length))
         if not block:
             raise OSError("File transfer interrupted. Check the destination before starting another transfer.")
-        target.write(block)
         length -= len(block)
+        # Withhold the last block so a changed file cannot pass Content-Length.
+        if not length and expected is not None and signature(os.fstat(source.fileno())) != expected:
+            raise OSError("The file changed during download.")
+        target.write(block)
 
 
 class UnixConnection(HTTPConnection):
@@ -350,13 +353,17 @@ class FileHandler(BaseHTTPRequestHandler):
                 with files.download(relative) as (source, size):
                     if size > MAX_UPLOAD:
                         raise FileRequestError(f"This file exceeds the download limit. Split the source into files of at most {MAX_UPLOAD // 1024**2} MiB using an approved method.")
+                    opened = os.fstat(source.fileno())
+                    if opened.st_size != size:
+                        raise FileRequestError("The file changed. Refresh and select it again.")
+                    expected = signature(opened)
                     self.finish_headers(200, size, "application/octet-stream")
-                    identity = self.reference(session, store)("source", relative, signature(os.fstat(source.fileno())))
+                    identity = self.reference(session, store)("source", relative, expected)
                     self.send_header("X-HCM-Source", identity)
                     self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""))
                     self.end_headers()
                     try:
-                        stream(source, self.wfile, size)
+                        stream(source, self.wfile, size, expected=expected)
                     except OSError:
                         self.close_connection = True
             elif operation == "/move":

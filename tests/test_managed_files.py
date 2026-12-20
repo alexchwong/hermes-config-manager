@@ -10,7 +10,8 @@ import threading
 import unittest
 from urllib.parse import urlencode
 
-from hcm.managed_files import FileBroker, FileClient, TOKEN_FILE
+from hcm.managed_files import CHUNK_SIZE, stream, FileBroker, FileClient, TOKEN_FILE
+from hcm.publication import signature
 from hcm.server import LocalServer
 from hcm.store_files import DIRECTORY, StoreFiles
 
@@ -145,6 +146,22 @@ class ManagedFilesTest(unittest.TestCase):
             status, body, headers = request("GET", "download", "safe", "table.csv")
             self.assertEqual((status, body), (200, expected))
             self.assertEqual(headers["X-HCM-Source"] == source, expected == b"original")
+
+    def test_file_changed_during_export_cannot_complete(self):
+        path = self.fixture.directory / "safe" / "changing"
+        path.write_bytes(b"a" * (2 * CHUNK_SIZE))
+        sent = []
+
+        class Receiver:
+            def write(self, data):
+                sent.append(data)
+                with path.open("r+b") as writer:
+                    writer.seek(CHUNK_SIZE)
+                    writer.write(b"b" * CHUNK_SIZE)
+
+        with path.open("rb") as source, self.assertRaises(OSError):
+            stream(source, Receiver(), 2 * CHUNK_SIZE, expected=signature(path.stat()))
+        self.assertEqual(sent, [b"a" * CHUNK_SIZE])
 
     def test_drift_revokes_pending_upload_and_blocks_new_reads(self):
         fixture = self.fixture

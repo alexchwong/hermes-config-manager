@@ -475,6 +475,34 @@ def review_paused_cloud_writer(owner, cloud):
     print("PASS reviewed Cloud writer recovery refused stale review and stopped the exact paused process", flush=True)
 
 
+def interrupt_paused_writer(owner, cloud):
+    # Only the disposable installed runner calls this. Neither restart may
+    # adopt a pause just because the container ID still matches.
+    activate_role(owner, "cloud")
+    managed_runtime.run_engine("pause", cloud)
+    subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=190)
+    state = managed_runtime.inspect("container", cloud)["State"]
+    assert not state["Running"] and not state["Paused"]
+    activate_role(owner, "cloud")
+    managed_runtime.run_engine("pause", cloud)
+    subprocess.run(["systemctl", "kill", "--signal=SIGKILL", SERVICE], check=True, timeout=30)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if (STATE / "incident.json").exists():
+            incident = managed_guard.private_record(STATE / "incident.json")
+            if incident["stopVerified"] and subprocess.run(["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0:
+                break
+        time.sleep(1)
+    else:
+        raise AssertionError("A lost service did not verify the stopped writer and expose its incident.")
+    state = managed_runtime.inspect("container", cloud)["State"]
+    assert not state["Running"] and not state["Paused"]
+    reference = managed_guard.reference([managed_guard.private_record(STATE / "boundary.json"), incident])
+    subprocess.run(command(owner, "recheck", reference), check=True, timeout=240)
+    assert not role_status(owner)["running"]
+    print("PASS orderly and abrupt service loss while paused stopped Cloud and recovered after incident review", flush=True)
+
+
 def confirm_generation(identity, port, marker):
     interpreter = "/opt/hermes/.venv/bin/python"
     probe = """from http.client import HTTPConnection
@@ -673,6 +701,7 @@ def main():
     if len(sys.argv) == 4:
         verify_cloud_provider_terminal(owner, boundary["roles"]["cloud"])
         review_paused_cloud_writer(owner, boundary["roles"]["cloud"])
+        interrupt_paused_writer(owner, boundary["roles"]["cloud"])
     assert not (STATE / "incident.json").exists()
     if desktop_error is not None:
         raise desktop_error

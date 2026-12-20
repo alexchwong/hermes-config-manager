@@ -2447,6 +2447,8 @@
       body = await response.json();
     } catch (error) {
       if (options.signal?.aborted || error.changed) throw error;
+      if (action === "download" && response?.ok)
+        throw Error("The file changed or the download was interrupted. Refresh and select it again.");
       const uncertain = ["upload", "move"].includes(action);
       throw Object.assign(Error(uncertain
         ? "The write result is unknown. Check both locations before trying again."
