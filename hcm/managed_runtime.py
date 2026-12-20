@@ -254,7 +254,8 @@ import ipaddress
 import re
 
 sys.path.insert(0, "/opt/hermes")
-from hermes_cli.config import load_config_readonly, load_env, require_parseable_user_config, read_user_config_raw
+from hermes_cli.config import get_config_path, load_env
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 from hermes_constants import set_hermes_home_override, reset_hermes_home_override
 
 PORT = 1123
@@ -265,9 +266,11 @@ def review(names):
         home = Path("/opt/data") / "profiles" / name if name else Path("/opt/data")
         scope = set_hermes_home_override(home)
         try:
-            require_parseable_user_config()
-            raw = read_user_config_raw() or {}
-            effective = dict(load_config_readonly())
+            # Explicit paths let Hermes resolve the managed overlay without
+            # initializing or repairing the read-only profile home.
+            store = ConfigStore.for_path(get_config_path())
+            raw = store.read(ConfigLayer.RAW, on_error=OnReadError.RAISE, backup=False)
+            effective = store.read(ConfigLayer.EFFECTIVE, on_error=OnReadError.RAISE, backup=False)
             env = dict(os.environ) | load_env()
             provider = env.get("HERMES_INFERENCE_PROVIDER", "")
             additions = {"model": {"provider": provider}, "providers": [
@@ -278,10 +281,9 @@ def review(names):
             checks = [cloud_provider_state(raw), cloud_provider_state(effective), cloud_provider_state(additions)]
             if "blocked" in checks:
                 return "blocked"
-            if "invalid" in checks:
+            if "invalid" in checks[1:]:
                 return "invalid"
-            # Upstream's default model/provider fields alone are not an owner configuration.
-            if checks[0] == "configured" or checks[2] == "configured":
+            if "configured" in checks:
                 verdict = "configured"
         finally:
             reset_hermes_home_override(scope)

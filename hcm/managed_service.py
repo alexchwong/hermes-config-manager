@@ -1,5 +1,6 @@
 """System-owned service entry point for the two provisioned Hermes environments."""
 import argparse
+import base64
 import errno
 from contextlib import ExitStack
 import fcntl
@@ -503,6 +504,43 @@ def recover_data(guard, reviewed):
     publish_data_boundary(guard, journal, record["before"])
 
 
+def interrupted_change():
+    journal = STATE / "pending-policy.json"
+    if os.path.lexists(journal):
+        record = managed_guard.private_record(journal)
+        if record.get("operation") != "local-generation" or os.path.lexists(STATE / DATA_JOURNAL):
+            raise PermissionError("Preserve the protected installation records and review service recovery in Agents.")
+        return record
+    return managed_guard.private_record(STATE / DATA_JOURNAL)
+
+
+def recover_generation(guard, record):
+    if guard.blocked:
+        raise PermissionError("An independent security incident requires review before restoring generation settings.")
+    runtime = guard.runtime
+    root = managed_runtime.verify_daemon(runtime.owner)
+    no_volume_writers()
+    policy = policy_paths()["local"]
+    previous = record["before"]
+    expected_policy = previous["files"][str(policy)]
+    policy_bytes = base64.b64decode(record["policy"], validate=True)
+    current = managed_guard.inventory(runtime, installed_files())
+    current["files"][str(policy)] = expected_policy
+    if current != previous or hashlib.sha256(policy_bytes).hexdigest() != expected_policy:
+        raise PermissionError("The protected boundary changed. Preserve the recorded Local settings for recovery.")
+    config = runtime.volume(root, "local-home") / "config.yaml"
+    previous_config = record["previousConfig"]
+    if previous_config is None:
+        config.unlink(missing_ok=True)
+        with descriptor(config.parent, DIRECTORY) as parent:
+            os.fsync(parent)
+    else:
+        replace_private(config, base64.b64decode(previous_config, validate=True), 0o600, managed_runtime.AGENT)
+    replace_private(policy, policy_bytes, 0o644)
+    managed_guard.durable_record(MODEL_ROUTE, record["binding"])
+    publish_data_boundary(guard, STATE / "pending-policy.json", previous)
+
+
 def start_after_review(*, restart=False):
     # Reset the rate counter only for this explicitly reviewed start. Keep
     # systemd's normal limits for automatic retries and failed startups.
@@ -529,10 +567,14 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                     files.remove(module)
         guard = managed_guard.Guard(runtime, STATE, files)
         if rollback:
-            if managed_guard.reference(managed_guard.private_record(STATE / DATA_JOURNAL)) != reviewed:
+            record = interrupted_change()
+            if managed_guard.reference(record) != reviewed:
                 raise PermissionError("The interrupted transaction changed after review. Refresh Agents, check the current selection and approve a new plan.")
             subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
-            recover_data(guard, reviewed)
+            if record["operation"] == "local-generation":
+                recover_generation(guard, record)
+            else:
+                recover_data(guard, reviewed)
             start_after_review()
             return
         if pending_maintenance():
@@ -715,7 +757,8 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0, "/opt/hermes")
-from hermes_cli.config import load_config_readonly, require_parseable_user_config
+from hermes_cli.config import get_config_path
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
 from hermes_constants import set_hermes_home_override, reset_hermes_home_override
 
@@ -725,8 +768,8 @@ with contextlib.redirect_stdout(sys.stderr):
         home = Path('/opt/data') if name == 'default' else Path('/opt/data/profiles') / name
         scope = set_hermes_home_override(home)
         try:
-            require_parseable_user_config()
-            config = load_config_readonly()
+            store = ConfigStore.for_path(get_config_path())
+            config = store.read(ConfigLayer.MERGED, on_error=OnReadError.RAISE, backup=False)
             with frozen_runtime_config(config):
                 route = resolve_runtime_provider(requested=config['model'].get('provider') or 'auto',
                                                  target_model=model)
@@ -787,9 +830,11 @@ def apply_local_generation(guard, state, prior, generation):
     raw = json.loads(runtime.inspect_role_config("local", """
 import json, sys
 sys.path.insert(0, "/opt/hermes")
-from hermes_cli.config import read_user_config_raw, require_parseable_user_config
-require_parseable_user_config()
-print(json.dumps(read_user_config_raw() or {}))
+from hermes_cli.config import get_config_path
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+store = ConfigStore.for_path(get_config_path())
+raw = store.read(ConfigLayer.RAW, on_error=OnReadError.RAISE, backup=False)
+print(json.dumps(raw))
 """))
     current = raw.get("model", {})
     default = {"default": current} if isinstance(current, str) else dict(current)
@@ -809,13 +854,13 @@ print(json.dumps(read_user_config_raw() or {}))
     updated_policy = managed_inference.policy("local", model, profiles, dispatch, generation)
     updated_record = {**prior, "generation": generation, "generationProvider": previous_provider}
     journal = STATE / "pending-policy.json"
-    managed_guard.durable_record(journal, {
-        "operation": "local-generation", "reference": model_reference(guard.expected, prior),
-        "policy": json.loads(previous_policy),
-        "previousConfig": previous_default.decode("utf-8-sig") if previous_default is not None else None,
-        "generation": prior.get("generation", {}),
-    })
     before = guard.expected
+    record = {
+        "operation": "local-generation", "before": before, "binding": prior,
+        "policy": base64.b64encode(previous_policy).decode("ascii"),
+        "previousConfig": base64.b64encode(previous_default).decode("ascii") if previous_default is not None else None,
+    }
+    managed_guard.durable_record(journal, record)
     try:
         replace_private(default_file, json.dumps(raw).encode(), 0o600, managed_runtime.AGENT)
         managed_guard.durable_record(policy, updated_policy, 0o644)
@@ -827,15 +872,7 @@ print(json.dumps(read_user_config_raw() or {}))
         managed_guard.durable_record(MODEL_ROUTE, updated_record)
         managed_guard.durable_record(STATE / "boundary.json", updated)
     except Exception:
-        if previous_default is None:
-            default_file.unlink(missing_ok=True)
-        else:
-            replace_private(default_file, previous_default, 0o600, managed_runtime.AGENT)
-        replace_private(policy, previous_policy, 0o644)
-        managed_guard.durable_record(MODEL_ROUTE, prior)
-        guard.check()
-        journal.unlink()
-        os.fsync(state)
+        recover_generation(guard, record)
         raise
     journal.unlink()
     os.fsync(state)
@@ -1424,8 +1461,11 @@ def main():
             if (Path(__file__).resolve() != CODE / "hcm/managed_service.py"
                     or int(os.environ.get("SUDO_UID", "0")) != owner_configuration()["owner"]):
                 raise PermissionError("Use the installed service and the verified owner login.")
-            record = managed_guard.private_record(STATE / DATA_JOURNAL)
-            print(f"{record['operation']} / Private rollback backup {record['backup']}")
+            record = interrupted_change()
+            if record["operation"] == "local-generation":
+                print("Restore the previous Local default generation settings and the reviewed connection.")
+            else:
+                print(f"{record['operation']} / Private rollback backup {record['backup']}")
             print(managed_guard.reference(record))
         elif args.operation == "dispatch" and args.owner_state and args.environment and args.profiles:
             maintain(str(args.owner_state), args.environment, json.loads(args.profiles))

@@ -81,7 +81,7 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None):
     activate_role(owner, "local")
 
 
-def activate_role(owner, role, *, switch=False, rejected=False):
+def activate_role(owner, role, *, switch=False, rejected=False, test=False):
     # The ordinary owner uses the same protected observation and authorization
     # used by the production Desktop launcher.
     code = """
@@ -89,7 +89,8 @@ import json, secrets, sys
 from pathlib import Path
 from hcm.desktop_client import open_gateway
 from hcm.managed_files import FileClient, owner_token
-state, role, switch = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "yes"
+state, role, operation = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+switch = operation == "switch"
 with FileClient(state).request("GET", "/status?store=library&path=", secrets.token_urlsafe(32)) as response:
     assert response.status == 200, response.status
     info = json.load(response)
@@ -100,16 +101,36 @@ action = {"actionReference": reference}
 if switch:
     assert entry["switchReference"]
     action["switchReference"] = entry["switchReference"]
-connection, _ = open_gateway(role, "open", owner_token(state), action=action)
+try:
+    connection, result = open_gateway(role, "test-local" if operation == "test" else "open", owner_token(state), action=action)
+except PermissionError:
+    if operation == "refuse" and entry["switchReference"]:
+        sys.exit(9)
+    raise
 connection.close()
+assert operation != "test" or result == {"status": "verified"}, result
 """
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     candidate = Path("/var/tmp/hcm-installed-browser/candidate")
     source = candidate if candidate.is_dir() else Path(__file__).resolve().parents[1]
+    operation = "refuse" if rejected else "switch" if switch else "test" if test else "open"
     result = subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", code,
-                             str(state), role, "yes" if switch else "no"], check=not rejected, timeout=145, cwd=source)
+                             str(state), role, operation], check=not rejected, timeout=145, cwd=source)
     if rejected:
-        assert result.returncode, "An unconfirmed switch unexpectedly activated the target role."
+        assert result.returncode == 9, "The reviewed target did not refuse the unconfirmed switch."
+
+
+def verify_local_defaults(owner, identity, received):
+    settings = {"temperature": 0.36, "top_p": 0.81, "top_k": 25, "repeat_penalty": 1.14, "seed": 37}
+    subprocess.run(command(owner, "local-generation", review_route(), "--generation", json.dumps(settings)),
+                   check=True, timeout=240)
+    assert not managed_runtime.inspect("container", identity)["State"]["Running"]
+    activate_role(owner, "local", test=True)
+    assert json.loads(Path(str(received) + "-generation").read_text()) == settings
+    assert not managed_runtime.inspect("container", identity)["State"]["Running"]
+    subprocess.run(command(owner, "local-generation", review_route(), "--generation", "{}"), check=True, timeout=240)
+    print("PASS all five Local default generation settings reached the approved model through the pinned Agent", flush=True)
+    activate_role(owner, "local")
 
 
 def wait_until_stopped(identity):
@@ -204,6 +225,7 @@ def exercise(owner, identity, source, desktop=False):
                     assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
                     print("PASS confirmed switch Local → providerless Cloud → Local with only one running gateway", flush=True)
+                    verify_local_defaults(owner, identity, received)
                 settings.write_text("4096")
                 wait_until_stopped(identity)
                 assert received.read_text() == marker + "\n"

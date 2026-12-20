@@ -11,6 +11,8 @@ class SimulatedVendor(BaseHTTPRequestHandler):
 
     def request_model(self):
         status = 200
+        mime = "application/json"
+        raw = None
         if self.headers.get("Authorization") != "Bearer synthetic-test-token-01":
             data = {}
             status = 401
@@ -23,15 +25,30 @@ class SimulatedVendor(BaseHTTPRequestHandler):
         elif self.path == "/v1/chat/completions":
             submitted = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert submitted["model"] == "approved"
-            with open(sys.argv[3], "a") as log:
-                log.write(submitted["messages"][0]["content"] + "\\n")
-            data = {"model": "approved", "choices": [{"message": {"content": "PINE"}}]}
+            local_test = any(message.get("role") == "user" and message.get("content") == "Respond with exactly OK."
+                             for message in submitted["messages"])
+            if local_test:
+                with open(sys.argv[3] + "-generation", "w") as log:
+                    json.dump({name: submitted.get(name) for name in
+                               ("temperature", "top_p", "top_k", "repeat_penalty", "seed")}, log)
+            else:
+                with open(sys.argv[3], "a") as log:
+                    log.write(submitted["messages"][0]["content"] + "\\n")
+            answer = {"role": "assistant", "content": "OK" if local_test else "PINE"}
+            data = {"id": "chatcmpl-test", "model": "approved", "created": 1, "object": "chat.completion",
+                    "choices": [{"index": 0, "message": answer, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}}
+            if submitted.get("stream"):
+                mime = "text/event-stream"
+                event = {**data, "object": "chat.completion.chunk",
+                         "choices": [{"index": 0, "delta": answer, "finish_reason": "stop"}]}
+                raw = ("data: " + json.dumps(event) + "\\n\\ndata: [DONE]\\n\\n").encode()
         else:
             data = {}
             status = 404
-        raw = json.dumps(data).encode()
+        raw = json.dumps(data).encode() if raw is None else raw
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
