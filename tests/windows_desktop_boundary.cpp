@@ -103,17 +103,19 @@ int wmain(int argc, wchar_t** argv) {
     HANDLE job = nullptr;
     SECURITY_CAPABILITIES caps{};
     const wchar_t* profile = L"HCM.DisposableBoundary";
-    SID_AND_ATTRIBUTES capability{};
+    SID_AND_ATTRIBUTES capability[2]{};
     if (argc == 3) {
         HRESULT hr = CreateAppContainerProfile(profile, profile, profile, nullptr, 0, &caps.AppContainerSid);
         if (FAILED(hr)) {
             fprintf(stderr, "CreateAppContainerProfile: %08lx\n", hr);
             return 1;
         }
-        check(ConvertStringSidToSidW(L"S-1-15-3-3", &capability.Sid), "private network capability");
-        capability.Attributes = SE_GROUP_ENABLED;
-        caps.CapabilityCount = 1;
-        caps.Capabilities = &capability;
+        check(ConvertStringSidToSidW(L"S-1-15-3-3", &capability[0].Sid), "private network capability");
+        // WSL NAT may be classified as public. The package-specific WFP blocks still apply.
+        check(ConvertStringSidToSidW(L"S-1-15-3-1", &capability[1].Sid), "public client capability");
+        capability[0].Attributes = capability[1].Attributes = SE_GROUP_ENABLED;
+        caps.CapabilityCount = 2;
+        caps.Capabilities = capability;
         restrictNetwork(caps.AppContainerSid, address.S_un.S_addr);
         SIZE_T size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);

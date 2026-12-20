@@ -388,6 +388,7 @@ jobs:
           wsl.exe --set-default-version 2
           wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
           wsl.exe -d Ubuntu-24.04 -u root --exec uname -r
+          Get-NetConnectionProfile | Format-Table InterfaceAlias, NetworkCategory
       - name: Verify native Windows client isolation prerequisites
         shell: cmd
         run: |
