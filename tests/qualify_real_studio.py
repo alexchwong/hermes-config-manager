@@ -89,8 +89,8 @@ def exercise(package, home):
         print("PASS the official LM Studio AppImage opened its native renderer", flush=True)
         cli = home / ".lmstudio/bin/lms"
         try:
-            control(page, r"^Developer(?: Mode)?$").click(timeout=30_000)
-            control(page, r"^Server Settings$").click(timeout=15_000)
+            control(page, r"^(?:Model Server|Developer(?: Mode)?)$").click(timeout=30_000)
+            control(page, r"^(?:Local )?Server Settings$").click(timeout=15_000)
             page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first.wait_for(timeout=15_000)
         except Error as error:
             # No API tokens exist at this point. Record only labels from the disposable window.
@@ -102,8 +102,8 @@ def exercise(package, home):
         if auth.count() == 0:
             auth = page.get_by_text(re.compile(r"^Require Authentication", re.I)).first
         auth.click(timeout=10_000)
-        control(page, r"^Manage Tokens$").click(timeout=10_000)
-        control(page, r"^Create Token$").click(timeout=10_000)
+        control(page, r"^Manage (?:API )?Tokens$").click(timeout=10_000)
+        control(page, r"^Create (?:API )?Token$").click(timeout=10_000)
         page.get_by_role("textbox").last.fill("HCM qualification", timeout=10_000)
         control(page, r"^Create(?: Token)?$").click(timeout=10_000)
         control(page, r"^Copy(?: Token)?$").click(timeout=10_000)
