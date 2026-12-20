@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import hmac
-from http.client import HTTPSConnection
+from http.client import HTTPSConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from hcm.confinement import private_text
 from hcm.managed_desktop import LOCAL_TEST_TIMEOUT, SOCKET, line, reply, transfer
 from hcm.managed_files import owner_token, peer
-from hcm.privilege import write_record
+from hcm.privilege import progress, transfer_progress, write_record
 from hcm.services import managed_desktop_environment
 from hcm.versions import HERMES_ASSETS, RELEASE, linux_desktop_release
 from hcm.workspace import private_directory
@@ -70,7 +70,8 @@ def installed_version(state):
     return None
 
 
-def verify_package_bytes(source, destination, release):
+def verify_package_bytes(source, destination, release, record=None, message='Copying Desktop'):
+    report = transfer_progress(record, message, release['size'])
     remaining = release["size"]
     digest = hashlib.sha512()
     with destination.open("xb") as staged:
@@ -78,6 +79,8 @@ def verify_package_bytes(source, destination, release):
             remaining -= len(chunk)
             digest.update(chunk)
             staged.write(chunk)
+            report(release['size'] - remaining)
+        progress(record, 'Verifying Desktop size and checksum…')
         if remaining or source.read(1):
             raise ValueError("The Desktop file size does not match the reviewed official release.")
         if not hmac.compare_digest(digest.digest(), base64.b64decode(release["sha512"], validate=True)):
@@ -99,9 +102,9 @@ def install_package(state, plan, record):
         filename = package_name(release)
         with tempfile.TemporaryDirectory(prefix="stage-", dir=directory) as temporary:
             staged = Path(temporary) / "Hermes.AppImage"
-            write_record(record, {"status": "pending", "message": "Verifying the official Desktop package."})
+            progress(record, "Preparing the Desktop package…")
             if plan.get("source"):
-                stage_application(Path(plan["source"]), staged, release)
+                stage_application(Path(plan["source"]), staged, release, record)
             else:
                 connection = HTTPSConnection(HERMES_ASSETS, timeout=35)
                 try:
@@ -110,18 +113,20 @@ def install_package(state, plan, record):
                     with connection.getresponse() as response:
                         if response.status != 200:
                             raise ValueError("Official Desktop download unavailable. Retry or review a matching local copy.")
-                        verify_package_bytes(response, staged, release)
+                        verify_package_bytes(response, staged, release, record, "Downloading Desktop")
                 finally:
                     connection.close()
             extract = Path(temporary) / "verify"
             extract.mkdir(mode=0o700)
+            progress(record, "Extracting and validating Desktop…")
             unpack(staged, extract)
+            progress(record, "Installing verified Desktop…")
             os.replace(staged, directory / filename)
             write_record(directory / "current.json", release)
         write_record(record, {"status": "verified", "message": "Official Desktop installed. Open Agents to connect it to a managed gateway."})
     except ValueError as error:
         write_record(record, {"status": "failed", "message": str(error)})
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, HTTPException, subprocess.SubprocessError):
         write_record(record, {"status": "failed",
                               "message": "Desktop setup stopped. Check disk space, the official download and bubblewrap before trying again."})
 
@@ -226,7 +231,7 @@ def relay(role, application):
             worker.join()
 
 
-def stage_application(source, destination, release):
+def stage_application(source, destination, release, record=None):
     if not source.is_absolute() or source.resolve(strict=True) != source:
         raise ValueError("Choose the official Hermes Agent Desktop AppImage by its full path.")
     opened = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -234,7 +239,7 @@ def stage_application(source, destination, release):
         info = os.fstat(opened)
         if not stat.S_ISREG(info.st_mode) or info.st_size != release["size"]:
             raise ValueError("The Desktop file size does not match the reviewed official release.")
-        verify_package_bytes(package, destination, release)
+        verify_package_bytes(package, destination, release, record)
 
 
 def display_socket(path):

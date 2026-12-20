@@ -320,6 +320,13 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
 
             def complete_desktop(route):
                 assert route.request.post_data_json["code"] == "x"
+                route.fulfill(json={"status": "pending"})
+
+            def desktop_result(route):
+                if not package_state.get("downloading"):
+                    package_state["downloading"] = True
+                    return route.fulfill(json={"status": "pending", "message": "Downloading Desktop",
+                                               "bytesDone": 42000000, "bytesTotal": 100000000})
                 if not package_state.get("retried"):
                     package_state["retried"] = True
                     return route.fulfill(json={"status": "failed", "message": "The package could not be verified."})
@@ -337,6 +344,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.route("**/api/overview", workflow_overview)
             p.route("**/api/files/status?*", workflow_status)
             p.route("**/api/desktop/apply", complete_desktop)
+            p.route("**/api/desktop/result", desktop_result)
             p.route("**/api/managed/apply", lambda route: route.fulfill(json={
                 "status": "failed", "failure": "backup-changed", "message": "The selected backup could not be verified."}))
             for width in (1340, 420):
@@ -363,6 +371,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 test("Review Desktop installation", "desktop")
                 click("Review Desktop installation")
                 click("Confirm")
+                expect(p.get_by_text("Downloading Desktop", exact=False)).to_contain_text("42 MB of 100 MB (42%)")
+                expect(p.get_by_role("progressbar")).to_be_in_viewport()
+                expect(p.get_by_role("button", name="Confirm", exact=True)).to_have_count(0)
                 expect(p.get_by_role("button", name="Retry Desktop")).to_be_visible()
                 click("Retry Desktop")
                 click("Confirm")

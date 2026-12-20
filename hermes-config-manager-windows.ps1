@@ -245,12 +245,16 @@ function Install-WindowsLlmster {
     $bootstrap = @'
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Invoke-RestMethod 'https://lmstudio.ai/install.ps1' | Invoke-Expression
+Write-Output 'Downloading the official llmster installer...'
+$installer = Invoke-RestMethod 'https://lmstudio.ai/install.ps1'
+Write-Output 'Running the llmster installer...'
+$installer | Invoke-Expression
 '@
     & $powershell -NoProfile -NonInteractive -Command $bootstrap
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $lms -PathType Leaf)) {
         throw 'The official llmster installer did not complete or the vendor lms command could not be found. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.'
     }
+    Write-Output 'Checking the installed lms command...'
     & $lms --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'The installed lms command did not respond. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.' }
     Write-Output 'The official llmster installer completed.'
@@ -388,6 +392,15 @@ if ($Setup -or $InstallLlmster) {
 
 if ($InstallLlmster) {
     Install-WindowsLlmster
+    if ($PSCmdlet.ShouldProcess($Distro, 'Refresh Windows installation status')) {
+        $mode = 'unknown'
+        if (Test-Path -LiteralPath $record) {
+            $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+            if ((Get-Digest $config) -eq $saved.installedHash) { $mode = 'mirrored' }
+        }
+        Send-Status $mode
+        Write-Output 'Return to HCM and rescan to check Windows llmster.'
+    }
 } elseif ($Setup) {
     if (-not (Test-Path -LiteralPath $wsl -PathType Leaf)) {
         throw 'WSL is unavailable. Install WSL and an Ubuntu 24.04 or later distro before setup.'

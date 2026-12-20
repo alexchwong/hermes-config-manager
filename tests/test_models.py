@@ -35,6 +35,14 @@ class ModelsTest(unittest.TestCase):
 
 
 class ModelTuningTest(unittest.TestCase):
+    def test_windows_installer_handoff_requires_rescan(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, WSL_DISTRO_NAME="Ubuntu"):
+            home = Path(tmp)
+            plan = models.installer_plan(home, home, "WSL2", "install", "windows-llmster")
+            record = home / "operation.json"
+            models.apply(home, home, "WSL2", plan, record)
+            self.assertEqual(json.loads(record.read_text())["status"], "waiting")
+
     def test_windows_model_never_uses_ubuntu_loopback_probe(self):
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary)

@@ -308,7 +308,7 @@ jobs:
       - name: Install Chromium test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apparmor bubblewrap xterm xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
+          sudo apt-get install -y -qq apparmor bubblewrap xterm libatomic1 curl xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
           python3 -m venv "$RUNNER_TEMP/hcm-browser"
           "$RUNNER_TEMP/hcm-browser/bin/pip" install 'playwright==1.57.0'
           sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium
@@ -336,6 +336,9 @@ jobs:
         run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Test the packaged File Browser with the pinned managed image
         run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify writer timing]')) && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
+      - name: Interrupt and reinstall Desktop and install llmster in xterm
+        if: "!cancelled() && contains(github.event.head_commit.message, '[qualify installers]')"
+        run: sudo sh tests/installed-progress.sh
       - name: Retain the disposable Desktop chat image
         if: (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]')) && !cancelled()
         uses: actions/upload-artifact@v4
@@ -393,7 +396,7 @@ jobs:
             test "$(ps -p 1 -o comm=)" = systemd
             apt-get update
             systemctl mask ssh.service ssh.socket
-            apt-get install -y docker.io python3-venv bubblewrap xterm xvfb xauth libwayland-client0 openssh-server
+            apt-get install -y docker.io python3-venv bubblewrap xterm libatomic1 curl xvfb xauth libwayland-client0 openssh-server
             systemctl start docker
             python3 -m venv /var/tmp/hcm-browser
             /var/tmp/hcm-browser/bin/pip install playwright==1.57.0
@@ -455,6 +458,9 @@ jobs:
         timeout-minutes: 9
         shell: powershell
         run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
+      - name: Interrupt and reinstall Desktop and install llmster in WSL2 xterm
+        if: "!cancelled() && matrix.route == 'desktop' && contains(github.event.head_commit.message, '[qualify installers]')"
+        run: wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec sh tests/installed-progress.sh
   native-boundary:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify native boundary]')
     runs-on: windows-2025

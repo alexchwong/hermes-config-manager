@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from hcm import protected_engine, ssh_setup
 from hcm.ini import HARDENING, merge, observed_wsl_config
@@ -45,6 +46,33 @@ def write_record(path, value):
         output.flush()
         os.fsync(output.fileno())
     os.replace(output.name, path)
+
+
+def progress(record, message, done=None, total=None):
+    if record is None:
+        return
+    value = {"status": "pending", "message": message}
+    if done is not None:
+        value.update(bytesDone=done, bytesTotal=total)
+    try:
+        write_record(record, value)
+    except OSError:
+        # Telemetry must never interfere with installation or rollback.
+        pass
+
+
+def transfer_progress(record, message, total=None):
+    next_update = 0
+
+    def report(done):
+        nonlocal next_update
+        now = time.monotonic()
+        if now >= next_update or done == total:
+            progress(record, message, done, total)
+            next_update = now + 1
+
+    report(0)
+    return report
 
 
 def code_for(plan):
@@ -990,8 +1018,9 @@ def run(state, code):
                 started = True
             timeout = 3600 if operation in {"restore", "migrate-storage", "migrate-image", "remove-managed",
                                             "resume-removal", "reinstall"} else 900
+            print(f"Administrator step {index + 1} of {len(plan['actions'])}: {Path(action[0]).name}", flush=True)
             stream_install = action[:2] == [APT, "install"]
-            stream_managed = plan["kind"] == "managed" and plan.get("operation", "install") == "install"
+            stream_managed = plan["kind"] == "managed" and plan.get("operation", "install") in {"install", "update"}
             interactive = operation in {"model-bind", "model-reconnect", "cloud-provider", "resume-removal",
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
@@ -1022,7 +1051,8 @@ def run(state, code):
                     raise ValueError("Managed backup digest does not match the recorded original. Preserve the current files and have the original backup and its location verified before restoring.")
             result["completed"].append(action)
             result["remaining"].pop(0)
-            write_record(record, {**result, "status": "pending"})
+            write_record(record, {**result, "status": "pending", "message":
+                                  "Continuing in the terminal." if result["remaining"] else "Verifying installation state."})
         if plan["kind"] == "managed":
             message = ("Private backup verified. Earlier copies are preserved." if plan.get("operation") == "backup"
                        else "Protected stores and file service are prepared. Agent execution still requires verification.")

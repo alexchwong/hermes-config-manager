@@ -169,8 +169,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(404, {"error": "No installation started in this session. Rescan the affected components before repeating the operation."})
                 return
             process, record = job
+            closed = process.poll() is not None
             result = json.loads(record.read_text())
-            if process.poll() is not None and result["status"] == "pending":
+            if closed and result["status"] == "pending":
                 result.update(status="interrupted", message="Terminal closed before the result was verified. Some steps may have finished. Rescan and check Activity before retrying.")
             initial_steps = result.get("plan", {}).get("actions", [])
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
@@ -183,8 +184,13 @@ class Handler(BaseHTTPRequestHandler):
             if job is None:
                 self.reply(404, {"error": "No user operation started in this session. Rescan the affected components before repeating the operation."})
                 return
-            result = json.loads(job[1].read_text())
-            self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running.")})
+            worker, record = job
+            finished = not worker.is_alive()
+            result = json.loads(record.read_text())
+            if finished and result["status"] == "pending":
+                result = {"status": "interrupted", "message": "Operation ended without verification. Rescan before trying again."}
+            self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running."),
+                             **{key: result[key] for key in ("bytesDone", "bytesTotal") if key in result}})
         elif self.path == "/api/report":
             self.reply(200, diagnostic_report(self.server.workspace.state, self.server.platform))
         elif self.path == "/api/discovery":

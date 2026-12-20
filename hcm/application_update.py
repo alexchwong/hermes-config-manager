@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import zipfile
 
 from hcm import versions
-from hcm.privilege import write_record
+from hcm.privilege import progress, transfer_progress, write_record
 from hcm.publication import descriptor, exchange
 from hcm.store_files import DIRECTORY
 
@@ -78,9 +78,15 @@ def install(home, plan, record):
         if identity(path) != plan["identity"] or release() != package:
             raise ValueError("The installation or official HCM package changed. Review the current version again.")
         with urllib.request.build_opener(OfficialDownload()).open(package["url"], timeout=45) as response:
-            data = response.read(package["size"] + 1)
+            report = transfer_progress(record, "Downloading HCM", package["size"])
+            data = bytearray()
+            while chunk := response.read(min(65536, package["size"] + 1 - len(data))):
+                data.extend(chunk)
+                report(len(data))
+        progress(record, "Verifying HCM package…")
         if len(data) != package["size"] or hashlib.sha256(data).hexdigest() != package["sha256"]:
             raise ValueError("The downloaded HCM package differs from its authenticated release record.")
+        progress(record, "Extracting and checking HCM files…")
         staged = Path(tempfile.mkdtemp(prefix=".hermes-config-manager-previous-", dir=path.parent))
         (staged / "hcm").mkdir(mode=0o700)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -100,6 +106,7 @@ def install(home, plan, record):
                     os.fsync(output.fileno())
         if (staged / "VERSION").read_text().strip() != package["version"] or identity(path) != plan["identity"]:
             raise ValueError("The package version or target installation no longer matches the review.")
+        progress(record, "Replacing HCM and preserving the previous version…")
         with descriptor(staged / "hcm", DIRECTORY) as modules, descriptor(staged, DIRECTORY) as pending, descriptor(path.parent, DIRECTORY) as parent:
             os.fsync(modules)
             os.fsync(pending)

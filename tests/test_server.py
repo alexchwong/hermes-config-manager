@@ -89,6 +89,21 @@ class LocalSessionTest(unittest.TestCase):
         self.assertEqual(self.request("/api/maintenance/result", **self.auth())[1]["status"], "verified")
         self.assertFalse(backup.exists())
 
+    def test_install_progress_and_worker_exit(self):
+        from hcm.privilege import transfer_progress
+        record = self.home / "test.json"
+        report = transfer_progress(record, "Downloading Desktop", 100)
+        with patch("time.monotonic", return_value=1e10):
+            report(42)
+        self.server.vendor_job = threading.current_thread(), record
+        _, value = self.request("/api/desktop/result", **self.auth())
+        self.assertEqual(value, {"status": "pending", "message": "Downloading Desktop",
+                                 "bytesDone": 42, "bytesTotal": 100})
+        self.server.vendor_job = threading.Thread(), record
+        self.assertEqual(self.request("/api/desktop/result", **self.auth())[1]["status"], "interrupted")
+        record.write_text('{"status": "verified", "message": "Installed"}')
+        self.assertEqual(self.request("/api/desktop/result", **self.auth())[1]["status"], "verified")
+
     def test_install_preview_does_not_inspect_owner_docker_access(self):
         with (patch("hcm.server.shutil.which", return_value="/usr/bin/xterm"),
               patch("os.getgrouplist", return_value=[100, 101]) as groups,

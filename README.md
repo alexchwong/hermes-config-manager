@@ -137,6 +137,8 @@ The managed Desktop launcher supports the official Linux AppImage under WSLg. Na
 
 ## Troubleshooting
 
+During setup HCM replaces the review with the current step and elapsed time. Downloads show bytes and a percentage when the total is known. Follow privileged setup in the password terminal. Linux llmster runs in its own ordinary-user xterm without sudo. For Windows llmster run the displayed PowerShell command, then rescan in HCM. Closing a window does not confirm success. If verification is interrupted, rescan before repeating a change. An incomplete Desktop download starts again on retry.
+
 If initial Hermes setup stops, wait for the installer to exit and open **Agents → Rescan** in the same Ubuntu account. Choose **Resume installation** and review the terminal action. Docker may download missing layers again. Keep the terminal open until setup finishes. Do not delete containers, volumes or installation records.
 
 If the service was already installed, use **Review recovery**. Use **Review compatible service repair** for an existing installation or **Review protected setup** if initial setup stopped while installing the service. Follow the separate recovery instructions for retained data or interrupted maintenance.

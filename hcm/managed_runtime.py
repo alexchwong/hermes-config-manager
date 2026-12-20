@@ -504,6 +504,7 @@ class ManagedDocker:
     def prepare(self, *, retained=False):
         root = verify_daemon(self.owner)
         image = self.image()
+        print("Checking the two homes and three storage volumes.", flush=True)
         existing = set(run_engine("volume", "ls", "--format", "{{.Name}}").decode().splitlines())
         for key, name in VOLUMES.items():
             if name not in existing:
@@ -530,12 +531,14 @@ class ManagedDocker:
                     found = os.fstat(copy)
                     if (found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) != (*AGENT, 0o755):
                         raise RuntimeRefused("The publication directory changed its owner or permissions. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
+        print("Preparing and checking the managed network.", flush=True)
         networks = set(run_engine("network", "ls", "--format", "{{.Name}}").decode().splitlines())
         if CLOUD_NETWORK not in networks:
             run_engine("network", "create", "--driver", "bridge", "--label", self.label(), CLOUD_NETWORK)
         self.network()
         containers = set(run_engine("container", "ls", "--all", "--format", "{{.Names}}").decode().splitlines())
         for role, policy in ROLES.items():
+            print(f"Preparing and verifying the {role.title()} container.", flush=True)
             if policy["name"] not in containers:
                 self.create_role(role)
             container = self.role(role, image)

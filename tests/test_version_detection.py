@@ -175,7 +175,7 @@ class UpgradeTest(unittest.TestCase):
                 self.assertIn("failed checksum", json.loads(record.read_text())["message"])
                 self.assertFalse(destination.exists())
 
-                def succeed(path, stream):
+                def succeed(path, stream, record):
                     stream.write(b"new appimage")
                     return "a" * 128
 
@@ -253,7 +253,7 @@ class UpgradeTest(unittest.TestCase):
 
         for stage in ("installer", "verification", "restart", "success"):
             with self.subTest(stage=stage):
-                def run(*args):
+                def run(*args, record=None):
                     install(*args)
                     if stage == "installer":
                         raise ValueError("installer failed")

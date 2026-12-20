@@ -1,5 +1,6 @@
 # Development
 
+- Follow installation and update progress in HCM or the terminal. Windows llmster stays unconfirmed until a rescan detects it.
 - Resume interrupted Hermes installation directly from Agents. HCM checks existing resources before reusing them.
 
 - Imports, downloads and moves share one queue. Large moves continue automatically in short, verified groups.

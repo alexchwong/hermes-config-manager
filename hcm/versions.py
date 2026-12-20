@@ -317,7 +317,8 @@ def studio_plan(home, expected):
             "url": "https://" + STUDIO_HOST + path, "sha512": checksum.lower(), "path": str(destination)}
 
 
-def download_appimage(path, stream):
+def download_appimage(path, stream, record=None):
+    from hcm.privilege import transfer_progress
     connection = http.client.HTTPSConnection(STUDIO_HOST, timeout=15)
     digest = hashlib.sha512()
     remaining = 4 * 1024**3
@@ -327,22 +328,27 @@ def download_appimage(path, stream):
         with connection.getresponse() as response:
             if response.status != 200:
                 raise ValueError("The pinned AppImage download was unavailable. Refresh the release check, verify network access or use the official vendor download.")
+            length = response.getheader("Content-Length", "")
+            total = int(length) if length.isdecimal() and len(length) <= 10 else None
+            report = transfer_progress(record, "Downloading LM Studio", total)
             while block := response.read1(1024 * 1024):
                 remaining -= len(block)
                 if remaining < 0 or time.monotonic() > deadline:
                     raise ValueError("The AppImage download exceeded its size or time limit. Refresh the release check, verify network access or use the official vendor download.")
                 digest.update(block)
                 stream.write(block)
+                report(stream.tell())
     finally:
         connection.close()
     return digest.hexdigest()
 
 
 def apply_studio(home, plan, record):
-    from hcm.privilege import write_record
+    from hcm.privilege import progress, write_record
 
     result = {"status": "failed", "message": "LM Studio upgrade did not complete. Check network access, disk space and existing files in the destination, then refresh installed versions."}
     try:
+        progress(record, "Checking LM Studio release…")
         if studio_plan(home, plan["targetVersion"]) != plan:
             raise ValueError("The AppImage plan changed. Review a new plan.")
         directory = upgrade_directory(home)
@@ -351,9 +357,11 @@ def apply_studio(home, plan, record):
         with tempfile.TemporaryDirectory(prefix=".hcm-appimage-", dir=directory) as temp:
             partial = Path(temp) / "appimage"
             with partial.open("xb") as stream:
-                checksum = download_appimage(plan["artifact"], stream)
+                checksum = download_appimage(plan["artifact"], stream, record)
+            progress(record, "Verifying LM Studio checksum…")
             if checksum != plan["sha512"]:
                 raise ValueError("The AppImage failed checksum verification. Nothing was installed. Do not run the file. Download a fresh verified copy from the vendor.")
+            progress(record, "Installing verified LM Studio…")
             partial.chmod(0o700)
             upgrade_directory(home)
             os.link(partial, plan["path"])

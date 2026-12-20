@@ -23,7 +23,7 @@ from hcm.agents import publish, vendor_environment, vendor_python
 from hcm.confinement import load_config, private_text
 from hcm.discovery import NoRedirect, query, safe_load
 from hcm.managed_inference import GENERATION, generation_settings
-from hcm.privilege import write_record
+from hcm.privilege import progress, write_record
 from hcm.services import USER_SYSTEMCTL, trusted_hermes
 from hcm.vendor import run_bounded, tool_path
 from hcm.workspace import private_directory
@@ -611,7 +611,7 @@ def installer_plan(home, state, platform, action, source, target=None, script=No
     return plan
 
 
-def run_installer(home, state, source=None):
+def run_installer(home, state, source=None, *, record=None):
     with tempfile.TemporaryDirectory(prefix="hcm-llmster-", dir=state) as directory:
         root = Path(directory)
         tools = root / "tools"
@@ -625,14 +625,29 @@ def run_installer(home, state, source=None):
         script.chmod(0o600)
         env = {"HOME": str(home), "USER": home.owner(), "LOGNAME": home.owner(),
                "PATH": str(tools), "LC_ALL": "C.UTF-8", "TERM": "dumb"}
-        status, _ = run_bounded([*INSTALLER_COMMAND[:-1], str(script)], home=home, env=env, timeout=600)
+        command = [*INSTALLER_COMMAND[:-1], str(script)]
+        if record is None:  # headless qualification
+            status, _ = run_bounded(command, home=home, env=env, timeout=600)
+        else:
+            progress(record, "Installing llmster. Follow the popup terminal and keep it open.")
+            # xterm exit codes alone do not attest to installer success.
+            complete = root / "completed"
+            result = subprocess.run([
+                "/usr/bin/xterm", "-T", "HCM · Installing llmster", "-e",
+                "/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()),
+                "/bin/bash", "-c", 'marker=$1; shift; /usr/bin/timeout 600 "$@" </dev/null && : > "$marker"',
+                "hcm", str(complete), *command], cwd=home, timeout=620)
+            if result.returncode or not complete.is_file():
+                raise ValueError("The installer stopped or the terminal closed. Check network access and disk space, then rescan before retrying.")
+            status = 0
         if status:
             raise ValueError(f"The official llmster installer exited with status {status}. Check installer output, available storage and installed versions before retrying.")
+        progress(record, "Checking the installed llmster command…")
         binary = cli(home)
         call([binary, "--help"], timeout=20)
 
 
-def replace_runtime(home, state, plan, script, *, verify_services=None, pause_services=None):
+def replace_runtime(home, state, plan, script, *, verify_services=None, pause_services=None, record=None):
     """Preserve the known runtime and CLI, not model data or unrelated installs."""
     root = home / ".lmstudio"
     previous = root / "llmster" / plan["installedVersion"]
@@ -645,11 +660,12 @@ def replace_runtime(home, state, plan, script, *, verify_services=None, pause_se
     recovery = Path(tempfile.mkdtemp(prefix=".hcm-llmster-recovery-", dir=root))
     keep = False
     try:
+        progress(record, "Backing up the current runtime and CLI…")
         shutil.copytree(previous, recovery / "runtime", symlinks=True)
         shutil.copy2(cli_path, recovery / "lms")
         restarting = False
         try:
-            run_installer(home, state, script)
+            run_installer(home, state, script, record=record)
             if managed_runtime(home) != plan["targetVersion"]:
                 raise ValueError("The confirmed llmster version could not be verified after installation. Keep the service stopped and review recovery files against the previous runtime before retrying.")
             if verify_services is not None:
@@ -657,6 +673,7 @@ def replace_runtime(home, state, plan, script, *, verify_services=None, pause_se
                 verify_services()
         except (ValueError, OSError, subprocess.SubprocessError) as failure:
             keep = True
+            progress(record, "Restoring the previous runtime and CLI…")
             try:
                 if restarting:
                     pause_services()
@@ -679,16 +696,21 @@ class RuntimeRecoveryError(ValueError):
     pass
 
 
-def apply_installer(home, state, platform, plan):
+def apply_installer(home, state, platform, plan, record=None):
+    progress(record, "Checking the llmster installation plan…")
     script = update_script() if plan["action"] == "update" else None
     if installer_plan(home, state, platform, plan["action"], plan["entry"]["source"], plan.get("targetVersion"), script) != plan:
         raise ValueError("The installer or service state changed after preview. Review a new plan.")
     if "windowsCommand" in plan:
-        return "Run the displayed PowerShell command to install llmster on Windows."
+        return "Waiting for Windows installation. Run the displayed command in PowerShell, then rescan."
+    if record is not None and (not Path("/usr/bin/xterm").is_file() or not os.environ.get("DISPLAY")):
+        raise ValueError("Install xterm and check the Ubuntu display before installing llmster.")
     if plan["action"] == "install":
-        run_installer(home, state)
+        progress(record, "Downloading the official llmster installer…")
+        run_installer(home, state, record=record)
         return "The official installer completed and the lms command responded. Configure the model source when ready."
     def pause():
+        progress(record, "Pausing the model service and watchdog…")
         for argv in plan["pause"]:
             call(argv, timeout=160)
         if daemon_identity(plan["binary"]) is not None:
@@ -696,6 +718,7 @@ def apply_installer(home, state, platform, plan):
         upgrade_layout(home, state)
 
     def restore():
+        progress(record, "Restoring and checking the model service and watchdog…")
         problems = []
         for argv in plan["restore"]:
             try:
@@ -716,7 +739,7 @@ def apply_installer(home, state, platform, plan):
 
     try:
         pause()
-        replace_runtime(home, state, plan, script, verify_services=restore, pause_services=pause)
+        replace_runtime(home, state, plan, script, verify_services=restore, pause_services=pause, record=record)
     except RuntimeRecoveryError:
         # Do not restart inference against a partially restored runtime.
         raise
@@ -986,7 +1009,10 @@ def apply(home, state, platform, plan, record):
     result = {"status": "failed", "message": "Model operation stopped. Refresh Models and check the server and loaded model before repeating the operation."}
     try:
         if plan["action"] in ("install", "update"):
-            message = apply_installer(home, state, platform, plan)
+            message = apply_installer(home, state, platform, plan, record)
+            if "windowsCommand" in plan:
+                result.update(status="waiting", message=message)
+                return
         elif plan["action"] in {"configure", "save-preset", "apply-reload"}:
             original = plan["entry"]
             action = plan["action"]
@@ -996,6 +1022,7 @@ def apply(home, state, platform, plan, record):
                 message = apply_reload(home, state, plan)
             else:
                 if action == "configure" and original["source"] in LINUX:
+                    progress(record, "Installing model service and watchdog units…")
                     units = unit_files(state)
                     legacy = unit_files(state, legacy=True)
                     for name, contents in units.items():
@@ -1004,6 +1031,7 @@ def apply(home, state, platform, plan, record):
                             raise ValueError("An existing model service differs from the managed definition. Review systemd overrides and restore the managed definitions before upgrading.")
                     for name, contents in units.items():
                         write_file(unit_path(home, name), contents.encode(), 0o600)
+                    progress(record, "Reloading the model service and watchdog…")
                     call([*USER_SYSTEMCTL, "daemon-reload"])
                 updated = next_source(source_record(state), original)
                 if action == "save-preset":

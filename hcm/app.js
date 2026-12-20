@@ -314,7 +314,11 @@
     review = null;
     mode = "";
     instance = 0;
-    result = { status: "verified", message: "Local inventory refreshed." };
+    if (result?.command && result.status === "waiting") {
+      if (data.parts.winllm?.status === "Installed")
+        result = { status: "verified", message: "Windows llmster detected in the refreshed Windows inventory." };
+      else result.message = "Waiting for Windows installation. Finish in PowerShell, then rescan.";
+    } else result = { status: "verified", message: "Local inventory refreshed." };
     render();
   }
   async function move(t, g = 0, id = "") {
@@ -564,21 +568,71 @@
         await apply();
       }, "archive"), btn("Cancel", cancelReview, "", "hc-btn", "data-cancel-reload")) + "</section>";
   }
+  function operationPanel(route, plan, setup) {
+    const panel = view.querySelector(setup ? ".hc-setup-review" : ".hc-detail");
+    const title = { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
+      prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
+      "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
+      (route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
+       route === "models" && plan.windowsCommand ? "Windows llmster setup" :
+       route === "models" && ["install", "update"].includes(plan.action) ? "Setting up llmster" : "Applying changes");
+    panel.setAttribute("aria-label", title);
+    panel.innerHTML = `<h2 tabindex="-1">${title}</h2>
+      <div class="hc-progress" role="status"></div>
+      <progress aria-label="Current step" class="hc-install-meter"></progress>
+      <div class="hc-elapsed"></div>` + desc(plan.diagnostics ?
+      "Follow the popup terminal. Enter your password only there and keep it open until setup finishes." :
+      "Keep HCM open until this step finishes.");
+    panel.querySelector("h2").focus();
+    panel.scrollIntoView({ block: "nearest" });
+    const meter = panel.querySelector("progress"), status = panel.querySelector(".hc-progress");
+    const started = performance.now();
+    function tick() {
+      const seconds = Math.floor((performance.now() - started) / 1000);
+      panel.querySelector(".hc-elapsed").textContent = `Elapsed ${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    }
+    tick();
+    const timer = setInterval(tick, 1000);
+    function show({message, bytesDone, bytesTotal, completedCount, remainingCount}) {
+      let text = message || "Working…";
+      if (Number.isFinite(bytesDone)) {
+        const mb = n => (n / 1000000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB";
+        text += " · " + mb(bytesDone);
+        if (bytesTotal > 0 && bytesDone <= bytesTotal) {
+          meter.max = bytesTotal;
+          meter.value = bytesDone;
+          text += " of " + mb(bytesTotal) + " (" + Math.floor(bytesDone * 100 / bytesTotal) + "%)";
+        }
+      } else meter.removeAttribute("value");
+      if (completedCount + remainingCount > 1)
+        text += ` · ${completedCount} of ${completedCount + remainingCount} steps completed`;
+      if (status.textContent !== text) status.textContent = text;
+    }
+    return { show, stop: () => clearInterval(timer) };
+  }
+
   async function apply() {
-    const { route, plan, confirmation, afterVerified, setup } = review;
+    const active = review;
+    const { route, plan, confirmation, setup } = active;
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
+    review = null;
+    if (setup) opened = false;
+    const panel = operationPanel(route, plan, setup);
+    try {
+      await execute(panel, active, typed);
+    } finally {
+      panel.stop();
+    }
+  }
+
+  async function execute(panel, { route, plan, setup, afterVerified }, typed) {
     const command = plan.windowsCommand;
     const backup = plan.operation === "restore" &&
       detailCache[managedStatusRoute]?.backups?.find(entry => entry.backup === plan.backup);
-    review = null;
-    if (setup) opened = false;
-    const progress = () => view.querySelector(".hc-progress");
     let response;
     try {
-      progress().textContent = plan.diagnostics
-        ? "Waiting for the terminal. Enter your password there."
-        : "Applying changes…";
+      panel.show({message: plan.diagnostics ? "Opening the terminal…" : "Starting…"});
       response = await api(route + "/apply", {
         code: plan.code,
         id: plan.id,
@@ -588,8 +642,7 @@
         await new Promise((resolve) => setTimeout(resolve, 750));
         response = await api((route.startsWith("agents/") ? "agents" : route) + "/result");
         if (response.status === "pending")
-          progress().textContent =
-            (plan.diagnostics ? "Check the terminal window. " : "") + (response.message || "Working…");
+          panel.show(response);
       }
     } catch (e) {
       result = { status: "failed", message: e.message };
@@ -604,7 +657,7 @@
     result = {
       status: response.status,
       message,
-      command: response.status === "verified" ? command : null,
+      command: response.status === "waiting" || response.status === "verified" ? command : null,
       operation: route === "desktop" ? "desktop-install" : plan.operation,
       rejectedBackup: response.failure?.startsWith("backup-") ? plan.backup : null,
       integrity: { "backup-missing": "Required data missing", "backup-changed": "Contents changed" }[response.failure],
@@ -621,7 +674,7 @@
       opened = false;
       focus = "";
     }
-    progress().textContent = "Refreshing local inventory…";
+    panel.show({message: "Refreshing local inventory…"});
     try {
       await readInventory();
       await loadSection();

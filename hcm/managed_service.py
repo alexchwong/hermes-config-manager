@@ -200,6 +200,7 @@ def install(owner_state, *, reinstall=False):
                 raise PermissionError("Review a service update for the existing installation.")
             managed_guard.Guard(runtime, STATE, installed_files()).check()
         try:
+            print("Checking and pulling the managed Hermes image.", flush=True)
             managed_runtime.run_engine("image", "pull", managed_runtime.IMAGE, timeout=900,
                                        show_pull_output=sys.stdout.isatty())
         except managed_runtime.RuntimeRefused as error:
@@ -243,6 +244,7 @@ def install(owner_state, *, reinstall=False):
 
 
 def enable_protected_service():
+    print("Starting the protected service and checking its status.", flush=True)
     subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
     subprocess.run([SYSTEMD, "enable", "--now", SERVICE], check=True, timeout=190)
     subprocess.run([SYSTEMD, "is-active", "--quiet", SERVICE], check=True, timeout=15)
@@ -298,6 +300,7 @@ def update_service(guard, saved, reviewed):
     journal = STATE / "pending-policy.json"
     if journal.exists():
         raise PermissionError("Interrupted maintenance requires recovery. Review the interrupted change in Agents and complete recovery before making further changes.")
+    print("Preparing the verified service replacement.", flush=True)
     stage = Path(tempfile.mkdtemp(prefix=".service-", dir=CODE))
     with descriptor(stage, DIRECTORY) as target, descriptor(CODE, DIRECTORY) as parent:
         for name, data in contents.items():
@@ -311,6 +314,7 @@ def update_service(guard, saved, reviewed):
         record = {"operation": "service-update", "backup": saved.name, "package": stage.name,
                   "before": previous, "after": after}
         managed_guard.durable_record(journal, record)
+        print("Replacing the service and checking installed identities.", flush=True)
         exchange(stage.name, "hcm", parent)
         os.fsync(parent)
         try:
@@ -825,6 +829,7 @@ def repair_service(reviewed_package):
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         if guard.expected != expected:
             raise PermissionError("The installation changed after repair was reviewed.")
+        print("Verifying installed identities before restarting the service.", flush=True)
         guard.check()
         subprocess.run([SYSTEMD, "enable", SERVICE], check=True, timeout=30)
         start_after_review()
