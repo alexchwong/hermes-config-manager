@@ -189,12 +189,11 @@ int wmain(int argc, wchar_t** argv) {
             add(L"TEMP=C:\\hcm-session");
             add(L"TMP=C:\\hcm-session");
             add(L"USERPROFILE=C:\\hcm-session");
-            // Match the existing Linux client's nested Chromium startup flags, retaining the
-            // outer AppContainer, restricted network, suspended token check and non-breakaway job.
-            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --no-sandbox "
+            // Electron cannot open the Windows NUL device in this AppContainer. Do not grant device access.
+            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --no-stdio-init "
                          L"--user-data-dir=C:\\hcm-session\\desktop --disable-crash-reporter "
                          L"--enable-logging --log-file=C:\\hcm-session\\client.log", env.data(), true);
-            if (result) {
+            {
                 std::ifstream log(L"C:\\hcm-session\\client.log");
                 std::string line;
                 for (int i = 0; i < 20 && std::getline(log, line); ++i) {
