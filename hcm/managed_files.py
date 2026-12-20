@@ -321,7 +321,9 @@ class FileHandler(BaseHTTPRequestHandler):
                 return
             if service.revoked.is_set():
                 raise PermissionError("The managed boundary requires review. Stop transfers and review the protected environment in Agents before continuing.")
-            service.preflight(store)
+            # A move verifies the store under the mutation lock after parsing the bounded body.
+            if operation != "/move":
+                service.preflight(store)
             files = service.stores[store]
             if operation == "/list":
                 try:
@@ -438,9 +440,10 @@ class FileHandler(BaseHTTPRequestHandler):
         try:
             with service.lock:
                 self.verify_write(store)
+                # Charge pause and initial verification to the ten-second budget.
+                # Reserve three seconds for the final guard check and resume on WSL2.
+                deadline = time.monotonic() + 7
                 with service.quiesce(store):
-                    # Leave time to verify and resume the affected writer.
-                    deadline = time.monotonic() + 8
                     self.verify_write(store)
                     reserved = service.reserved(store)
                     if len(results) > 1:

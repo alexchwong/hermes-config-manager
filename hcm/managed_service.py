@@ -1753,8 +1753,9 @@ def serve():
                 files.discard_interrupted_uploads()
 
         def ensure_store(store):
+            # The guard already verifies the daemon, image, every volume and both roles.
+            # Also match the open file and staging descriptors to the live mounts.
             guard.check()
-            runtime.files_preflight(store)
             with runtime.stores() as current:
                 for new, old in ((current[store].root, stores[store].root),
                                  (current[store].staging, stores[store].staging)):

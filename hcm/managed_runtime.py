@@ -619,12 +619,6 @@ class ManagedDocker:
                 stores[key] = StoreFiles(files, staging)
             yield stores
 
-    def files_preflight(self, store):
-        root = verify_daemon(self.owner)
-        self.volume(root, store)
-        role = "cloud" if store == "library" else "local"
-        self.role(role, self.image())
-
     def status(self):
         root = verify_daemon(self.owner)
         image = self.image()
