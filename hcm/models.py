@@ -358,11 +358,14 @@ def systemd_quote(value):
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
 
 
-def unit_files(state):
-    source = Path(__file__).resolve().parent.parent
+def unit_files(state, *, legacy=False):
+    source = str(Path(__file__).resolve().parent.parent)
+    if any(char in source for char in "\r\n") or source.endswith("\\") or source.rstrip() != source:
+        raise ValueError("Use a standard installation directory without a trailing space, slash escape or line break.")
     command = " ".join(systemd_quote(value) for value in (sys.executable, "-m", "hcm.models", str(state)))
     header = "[Unit]\nDescription=Hermes Config Manager"
-    worker = f"WorkingDirectory={systemd_quote(source)}\n"
+    directory = systemd_quote(source) if legacy else source.replace("%", "%%")
+    worker = f"WorkingDirectory={directory}\n"
     return {
         SERVICE: header + " llmster\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n" + worker
         + f"ExecStart={command} start\nExecStop={command} stop\nTimeoutStartSec=150\n\n[Install]\nWantedBy=default.target\n",
@@ -847,14 +850,23 @@ def preview(home, state, platform, data):
     return plan
 
 
+def owned_listener(home, state, binary):
+    listener = listener_identity(home)
+    if not listener:
+        return None
+    owned = daemon_identity(binary)
+    if not owned or (listener[0], listener[2]) != (str(owned["pid"]), owned["startTime"]):
+        return None
+    marker = json.loads(private_text(state / "model-daemon.json", 8192))
+    return (listener, owned) if owned == marker else None
+
+
 def owned_model(home, state, model):
     binary = cli(home)
-    listener = listener_identity(home)
-    owned = daemon_identity(binary)
-    marker = json.loads(private_text(state / "model-daemon.json", 8192)) if owned else None
-    if (not listener or not owned or owned != marker
-            or (listener[0], listener[2]) != (str(owned["pid"]), owned["startTime"])):
+    evidence = owned_listener(home, state, binary)
+    if not evidence:
         raise ValueError("The managed llmster listener could not be verified. Check the running service in Inference.")
+    listener, owned = evidence
     rows = cli_inventory(binary, "ps")
     if len(rows) != 1 or rows[0].get("type") != "llm" or rows[0].get("identifier") != model:
         raise ValueError("The selected model must be the only model loaded in the verified llmster process.")
@@ -971,11 +983,13 @@ def apply(home, state, platform, plan, record):
                 message = apply_reload(home, state, plan)
             else:
                 if action == "configure" and original["source"] in LINUX:
-                    for name, contents in unit_files(state).items():
+                    units = unit_files(state)
+                    legacy = unit_files(state, legacy=True)
+                    for name, contents in units.items():
                         path = unit_path(home, name)
-                        if path.exists() and path.read_text() != contents:
+                        if path.exists() and private_text(path, 16384) not in {contents, legacy[name]}:
                             raise ValueError("An existing model service differs from the managed definition. Review systemd overrides and restore the managed definitions before upgrading.")
-                    for name, contents in unit_files(state).items():
+                    for name, contents in units.items():
                         write_file(unit_path(home, name), contents.encode(), 0o600)
                     call([*USER_SYSTEMCTL, "daemon-reload"])
                 updated = next_source(source_record(state), original)
@@ -1049,18 +1063,14 @@ def apply(home, state, platform, plan, record):
 
 
 def managed_listener_health(home, binary, state, model):
-    if binding() != ["127.0.0.1:1234"]:
+    evidence = owned_listener(home, state, binary)
+    if not evidence:
         return "unreachable"
     try:
-        return "ready" if model in observed_models() else "model-unverified"
+        health = "ready" if model in observed_models() else "model-unverified"
     except ModelAuthenticationRequired:
-        marker = json.loads(private_text(state / "model-daemon.json", 8192))
-        live = daemon_identity(binary)
-        listener = listener_identity(home)
-        if (live and live == marker and listener and listener[0] == str(live["pid"])
-                and listener[2] == live["startTime"]):
-            return "authentication-required"
-        return "unreachable"
+        health = "authentication-required"
+    return health if listener_identity(home) == evidence[0] else "unreachable"
 
 
 def worker(home, state, action):

@@ -143,6 +143,31 @@ class ModelTuningTest(unittest.TestCase):
             run.assert_called_once_with([*models.USER_SYSTEMCTL, "disable", "--now", models.TIMER, models.SERVICE],
                                         timeout=40, capture_output=True)
 
+    def test_reviewed_configure_repairs_only_the_known_previous_unit_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            result = home / "result.json"
+            current = models.unit_files(home)
+            for name, contents in models.unit_files(home, legacy=True).items():
+                path = models.unit_path(home, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents)
+            entry = dict(source="native", model="fixture", context=4096, gpu="off")
+            with (patch.object(models, "verified_maximum", return_value=None), patch.object(models, "query", return_value="inactive"),
+                  patch.object(models, "call")):
+                plan = models.preview(home, home, "Ubuntu", dict(entry, action="configure"))
+                models.apply(home, home, "Ubuntu", plan, result)
+                self.assertEqual(json.loads(result.read_text())["status"], "verified")
+                for name, contents in current.items():
+                    self.assertEqual(models.unit_path(home, name).read_text(), contents)
+                service = models.unit_path(home, models.SERVICE)
+                altered = current[models.SERVICE] + "# independently changed\n"
+                service.write_text(altered)
+                models.apply(home, home, "Ubuntu", plan, result)
+                self.assertEqual(json.loads(result.read_text())["status"], "failed")
+                self.assertEqual(service.read_text(), altered)
+            self.assertIn(f"WorkingDirectory={Path(models.__file__).resolve().parents[1]}\n", current[models.SERVICE])
+
     @unittest.skipUnless(safe_load, "Preserving YAML parser unavailable")
     def test_generation_route_preserves_other_providers_and_resets_to_builtin(self):
         raw = "# profile\nmodel:\n  default: old\nproviders:\n  other: {base_url: 'https://example.test/v1'} # keep\nterminal: {}\n"
@@ -196,11 +221,13 @@ class ManagedListenerHealthTest(unittest.TestCase):
         owner = {"pid": 123, "startTime": "42"}
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
-            with patch.object(models, "binding", return_value=["127.0.0.1:1234"]), \
-                 patch.object(models, "observed_models", side_effect=models.ModelAuthenticationRequired), \
+            with patch.object(models, "observed_models", side_effect=models.ModelAuthenticationRequired) as observed, \
                  patch.object(models, "private_text", return_value='{"pid":123,"startTime":"42"}'), \
                  patch.object(models, "daemon_identity", return_value=owner), \
                  patch.object(models, "listener_identity", return_value=("123", state / "llmster", "42")) as listener:
                 self.assertEqual(models.managed_listener_health(state, "lms", state, "sample"), "authentication-required")
                 listener.return_value = ("123", state / "llmster", "43")
+                observed.side_effect = None
+                observed.return_value = ["sample"]
                 self.assertEqual(models.managed_listener_health(state, "lms", state, "sample"), "unreachable")
+                self.assertEqual(observed.call_count, 1)

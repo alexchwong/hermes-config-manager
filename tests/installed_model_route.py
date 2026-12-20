@@ -199,7 +199,8 @@ else:
     end = time.time_ns()
     events = managed_runtime.run_engine("events", "--since", str(start // 10**9 - 1), "--until", str(end // 10**9 + 1),
         "--filter", f"container={identity}", "--filter", "event=pause", "--filter", "event=unpause", "--format", "{{json .}}")
-    actual = [event for line in events.splitlines() if start <= (event := json.loads(line))["timeNano"] <= end]
+    decoded = [json.loads(line) for line in events.splitlines()]
+    actual = [event for event in decoded if start <= event["timeNano"] <= end]
     assert [event["Action"] for event in actual] == ["pause", "unpause", "pause", "unpause"], actual
     longest = max((end["timeNano"] - start["timeNano"]) / 10**9 for start, end in zip(actual[::2], actual[1::2]))
     assert longest <= 10, longest
@@ -513,9 +514,11 @@ def real_linux_route(source, pid, model):
             result = subprocess.run([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "exec", identity,
                                      managed_runtime.GATEWAY, "--oneshot", "Respond with exactly OK."],
                                     timeout=65, capture_output=True, text=True)
-            print(f"Pinned Agent diagnostic for {source}, exit {result.returncode}, output {result.stdout[:1024]!r}", flush=True)
+            output = result.stdout.replace(token, "[redacted]")[:1024]
+            print(f"Pinned Agent diagnostic for {source}, exit {result.returncode}, output {output!r}", flush=True)
             if result.returncode and result.stderr:
-                print(f"Pinned Agent failure diagnostic: {result.stderr[:1024]!r}", flush=True)
+                diagnostic = result.stderr.replace(token, "[redacted]")[:1024]
+                print(f"Pinned Agent failure diagnostic: {diagnostic!r}", flush=True)
             raise
     finally:
         subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),

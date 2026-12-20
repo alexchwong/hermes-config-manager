@@ -24,6 +24,7 @@ from vendor_inference_live import exercise as exercise_protected_channel
 
 MODEL = "hcm-studio-qwen"
 MODEL_KEY = "qwen2.5-1.5b-instruct"
+AGENT_CONTEXT = "16384"
 REPO = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
 FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 PORT = 1234
@@ -116,7 +117,7 @@ def exercise(package, home):
             subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.PIPE if capture_errors else None, text=True, check=True, timeout=200)
 
-        load = ("load", MODEL_KEY, "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        load = ("load", MODEL_KEY, "--identifier", MODEL, "--context-length", AGENT_CONTEXT, "--gpu", "off", "--yes")
         try:
             run(*load, capture_errors=True)
         except subprocess.CalledProcessError as error:
@@ -206,7 +207,7 @@ def check_headless(home, token):
 
     try:
         run("daemon", "up")
-        run("load", MODEL_KEY, "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        run("load", MODEL_KEY, "--identifier", MODEL, "--context-length", AGENT_CONTEXT, "--gpu", "off", "--yes")
         run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
         listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
         processes = set(re.findall(r"pid=(\d+),", listener))
