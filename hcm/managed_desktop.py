@@ -204,10 +204,11 @@ class Gateway:
 class Broker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, owner, key, gateway, stop, test_local, *, restart, status):
+    def __init__(self, path, owner, key, gateway, stop, test_local, *, restart, status, check_cloud=None):
         self.path, self.owner, self.key, self.gateway = path, owner, key, gateway
         self.stop = stop
         self.test_local = test_local
+        self.check_cloud = check_cloud
         self.restart = restart
         self.status = status
         self.slots = threading.BoundedSemaphore(32)
@@ -246,7 +247,7 @@ class Handler(BaseRequestHandler):
             role = request.get("role")
             keys = {"role", "operation", "key"}
             allowed = (keys | {"actionReference", "switchReference"}
-                       if request.get("operation") in {"open", "stop", "restart", "test-local"} else keys)
+                       if request.get("operation") in {"open", "stop", "restart", "test-local", "check-cloud"} else keys)
             if role not in ("cloud", "local") or not keys <= request.keys() <= allowed:
                 raise ValueError("Choose one Desktop environment.")
             if request["operation"] == "open" and token_matches(request["key"], self.server.key):
@@ -263,6 +264,12 @@ class Handler(BaseRequestHandler):
             if request["operation"] == "restart" and token_matches(request["key"], self.server.key):
                 self.server.restart(role, request.get("actionReference"))
                 reply(self.request, {"status": "verified"})
+                return
+            if request["operation"] == "check-cloud" and role == "cloud" and token_matches(request["key"], self.server.key):
+                status = self.server.check_cloud(request.get("actionReference"))
+                if status not in {"unknown", "reachable", "unreachable"}:
+                    raise ValueError("Unexpected connectivity result.")
+                reply(self.request, {"status": status})
                 return
             if request["operation"] == "test-local" and role == "local" and token_matches(request["key"], self.server.key):
                 self.server.test_local(request.get("actionReference"))

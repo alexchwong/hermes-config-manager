@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   windows-11-arm-inputs:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify Windows 11]')
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify Windows 11]')
     runs-on: windows-11-arm
     timeout-minutes: 12
     steps:
@@ -80,7 +80,7 @@ jobs:
           & $wsl --install --distribution Ubuntu-24.04 --web-download --no-launch
           & $wsl --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r; uname -m; uname -r | grep -qi wsl2; test -d /mnt/wslg'
   official-desktop-inputs:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify desktop inputs]')
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify desktop inputs]')
     strategy:
       fail-fast: false
       matrix:
@@ -151,14 +151,14 @@ jobs:
       - run: python3 -m unittest discover -s tests -v
       - run: node --check hcm/app.js
   real-llmster:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify real vendor]')
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify real vendor]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: bash tests/qualify-real-llmster.sh
   real-lm-studio:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && (contains(github.event.head_commit.message, '[qualify real studio]') || contains(github.event.head_commit.message, '[qualify real headless]'))
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify real studio]') || contains(github.event.head_commit.message, '[qualify real headless]'))
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -313,18 +313,6 @@ jobs:
           wsl.exe --distribution Ubuntu-24.04 --user root --exec uname -r
           wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r | grep -qi wsl2; test -d /mnt/wslg; printf "[boot]\nsystemd=true\n" > /etc/wsl.conf'
           wsl.exe --terminate Ubuntu-24.04
-      - name: Verify native Windows client isolation prerequisites
-        id: boundary
-        continue-on-error: true
-        if: contains(github.event.head_commit.message, '[qualify native boundary]')
-        shell: cmd
-        run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          mkdir C:\hcm-probe
-          cl /std:c++17 /EHsc tests\windows_desktop_boundary.cpp /Fe:C:\hcm-probe\probe.exe || exit /b 1
-          icacls C:\hcm-probe /grant "*S-1-15-2-1:(OI)(CI)RX" /T || exit /b 1
-          echo marker > "%USERPROFILE%\hcm-host-marker.txt"
-          C:\hcm-probe\probe.exe "%USERPROFILE%\hcm-host-marker.txt"
       - name: Install WSL2 test dependencies and unpack the source
         id: wsl-setup
         run: |
@@ -361,8 +349,8 @@ jobs:
           if ('${{ contains(github.event.head_commit.message, '[qualify mixed versions]') }}' -eq 'true') {
             $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
             git fetch --depth=1 origin $baseline
-            git archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
-            $archive = (wsl.exe -d Ubuntu-24.04 -u root -- wslpath -a "$env:RUNNER_TEMP/hcm-baseline.tar").Trim()
+            git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
+            $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\hcm-baseline.tar").Trim()
             wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
             wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
             $desktop += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline'
@@ -387,6 +375,19 @@ jobs:
         timeout-minutes: 9
         shell: powershell
         run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
-      - name: Require successful native probe when selected
-        if: steps.boundary.outcome == 'failure'
-        run: throw 'Native Desktop isolation prerequisite failed'
+  native-boundary:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify native boundary]')
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify native Windows client isolation prerequisites
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "HCM_VS=%%I"
+          call "%HCM_VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          mkdir C:\hcm-probe
+          cl /std:c++17 /EHsc tests\windows_desktop_boundary.cpp /Fe:C:\hcm-probe\probe.exe || exit /b 1
+          icacls C:\hcm-probe /grant "*S-1-15-2-1:(OI)(CI)RX" /T || exit /b 1
+          echo marker > "%USERPROFILE%\hcm-host-marker.txt"
+          C:\hcm-probe\probe.exe "%USERPROFILE%\hcm-host-marker.txt"

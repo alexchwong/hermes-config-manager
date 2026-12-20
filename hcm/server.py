@@ -174,8 +174,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
                              "remainingCount": len(result.get("remaining", initial_steps)),
-                             **({"failure": "backup-rejected"} if result["status"] == "failed" and
-                                result.get("failure") == "backup-rejected" else {})})
+                             **({"failure": result["failure"]} if result["status"] == "failed" and
+                                result.get("failure") in ("backup-rejected", "backup-missing", "backup-changed") else {})})
         elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result", "/api/desktop/result", "/api/hcm-update/result"):
             job = self.server.vendor_job
             if job is None:
@@ -612,6 +612,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.clear()
                 self.server.plans["model"] = (code, plan)
                 self.reply(200, {"code": code, **plan})
+            elif self.path == "/api/managed/check-cloud":
+                from hcm.desktop_client import open_gateway
+                reference = request.get("reference")
+                if set(request) != {"reference"} or not isinstance(reference, str) or not re.fullmatch(r"[0-9a-f]{64}", reference):
+                    raise ValueError("Rescan Cloud before checking connectivity.")
+                connection, result = open_gateway("cloud", "check-cloud", managed_files.owner_token(self.server.workspace.state),
+                                                  action={"actionReference": reference})
+                connection.close()
+                self.reply(200, result)
             elif self.path == "/api/models/default-test":
                 reference = request.get("reference")
                 if set(request) != {"reference"} or not isinstance(reference, str) or not re.fullmatch(r"[0-9a-f]{64}", reference):

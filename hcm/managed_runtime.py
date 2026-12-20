@@ -244,6 +244,33 @@ def cloud_policy_fingerprint(home):
         return tuple(fingerprint)
 
 
+# Executed as the managed user in the existing Cloud network namespace.
+CLOUD_ENDPOINT_CHECK = """
+import socket
+import sys
+from urllib.parse import urlsplit
+sys.path.insert(0, "/opt/hermes")
+from hermes_cli.config import get_config_path
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+
+store = ConfigStore.for_path(get_config_path())
+model = store.read(ConfigLayer.EFFECTIVE, on_error=OnReadError.RAISE, backup=False).get("model")
+url = model.get("base_url") if isinstance(model, dict) else None
+if not url:
+    print("unknown")
+else:
+    endpoint = urlsplit(url)
+    if endpoint.scheme not in ("http", "https") or not endpoint.hostname or endpoint.username or endpoint.password:
+        raise ValueError("Invalid endpoint")
+    port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+    try:
+        with socket.create_connection((endpoint.hostname, port), timeout=3):
+            print("reachable")
+    except OSError:
+        print("unreachable")
+"""
+
+
 CLOUD_REVIEW = """
 import contextlib
 import json

@@ -16,6 +16,10 @@ from hcm.store_files import DIRECTORY
 class BackupRejected(ValueError):
     """The chosen backup could not be verified before activation."""
 
+    def __init__(self, message, code="backup-rejected"):
+        super().__init__(message)
+        self.code = code
+
 
 def tree_digest(root):
     """Hash content and ownership without opening links or crossing mounts."""
@@ -148,9 +152,9 @@ def stage_generations(backup, record, roots, transaction):
     try:
         for key, expected in record["digests"].items():
             if tree_digest(backup / key) != expected:
-                raise BackupRejected("The private backup does not match its recorded contents.")
+                raise BackupRejected("The private backup does not match its recorded contents.", "backup-changed")
     except FileNotFoundError:
-        raise BackupRejected("A required backup file is missing.") from None
+        raise BackupRejected("A required backup file is missing.", "backup-missing") from None
     volumes = {}
     for key, root in roots.items():
         wrapper = root.parent / (".hcm-" + transaction)

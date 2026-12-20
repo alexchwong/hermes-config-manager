@@ -601,7 +601,8 @@
       message,
       command: response.status === "verified" ? command : null,
       operation: route === "desktop" ? "desktop-install" : plan.operation,
-      rejectedBackup: response.failure === "backup-rejected" ? plan.backup : null,
+      rejectedBackup: response.failure?.startsWith("backup-") ? plan.backup : null,
+      integrity: { "backup-missing": "Required data missing", "backup-changed": "Contents changed" }[response.failure],
       backupCreated: backup?.created,
     };
     if (typeof response.remainingCount === "number")
@@ -1197,9 +1198,10 @@
   let switchReview = null;
   let stopReview = null;
 
-  function reviewLocalLaunch(evidence) {
-    return preview("Approve model and launch Local Hermes", "managed", {
-      operation: "model-bind", environment: "local", reference: evidence.modelReference,
+  function reviewLocalLaunch(evidence, reconnect = false) {
+    const label = reconnect ? "Reconnect and launch Local Hermes" : "Approve model and launch Local Hermes";
+    return preview(label, "managed", {
+      operation: reconnect ? "model-reconnect" : "model-bind", environment: "local", reference: evidence.modelReference,
     }, async () => {
       const local = detailCache[sectionRoute()]?.environments?.find(record => record.environment === "local");
       if (local?.actionReference && !local.switchReference && data.managedDesktop) finishSetupLaunch("local", local);
@@ -1270,9 +1272,12 @@
     const { role, evidence } = switchReview;
     const destination = role === "local" ? "Local" : "Cloud";
     const source = evidence.switchFrom === "local" ? "Local" : "Cloud";
+    const prior = detailCache[managedStatusRoute]?.environments?.find(item => item.environment === evidence.switchFrom);
+    const workers = Number.isInteger(prior?.activeWorkers) ? prior.activeWorkers + " active" : "Count unavailable";
     return `<dialog class="hc-card hc-switch-review hc-switch-${role}" aria-labelledby="hc-switch-title">` +
       `<h2 id="hc-switch-title">Switch to ${destination} Hermes?</h2>` +
-      info(["Current session", source + " Hermes"], ["Local model server", "Will stay running"]) +
+      info(["Current session", source + " Hermes"], [source + " Kanban workers", workers],
+        ["Local model server", "Current state preserved"]) +
       msg(`Save your work. HCM will stop ${source} Hermes and its workers before opening ${destination} Hermes.`, "note") +
       actions(primary(`Stop ${source} and open ${destination}`, () => openManagedDesktop(role, evidence, true), "check"),
         btn("Cancel", cancelSwitch, "", "hc-btn", "autofocus")) + "</dialog>";
@@ -1434,6 +1439,7 @@
       const ready = !evidence.incident && !!record.actionReference;
       const needsApproval = local && !ready && !active && !record.paused && !record.modelConfigured &&
         !evidence.incident && !evidence.modelEnvironment && !!evidence.modelReference && !record.launchReason?.includes("migration");
+      const reconnect = local && record.reconnectRequired && !active && !!evidence.modelReference;
       const starting = desktopLaunches.has(role);
       const disconnected = desktopProblem?.role === role && record.running && !record.desktopConnected;
       const providerInput = { operation: "cloud-provider", environment: "cloud", reference: record.providerReference };
@@ -1441,22 +1447,28 @@
       const recover = record.paused && record.pausedWriterReference;
       const incident = !!evidence.incident;
       const label = starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
-        record.paused ? "Recovery required" : providerRepair ? "Configure provider" : record.desktopConnected ? "Show session" :
+        record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? "Reconnect Local Hermes" : record.desktopConnected ? "Show session" :
           disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
       const state = evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
-        record.desktopConnected ? "Already open" : disconnected ? "Disconnected" : record.providerState === "blocked" ? "Provider blocked" :
+        reconnect ? "Reconnect required" : record.desktopConnected ? "Already open" : disconnected ? "Disconnected" : record.providerState === "blocked" ? "Provider blocked" :
         record.providerState === "invalid" ? "Settings unreadable" :
         record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
       const configure = () => preview("Configure provider", "managed", providerInput);
       const provider = record.providerReference && !incident && !providerRepair
         ? btn("Configure provider", configure, "terminal", "hc-link") : "";
+      const checkEndpoint = !local && ready && record.running && record.providerState === "configured"
+        ? btn("Check Cloud endpoint", async () => {
+          const response = await api("managed/check-cloud", { reference: record.actionReference });
+          record.endpointStatus = response.status;
+          render();
+        }, "scan", "hc-link") : "";
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
       const activate = incident ? () => choose(role) : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
       }) : providerRepair ? configure : () => record.desktopConnected
         ? toast(name + " is already open. Switch to its Desktop window.")
-        : needsApproval ? reviewLocalLaunch(evidence) : finishSetupLaunch(role, record);
-      const enabled = incident || recover || (!record.paused && (providerRepair || ready || record.desktopConnected || needsApproval));
+        : needsApproval || reconnect ? reviewLocalLaunch(evidence, reconnect) : finishSetupLaunch(role, record);
+      const enabled = incident || recover || (!record.paused && (providerRepair || reconnect || ready || record.desktopConnected || needsApproval));
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
           status(state, ready ? local ? "good" : "blue" : "warn")) +
@@ -1464,12 +1476,16 @@
         (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
         (record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
           ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
-            ? desc("Provider configured. Connectivity unverified.") : "") +
+            ? desc(record.endpointStatus === "unreachable" ? "Cloud endpoint unreachable. Check the provider in Hermes." :
+                record.endpointStatus === "reachable" ? "Cloud endpoint reachable. Authentication and inference unverified." :
+                record.endpointStatus === "unknown" ? "No explicit endpoint to check. Verify the provider in Hermes." :
+                "Provider configured. Connectivity unverified.") : "") +
         actions(btn(label, activate, incident || recover ? "shield" : providerRepair ? "terminal" : "play",
           "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && enabled ? "" : "disabled")) +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
           local ? btn("Model settings", go(2), "sliders", "hc-link") : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
+        checkEndpoint +
         (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", async () => {
           await move(1, 3, "cloud");
           view.querySelector('[data-restore-points] button')?.focus();
@@ -2183,7 +2199,7 @@
       };
       return "<h2>Backup verification failed</h2>" +
         info(["Selected", result.backupCreated ? esc(new Date(result.backupCreated * 1000).toLocaleString()) : esc(result.rejectedBackup.slice(0, 8))],
-          ["Integrity", "Unverified"], ["Current data", "Unchanged by this restore"]) +
+          ["Integrity", result.integrity || "Unverified"], ["Current data", "Unchanged by this restore"]) +
         msg(choices.length ? "Keep the rejected snapshot for inspection and select another backup to review."
           : "Keep the rejected snapshot for inspection. No other backup is listed. Check for another protected copy before retrying.", "note") +
         actions(choices.length ? primary("Choose another backup", () => {

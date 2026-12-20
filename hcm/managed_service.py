@@ -1275,11 +1275,27 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         start_after_review()
 
 
+# Inspect only inside the approved role. Return counts, never process environments.
+COUNT_WORKERS = r"""
+from pathlib import Path
+tasks = set()
+for path in Path("/proc").glob("[0-9]*/environ"):
+    try:
+        for item in path.read_bytes().split(b"\0"):
+            if item.startswith(b"HERMES_KANBAN_TASK="):
+                tasks.add(item)
+    except (ProcessLookupError, FileNotFoundError):
+        continue
+print(len(tasks))
+"""
+
+
 class RunningModel:
     def __init__(self, guard):
         self.guard = guard
         self.work = ExitStack()
         self.role = None
+        self.reconnect_required = False
         self.reason = "Configure and verify a model route before starting this environment."
         self.approval = None
         self.target = None
@@ -1412,7 +1428,12 @@ class RunningModel:
     def open(self, record):
         role, guard = self.role, self.guard
         model = record["evidence"]["model"]
-        self.target = self.local_target(record)
+        try:
+            self.target = self.local_target(record)
+        except (OSError, ValueError):
+            self.reconnect_required = True
+            raise
+        self.reconnect_required = False
         self.work.callback(self.target.close)
         identity = guard.expected["roles"][role]
         channel_path = policy_paths()[role].with_name("model.sock")
@@ -1529,6 +1550,21 @@ class RunningModel:
             reviewed, _, _ = self.plan(role)
             self.desktop_gateway(role, start=True, reference=reviewed["actionReference"])
 
+    def check_cloud(self, reference):
+        """Check TCP availability from the active Cloud role without sending a prompt or token."""
+        with self.guard.lock:
+            self.guard.check()
+            plan, _, fingerprint = self.plan("cloud")
+            if (self.role != "cloud" or not reference or plan["actionReference"] != reference
+                    or plan["providerState"] != "configured" or fingerprint != self.cloud_fingerprint):
+                raise PermissionError("Review the running Cloud configuration before checking connectivity.")
+            result = managed_runtime.run_engine("exec", self.approval[0], "/opt/hermes/.venv/bin/python",
+                                                "-I", "-c", managed_runtime.CLOUD_ENDPOINT_CHECK, timeout=8)
+            self.verify_cloud_provider()
+            if fingerprint != self.cloud_fingerprint:
+                raise PermissionError("The Cloud configuration changed during the check.")
+            return result.decode("ascii").strip()
+
     def test_local(self, reference):
         with self.guard.lock:
             self.guard.check()
@@ -1570,6 +1606,7 @@ class RunningModel:
                     raise managed_inference.ModelRefused("The contained runtime or selected model instance changed. Refresh Agents, check the current selection and approve a new plan.")
             except (OSError, ValueError, KeyError):
                 self.close()
+                self.reconnect_required = True
                 self.reason = "The model process or loaded model changed. Review a new binding."
 
 
@@ -1650,6 +1687,12 @@ def serve():
         for row in evidence["environments"]:
             role = row["environment"]
             row.update(model.plan(role, observed)[0])
+            if row["running"] and not row["paused"] and model.role == role and model.approved(observed[role]):
+                try:
+                    row["activeWorkers"] = int(managed_runtime.run_engine(
+                        "exec", observed[role]["Id"], "/opt/hermes/.venv/bin/python", "-I", "-c", COUNT_WORKERS, timeout=4))
+                except (ValueError, managed_runtime.RuntimeRefused):
+                    pass
             row["stopReference"] = model.stop_reference(role)
             row["gatewayReady"] = bool(model.role == role and model.desktop is not None and model.desktop.ready)
             row["desktopConnected"] = bool(model.role == role and model.desktop is not None and
@@ -1660,6 +1703,7 @@ def serve():
             if role == "local" and binding and binding["enabled"] and binding["role"] == role:
                 row["reason"] = model.reason
                 row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
+                row["reconnectRequired"] = model.reconnect_required
                 row["modelConfigured"] = True
                 row["modelSource"] = binding["source"]
                 row["model"] = binding["evidence"]["model"]
@@ -1720,7 +1764,7 @@ def serve():
 
         desktop = session.enter_context(managed_desktop.Broker(
             managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop,
-            model.test_local, restart=model.restart, status=model.desktop_status))
+            model.test_local, check_cloud=model.check_cloud, restart=model.restart, status=model.desktop_status))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
         desktop_thread.start()
         session.callback(desktop_thread.join)
@@ -1865,7 +1909,7 @@ def main():
         if isinstance(error, protected_engine.EngineRefused) and error.code in protected_engine.FAILURES:
             code = error.code
         elif isinstance(error, managed_backup.BackupRejected):
-            code = "backup-rejected"
+            code = error.code
         elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
             code = "storage-full"
         elif isinstance(error, managed_runtime.RuntimeRefused):
