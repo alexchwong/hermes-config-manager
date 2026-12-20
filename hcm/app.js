@@ -1370,7 +1370,7 @@
             ["Managed service", "Unreachable"], ["Installation records", "Present"], ["Protected storage", "Unverified"]) +
           msg(evidence.error, "note") + actions(primary("Rescan", scan, "scan"), btn("Review recovery", go(1, 3, "cloud"), "shield"));
       }
-      if (verified && !data.managedDesktop && data.clientIsolation && !data.x11IsolationRequired && !wslDisplayMissing) {
+      if (verified && !data.managedRetained && !data.managedDesktop && data.clientIsolation && !data.x11IsolationRequired && !wslDisplayMissing) {
         const failed = result?.operation === "desktop-install" && result.status !== "verified";
         return '<h2 tabindex="-1">Finish Desktop setup</h2>' +
           info(["Managed installation", "Verified"], ["Desktop setup", failed ? "Interrupted · Review required" : "Pending"],

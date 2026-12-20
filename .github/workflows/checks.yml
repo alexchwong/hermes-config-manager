@@ -399,13 +399,13 @@ jobs:
           echo marker > "%USERPROFILE%\hcm-host-marker.txt"
           python tests/windows_desktop_network.py C:\hcm-probe\probe.exe "%USERPROFILE%\hcm-host-marker.txt"
   windows-vendor:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify Windows vendors]')
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify Windows vendors]') || contains(github.event.head_commit.message, '[qualify Windows studio]'))
     runs-on: windows-2025
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        vendor: [studio, llmster]
+        vendor: ${{ fromJSON(contains(github.event.head_commit.message, '[qualify Windows studio]') && '["studio"]' || '["studio","llmster"]') }}
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/windows-vendor.ps1 -Vendor ${{ matrix.vendor }}

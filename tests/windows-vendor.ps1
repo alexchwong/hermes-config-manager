@@ -13,7 +13,7 @@ if ($Vendor -eq 'studio') {
     }
     $installer = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
     if ($installer.ExitCode) { throw 'LM Studio installation failed.' }
-    Start-Process -FilePath "$env:LOCALAPPDATA\Programs\LM Studio\LM Studio.exe"
+    Start-Process -FilePath "$env:LOCALAPPDATA\Programs\LM Studio\LM Studio.exe" -ArgumentList "--disable-gpu" -PassThru | Out-Null
 } else {
     Invoke-WebRequest https://lmstudio.ai/install.ps1 -OutFile "$env:RUNNER_TEMP\install-llmster.ps1"
     & "$env:RUNNER_TEMP\install-llmster.ps1"
@@ -25,6 +25,16 @@ $directory = Join-Path $env:USERPROFILE '.lmstudio\models\Qwen\Qwen2.5-1.5B-Inst
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
 $file = 'qwen2.5-1.5b-instruct-q4_k_m.gguf'
 curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 300 -o "$directory\$file" "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/$file"
+if ($Vendor -eq 'studio') {
+    # The CLI can be installed before the Electron model service is accepting requests.
+    $ready = $false
+    for ($attempt = 0; $attempt -lt 12; $attempt++) {
+        $status = & { $PSNativeCommandUseErrorActionPreference = $false; & $lms ps 2>&1 }
+        if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+        Start-Sleep 5
+    }
+    if (!$ready) { throw "LM Studio model service unavailable after startup. $status" }
+}
 & $lms load qwen2.5-1.5b-instruct --identifier hcm-qwen --context-length 2048 --gpu off --yes
 & $lms server start --bind 127.0.0.1 --port 1234
 $body = @{ model='hcm-qwen'; messages=@(@{role='user'; content='What is two plus two?'}); max_tokens=24 } | ConvertTo-Json -Depth 4

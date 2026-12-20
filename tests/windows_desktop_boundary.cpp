@@ -31,7 +31,7 @@ void restrictNetwork(PSID sid, UINT32 address) {
     conditions[0].fieldKey = FWPM_CONDITION_ALE_PACKAGE_ID;
     conditions[0].matchType = FWP_MATCH_EQUAL;
     conditions[0].conditionValue.type = FWP_SID;
-    conditions[0].conditionValue.sid = sid;
+    conditions[0].conditionValue.sid = static_cast<SID*>(sid);
     FWPM_FILTER0 filter{};
     filter.displayData.name = const_cast<wchar_t*>(L"HCM disposable desktop boundary");
     filter.subLayerKey = FWPM_SUBLAYER_UNIVERSAL;

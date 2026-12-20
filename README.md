@@ -69,6 +69,10 @@ If an operation is interrupted during a switch, the protected service keeps acce
 
 Cloud Hermes can use the Cloud Library. Local Hermes uses the read-only independent copy and can write to the Local Safe. The background copier handles ordinary files even when HCM is closed. The File Browser shows the original Cloud Library and the Local Safe separately. Downloads inherit the destination's permissions.
 
+When the approved Local server or loaded model changes, use **Reconnect Local Hermes** from Agents. Verify the process and model in the private terminal. HCM rechecks the new approval before continuing the launch. Cancel to leave the proposed connection unapproved.
+
+For a running, configured Cloud role, **Check Cloud endpoint** checks the explicit model URL from inside Cloud. A reachable TCP port establishes connectivity only. Hermes checks authentication and generation when you use the provider. A provider without an explicit URL needs verification in Hermes. The private provider setup terminal runs offline, so providers requiring interactive network sign-in need a separately supported setup path.
+
 Use **Upload to root** to review the destination and filenames before transferring files. Review replacements individually. **Move to…** supports keyboard and touch. The explorer accepts only same-store moves. If a transfer result is uncertain, refresh the affected locations before trying again. Older service versions may require a reviewed update for text previews or moves.
 
 
@@ -98,7 +102,9 @@ For authenticated llmster on Linux, enable API authentication and create a dedic
 
 Cloud can open without a provider. **Configure provider** opens Hermes’s model picker in the private Cloud home. The setup terminal has no network access. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
 
-Use **Agents → Manage → Review removal** to remove the managed runtimes and service and retire the owner’s managed client. The five protected volumes and private backups are retained. Use **Review reinstall** to verify and reconnect to the retained data.
+**Checks → Recovery** identifies a rejected backup separately from an interrupted restore. Preserve a rejected snapshot for inspection and choose another protected copy. Restore replaces both homes, all three stores and policies, including older credentials. Review credentials and revalidate the model and provider before relaunch. A software rollback preserves file changes. To undo a move, check both paths before moving back. Recover replaced bytes from a verified backup.
+
+Use **Agents → Manage → Backup and recovery → Review removal** to remove the managed runtimes and service and retire the owner’s managed client. The five protected volumes and private backups are retained. Use **Review reinstall** to verify and reconnect to the retained data.
 
 ## Windows 11 and WSL2
 

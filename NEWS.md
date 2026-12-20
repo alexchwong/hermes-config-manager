@@ -1,5 +1,9 @@
 # Development
 
+- Resume Local launch after a reviewed reconnect. Show observed Kanban worker counts during switches and check explicit Cloud endpoints from the running Cloud environment.
+- Identify changed or missing backup data before restore and offer another protected copy.
+- Report newer Agent releases while keeping the approved image version. Only equivalent image migrations are available in 0.1.0.
+
 - Add reviewed, exclusive Local and Cloud gateway launch and connect the verified official Linux Desktop package directly to the selected runtime.
 - Check effective Cloud provider settings and open the private Hermes model picker from Agents. Keep managed LM Studio and llmster approvals in Local.
 - Apply generation settings to the managed Local default agent and add an explicit route test.

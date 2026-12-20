@@ -1,3 +1,13 @@
+# HCM 0.1.0 owner validation
+
+Use one candidate ZIP after the implementation audit. Record its SHA-256, commit range, host builds, WSL distribution, browser, official client identity and vendor versions. Use disposable data, an ordinary account and dedicated test credentials. Record the actor, expected and observed outcome and redacted evidence for each case on each host. Use PASS, FAIL, BLOCKED or NOT RUN.
+
+1. Install on native Ubuntu and Windows 11 with Ubuntu WSL2. Check independent installations, interrupted setup and Desktop-only repair. Exercise WSLg and native Windows Desktop separately. Native Windows launch is currently blocked.
+2. Exercise the [isolation matrix](#isolated-cloud-and-local-hermes-v3) below with one active workload. Race starts, cancel a switch, confirm both directions and verify both roles stay stopped after reboot. Use the official client for a real gateway exchange. Check providerless Cloud, the private provider picker, allowed isolated alternatives and prohibited primary, auxiliary and fallback routes with HCM closed.
+3. Test authenticated LM Studio and llmster with the small Qwen model on low-spec hardware. Change all five Local overrides, inspect effective requests and reconnect after process replacement. Keep secrets outside reports.
+4. At 1,340 and 420 px check the six workflow groups, keyboard focus, touch and failure recovery. Upload only to a selected root, review replacements, move same-store groups and compare downloaded bytes. Interrupt publication and verify the previous generation stays readable.
+5. Exercise mixed UI and service versions, service rollback, equivalent image migration, corrupt backup refusal, interrupted restore and retained-data reinstall. Verify independent files, credentials and old and current data generations. Record gaps before one owner decision for the exact package.
+
 # Validation archive
 
 The Foundation v7 instructions below are historical. See [the v3 qualification matrix](#isolated-cloud-and-local-hermes-v3) for current scope.
@@ -269,7 +279,7 @@ The automated equivalents use a booted Ubuntu systemd guest, an independent conn
 | Case | Ubuntu and Windows 11 with WSL2 |
 | --- | --- |
 | A1, A4 · Access | Check the password-required setup popup and the engine-privilege refusal with an ordinary login. With Cloud online, verify ordinary Library access, Local Safe access, and denial of Safe bytes and administration from Cloud. Repeat with Local running and stopped, HCM closed and after reboot. On Windows, include Windows Desktop connectivity and verify that managed Linux runtimes lack Windows drive mounts and interop. |
-| A2 · Inference | Generate through the approved LM Studio and llmster routes on their applicable hosts. Confirm the loaded Qwen2.5-1.5B-Instruct GGUF Q4_K_M model, actual CPU or GPU execution and an independently observed zero count at the connected receiver for Local. Test failure, saved and explicit override, fallback and cross-environment requests. Check distinct server state or a clear refusal of concurrent use. |
+| A2 · Inference | Generate through the approved LM Studio and llmster routes on their applicable hosts. Confirm the loaded Qwen2.5-1.5B-Instruct GGUF Q4_K_M model, actual CPU or GPU execution and an independently observed zero count at the connected receiver for Local. Test failure, saved and explicit override, fallback and cross-environment requests. Require refusal of simultaneous workloads and Cloud vendor access. |
 | A3 · Clients and workers | Use native Hermes Desktop, CLI and gateways on both targets. In each environment exercise the default and a matching named profile, a scheduled job, a subagent and a Kanban worker. Check an empty dispatch list and reconnection after reboot. Confirm execution ancestry and the intended file and inference route. |
 | A5 · One-way files | With HCM closed, publish a synthetic Markdown file in Cloud and use Local's Hermes file tools to copy the published bytes from its read-only copy into the Safe. Compare hashes and confirm no return traffic. Check stale status and recovery after interrupting refresh. |
 | A6, A7 · Owner workflow | Use the installed File Browser in both stores, including keyboard operation, interrupted transfers and identical filenames with different contents. Create a profile only in Hermes and check discovery and credential review in the correct environment. Confirm the old helper is absent from the candidate and independent host files stay intact through reviewed operations. |
