@@ -243,10 +243,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             for btn, action in [
                 ("Stop source", "stop"),
                 ("Test generation", "verify"),
-                ("Apply to default agent", "configure-profile"),
-                ("Test default agent", "verify-profile"),
             ]:
                 test(btn, "models", action=action)
+            expect(p.get_by_role("button", name="Apply to default agent", exact=True)).to_have_count(0)
             click("Components")
             select("Docker & sandbox")
             click("Docker group")

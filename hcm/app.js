@@ -1424,7 +1424,7 @@
         `<span class="hc-small" id="gpu-value">${gpu}% GPU offload requested</span>`,
         ...(controls.generation ? [select("Temperature mode", "temperatureMode", ["Use default", "Custom"],
           saved?.generation?.temperature == null ? "Use default" : "Custom"),
-          desc("Use default sends no temperature override. Changes take effect after Apply to default agent and a session restart."),
+          desc("Use default sends no temperature override. Saving a preset leaves the running agent’s settings in place."),
           `<div id="temperature-custom">${generation[0]}<span class="hc-small" id="temperature-warning"></span></div>`]
           : [desc("Generation overrides need a compatible Hermes runtime.")]),
         fold("Advanced performance settings", (controls.parallel ? optionalNumber("Parallel predictions", "parallel", saved?.parallel, 1, 8, 1,
@@ -1437,7 +1437,7 @@
   }
 
   function inference() {
-    const { settings, message } = detailCache.models;
+    const { settings, message, managedLocal, modelReference } = detailCache.models;
     const sources = {
       [modelSource()]: ["llmster", data.wsl ? "Ubuntu on WSL2" : "Local Linux", "server", "accent"],
       ...(data.wsl
@@ -1457,6 +1457,22 @@
       .map(([id, [name, host, i, t]]) => item(id, name, host, i, t, id === settings.source ? "Selected" : ""))
       .join("");
     const left = list(rows) + footer(small(message));
+    if (mode === "managed-generation") {
+      const activeGeneration = managedLocal?.generation || {};
+      const presets = detailCache.models.presets || {};
+      const savedGeneration = (settings.model === managedLocal?.model ? settings.generation : presets[managedLocal?.model]?.generation) || {};
+      const fields = generationFields.map(([id, label, min, max, step, help]) =>
+        generationControl(label, id, activeGeneration[id] ?? savedGeneration[id], min, max, step, help));
+      return [left, back("Inference", () => show()) +
+        formHead("Configure and Test Local Hermes", "Blank generation fields use the model defaults.") +
+        info(["Loaded model", esc(managedLocal?.model || "Unknown")],
+          ["Context", settings.model === managedLocal?.model ? tokenCount(settings.context) : "Unknown"]) +
+        grid(...fields) +
+        formEnd("Review overrides", () => preview("Apply default Local generation settings", "managed", {
+          operation: "local-generation", environment: "local", reference: modelReference,
+          generation: Object.fromEntries(generationFields.flatMap(([id]) => val(id) ? [[id, Number(val(id))]] : [])),
+        }))];
+    }
     const configure = () => {
       const native = focus === "native";
       const input = view.querySelector('[name="context"]');
@@ -1521,6 +1537,23 @@
         ),
       );
     if (local) right += inferenceObservations();
+    if (managedLocal?.modelConfigured) {
+      right += section(heading("Managed Local default agent", "Generation settings apply to this agent. Model presets are saved separately.") +
+        info(["Loaded model", esc(managedLocal.model || "Unknown")],
+          ["Applied overrides", esc(Object.entries(managedLocal.generation || {}).map(([key, value]) =>
+            key + " " + value).join(", ") || "Model defaults")]) +
+        actions(btn("Configure and Test", () => show("managed-generation"), "sliders"),
+          ...(managedLocal.actionReference && !managedLocal.switchReference ? [btn("Test Local default agent", async () => {
+            let response = await api("models/default-test", { reference: managedLocal.actionReference });
+            toast("Testing the Local default agent through the approved model.");
+            while (response.status === "pending") {
+              await new Promise(resolve => setTimeout(resolve, 1000));
+              response = await api("models/result");
+            }
+            result = response;
+            render();
+          }, "bolt")] : [])));
+    }
     if (active) {
       right += options(
         local
@@ -1532,20 +1565,12 @@
             )
           : option("Windows helper", go(0, 1, "helper"), "monitor"),
         run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt to the model endpoint"),
-        run(
-          "Apply to default agent",
-          "models",
-          { action: "configure-profile" },
-          "people",
-          "Back up and update the default profile",
-        ),
-        run("Test default agent", "models", { action: "verify-profile" }, "shield", "Run one turn through Hermes"),
       );
       if (local && !running && !["active", "inactive"].includes(data.parts.units.runtime))
         right += actions(
           btn("Stop managed services", () => preview("Stop source", "models", { action: "stop" }), "stop"),
         );
-    } else right += desc("Save this source to enable generation tests and default agent settings.");
+    } else right += desc("Save this source to enable its generation test.");
     return [left, right];
   }
 

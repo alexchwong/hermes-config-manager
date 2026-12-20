@@ -253,6 +253,7 @@ from urllib.parse import urlsplit
 import ipaddress
 import re
 
+sys.path.insert(0, "/opt/hermes")
 from hermes_cli.config import load_config_readonly, load_env, require_parseable_user_config, read_user_config_raw
 from hermes_constants import set_hermes_home_override, reset_hermes_home_override
 
@@ -290,8 +291,8 @@ try:
     with contextlib.redirect_stdout(sys.stderr):
         verdict = review(json.loads(sys.argv[1]))
     print(verdict)
-except Exception:
-    print("invalid")
+except Exception as error:
+    print("invalid:" + type(error).__name__)
 """
 
 
@@ -307,6 +308,17 @@ class ManagedDocker:
     def cloud_home(self):
         return self.volume(verify_daemon(self.owner), "cloud-home")
 
+    def inspect_role_config(self, role, script, *args):
+        home = self.volume(verify_daemon(self.owner), role + "-home")
+        return run_engine(
+            "run", "--rm", "--network", "none", "--read-only", "--user", f"{AGENT[0]}:{AGENT[1]}",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
+            "--mount", f"type=bind,src={home},dst=/opt/data,readonly",
+            "--mount", f"type=bind,src={POLICY / role},dst=/etc/hermes,readonly",
+            "--env", "HOME=/opt/data", "--entrypoint", "/opt/hermes/.venv/bin/python", IMAGE,
+            "-I", "-c", script, *args, timeout=24,
+        )
+
     def cloud_provider(self):
         from hcm.managed_inference import cloud_provider_state
 
@@ -315,15 +327,10 @@ class ManagedDocker:
         if self.cloud_review is not None and self.cloud_review[0] == starting:
             return self.cloud_review
         names = [name for name, _ in starting]
-        verdict = run_engine(
-            "run", "--rm", "--network", "none", "--read-only", "--user", f"{AGENT[0]}:{AGENT[1]}",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
-            "--mount", f"type=bind,src={home},dst=/opt/data,readonly",
-            "--mount", f"type=bind,src={POLICY / 'cloud'},dst=/etc/hermes,readonly",
-            "--env", "HOME=/opt/data", "--entrypoint", "/opt/hermes/.venv/bin/python", IMAGE,
-            "-I", "-c", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
-            json.dumps(names), timeout=24,
-        ).decode("ascii").strip()
+        verdict = self.inspect_role_config("cloud", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
+                                           json.dumps(names)).decode("ascii").strip()
+        if re.fullmatch(r"invalid:[A-Za-z_]+", verdict):
+            verdict = "invalid"
         if verdict not in {"absent", "configured", "blocked", "invalid"} or cloud_policy_fingerprint(home) != starting:
             raise RuntimeRefused("Cloud provider settings changed during review. Rescan Agents before activating Cloud.")
         self.cloud_review = (starting, verdict)

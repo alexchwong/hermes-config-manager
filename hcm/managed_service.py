@@ -333,12 +333,14 @@ def no_volume_writers():
             raise PermissionError("A container still holds a protected storage mount. Close active clients, stop affected environments and wait for Library transfers to finish before maintenance.")
 
 
-def replace_private(path, data, mode):
+def replace_private(path, data, mode, owner=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
         staged = Path(temporary.name)
         try:
             temporary.write(data)
             temporary.flush()
+            if owner is not None:
+                os.fchown(temporary.fileno(), *owner)
             os.fchmod(temporary.fileno(), mode)
             os.fsync(temporary.fileno())
             os.replace(staged, path)
@@ -706,6 +708,139 @@ def configure_cloud(reviewed):
             start_after_review()
 
 
+def local_generation_probe(runtime, profiles, model, generation):
+    script = """
+import contextlib
+import json
+import sys
+from pathlib import Path
+sys.path.insert(0, "/opt/hermes")
+from hermes_cli.config import load_config_readonly, require_parseable_user_config
+from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
+from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+profiles, model, generation, port = json.loads(sys.argv[1])
+with contextlib.redirect_stdout(sys.stderr):
+    for name in profiles:
+        home = Path('/opt/data') if name == 'default' else Path('/opt/data/profiles') / name
+        scope = set_hermes_home_override(home)
+        try:
+            require_parseable_user_config()
+            config = load_config_readonly()
+            with frozen_runtime_config(config):
+                route = resolve_runtime_provider(requested=config['model'].get('provider') or 'auto',
+                                                 target_model=model)
+            assert route['base_url'].rstrip('/') == f'http://127.0.0.1:{port}/v1'
+            assert route['api_mode'] == 'chat_completions'
+            assert route.get('request_overrides', {}).get('extra_body', {}) == (generation if name == 'default' else {})
+        finally:
+            reset_hermes_home_override(scope)
+print('verified')
+"""
+    output = runtime.inspect_role_config("local", script, json.dumps([sorted(profiles), model, generation, managed_inference.PORT]))
+    if output.strip() != b"verified":
+        raise PermissionError("The pinned Hermes Agent did not verify the proposed default and named Local routes.")
+
+
+def configure_local_generation(reviewed, generation):
+    generation = managed_inference.generation_settings(generation)
+    config = owner_configuration()
+    if (int(os.environ.get("SUDO_UID", "0")) != config["owner"]
+            or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
+        raise PermissionError("Review Local generation settings in the verified owner terminal.")
+    runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
+    with descriptor(STATE, DIRECTORY) as state:
+        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        guard = managed_guard.Guard(runtime, STATE, installed_files())
+        prior = managed_guard.private_record(MODEL_ROUTE)
+        if (guard.blocked or pending_maintenance() or not prior["enabled"] or prior["role"] != "local"
+                or model_reference(guard.expected, prior) != reviewed
+                or managed_guard.inventory(runtime, installed_files()) != guard.expected):
+            raise PermissionError("The approved Local connection changed. Rescan before applying generation settings.")
+        if runtime.role("cloud", guard.expected["image"])["State"]["Running"]:
+            raise PermissionError("Stop Cloud in Agents before changing Local generation settings.")
+        subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
+        try:
+            guard.check()
+            apply_local_generation(guard, state, prior, generation)
+        finally:
+            if not pending_maintenance():
+                start_after_review()
+
+
+def apply_local_generation(guard, state, prior, generation):
+    runtime = guard.runtime
+    root = managed_runtime.verify_daemon(runtime.owner)
+    model = prior["evidence"]["model"]
+    profiles = runtime.profiles(root, "local")
+    policy = policy_paths()["local"]
+    previous_policy = policy.read_bytes()
+    default_file = runtime.volume(root, "local-home") / "config.yaml"
+    try:
+        with descriptor(default_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK) as source:
+            info = os.fstat(source)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != managed_runtime.AGENT[0] or info.st_size > 262144:
+                raise PermissionError("The Local default configuration is not a verified profile file.")
+            previous_default = os.read(source, 262145)
+    except FileNotFoundError:
+        previous_default = None
+    raw = json.loads(runtime.inspect_role_config("local", """
+import json, sys
+sys.path.insert(0, "/opt/hermes")
+from hermes_cli.config import read_user_config_raw, require_parseable_user_config
+require_parseable_user_config()
+print(json.dumps(read_user_config_raw() or {}))
+"""))
+    current = raw.get("model", {})
+    default = {"default": current} if isinstance(current, str) else dict(current)
+    provider = "custom:" + managed_inference.LOCAL_PROVIDER
+    previous_provider = prior.get("generationProvider", default.get("provider"))
+    if previous_provider == provider:
+        previous_provider = None
+    if generation:
+        default["provider"] = provider
+    elif default.get("provider") == provider:
+        if previous_provider is None:
+            default.pop("provider")
+        else:
+            default["provider"] = previous_provider
+    raw["model"] = default
+    dispatch = json.loads(previous_policy)["kanban"]["dispatch_profiles"]
+    updated_policy = managed_inference.policy("local", model, profiles, dispatch, generation)
+    updated_record = {**prior, "generation": generation, "generationProvider": previous_provider}
+    journal = STATE / "pending-policy.json"
+    managed_guard.durable_record(journal, {
+        "operation": "local-generation", "reference": model_reference(guard.expected, prior),
+        "policy": json.loads(previous_policy),
+        "previousConfig": previous_default.decode("utf-8-sig") if previous_default is not None else None,
+        "generation": prior.get("generation", {}),
+    })
+    before = guard.expected
+    try:
+        replace_private(default_file, json.dumps(raw).encode(), 0o600, managed_runtime.AGENT)
+        managed_guard.durable_record(policy, updated_policy, 0o644)
+        local_generation_probe(runtime, profiles, model, generation)
+        updated = managed_guard.inventory(runtime, installed_files())
+        allowed = {**before, "files": {**before["files"], **managed_guard.fingerprint([policy])}}
+        if updated != allowed:
+            raise PermissionError("The Local boundary changed while applying the generation settings.")
+        managed_guard.durable_record(MODEL_ROUTE, updated_record)
+        managed_guard.durable_record(STATE / "boundary.json", updated)
+    except Exception:
+        if previous_default is None:
+            default_file.unlink(missing_ok=True)
+        else:
+            replace_private(default_file, previous_default, 0o600, managed_runtime.AGENT)
+        replace_private(policy, previous_policy, 0o644)
+        managed_guard.durable_record(MODEL_ROUTE, prior)
+        guard.check()
+        journal.unlink()
+        os.fsync(state)
+        raise
+    journal.unlink()
+    os.fsync(state)
+
+
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
                  recover_writer=False, reconnect=False, proposed_model=None):
     if source is not None and role != "local":
@@ -783,13 +918,16 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         original_policy = path.read_bytes()
         profiles = runtime.profiles(managed_runtime.verify_daemon(config["owner"]), role)
         dispatch = json.loads(original_policy)["kanban"]["dispatch_profiles"]
-        next_policy = managed_inference.policy(role, model if source else "unbound", profiles, dispatch)
+        kept = (prior.get("generation", {}) if reconnect and prior["evidence"]["model"] == model else {})
+        next_policy = managed_inference.policy(role, model if source else "unbound", profiles, dispatch, kept)
         if role == "cloud" and not source:
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
                   if source else {"role": role, "enabled": False})
         if pairing:
             record["pairing"] = pairing
+        if kept:
+            record.update(generation=kept, generationProvider=prior.get("generationProvider"))
         journal = STATE / "pending-policy.json"
         managed_guard.durable_record(journal, {"role": role, "operation": "model-route",
                                                 "reference": reference, "policy": json.loads(original_policy)})
@@ -927,7 +1065,7 @@ class RunningModel:
         evidence = record["evidence"]
         model = evidence["model"]
         profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), "local")
-        if policy != managed_inference.policy("local", model, profiles, policy["kanban"]["dispatch_profiles"]):
+        if policy != managed_inference.policy("local", model, profiles, policy["kanban"]["dispatch_profiles"], record.get("generation")):
             raise PermissionError("The configured model policy differs from the reviewed route. Review the current model source and approve the intended route again.")
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
             return managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
@@ -1021,6 +1159,27 @@ class RunningModel:
                 raise PermissionError("The running role changed. Rescan Agents before confirming Stop.")
             self.close()
             self.guard.check()
+
+    def test_local(self, reference):
+        with self.guard.lock:
+            self.guard.check()
+            plan, record, _ = self.plan("local")
+            if not reference or reference != plan["actionReference"] or plan["switchReference"]:
+                raise PermissionError("Review the Local connection and stop Cloud before testing.")
+            temporary = self.approval is None
+            if temporary:
+                self.start("local", record)
+            try:
+                model = record["evidence"]["model"]
+                profiles = self.guard.runtime.profiles(managed_runtime.verify_daemon(self.guard.runtime.owner), "local")
+                local_generation_probe(self.guard.runtime, profiles, model, record.get("generation", {}))
+                result = managed_runtime.run_engine("exec", self.approval[0], managed_runtime.GATEWAY,
+                                                    "--oneshot", "Respond with exactly OK.", timeout=60)
+                if result.decode("utf-8", errors="replace").strip() != "OK":
+                    raise ValueError("The Local default agent did not return the test response. Check the loaded model and settings.")
+            finally:
+                if temporary:
+                    self.close()
 
     def check(self):
         if self.role == "cloud" and self.cloud_fingerprint is not None:
@@ -1130,6 +1289,7 @@ def serve():
                 row["modelConfigured"] = True
                 row["modelSource"] = binding["source"]
                 row["model"] = binding["evidence"]["model"]
+                row["generation"] = binding.get("generation", {})
                 if row["paused"]:
                     row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
             if role == "cloud" and binding and binding["role"] == "cloud" and binding["enabled"]:
@@ -1185,7 +1345,8 @@ def serve():
                         raise managed_runtime.RuntimeRefused("The protected store identity changed. Stop changes. Preserve the protected records and review service recovery with your administrator.")
 
         desktop = session.enter_context(managed_desktop.Broker(
-            managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop))
+            managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop,
+            model.test_local))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
         desktop_thread.start()
         session.callback(desktop_thread.join)
@@ -1229,7 +1390,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "rollback",
-                                              "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider"))
+                                              "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "local-generation"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
     parser.add_argument("--profiles")
@@ -1242,6 +1403,7 @@ def main():
     parser.add_argument("--pid", type=int)
     parser.add_argument("--port", type=int)
     parser.add_argument("--model")
+    parser.add_argument("--generation")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("The protected service operation requires the system installer. Launch protected setup from Agents as the original owner.")
@@ -1274,6 +1436,8 @@ def main():
             maintain(str(args.owner_state), args.environment, remove_profile=args.profile)
         elif args.operation == "cloud-provider" and args.owner_state:
             configure_cloud(str(args.owner_state))
+        elif args.operation == "local-generation" and args.owner_state and args.generation:
+            configure_local_generation(str(args.owner_state), json.loads(args.generation))
         elif args.operation in {"model-bind", "model-reconnect"} and args.owner_state and args.environment:
             if args.environment != "local":
                 raise PermissionError("LM Studio and llmster are reserved for Local Hermes.")

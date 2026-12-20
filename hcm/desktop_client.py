@@ -124,7 +124,7 @@ def install_package(state, plan, record):
 def open_gateway(role, operation, key, *, confined=False, action=None):
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        connection.settimeout(120 if operation == "open" else 15)
+        connection.settimeout(120 if operation in {"open", "test-local"} else 30)
         connection.connect(str(SOCKET))
         # The host verifies root before mounting the service's socket. Inside
         # the single-user sandbox, the kernel reports unmapped root as overflowuid.

@@ -22,6 +22,7 @@ from hcm.agent_tooling import write_file
 from hcm.agents import publish, vendor_environment, vendor_python
 from hcm.confinement import load_config, private_text
 from hcm.discovery import NoRedirect, query, safe_load
+from hcm.managed_inference import GENERATION, generation_settings
 from hcm.privilege import write_record
 from hcm.services import USER_SYSTEMCTL, trusted_hermes
 from hcm.vendor import run_bounded, tool_path
@@ -38,11 +39,6 @@ NATIVE_MODEL_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}")
 CONTEXT_LIMIT = 262144
 LOCAL_URL = "http://127.0.0.1:1234/v1"
 TUNED_PROVIDER = "hcm-llmster"
-GENERATION = {
-    "temperature": (float, 0, 1),
-    "top_p": (float, .01, 1), "top_k": (int, 1, 200),
-    "repeat_penalty": (float, .8, 1.5), "seed": (int, 0, 2**31 - 1),
-}
 INSTALLER_COMMAND = ["/usr/bin/setpriv", "--no-new-privs", "/bin/bash", "<downloaded official installer>"]
 
 
@@ -443,17 +439,6 @@ def load_command(binary, entry):
     options = ["--parallel", str(entry["parallel"])] if "parallel" in entry else []
     return [binary, "load", entry["model"], "--identifier", entry["model"], "--context-length",
             str(entry["context"]), "--gpu", str(entry["gpu"]), *options, "--yes"]
-
-
-def generation_settings(value):
-    if not isinstance(value, dict) or not value.keys() <= GENERATION.keys():
-        raise ValueError("Choose only supported generation settings.")
-    for key, number in value.items():
-        kind, minimum, maximum = GENERATION[key]
-        allowed = (int,) if kind is int else (int, float)
-        if type(number) not in allowed or not minimum <= number <= maximum:
-            raise ValueError(f"{key} must be between {minimum} and {maximum}{' (integer)' if kind is int else ''}.")
-    return value
 
 
 def windows_distro():

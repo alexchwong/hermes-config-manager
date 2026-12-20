@@ -202,7 +202,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(409, {"error": "The backup inventory could not be read. Check access to the backup directory and review unfinished maintenance before deleting backups."})
         elif self.path == "/api/models":
             try:
-                self.reply(200, models.status(self.server.workspace.state))
+                result = models.status(self.server.workspace.state)
+                try:
+                    with self.server.file_client.request("GET", "/status?store=safe&path=", self.server.token) as response:
+                        status = json.load(response) if response.status == 200 else {}
+                    result["managedLocal"] = next((item for item in status.get("environments", [])
+                                                   if item["environment"] == "local"), None)
+                    result["modelReference"] = status.get("modelReference")
+                except (OSError, HTTPException, ValueError):
+                    pass
+                self.reply(200, result)
             except (OSError, ValueError):
                 self.reply(409, {"error": "The selected model source could not be read. Check the model installation, then refresh Models and select the source again."})
         elif self.path in ("/api/managed/desktop/local", "/api/managed/desktop/cloud"):
@@ -462,6 +471,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.clear()
                 self.server.plans["model"] = (code, plan)
                 self.reply(200, {"code": code, **plan})
+            elif self.path == "/api/models/default-test":
+                reference = request.get("reference")
+                if set(request) != {"reference"} or not isinstance(reference, str) or not re.fullmatch(r"[0-9a-f]{64}", reference):
+                    raise ValueError("Review the Local route and rescan before testing the default agent.")
+                state = self.server.workspace.state
+                pending = state / f"local-test-{secrets.token_hex(12)}.json"
+                write_record(pending, {"status": "pending", "message": "Testing the default agent through the approved Local model."})
+
+                def test_default():
+                    try:
+                        from hcm.desktop_client import open_gateway
+                        connection, result = open_gateway("local", "test-local", managed_files.owner_token(state),
+                                                          action={"actionReference": reference})
+                        connection.close()
+                        if result != {"status": "verified"}:
+                            raise ValueError("Unverified Local test result.")
+                    except (OSError, ValueError):
+                        write_record(pending, {"status": "failed",
+                                               "message": "The Local default-agent test could not be verified. Check the approved model and effective settings in Inference."})
+                    else:
+                        write_record(pending, {"status": "verified",
+                                               "message": "The Local default agent replied through the approved model route."})
+
+                worker = threading.Thread(target=test_default)
+                self.server.vendor_job = (worker, pending)
+                worker.start()
+                self.reply(202, {"status": "pending"})
             elif self.path == "/api/models/apply":
                 approved = self.server.plans.get("model")
                 if approved is None or request.get("code") != approved[0]:
@@ -546,7 +582,7 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
-                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"), request.get("reference"), request.get("environment"), request.get("profiles"), request.get("profile"), request.get("keys"), request.get("backup"), model=request.get("model"))
+                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"), request.get("reference"), request.get("environment"), request.get("profiles"), request.get("profile"), request.get("keys"), request.get("backup"), model=request.get("model"), generation=request.get("generation"))
                 elif kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
                 elif kind == "wsl-restore":

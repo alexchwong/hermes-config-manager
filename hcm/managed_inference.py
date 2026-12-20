@@ -20,6 +20,22 @@ from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorMode
 from hcm.publication import descriptor
 
 PORT = 1123
+LOCAL_PROVIDER = "hcm-local"
+GENERATION = {
+    "temperature": (float, 0, 1), "top_p": (float, .01, 1),
+    "top_k": (int, 1, 200), "repeat_penalty": (float, .8, 1.5),
+    "seed": (int, 0, 2**31 - 1),
+}
+
+
+def generation_settings(value):
+    if not isinstance(value, dict) or not value.keys() <= GENERATION.keys():
+        raise ValueError("Choose only supported generation settings.")
+    for key, number in value.items():
+        kind, low, high = GENERATION[key]
+        if type(number) not in ((int,) if kind is int else (int, float)) or not low <= number <= high:
+            raise ValueError(f"{key} must be between {low} and {high}{' (integer)' if kind is int else ''}.")
+    return value
 
 
 def cloud_provider_state(settings):
@@ -85,7 +101,7 @@ def cloud_provider_state(settings):
     return "configured" if configured else "absent"
 
 
-def policy(role, model, profiles, dispatch):
+def policy(role, model, profiles, dispatch, generation=None):
     if (role not in ("cloud", "local") or not MODEL.fullmatch(model) or ".." in model
             or type(dispatch) is not list or len(set(dispatch)) != len(dispatch)
             or any(name not in profiles or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) for name in dispatch)):
@@ -102,6 +118,12 @@ def policy(role, model, profiles, dispatch):
             "auxiliary": {name: {"provider": "custom", "model": model, "base_url": config["model"]["base_url"]}
                           for name in ("compression", "vision", "web_extract", "session_search", "title_generation")},
         })
+        if generation:
+            config["model"].pop("provider")
+            config["providers"][LOCAL_PROVIDER] = {
+                "base_url": config["model"]["base_url"], "model": model, "api_mode": "chat_completions",
+                "extra_body": generation_settings(generation),
+            }
     return config
 
 

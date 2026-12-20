@@ -300,7 +300,7 @@ def wsl_restore_plan(state, nonce, source_code=None):
 
 def current_plan(state, plan):
     if plan.get("kind") == "managed":
-        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"), plan.get("backup"), model=plan.get("model"))
+        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"), plan.get("backup"), model=plan.get("model"), generation=plan.get("generation"))
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
@@ -329,9 +329,22 @@ def current_plan(state, plan):
 
 
 def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None,
-                 profile=None, keys=None, backup=None, *, model=None):
+                 profile=None, keys=None, backup=None, *, model=None, generation=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
+
+    if operation == "local-generation":
+        from hcm.managed_inference import generation_settings
+        if environment != "local" or not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):
+            raise ValueError("Review the approved Local model before setting generation overrides.")
+        generation = generation_settings(generation)
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
+                  "--generation", json.dumps(generation, sort_keys=True)]
+        return {**with_sudo([action], "Apply generation settings to the managed Local default agent."),
+                "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
+                "environment": environment, "target": "Local Hermes", "generation": generation,
+                "settings": [f"{key}: {value}" for key, value in sorted(generation.items())] or ["Use model defaults."],
+                "warnings": ["Local sessions will stop. The service verifies the default and named profile routes before saving."]}
 
     if operation == "cloud-provider":
         if environment != "cloud" or not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):

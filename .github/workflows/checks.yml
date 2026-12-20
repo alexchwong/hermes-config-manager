@@ -47,6 +47,9 @@ jobs:
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: python tests/official_desktop_inputs.py --verify-windows
+      - name: Check effective Cloud routing in the pinned Agent
+        if: runner.os == 'Linux'
+        run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Verify the Linux package against the official stable feed
         if: runner.os == 'Linux' && !cancelled()
         env:
