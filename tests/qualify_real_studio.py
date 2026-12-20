@@ -117,15 +117,22 @@ def exercise(package, home):
         control(form, r"^(?:Create|Generate)(?: (?:API )?Token)?$").click(timeout=10_000)
         created = dialogs.last if dialogs.count() else page
         control(created, r"^Copy(?: (?:API )?Token)?$").click(timeout=10_000)
+        fields = created.locator("input[readonly], textarea[readonly], code, pre").evaluate_all(
+            "fields => fields.map(field => field.value || field.innerText || '')")
+        token_shape = re.compile(r"[A-Za-z0-9._~+/-]{16,512}={0,2}")
         token = ""
         for _ in range(12):
             read = subprocess.run(["xclip", "-selection", "clipboard", "-o"], text=True, capture_output=True, timeout=5)
             token = read.stdout.strip()
-            if re.fullmatch(r"[A-Za-z0-9_.~-]{16,512}", token):
+            match = next((value.strip().strip('`"') for value in [token, *fields]
+                          if token_shape.fullmatch(value.strip().strip('`"'))), None)
+            if match:
+                token = match
                 break
             time.sleep(.25)
         else:
-            raise AssertionError(f"The token dialog did not copy a supported token ({len(token)} characters on the clipboard).")
+            raise AssertionError(f"The token dialog did not expose a bearer token ({len(token)} clipboard characters, "
+                                 f"{sum(char.isspace() for char in token)} spaces, {len(fields)} visible code fields).")
         print("PASS created a dedicated API token through the real LM Studio interface", flush=True)
 
         def run(*args):
