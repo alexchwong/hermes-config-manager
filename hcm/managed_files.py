@@ -26,7 +26,7 @@ STORES = {"library", "safe"}
 TICKET_LIFETIME = 120
 CHUNK_SIZE = 64 * 1024
 MAX_MOVE = 256 * 1024
-MOVE_CAPABILITIES = ("move-v1", "txt-preview", "write-results-v1")
+MOVE_CAPABILITIES = ("move-v1", "txt-preview", "write-results-v1", "download-source-v1")
 
 
 class FileServiceUnavailable(OSError):

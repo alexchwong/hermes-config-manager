@@ -259,6 +259,62 @@ def queue(browser, fixture, width):
         assert (root / "brief.md").read_bytes() == b"new"
 
 
+def queued_download(browser, fixture, width):
+    root = fixture.directory / "safe"
+    (root / "Archive").mkdir()
+    (root / "notes.txt").write_bytes(b"original")
+    with browser.new_page(viewport={"width": width, "height": 840}) as page:
+        page.set_default_timeout(6000)
+        button = lambda name: page.get_by_role("button", name=name, exact=True)
+        held = []
+        page.route("**/api/files/move?*", lambda route: held.append(route))
+        page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
+        button("File Browser").click()
+        button("Local Safe").click()
+        page.get_by_role("treeitem", name="notes.txt").click()
+        button("Move to…").click()
+        button("Archive").click()
+        button("Move here").click()
+        panel = page.locator(".hc-file-operation")
+        expect(panel).to_contain_text("Move notes.txt → Archive")
+        button("Back to files").click()
+        page.get_by_role("treeitem", name="notes.txt").click()
+        button("Download notes.txt").click()
+        held.pop().continue_()
+        expect(panel).to_contain_text("The file moved or was removed.")
+        assert panel.inner_text().count("The file moved or was removed.") == 1
+        assert (root / "Archive/notes.txt").read_bytes() == b"original"
+        button("Close").click()
+
+        # The pre-queue broker supports moves and references but no download identity.
+        def older(route):
+            response = route.fetch()
+            data = response.json()
+            data["capabilities"].remove("download-source-v1")
+            route.fulfill(response=response, json=data)
+
+        page.route("**/api/files/list?*", older)
+        (root / "notes.txt").write_bytes(b"original")
+        page.reload()
+        button("File Browser").click()
+        button("Local Safe").click()
+        page.get_by_role("treeitem", name="notes.txt").wait_for()
+        page.route("**/api/files/upload?*", lambda route: held.append(route))
+        page.locator('input[name="hcmFile"]').set_input_files({
+            "name": "other.txt", "mimeType": "text/plain", "buffer": b"new"})
+        button("Confirm upload").click()
+        button("Back to files").click()
+        page.get_by_role("treeitem", name="notes.txt").click()
+        expect(button("Download")).to_be_disabled()
+        expect(page.locator(".hc-explorer-info")).to_contain_text("service update")
+        held.pop().continue_()
+        button("Close").click()
+        expect(button("Download notes.txt")).to_be_enabled()
+        with page.expect_download() as result:
+            button("Download notes.txt").click()
+        assert result.value.path().read_bytes() == b"original"
+
+
 def interrupted_move(browser, fixture, width):
     root = fixture.directory / "safe"
     (root / "Archive").mkdir()
@@ -313,7 +369,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         for width in (1340, 420):
-            for check in (exercise, queue, interrupted_move):
+            for check in (exercise, queue, queued_download, interrupted_move):
                 with tempfile.TemporaryDirectory() as directory, closing(FilesFixture(Path(directory))) as fixture:
                     check(browser, fixture, width)
         browser.close()

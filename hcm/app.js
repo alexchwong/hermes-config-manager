@@ -2438,7 +2438,11 @@
       });
       if (response.ok && action === "download") {
         const source = response.headers.get("X-HCM-Source");
-        if (options.source && (source || options.queued) && source !== options.source) {
+        if (options.queued && !source) {
+          await response.body.cancel();
+          throw Object.assign(Error("Review the service update before queuing downloads."), { changed: true });
+        }
+        if (options.source && source && source !== options.source) {
           await response.body.cancel();
           throw Object.assign(Error("The selected file changed. Refresh and choose it again."), { changed: true });
         }
@@ -2548,8 +2552,9 @@
 
   function enqueue(op) {
     if (!op || acquiring || op.stage !== "review" || (op.type === "move" && !op.folderRef)) return;
-    if (transfers.length && op.type === "download" && !op.items[0].sourceRef) {
-      showFileNotice("Wait for the current transfer. This service cannot verify a queued download.");
+    if (transfers.length && op.type === "download" && (!op.items[0].sourceRef ||
+        !fileStores.get(op.store).folders.get("")?.capabilities?.includes("download-source-v1"))) {
+      showFileNotice("Wait for transfers to finish or review the service update to queue downloads.");
       return;
     }
     if (transfers.length && !fileStores.get(op.store).folders.get("")?.capabilities?.includes("write-results-v1")) {
@@ -2595,7 +2600,7 @@
       setTimeout(() => URL.revokeObjectURL(address), 10000);
       op.results.push([row.path, "Sent to browser"]);
     } catch (error) {
-      op.results.push([row.path, "Refused", error.message]);
+      op.results.push([row.path, "Refused"]);
       op.message = error.message;
     }
     op.index++;
@@ -3016,9 +3021,11 @@
           : '') + '</li>').join("") +
         pending.map((row, index) => {
           const conflict = op.stage === "conflict" && index === 0;
-          return '<li' + (conflict ? ' class="hc-transfer-conflict"' : '') + '><span>' + esc(row.path || row.name) + '</span><strong>' +
+          const moving = index === 0 && op.stage === "working" && op.type === "move";
+          const name = moving ? "Move " + row.path + " → " + (op.destination || "/") : row.path || row.name;
+          return '<li' + (conflict ? ' class="hc-transfer-conflict"' : '') + '><span>' + esc(name) + '</span><strong>' +
             (conflict ? 'Already exists' : op.stage === "done" ? 'Unstarted' :
-              index === 0 && op.stage === "working" ? transferName(op) + " in progress" : 'Waiting') + '</strong></li>';
+              moving ? "Moving" : index === 0 && op.stage === "working" ? transferName(op) + " in progress" : 'Waiting') + '</strong></li>';
         }).join("") + waiting.map(job => transferRows(job).map(row =>
           '<li><span>' + transferName(job) + ' · ' + esc(row.path || row.name) + (job.type === 'move' ? ' → ' + esc(job.destination || '/') : '') +
           '</span><strong>Waiting</strong></li>').join("")).join("") + '</ul>';
@@ -3130,17 +3137,19 @@
     const selected = fileRows(state).filter(row => state.selected.has(row.path));
     const file = selected.length === 1 && !selected[0].directory ? selected[0] : null;
     const limited = root?.entries && !root.capabilities?.includes("move-v1");
+    const waitForDownload = transfers.length && file && (!file.sourceRef || !root?.capabilities?.includes("download-source-v1"));
     explorer.querySelector(".hc-explorer-actions").innerHTML =
       (transfers.length && !fileOperation ? fileButton("Transfers (" + transfers.length + ")", "transfers", "clock") : "") +
       fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && selected.length && !fileOperation ? "" : "disabled") +
-      fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
+      fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation && !waitForDownload ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
       (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload">' + icon("up") +
         'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' :
         fileButton("Upload to root", "upload-disabled", "up", "disabled", "hc-primary")) +
       (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
-      (limited && !fileOperation ? fileButton("Review service update", "service-update", "shield") : "");
+      ((limited || waitForDownload) && !fileOperation ? fileButton("Review service update", "service-update", "shield") : "");
     explorer.querySelector(".hc-explorer-info").textContent = folderError || fileNotice ||
-      (root?.loading ? "Loading files…" : limited
+      (root?.loading ? "Loading files…" : waitForDownload
+        ? "Wait for transfers to finish or review the service update to queue downloads." : limited
         ? "This service supports browsing, Markdown and one reviewed upload at a time. Moving files and text previews require a service update."
         : root?.entries?.length === 0 ? "This folder is empty." : "");
     const text = filePreview?.text;

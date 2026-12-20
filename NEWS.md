@@ -1,6 +1,8 @@
 # Development
 
-- Use one transfer queue per session for imports, exports and moves. Continue large moves in short verified batches. Stop and reconcile unknown writes before continuing.
+- Imports, downloads and moves share one queue. Large moves continue automatically in short, verified groups.
+- See the destination during moves and get clearer guidance when a download cannot proceed.
+- Connect to Local models on Linux systems without IPv6 support.
 - Use the official Linux Desktop on Ubuntu and through WSLg. Keep native Windows Desktop in the independent inventory.
 
 - Show detected model details separately from presets and return to setup from Inference. Open Manage on the running role.

@@ -9,7 +9,8 @@ on:
 concurrency:
   group: >-
     foundation-${{ github.ref }}-${{
-      (contains(github.event.head_commit.message, '[qualify native boundary]') ||
+      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+       contains(github.event.head_commit.message, '[qualify native boundary]') ||
        contains(github.event.head_commit.message, '[qualify Windows studio]') ||
        contains(github.event.head_commit.message, '[qualify Windows vendors]') ||
        contains(github.event.head_commit.message, '[qualify real WSL vendors]') ||
@@ -19,17 +20,23 @@ concurrency:
        contains(github.event.head_commit.message, '[qualify gateway]') ||
        contains(github.event.head_commit.message, '[qualify real headless]') ||
        contains(github.event.head_commit.message, '[qualify Windows 11]')) && format('qualification-{0}', github.run_id) ||
-      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' &&
+      (github.event_name == 'push' &&
        (contains(github.event.head_commit.message, '[qualify slice 1]') ||
         contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') ||
-        contains(github.event.head_commit.message, '[qualify slice 4]')))) &&
+        contains(github.event.head_commit.message, '[qualify slice 4]'))) &&
        'qualification' || 'offline' }}
   cancel-in-progress: true
+
+env:
+  HCM_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') }}
 
 permissions:
   contents: read
 
 jobs:
+  owner-checkers:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]')
+    uses: ./.github/workflows/owner-checkers.yml
   windows-11-arm-inputs:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify Windows 11]')
     runs-on: windows-11-arm
@@ -84,7 +91,9 @@ jobs:
           & $wsl --install --distribution Ubuntu-24.04 --web-download --no-launch
           & $wsl --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r; uname -m; uname -r | grep -qi wsl2; test -d /mnt/wslg'
   official-desktop-inputs:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify desktop inputs]')
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify desktop inputs]'))
     strategy:
       fail-fast: false
       matrix:
@@ -154,20 +163,35 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
       - run: node --check hcm/app.js
+      - name: Exercise the UI, action mappings and transfers in Chromium
+        if: env.HCM_FULL == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ui"
+          . "$RUNNER_TEMP/ui/bin/activate"
+          pip install playwright==1.57.0 PyYAML
+          python -m playwright install --with-deps chromium
+          export PYTHONPATH=.
+          python tests/browser_ui.py
+          python tests/browser_actions.py
+          python tests/browser_files.py
   real-llmster:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify real vendor]')
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify real vendor]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: bash tests/qualify-real-llmster.sh
   real-lm-studio:
-    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify real studio]') || contains(github.event.head_commit.message, '[qualify real headless]'))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify real studio]') || contains(github.event.head_commit.message, '[qualify real headless]')))
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        route: ${{ fromJSON(contains(github.event.head_commit.message, '[qualify pinned vendor]') && '["native", "installed"]' || '["native"]') }}
+        route: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') || contains(github.event.head_commit.message, '[qualify pinned vendor]')) && '["native", "installed"]' || '["native"]') }}
     timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
@@ -195,16 +219,20 @@ jobs:
           fi
           python3 -m venv "$RUNNER_TEMP/hcm-studio-browser"
           "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
-          PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" ${{ contains(github.event.head_commit.message, '[qualify real headless]') && '--headless' || '' }}
+          PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" ${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify real headless]')) && '--headless' || '' }}
   ubuntu-popup:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/run-ubuntu-popup.sh
   hermes-contained-qualification:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]')))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
@@ -221,21 +249,27 @@ jobs:
         shell: powershell
         run: python tests/windows_model_route.py
   ssh-activation:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/ssh-ubuntu.sh
   engine-sandbox:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/engine-ubuntu.sh
   sudo-policy:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -243,24 +277,30 @@ jobs:
       - run: ./tests/sudo-policies-ubuntu.sh
       - run: ./tests/sudo-policies-ubuntu.sh 26.04
   agent-confinement:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]')))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      HCM_QUALIFY_AGENTS: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[qualify slice 2]')) && '1' || '0' }}
-      HCM_QUALIFY_PROFILE_REMOVAL: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify profile removal]')) && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/qualify-vendor-installer.sh
+        env:
+          HCM_QUALIFY_AGENTS: ${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify slice 2]')) && '1' || '0' }}
+          HCM_QUALIFY_PROFILE_REMOVAL: ${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify profile removal]')) && '1' || '0' }}
   slice-4-maintenance:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 4]')
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 4]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/slice4-maintenance.sh
   installed-browser-ubuntu:
-    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify ubuntu browser]'))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify ubuntu browser]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -275,7 +315,7 @@ jobs:
       - name: Allow Bubblewrap to create its private network on Ubuntu
         run: sudo apparmor_parser --replace tests/apparmor/bwrap
       - name: Stage the official release for the installed Desktop test
-        if: contains(github.event.head_commit.message, '[qualify production desktop]')
+        if: env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]')
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
@@ -283,7 +323,7 @@ jobs:
           echo "HCM_TEST_OFFICIAL_DESKTOP=$RUNNER_TEMP/official.AppImage" >> "$GITHUB_ENV"
           echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
       - name: Stage the approved compatibility baseline
-        if: contains(github.event.head_commit.message, '[qualify mixed versions]')
+        if: env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify mixed versions]')
         run: |
           baseline=a149b653ca734f23740b86af090bfa6c9d1b3308
           git fetch --depth=1 origin "$baseline"
@@ -295,17 +335,38 @@ jobs:
       - name: Check the pinned Cloud endpoint from the contained user
         run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Test the packaged File Browser with the pinned managed image
-        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
+        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify writer timing]')) && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
       - name: Retain the disposable Desktop chat image
-        if: contains(github.event.head_commit.message, '[qualify production desktop]') && !cancelled()
+        if: (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]')) && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: installed-desktop-chat
           path: ${{ runner.temp }}/hcm-official-*.png
           if-no-files-found: ignore
+      - name: Keep the installed development archive
+        if: env.HCM_FULL == 'true'
+        run: |
+          sudo cat /var/tmp/hcm-installed-browser/candidate.zip > candidate.zip
+          sha256sum candidate.zip > candidate.zip.sha256
+      - uses: actions/upload-artifact@v4
+        if: env.HCM_FULL == 'true'
+        with:
+          name: installed-candidate
+          path: |
+            candidate.zip
+            candidate.zip.sha256
   installed-browser-wsl:
-    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]') || contains(github.event.head_commit.message, '[qualify real WSL vendors]'))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]') || contains(github.event.head_commit.message, '[qualify real WSL vendors]')))
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        route: >-
+          ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]')) &&
+              '["desktop", "vendors"]' || contains(github.event.head_commit.message, '[qualify real WSL vendors]') &&
+              '["vendors"]' || '["desktop"]') }}
     timeout-minutes: 50
     defaults:
       run:
@@ -343,7 +404,7 @@ jobs:
           '@
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
       - name: Stage the official Linux package under WSL2
-        if: contains(github.event.head_commit.message, '[qualify production desktop]')
+        if: matrix.route == 'desktop' && (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]'))
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
@@ -351,7 +412,7 @@ jobs:
           $env:WSLENV = (@($env:WSLENV, 'HCM_RELEASE_API_TOKEN/u') | Where-Object { $_ }) -join ':'
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
       - name: Exercise real Windows models through the packaged WSL2 service
-        if: contains(github.event.head_commit.message, '[qualify real WSL vendors]')
+        if: matrix.route == 'vendors'
         env:
           HCM_REAL_WINDOWS_WSL: '1'
         run: |
@@ -359,11 +420,11 @@ jobs:
           wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec bash tests/run-installed-browser.sh --disposable --install-only
           ./tests/windows-vendor.ps1 -Vendor studio
       - name: Test the packaged File Browser and Desktop inside WSL2 Ubuntu
-        if: ${{ !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
+        if: ${{ matrix.route == 'desktop' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $desktop = @()
-          if ('${{ contains(github.event.head_commit.message, '[qualify mixed versions]') }}' -eq 'true') {
+          if ('${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify mixed versions]')) }}' -eq 'true') {
             $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
             git fetch --depth=1 origin $baseline
             git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
@@ -372,25 +433,25 @@ jobs:
             wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
             $desktop += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline'
           }
-          if ('${{ contains(github.event.head_commit.message, '[qualify production desktop]') }}' -eq 'true') {
+          if ('${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]')) }}' -eq 'true') {
             $desktop += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
           }
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_QUALIFY_WRITER_TIMING=${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify writer timing]')) && '1' || '0' }} HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
       - name: Stop the WSL2 distro and shut down its VM
-        if: ${{ !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
+        if: ${{ matrix.route == 'desktop' }}
         timeout-minutes: 2
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --terminate Ubuntu-24.04
           wsl.exe --shutdown
       - name: Check stores and reconnect Local after a new WSL2 boot
-        if: ${{ !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
+        if: ${{ matrix.route == 'desktop' }}
         timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
       - name: Route contained WSL inference to a paired native Windows fixture
-        if: ${{ !cancelled() && steps.wsl-setup.outcome == 'success' && !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
+        if: ${{ !cancelled() && steps.wsl-setup.outcome == 'success' && matrix.route == 'desktop' }}
         timeout-minutes: 9
         shell: powershell
         run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
@@ -438,7 +499,9 @@ jobs:
       - name: Check the restricted client and selected WSL2 endpoint
         run: python tests/windows_desktop_network.py C:\hcm-probe\probe.exe "$env:USERPROFILE\hcm-host-marker.txt"
   windows-vendor:
-    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify Windows vendors]') || contains(github.event.head_commit.message, '[qualify Windows studio]'))
+    if: >-
+      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify Windows vendors]') || contains(github.event.head_commit.message, '[qualify Windows studio]')))
     runs-on: windows-2025
     timeout-minutes: 15
     strategy:

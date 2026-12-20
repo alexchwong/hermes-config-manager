@@ -222,7 +222,15 @@ class VerifiedLoopback:
         expected = tcp_entry(("127.0.0.1", self.port))
         listeners = []
         for family in ("tcp", "tcp6"):
-            with (self.process / "net" / family).open() as records:
+            try:
+                table = (self.process / "net" / family).open()
+            except FileNotFoundError:
+                if family != "tcp6":
+                    raise
+                # IPv4-only kernels omit tcp6. A vanished process is still fatal.
+                self.verify()
+                continue
+            with table as records:
                 next(records)
                 for line in records:
                     row = line.split()

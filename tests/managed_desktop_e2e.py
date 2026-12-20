@@ -179,9 +179,10 @@ print(result["status"])
 """
     probe = ["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", command, str(state), role]
     existing = set(state.glob("desktop-*/nested-authority"))
-    with (root / "official-launch.log").open("w") as log:
+    with (root / "official-launch.log").open("w+", errors="replace") as log:
         process = subprocess.Popen(args, cwd=launcher.parent, start_new_session=True, stdout=log, stderr=log)
         try:
+            result = None
             deadline = time.monotonic() + 160
             while time.monotonic() < deadline and process.poll() is None:
                 result = subprocess.run(probe, cwd=launcher.parent, capture_output=True, timeout=20)
@@ -197,11 +198,19 @@ print(result["status"])
                             exercise_chat(authority, str(received) + "-desktop", screenshot)
                     return
                 time.sleep(1)
-            log.flush()
-            for entry in (root / "official-launch.log").read_text(errors="replace").splitlines():
-                if entry.startswith(("bwrap:", "The private X11", "Use a Wayland", "A local X11")):
-                    print(entry, flush=True)
             raise AssertionError("The official HCM Desktop launch did not establish a verified gateway session.")
+        except Exception:
+            # Retain a bounded, redacted launch record in the job log before cleanup.
+            print(f"Desktop {role}: exit={process.poll()}, status probe={result.returncode if result is not None else 'not run'}",
+                  flush=True)
+            log.flush()
+            markers = ("bwrap:", "The private X11", "Use a Wayland", "A local X11",
+                       "Permission denied", "Connection refused", "timed out", "already open",
+                       "gateway", "service", "Wayland", "Traceback", "ERROR:", "FATAL:")
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 8192))
+            for entry in log.read(8192).splitlines()[-24:]:
+                print("Desktop log:", " ".join(tag for tag in markers if tag in entry) or "[redacted]", flush=True)
+            raise
         finally:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)

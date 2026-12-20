@@ -139,15 +139,19 @@ class StoreFiles:
         parts = components(relative)
         if not parts:
             raise FileRequestError("Choose a file.")
-        with self.directory(parts[:-1]) as directory:
-            with descriptor(parts[-1], os.O_PATH | os.O_NOFOLLOW, directory) as handle:
-                before = os.fstat(handle)
-                if mount_identity(handle) != self.mount or not regular_file(before):
-                    raise FileRequestError("Only ordinary unlinked store files may be opened. Select a regular file stored directly in this folder, not a link.")
-                with open(f"/proc/self/fd/{handle}", "rb") as source:
-                    if signature(before) != signature(os.fstat(source.fileno())):
-                        raise FileRequestError("The file changed. Try again.")
-                    yield source, before.st_size
+        with ExitStack() as stack:
+            try:
+                directory = stack.enter_context(self.directory(parts[:-1]))
+                handle = stack.enter_context(descriptor(parts[-1], os.O_PATH | os.O_NOFOLLOW, directory))
+            except FileNotFoundError as error:
+                raise FileRequestError("The file moved or was removed. Refresh and select it again.") from error
+            before = os.fstat(handle)
+            if mount_identity(handle) != self.mount or not regular_file(before):
+                raise FileRequestError("Only ordinary unlinked store files may be opened. Select a regular file stored directly in this folder, not a link.")
+            with open(f"/proc/self/fd/{handle}", "rb") as source:
+                if signature(before) != signature(os.fstat(source.fileno())):
+                    raise FileRequestError("The file changed. Try again.")
+                yield source, before.st_size
 
     def preview(self, relative):
         if not isinstance(relative, str) or not relative.lower().endswith((".md", ".markdown", ".txt")):

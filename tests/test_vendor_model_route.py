@@ -110,6 +110,23 @@ class VendorRouteTest(unittest.TestCase):
                 LinuxVendorModel(*wrong, desktop_digest=self.desktop_digest(fixture))
             self.assertFalse(fixture.received.exists())
 
+    def test_only_missing_ipv6_table_is_optional(self):
+        original = Path.open
+        with self.vendor("llmster") as fixture:
+            for family, failure in (("tcp6", FileNotFoundError), ("tcp", FileNotFoundError), ("tcp6", PermissionError)):
+                def open_table(path, *args, **kwargs):
+                    if path.parts[-2:] == ("net", family):
+                        raise failure()
+                    return original(path, *args, **kwargs)
+
+                with self.subTest(family=family, failure=failure), patch.object(Path, "open", open_table):
+                    if family == "tcp6" and failure is FileNotFoundError:
+                        with closing(LinuxVendorModel(*fixture.authority)):
+                            pass
+                    else:
+                        with self.assertRaises(failure):
+                            LinuxVendorModel(*fixture.authority)
+
     def test_wildcard_listener_is_refused(self):
         with self.vendor("llmster", host="0.0.0.0") as fixture:
             with self.assertRaisesRegex(ModelRefused, "bind to IPv4 loopback"):

@@ -13,6 +13,7 @@ case ${2:-} in
 esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
+protected=/var/lib/hermes-config-manager
 fixture=/var/tmp/hcm-installed-browser
 baseline_source=${HCM_TEST_COMPAT_SOURCE:-}
 boot_id=/proc/sys/kernel/random/boot_id
@@ -28,6 +29,18 @@ finish() {
     local result=$?
     stop_browser
     if [ "$result" != 0 ]; then
+        systemctl show docker.service "$unit" -p Id -p ActiveState -p SubState -p Result -p NRestarts >&2 || true
+        if [ -f "$protected/incident.json" ]; then
+            python3 - "$protected/incident.json" <<'PYTHON' >&2 || true
+import json, sys
+with open(sys.argv[1]) as source:
+    record = json.load(source)
+print("Incident present. Scope:", "both" if record.get("scope") == "both" else "unknown",
+      "Stop verified:", record.get("stopVerified") is True)
+PYTHON
+        else
+            echo "No protected incident record found." >&2
+        fi
         journalctl --unit "$unit" --lines 40 --no-pager >&2 || true
     fi
 }
@@ -155,7 +168,6 @@ echo "PASS interrupted policy startup failed closed and preserved both stores"
 
 # Change one installed service file while the browser session stays open.
 service_dir=/usr/local/lib/hermes-config-manager
-protected=/var/lib/hermes-config-manager
 module="$service_dir/hcm/managed_backup.py"
 test ! -e "$protected/incident.json"
 cp "$module" "$fixture/original-module"

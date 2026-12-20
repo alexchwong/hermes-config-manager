@@ -10,6 +10,19 @@ With Docker available, `./tests/run-ubuntu-popup.sh` launches the production GUI
 
 Run `./tests/sudo-policies-ubuntu.sh 26.04` for Ubuntu 26.04's default sudo-rs 0.2.13 policy and ticket checks.
 
+## Full hosted qualification
+
+Use **Actions → Foundation checks → Run workflow** and select the candidate branch once the workflow is on the default branch. Before then, run an existing revision on demand without changing its commit. From a current checkout use a unique qualification branch pointing at the revision.
+
+```sh
+git fetch origin devel
+git push origin "origin/devel:refs/heads/qualify/wsl-full-$(date -u +%Y%m%d%H%M%S)"
+```
+
+Alternatively include `[qualify full]` in a planned devel commit. Use just one trigger. Ordinary devel pushes keep their existing scope.
+
+The full run covers the browser suites, owner checker fixtures, policy, confinement, maintenance, vendor installs and the packaged Desktop and file tests. Ubuntu and Windows Server 2025 with Ubuntu WSL2 exercise both roles, mixed versions and timed writer pauses. A separate WSL2 runner checks real Windows vendors. Compare the installed ZIP digests and download the Ubuntu ZIP and checksum from **installed-candidate**. These jobs never publish a release. Windows 11, physical interaction and the owner pass remain separate. Native Windows Desktop is deferred.
+
 ## Browser checks
 
 With Python Playwright and Chromium installed, run these from the checkout root.

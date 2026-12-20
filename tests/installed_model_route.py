@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+import traceback
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -547,6 +548,14 @@ def review_paused_writer(owner, identity):
     print("PASS approved Local writer recovery refused stale review and stopped the exact paused process")
 
 
+def report_desktop_failure(role, error):
+    # Subprocess arguments and the terminal transcript can contain private data.
+    frame = traceback.extract_tb(error.__traceback__)[-1]
+    detail = str(error) if isinstance(error, AssertionError) else getattr(error, "returncode", getattr(error, "errno", ""))
+    print(f"{role} Desktop failed in {frame.name}:{frame.lineno} ({type(error).__name__}) {detail}",
+          file=sys.stderr, flush=True)
+
+
 def exercise(owner, identity, source, desktop=False, reboot=None):
     home = Path(owner.pw_dir)
     target = home / (".lmstudio/bin/llmster" if source == "llmster" else "lm-studio")
@@ -609,7 +618,7 @@ def exercise(owner, identity, source, desktop=False, reboot=None):
                         verify_desktop(owner, home / ".local/state/hermes-config-manager", received=received)
                     except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
                         desktop_error = error
-                        print("Desktop qualification failed. Continuing with the separate gateway switch and inference checks.", flush=True)
+                        report_desktop_failure("Local", error)
                     cloud = managed_guard.private_record(STATE / "boundary.json")["roles"]["cloud"]
                     worker = ("exec", identity, managed_runtime.GATEWAY, "kanban")
                     managed_runtime.run_engine(*worker, "create", "HCM switch check", "--assignee", "default",
@@ -636,7 +645,7 @@ def exercise(owner, identity, source, desktop=False, reboot=None):
                             exercise_official_cloud(owner, home / ".local/state/hermes-config-manager", launcher)
                         except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
                             desktop_error = desktop_error or error
-                            print("Providerless Cloud Desktop qualification failed. Continuing the remaining checks.", flush=True)
+                            report_desktop_failure("Cloud", error)
                     activate_role(owner, "local", switch=True)
                     assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
