@@ -328,7 +328,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
 
             def workflow_overview(route):
                 response = route.fetch()
-                route.fulfill(json={**response.json(), "managedServiceInstalled": True,
+                installation = package_state.get("installation", "Installed")
+                route.fulfill(json={**response.json(), "managedServiceInstalled": installation == "Installed",
+                                    "managedInstallation": installation,
                                     "managedDesktop": package_state["installed"], "clientIsolation": True,
                                     "desktopDisplay": "wayland", "x11IsolationRequired": False})
 
@@ -342,6 +344,18 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 p.set_viewport_size({"width": width, "height": 800})
                 p.reload()
                 expect(p.get_by_role("heading", name="Protected service status is unavailable")).to_be_visible()
+                expect(p.get_by_role("button", name="Resume installation")).to_have_count(0)
+                test("Review protected setup", "managed")
+                package_state["installation"] = "Review required"
+                click("Rescan")
+                expect(p.get_by_role("button", name="Resume installation")).to_have_count(0)
+                expect(p.get_by_role("button", name="Review protected setup")).to_have_count(0)
+                package_state["installation"] = "Incomplete"
+                click("Rescan")
+                expect(p.get_by_role("heading", name="Finish installing Hermes")).to_be_visible()
+                test("Resume installation", "managed")
+                expect(p.get_by_role("button", name="Resume installation")).to_be_visible()
+                package_state["installation"] = "Installed"
                 expect(p.get_by_role("button", name="Review installation", exact=True)).to_have_count(0)
                 package_state["unreachable"] = False
                 click("Rescan")

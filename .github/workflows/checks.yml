@@ -308,7 +308,7 @@ jobs:
       - name: Install Chromium test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apparmor bubblewrap xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
+          sudo apt-get install -y -qq apparmor bubblewrap xterm xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
           python3 -m venv "$RUNNER_TEMP/hcm-browser"
           "$RUNNER_TEMP/hcm-browser/bin/pip" install 'playwright==1.57.0'
           sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium
@@ -393,7 +393,7 @@ jobs:
             test "$(ps -p 1 -o comm=)" = systemd
             apt-get update
             systemctl mask ssh.service ssh.socket
-            apt-get install -y docker.io python3-venv bubblewrap xvfb xauth libwayland-client0 openssh-server
+            apt-get install -y docker.io python3-venv bubblewrap xterm xvfb xauth libwayland-client0 openssh-server
             systemctl start docker
             python3 -m venv /var/tmp/hcm-browser
             /var/tmp/hcm-browser/bin/pip install playwright==1.57.0

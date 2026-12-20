@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch, Mock
 
 from hcm import discovery, dispatch, folders, inventory, models, privilege
@@ -17,6 +18,23 @@ class InventoryTest(unittest.TestCase):
         self.home = Path(root.name).resolve()
         self.state = self.home / "state"
         self.ws = Workspace(self.home, self.state)
+
+    def test_partial_install_requires_safe_directory_and_absent_unit(self):
+        from hcm import managed_service
+        code, unit = self.home / "code", self.home / "unit"
+        with patch.object(managed_service, "CODE", code), patch.object(managed_service, "UNIT_PATH", unit):
+            self.assertEqual(inventory.managed_installation(), "Missing")
+            code.mkdir()
+            if os.getuid():
+                self.assertEqual(inventory.managed_installation(), "Review required")
+            directory = SimpleNamespace(st_mode=0o40755, st_uid=0)
+            service = SimpleNamespace(st_mode=0o100644, st_uid=0)
+            with patch.object(Path, "lstat", side_effect=[FileNotFoundError(), directory]):
+                self.assertEqual(inventory.managed_installation(), "Incomplete")
+            with patch.object(Path, "lstat", side_effect=[service, directory]):
+                self.assertEqual(inventory.managed_installation(), "Installed")
+            with patch.object(Path, "lstat", side_effect=[service, FileNotFoundError()]):
+                self.assertEqual(inventory.managed_installation(), "Review required")
 
     def file(self, name, contents=""):
         path = self.home / name

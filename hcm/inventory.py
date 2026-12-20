@@ -35,7 +35,12 @@ def managed_installation():
         else:
             if not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
                 return "Review required"
+            if path == CODE and stat.S_IMODE(info.st_mode) != 0o755:
+                return "Review required"
             markers.append(True)
+    # The installer creates CODE before the image pull, then publishes the unit after provisioning.
+    if markers == [False, True]:
+        return "Incomplete"
     return "Installed" if all(markers) else "Review required" if any(markers) else "Missing"
 
 

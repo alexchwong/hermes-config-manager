@@ -148,9 +148,12 @@ def install(owner_state, *, reinstall=False):
             raise PermissionError("The owner state directory is not private. Verify the private HCM directory is owned by the original user, mode 700 and inside their Linux home without links.")
         root_directory(STATE, 0o700)
         state = stack.enter_context(descriptor(STATE, DIRECTORY))
-        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise protected_engine.EngineRefused(protected_engine.FAILURES["setup-busy"], "setup-busy") from error
         if pending_maintenance():
-            raise PermissionError("Interrupted maintenance requires reviewed recovery. Review the interrupted change in Agents and complete recovery before making further changes.")
+            raise protected_engine.EngineRefused(protected_engine.FAILURES["setup-maintenance"], "setup-maintenance")
         root_directory(CODE, 0o755)
         root_directory(CODE / "hcm", 0o755)
         try:
@@ -159,7 +162,7 @@ def install(owner_state, *, reinstall=False):
             configuration = {"owner": account.pw_uid, "installation": secrets.token_hex(16), "key": secrets.token_urlsafe(32)}
             publish_file(state, CONFIG.name, json.dumps(configuration).encode("utf-8"), 0o600)
         if configuration["owner"] != account.pw_uid:
-            raise PermissionError("A different owner controls this managed installation. Sign in as the original owner and review the existing setup in Agents rather than overwriting it.")
+            raise protected_engine.EngineRefused(protected_engine.FAILURES["setup-owner"], "setup-owner")
 
         runtime = managed_runtime.ManagedDocker(account.pw_uid, configuration["installation"])
         boundary = STATE / "boundary.json"

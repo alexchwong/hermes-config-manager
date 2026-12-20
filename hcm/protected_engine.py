@@ -11,6 +11,9 @@ DOCKER_SOCKET = Path("/run/docker.sock")
 
 # Only these fixed descriptions may travel from the protected process to Activity.
 FAILURES = {
+    "setup-busy": "Another protected operation is running. Wait for it to finish, then rescan Agents.",
+    "setup-maintenance": "Maintenance was interrupted. In Agents, open Review recovery and review interrupted maintenance before resuming setup.",
+    "setup-owner": "A different account owns this installation. Sign in to Ubuntu as the original owner and rescan Agents.",
     "docker-socket": "Cannot verify the Docker socket. Check systemctl status docker and socket ownership and permissions in Ubuntu.",
     "docker-policy": "Docker must be rootful with seccomp and without live restore. Review the engine configuration before setup.",
     "docker-tcp": "Docker has a TCP listener. Ask your administrator to disable Docker TCP access before protected setup.",

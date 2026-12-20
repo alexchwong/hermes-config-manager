@@ -1377,11 +1377,16 @@
       const wslDisplayMissing = data.wsl && data.desktopDisplay === "unavailable";
       const verified = !!evidence.reference && !!evidence.environments?.length;
       const docker = data.parts.docker;
-      if (evidence.error && data.managedServiceInstalled && !data.managedRetained) {
+      const incomplete = data.managedInstallation === "Incomplete" && !verified && !data.managedRetained;
+      const needsReview = data.managedInstallation === "Review required";
+      if (!data.managedRetained && (needsReview || (evidence.error && data.managedServiceInstalled))) {
         return '<h2 tabindex="-1">Protected service status is unavailable</h2>' +
           info(["Independent Hermes", data.assets.hermes?.length ? "Detected · Leave in place" : "Not detected"],
             ["Managed service", "Unreachable"], ["Installation records", "Present"], ["Protected storage", "Unverified"]) +
-          msg(evidence.error, "note") + actions(primary("Rescan", scan, "scan"), btn("Review recovery", go(1, 3, "cloud"), "shield"));
+          msg(needsReview ? "Installation records could not be verified. Review recovery before continuing."
+              : "The service could not be reached. Review recovery to repair it or finish protected setup.", "note") +
+          actions(primary("Rescan", scan, "scan"), btn("Review recovery", go(1, 3, "cloud"), "shield"),
+            needsReview ? "" : reviewBtn("Review protected setup", "managed", {}, "shield"));
       }
       if (verified && !data.managedRetained && !data.managedDesktop && data.clientIsolation && !data.x11IsolationRequired && !wslDisplayMissing) {
         const failed = result?.operation === "desktop-install" && result.status !== "verified";
@@ -1407,7 +1412,7 @@
             ? primary("Continue to model", () => showSetup("model"), "right")
           : docker?.status === "Not installed"
             ? reviewBtn("Review Docker installation", "docker", {}, "shield")
-            : reviewBtn(data.managedServiceInstalled ? "Check installation" : "Review installation", "managed", {}, "shield");
+            : reviewBtn(incomplete ? "Resume installation" : data.managedServiceInstalled ? "Check installation" : "Review installation", "managed", {}, "shield");
       const retained = data.managedRetained;
       if (retained) {
         return `<h2 tabindex="-1">${retained === "retained" ? "Retained installation found" : "Removal interrupted"}</h2>` +
@@ -1416,15 +1421,16 @@
           msg("HCM will check the saved installation identities. Independent applications and personal files stay in place.") +
           actions(next, btn("Details", go(1, 3, "cloud"), "shield"));
       }
-      return `<h2 tabindex="-1">${wslDisplayMissing ? "Restore the Ubuntu display" : "Review installation"}</h2>` +
+      return `<h2 tabindex="-1">${wslDisplayMissing ? "Restore the Ubuntu display" : incomplete ? "Finish installing Hermes" : "Review installation"}</h2>` +
         info(["Docker Engine", esc(docker?.compatibility || docker?.status || "Unknown")],
-          ["Managed Hermes", verified ? "Verified" : data.managedServiceInstalled ? "Check required" : "Missing"],
+          ["Managed Hermes", verified ? "Verified" : incomplete ? "Incomplete" : data.managedServiceInstalled ? "Check required" : "Missing"],
           ["Hermes Desktop", esc(data.desktopVersion || "Official package required")],
           ["Client isolation", !data.clientIsolation ? "Install bubblewrap" : data.x11IsolationRequired ? "Install Xephyr" : "Ready"]) +
         msg(wslDisplayMissing
           ? "Restore WSLg in this Ubuntu distribution to open managed Desktop and private terminals."
+          : incomplete ? "Setup started but the protected service is missing. Resume with the original account. HCM checks existing resources before reusing them. Independent Hermes stays in place."
           : "Existing independent software will stay in place.") +
-        actions(next);
+        actions(next, incomplete ? btn("Review recovery", go(1, 3, "cloud"), "shield") : "");
   }
   function agentsHome(evidence) {
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
@@ -2225,7 +2231,7 @@
           dismiss();
           requestAnimationFrame(() => view.querySelector("[data-restore-points] button")?.focus());
         }, "archive") : "", btn("Cancel", dismiss));
-    } else if (data.managedServiceInstalled && !evidence.reference) {
+    } else if ((data.managedServiceInstalled || ["Incomplete", "Review required"].includes(data.managedInstallation)) && !evidence.reference) {
       issue = section(heading(restoreInterrupted ? "Restore interrupted" : "Protected service requires review",
         "Keep both environments stopped until the protected service verifies a complete installation.") +
         info(["Current state", "Unverified"], ["Recovery point", "Check the protected journal in the terminal"]) +
@@ -3487,7 +3493,7 @@
   <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
  </div>` +
       split(
-        `<div class="hc-row"><span class="hc-indicator"></span>${data.managedServiceInstalled ? "Protected service installed" : "Managed setup required"}</div>`,
+        `<div class="hc-row"><span class="hc-indicator"></span>${data.managedServiceInstalled ? "Protected service installed" : data.managedInstallation === "Incomplete" ? "Setup incomplete" : "Managed setup required"}</div>`,
         btn("Rescan", scan, "scan", "hc-link"),
         "hc-footer",
       ) + (tab === 1 && !review && !stopReview ? switchRecovery(detailCache[managedStatusRoute] || {}) : "");

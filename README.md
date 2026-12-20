@@ -137,6 +137,10 @@ The managed Desktop launcher supports the official Linux AppImage under WSLg. Na
 
 ## Troubleshooting
 
+If initial Hermes setup stops, wait for the installer to exit and open **Agents → Rescan** in the same Ubuntu account. Choose **Resume installation** and review the terminal action. Docker may download missing layers again. Keep the terminal open until setup finishes. Do not delete containers, volumes or installation records.
+
+If the service was already installed, use **Review recovery**. Use **Review compatible service repair** for an existing installation or **Review protected setup** if initial setup stopped while installing the service. Follow the separate recovery instructions for retained data or interrupted maintenance.
+
 | What you see | What to check |
 | --- | --- |
 | Request refused | Open the full URL printed by the current terminal, including the session token. |

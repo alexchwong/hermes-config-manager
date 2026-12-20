@@ -205,6 +205,7 @@ if __name__ == "__main__":
     parser.add_argument("--session-file", required=True, type=Path,
                         help="File containing the disposable launcher's loopback session URL")
     data = parser.add_mutually_exclusive_group()
+    data.add_argument("--resume", action="store_true")
     data.add_argument("--queue", action="store_true")
     data.add_argument("--record", type=Path, help="Write the generated fixture filename")
     data.add_argument("--verify", type=Path, help="Verify the existing fixture rather than creating another")
@@ -223,6 +224,19 @@ if __name__ == "__main__":
             with browser.new_context(accept_downloads=True) as context:
                 page = context.new_page()
                 page.set_default_timeout(30000)
+                if args.resume:
+                    page.goto(address)
+                    status = page.request.get(address.split("/#")[0] + "/api/overview",
+                                              headers={"X-HCM-Token": urlsplit(address).fragment}).json()
+                    print("Setup before resume:", {key: status[key] for key in
+                          ("managedInstallation", "managedServiceInstalled", "clientIsolation", "desktopDisplay")}, flush=True)
+                    assert status["managedInstallation"] == "Incomplete" and not status["managedServiceInstalled"]
+                    with page.expect_response("**/api/managed/plan") as response:
+                        page.get_by_role("button", name="Resume installation", exact=True).click()
+                    assert response.value.ok and response.value.json()["actions"][0][-2] == "install"
+                    expect(page.get_by_role("button", name="Continue in terminal")).to_be_visible()
+                    print("PASS interrupted setup opened the packaged installer review as the original owner")
+                    raise SystemExit(0)
                 if args.queue:
                     print(json.dumps(move_selection(page, address)))
                     raise SystemExit(0)

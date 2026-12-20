@@ -286,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
                 "clientIsolation": os.access(BWRAP, os.X_OK),
                 "desktopDisplay": desktop_display,
                 "x11IsolationRequired": desktop_display == "x11-needs-xephyr",
-                "managedServiceInstalled": managed_installation != "Missing",
+                "managedServiceInstalled": managed_installation == "Installed",
                 "managedInstallation": managed_installation,
                 "managedRetained": retained,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},

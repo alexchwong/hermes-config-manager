@@ -1,5 +1,7 @@
 # Development
 
+- Resume interrupted Hermes installation directly from Agents. HCM checks existing resources before reusing them.
+
 - Imports, downloads and moves share one queue. Large moves continue automatically in short, verified groups.
 - See the destination during moves and get clearer guidance when a download cannot proceed.
 - Connect to Local models on Linux systems without IPv6 support.

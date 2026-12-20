@@ -25,6 +25,24 @@ stop_browser() {
         app_pid=
     fi
 }
+start_browser() {
+    : >"$fixture/launcher-output"
+    runuser -u "$owner" -- env DISPLAY=:99 "${1:-$fixture/candidate/hermes-config-manager}" --no-open >"$fixture/launcher-output" &
+    app_pid=$!
+    attempt=0
+    until grep -Em 1 '^http://127[.]0[.]0[.]1:[0-9]+/#[A-Za-z0-9_-]{43}$' "$fixture/launcher-output" >"$fixture/session"; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 150 ] || ! kill -0 "$app_pid"; then
+            echo "The packaged launcher did not publish a loopback session URL." >&2
+            exit 1
+        fi
+        sleep .2
+    done
+}
+browser_python=${HCM_BROWSER_PYTHON:-python3}
+browser_test() {
+    "$browser_python" tests/browser_files_installed.py --session-file "$fixture/session" "$@"
+}
 finish() {
     local result=$?
     stop_browser
@@ -80,7 +98,26 @@ else
         chmod 0755 "$fixture/baseline/hermes-config-manager"
         installer="$fixture/baseline"
     fi
+    if [ -z "$baseline_source" ] && [ -z "${2:-}" ]; then
+        SUDO_UID=$(id -u "$owner") python3 tests/interrupt_install.py --disposable "$installer" "$state"
+        # Use the packaged UI as the owner. Review only, never grant the browser root.
+        (
+            umask 077
+            if [ "${HCM_TEST_DESKTOP_WSLG:-}" = 1 ]; then
+                export WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir
+            fi
+            start_browser
+            trap stop_browser EXIT
+            browser_test --resume
+        )
+    fi
     SUDO_UID=$(id -u "$owner") python3 -I "$installer/hcm/managed_service.py" install "$state"
+    if [ -f "$fixture/owner-before" ]; then
+        test "$(cat "$fixture/owner-before")" = "$(stat -c %i "$protected/owner.json")"
+        safe=$(docker volume inspect --format '{{.Mountpoint}}' hcm-local-safe)
+        test "$(cat "$safe/files/initial-setup.txt")" = "before resume"
+        echo "PASS resumed installation preserved the same owner identity and Local Safe contents"
+    fi
     echo "Installed service from the packaged payload."
     systemctl is-active --quiet "$unit"
     for volume in hcm-local-safe hcm-cloud-library; do
@@ -97,25 +134,7 @@ if [ "${2:-}" = --install-only ]; then
     exit 0
 fi
 umask 077
-start_browser() {
-    : >"$fixture/launcher-output"
-    runuser -u "$owner" -- env DISPLAY=:99 "${1:-$fixture/candidate/hermes-config-manager}" --no-open >"$fixture/launcher-output" &
-    app_pid=$!
-    attempt=0
-    until grep -Em 1 '^http://127[.]0[.]0[.]1:[0-9]+/#[A-Za-z0-9_-]{43}$' "$fixture/launcher-output" >"$fixture/session"; do
-        attempt=$((attempt + 1))
-        if [ "$attempt" -ge 150 ] || ! kill -0 "$app_pid"; then
-            echo "The packaged launcher did not publish a loopback session URL." >&2
-            exit 1
-        fi
-        sleep .2
-    done
-}
 start_browser
-browser_python=${HCM_BROWSER_PYTHON:-python3}
-browser_test() {
-    "$browser_python" tests/browser_files_installed.py --session-file "$fixture/session" "$@"
-}
 if "$after_reboot"; then
     browser_test --verify "$fixture/created"
     echo "PASS protected service and both stores survived a new kernel boot"
