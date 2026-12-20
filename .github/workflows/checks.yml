@@ -44,9 +44,13 @@ jobs:
           '
       - name: Check official release and package availability
         if: always()
+        env:
+          HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: python tests/official_desktop_inputs.py
       - name: Verify the Linux package against the official stable feed
         if: runner.os == 'Linux' && !cancelled()
+        env:
+          HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
           python -m venv "$RUNNER_TEMP/hcm-release-probe"
           "$RUNNER_TEMP/hcm-release-probe/bin/pip" install 'PyYAML==6.0.3'

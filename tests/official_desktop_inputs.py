@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -24,9 +25,10 @@ class OfficialRedirect(urllib.request.HTTPRedirectHandler):
 
 def request(url, method="GET"):
     opener = urllib.request.build_opener(OfficialRedirect())
-    return opener.open(urllib.request.Request(url, method=method, headers={
-        "User-Agent": "hcm-qualification",
-    }), timeout=45)
+    headers = {"User-Agent": "hcm-qualification"}
+    if url == API and (token := os.environ.get("HCM_RELEASE_API_TOKEN")):
+        headers["Authorization"] = f"Bearer {token}"
+    return opener.open(urllib.request.Request(url, method=method, headers=headers), timeout=45)
 
 
 def verify_linux(package, version, feed_url, metadata, output):

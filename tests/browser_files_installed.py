@@ -93,6 +93,28 @@ def exercise(page, address, stored_name=None):
             download.click()
         assert Path(result.value.path()).read_bytes() == f"# {heading}\n".encode()
 
+    def exercise_move(label):
+        moved_name = "move-" + name
+        stored_bytes = f"Moved through {label}".encode()
+        if stored_name is None:
+            upload.set_input_files({"name": moved_name, "mimeType": "text/plain", "buffer": stored_bytes})
+            page.get_by_role("button", name="Confirm upload", exact=True).click()
+            page.get_by_role("button", name="Close", exact=True).click()
+            page.get_by_role("treeitem", name=moved_name, exact=True).click()
+            page.get_by_role("button", name="Move to…", exact=True).click()
+            picker = page.get_by_role("group", name="Destination folders")
+            picker.get_by_role("button", name="Archive", exact=True).press("Enter")
+            page.get_by_role("button", name="Move here", exact=True).press("Enter")
+            expect(page.get_by_text(moved_name + " · Moved", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Close", exact=True).click()
+        missing = url._replace(path="/api/files/preview",
+                               query=urlencode({"store": store, "path": moved_name}), fragment="").geturl()
+        moved = url._replace(path="/api/files/download",
+                             query=urlencode({"store": store, "path": "Archive/" + moved_name}), fragment="").geturl()
+        assert page.request.get(missing, headers=headers).status == 409
+        downloaded = page.request.get(moved, headers=headers)
+        assert downloaded.ok and downloaded.body() == stored_bytes
+
     for store, label in (("library", "Cloud Library"), ("safe", "Local Safe")):
         page.get_by_role("button", name=label, exact=True).click()
         if stored_name is None:
@@ -102,6 +124,7 @@ def exercise(page, address, stored_name=None):
             check(f"{label} original")
             put(f"{label} replacement", "Replace")
         check(f"{label} replacement")
+        exercise_move(label)
         print(f"PASS {label} bytes through installed service", flush=True)
 
     page.get_by_role("button", name="Cloud Library", exact=True).click()

@@ -57,6 +57,10 @@ else
     SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" install "$state"
     echo "Installed service from the packaged payload."
     systemctl is-active --quiet "$unit"
+    for volume in hcm-local-safe hcm-cloud-library; do
+        root=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
+        install -d -o 10000 -g 10000 -m 700 "$root/files/Archive"
+    done
 fi
 if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
     echo "The ordinary owner unexpectedly has engine access." >&2
