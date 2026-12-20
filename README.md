@@ -111,13 +111,15 @@ Run the Linux app inside the Ubuntu distro you want to manage. The Windows helpe
 
 Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
 
+If WSLg is unavailable, start HCM with `./hermes-config-manager --no-open` and open the printed URL in a browser. **Check Ubuntu display** shows the selected distro and recovery steps. Restore the display before launching managed Desktop or using a private terminal. HCM opens the official Linux package through WSLg. Launch of the Windows package requires separate confinement verification.
+
 For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 1234. Enable API authentication and load exactly one model. Review the SHA-256 of the running listener executable, then start the Windows relay in a private PowerShell terminal.
 
 ```powershell
 .\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
 ```
 
-For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, choose **Launch Local Hermes** in Agents and review the Local connection. Select the corresponding Windows source and enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
 The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop still requires a qualified confinement path.
 

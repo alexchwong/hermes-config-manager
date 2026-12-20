@@ -261,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
             from hcm.confinement import private_text
-            from hcm.desktop_client import BWRAP, XEPHYR, installed_version, wayland_socket
+            from hcm.desktop_client import BWRAP, display_state, installed_version
             state = self.server.workspace.state
             desktop_version = installed_version(state)
             managed_installation = inventory.managed_installation()
@@ -272,6 +272,7 @@ class Handler(BaseHTTPRequestHandler):
                     retained = marker
             except (OSError, AttributeError, ValueError):
                 pass
+            desktop_display = display_state(os.environ)
             self.reply(200, {
                 "platform": self.server.platform,
                 "appVersion": self.server.app_version,
@@ -279,8 +280,8 @@ class Handler(BaseHTTPRequestHandler):
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
                 "clientIsolation": os.access(BWRAP, os.X_OK),
-                "x11IsolationRequired": bool(os.environ.get("DISPLAY") and wayland_socket(os.environ) is None
-                                             and not os.access(XEPHYR, os.X_OK)),
+                "desktopDisplay": desktop_display,
+                "x11IsolationRequired": desktop_display == "x11-needs-xephyr",
                 "managedServiceInstalled": managed_installation != "Missing",
                 "managedInstallation": managed_installation,
                 "managedRetained": retained,
@@ -361,10 +362,12 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/managed/desktop":
                 role = request.get("environment")
                 refs = {"actionReference", "switchReference"}
-                from hcm.desktop_client import desktop_lock, installed_version, open_gateway
+                from hcm.desktop_client import desktop_lock, display_problem, display_state, installed_version, open_gateway
                 if (role not in ("cloud", "local") or request.keys() - ({"environment"} | refs)
                         or (self.server.desktop is None and installed_version(self.server.workspace.state) is None)):
                     raise ValueError("Choose an environment and configure the official Hermes Agent Desktop package.")
+                if problem := display_problem(display_state(os.environ), "WSL2" in self.server.platform):
+                    raise ValueError(problem)
                 args = [sys.executable, "-m", "hcm.desktop_client", str(self.server.workspace.state), role]
                 if self.server.desktop is not None:
                     args.append(str(self.server.desktop))
@@ -718,11 +721,14 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
+                    vendor = request.get("modelVendor")
+                    if vendor in ("windows-lmstudio", "windows-llmster") and "WSL2" not in self.server.platform:
+                        raise ValueError("Review Windows model pairing from the managed Ubuntu WSL2 distribution.")
                     plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"),
                                         request.get("reference"), request.get("environment"), request.get("profiles"),
                                         request.get("profile"), request.get("keys"), request.get("backup"),
                                         model=request.get("model"), generation=request.get("generation"),
-                                        model_vendor=request.get("modelVendor"))
+                                        model_vendor=vendor)
                 elif kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
                 elif kind == "wsl-restore":
@@ -825,7 +831,7 @@ def main():
     parser.add_argument("--desktop-switch-reference", help="Confirmed reference for stopping the active role.")
     args = parser.parse_args()
     try:
-        label = platform(require_display=not args.report)
+        label = platform(require_display=not (args.report or args.no_open))
         home = Path.home()
         state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
         private_directory(state)

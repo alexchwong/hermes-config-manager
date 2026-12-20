@@ -254,14 +254,35 @@ def wayland_socket(env):
     return None
 
 
+def display_state(env):
+    if wayland_socket(env):
+        return "wayland"
+    match = re.fullmatch(r":([0-9]+)(?:\.[0-9]+)?", env.get("DISPLAY", ""))
+    if match and display_socket(Path("/tmp/.X11-unix") / ("X" + match[1])):
+        return "x11" if os.access(XEPHYR, os.X_OK) else "x11-needs-xephyr"
+    return "unavailable"
+
+
+def display_problem(state, wsl):
+    if state == "x11-needs-xephyr":
+        return "Install the private X11 display from Agents before opening managed Desktop."
+    if state == "unavailable":
+        if wsl:
+            return ("Restore the WSLg display before opening managed Desktop. Save your work, run wsl --update "
+                    "and wsl --shutdown in Windows PowerShell, then reopen the selected Ubuntu distribution.")
+        return "Start HCM from a local Ubuntu Wayland or X11 session before opening managed Desktop."
+    return None
+
+
 @contextmanager
 def private_display(directory):
     env = dict(os.environ)
-    if wayland_socket(env):
+    state = display_state(env)
+    if state == "wayland":
         yield env
         return
-    if not env.get("DISPLAY") or not os.access(XEPHYR, os.X_OK):
-        raise ValueError("Use a Wayland session or install xserver-xephyr for a private X11 display.")
+    if problem := display_problem(state, "wsl2" in os.uname().release.lower()):
+        raise ValueError(problem)
     host_display = env["DISPLAY"]
     display = str(100 + secrets.randbelow(900))
     path = Path("/tmp/.X11-unix") / ("X" + display)

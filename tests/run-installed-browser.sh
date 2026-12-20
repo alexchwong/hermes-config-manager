@@ -165,15 +165,11 @@ HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tes
 start_browser
 browser_test --verify "$fixture/created"
 
-# Remove only the verified managed software, then reconnect to the same volumes.
-removal=$(python3 - "$protected" <<'PYTEST'
-from pathlib import Path
-import sys
-from hcm.managed_guard import private_record, reference
-print(reference(private_record(Path(sys.argv[1]) / "boundary.json")))
-PYTEST
-)
-if ! SUDO_UID=$(id -u "$owner") python3 -I "$service_dir/hcm/managed_service.py" remove-managed "$removal"; then
+# Simulate interruption after stopping the service, before the journal is written.
+systemctl stop "$unit"
+test ! -e "$protected/retained.json"
+candidate="$fixture/candidate/hcm/managed_service.py"
+if ! printf 'REMOVE\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$candidate' resume-removal" /dev/null; then
     test ! -e "$protected/retained.json" || echo "Managed removal wrote the retained-data record."
     for volume in hcm-local-home hcm-cloud-home; do
         root=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
@@ -188,8 +184,12 @@ test -z "$(docker ps -aq --filter name='^/hcm-local-hermes$' --filter name='^/hc
 test -z "$(docker network ls --quiet --filter name='^hcm-cloud$')"
 browser_test --expect-unavailable
 owner_state="$(getent passwd "$owner" | cut -d: -f6)/.local/state/hermes-config-manager"
-printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$PWD/hcm/managed_service.py' reinstall '$owner_state'" /dev/null
+printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$candidate' reinstall '$owner_state'" /dev/null
 test ! -e "$protected/retained.json"
+# Retry the same reviewed operation after data and service files were installed
+# but activation or the UI's final result was interrupted.
+systemctl stop "$unit"
+printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$candidate' reinstall '$owner_state'" /dev/null
 browser_test --verify "$fixture/created"
-echo "PASS reviewed managed removal and reinstall preserved the original stored bytes and backups"
+echo "PASS interrupted managed removal and reinstall preserved the original stored bytes and backups"
 exit "$model_status"

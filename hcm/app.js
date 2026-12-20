@@ -902,7 +902,7 @@
     } else if (id === "windesktop") {
       rows.push(["Observed Windows package", p.desktopPackages?.map(item => esc(item.version) + " · " + esc(item.architecture)).join(", ") || "Not verified"]);
       rows.push(["Official Windows release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
-      rows.push(["Managed client", "Native Windows confinement verification required."]);
+      rows.push(["Managed launch", "Unavailable until Windows client confinement is verified"]);
     }
     if (id === "docker") {
       if (!p.version) rows.push(["Engine version", "Unknown"]);
@@ -1121,11 +1121,6 @@
       text =
         "Use the package source that installed Docker. Keep volumes and images. Docker Desktop integration is managed from Windows.";
       url = "https://docs.docker.com/engine/install/ubuntu/";
-    } else if (id === "windesktop") {
-      text = remove
-        ? "Close Desktop and remove Hermes Desktop in Windows Settings → Apps."
-        : "Download and run the Windows Desktop installer on the Windows host.";
-      url = "https://hermes-agent.nousresearch.com/docs/";
     } else if (id === "llm" || id === "winllm") {
       text = remove
         ? "Stop the daemon and any managed services. Follow the vendor’s removal steps for the runtime. Keep the shared .lmstudio folder and downloaded models."
@@ -1301,7 +1296,8 @@
         heading("Protected service status is unavailable", "Rescan before launching or review the existing installation in Manage.") +
         msg(evidence.error, "note") + actions(btn("Rescan", scan, "scan")));
     }
-    if (!evidence.incident && (!evidence.environments?.length || !data.managedDesktop || data.x11IsolationRequired)) {
+    const wslDisplayMissing = data.wsl && data.desktopDisplay === "unavailable";
+    if (!evidence.incident && (!evidence.environments?.length || !data.managedDesktop || data.x11IsolationRequired || wslDisplayMissing)) {
       const verified = !!evidence.reference;
       const setup = data.managedServiceInstalled ? "Check installation" : "Review installation";
       const docker = data.parts.docker;
@@ -1314,6 +1310,8 @@
         ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield")
         : data.managedRetained === "retained"
           ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield")
+          : wslDisplayMissing
+            ? btn("Check Ubuntu display", go(0, 1, "wsl"), "monitor")
           : !data.clientIsolation
         ? reviewBtn("Review bubblewrap installation", "prerequisite", { kind: "bubblewrap" }, "shield")
         : data.x11IsolationRequired
@@ -1327,12 +1325,14 @@
         `<div class="hc-setup-steps">${steps}<section class="hc-card hc-setup-review">` +
         `<h2>${data.managedRetained === "retained" ? "Retained installation found" :
           data.managedRetained === "removing" ? "Removal interrupted" :
-          verified ? "Prepare Hermes Desktop" : "Review installation"}</h2>` +
+          wslDisplayMissing ? "Restore the Ubuntu display" : verified ? "Prepare Hermes Desktop" : "Review installation"}</h2>` +
         info(["Docker Engine", esc(docker?.compatibility || docker?.status || "Unknown")],
           ["Managed Hermes", verified ? "Verified" : data.managedServiceInstalled ? "Check required" : "Missing"],
           ["Hermes Desktop", esc(data.desktopVersion || "Official package required")],
           ["Client isolation", !data.clientIsolation ? "Install bubblewrap" : data.x11IsolationRequired ? "Install Xephyr" : "Ready"]) +
-        msg("Existing independent software will stay in place.") +
+        msg(wslDisplayMissing
+          ? "Restore WSLg in this Ubuntu distribution to open managed Desktop and private terminals."
+          : "Existing independent software will stay in place.") +
         (verified && !data.managedDesktop ? fold("Package details", field("Local AppImage path (optional)", "desktopPath", "") +
           actions(reviewBtn("Review matching local copy", "desktop", () => ({ source: val("desktopPath") }), "shield"))) : "") +
         actions(next) + "</section></div>" +
@@ -1388,7 +1388,8 @@
     });
     const notice = evidence.incident ? "Both environments require a security review in Manage."
       : active?.desktopConnected ? `${names[active.environment]} is running. Desktop is already open. Switch to its window to continue.`
-      : active?.running ? `${names[active.environment]} is running. Open it to reconnect Desktop.`
+      : active?.running ? `${names[active.environment]} is running.${active.environment === "local" && active.model
+        ? " Verified model: " + active.model + "." : ""} Open it to reconnect Desktop.`
       : "Choose one environment. Confirm a switch before HCM stops the current session.";
     const recovery = desktopProblem && !desktopProblem.prior ? section(heading(names[desktopProblem.role] + " Desktop could not connect", desktopProblem.message) +
       actions(btn("View Checks", go(3), "shield"), btn("Dismiss", dismissDesktopProblem))) : "";
@@ -1722,6 +1723,7 @@
       focus = !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" :
         Object.hasOwn(sources, settings.source) ? settings.source : modelSource();
     const nativeStudio = focus === "native-lmstudio";
+    const windowsModel = focus.startsWith("windows-");
     const selected = !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" : settings.source;
     const active = focus === selected,
       savedSource = focus === settings.source,
@@ -1820,6 +1822,18 @@
     if (local) right += inferenceObservations() + fold("API authentication", desc(
       "In LM Studio under the same Linux login, enable API authentication in Model Server settings and create a dedicated token. Quit LM Studio before starting llmster. Review Local access in Agents to verify the running server and loaded model."));
     if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
+    if (windowsModel) {
+      const paired = managedLocal?.modelReady && managedLocal.modelSource === focus;
+      right += section(heading("Windows model helper", "Start the helper for the selected model server, then review pairing.") +
+        info(["Windows helper", esc(data.parts.helper.status)],
+          ["Pairing", paired ? "Verified" : "Requires verification"], ["Target", "Local Hermes"], ["Cloud access", "Denied"]) +
+        msg("Enter the pairing code and API token in the private terminal.") +
+        actions(modelReference ? reviewBtn(paired ? "Review Local connection" : "Review pairing", "managed", {
+          operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
+          reference: modelReference, modelVendor: focus,
+        }, "shield") : btn("Open Agents", go(1), "people"),
+        btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));
+    }
     if (managedLocal?.modelConfigured) {
       right += section(heading("Managed Local default agent", "Generation settings apply to this agent. Model presets are saved separately.") +
         info(["Loaded model", esc(managedLocal.model || "Unknown")],
@@ -1846,7 +1860,7 @@
               { action: running ? "stop" : "start" },
               running ? "stop" : "play",
             )
-          : option("Windows helper", go(0, 1, "helper"), "monitor"),
+          : "",
         run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt to the model endpoint"),
       );
       if (local && !running && !["active", "inactive"].includes(data.parts.units.runtime))
@@ -1922,14 +1936,25 @@
           ),
       );
     }
-    if (id === "wsl")
+    if (id === "wsl") {
+      const display = {
+        wayland: "Wayland available", x11: "Private X11 available",
+        "x11-needs-xephyr": "Install Xephyr", unavailable: "WSLg unavailable",
+      }[data.desktopDisplay] || "Unverified";
       right +=
+        section(info(["Selected distribution", esc(data.distro || "Unverified")],
+          ["Ubuntu platform", esc(data.platform)],
+          ["Protected service", esc(data.managedInstallation || "Unverified")],
+          ["Display", display], ["Native Windows Desktop", "Confinement verification pending"]) +
+          (data.desktopDisplay === "unavailable" ? msg("Save your work, run wsl --update and wsl --shutdown in Windows PowerShell, then reopen this Ubuntu distribution.", "note") : "") +
+          actions(btn("Check again", scan, "scan"), btn("Windows helper", go(0, 1, "helper"), "monitor"))) +
         section(findings(data.hardening)) +
         msg("Enable systemd and disable drive automount and Windows interop. Restart WSL after applying.", "note") +
         options(
           run("Review hardening", "wsl", {}, "shield"),
           run("Restore previous settings", "wsl-restore", {}, "archive"),
         );
+    }
     if (id === "connection") {
       const eligibility = installEligibility("ssh");
       right += stack(

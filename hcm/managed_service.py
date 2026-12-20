@@ -178,12 +178,20 @@ def install(owner_state, *, reinstall=False):
             no_volume_writers()
             managed_guard.durable_record(RETAINED, {**retained, "reinstalling": True})
         elif reinstall:
-            raise PermissionError("A completed managed removal could not be verified. Rescan the existing installation.")
+            if not boundary.exists() or not sys.stdin.isatty():
+                raise PermissionError("A retained or reinstalled service could not be verified. Rescan the existing installation.")
+            guard = managed_guard.Guard(runtime, STATE, installed_files())
+            if not installed_payload_matches(guard.expected["files"]):
+                raise PermissionError("Review the verified service repair in Agents before resuming.")
+            print("Verify the already restored stores and finish activating the protected service.")
+            if input("Type REINSTALL to continue: ").strip() != "REINSTALL":
+                raise PermissionError("Reinstallation cancelled.")
+            guard.check()
+            publish_file(owner_dir, managed_files.TOKEN_FILE, configuration["key"].encode("ascii"), 0o600,
+                         (account.pw_uid, account.pw_gid))
+            return enable_protected_service()
         elif boundary.exists():
-            files = managed_guard.private_record(boundary)["files"]
-            proposed = {str(UNIT_PATH if name == SERVICE else CODE / "hcm" / name): digest
-                        for name, digest in digests(payload()).items()}
-            if any(files.get(path) != digest for path, digest in proposed.items()):
+            if not installed_payload_matches(managed_guard.private_record(boundary)["files"]):
                 raise PermissionError("Review a service update for the existing installation.")
             managed_guard.Guard(runtime, STATE, installed_files()).check()
         try:
@@ -209,6 +217,8 @@ def install(owner_state, *, reinstall=False):
         unit = stack.enter_context(descriptor(UNIT_PATH.parent, DIRECTORY))
         publish_file(unit, UNIT_PATH.name, UNIT.encode("utf-8"), 0o644)
         snapshot = managed_guard.inventory(runtime, installed_files())
+        publish_file(owner_dir, managed_files.TOKEN_FILE, configuration["key"].encode("ascii"), 0o600,
+                     (account.pw_uid, account.pw_gid))
         if retained:
             verify_retained(runtime, retained)
             worker = STATE / "copier.json"
@@ -221,8 +231,10 @@ def install(owner_state, *, reinstall=False):
                 raise PermissionError("The previous installation changed during setup. Refresh Agents, check the current selection and approve a new plan.")
         else:
             managed_guard.durable_record(boundary, snapshot)
-        publish_file(owner_dir, managed_files.TOKEN_FILE, configuration["key"].encode("ascii"), 0o600,
-                     (account.pw_uid, account.pw_gid))
+    enable_protected_service()
+
+
+def enable_protected_service():
     subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
     subprocess.run([SYSTEMD, "enable", "--now", SERVICE], check=True, timeout=190)
     subprocess.run([SYSTEMD, "is-active", "--quiet", SERVICE], check=True, timeout=15)
@@ -252,6 +264,11 @@ def payload():
 
 def digests(contents):
     return {name: hashlib.sha256(raw).hexdigest() for name, raw in contents.items()}
+
+
+def installed_payload_matches(files):
+    return all(files.get(str(UNIT_PATH if name == SERVICE else CODE / "hcm" / name)) == digest
+               for name, digest in digests(payload()).items())
 
 
 def update_service(guard, saved, reviewed):
@@ -445,9 +462,18 @@ def remove_managed(reviewed=None):
             if input("Type REMOVE to continue: ").strip() != "REMOVE":
                 raise PermissionError("Removal cancelled.")
         else:
-            if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
-                raise PermissionError("Start removal using the installed protected service.")
             guard = managed_guard.Guard(runtime, STATE, installed_files())
+            if reviewed is None:
+                if not sys.stdin.isatty():
+                    raise PermissionError("Review remaining managed removal in the owner terminal.")
+                if not installed_payload_matches(guard.expected["files"]):
+                    raise PermissionError("Review removal through the verified installed service in Agents.")
+                print("Verify the installed service, stop managed work and finish removal. Retain all data.")
+                if input("Type REMOVE to continue: ").strip() != "REMOVE":
+                    raise PermissionError("Removal cancelled.")
+                reviewed = managed_guard.reference(guard.expected)
+            elif Path(__file__).resolve() != CODE / "hcm/managed_service.py":
+                raise PermissionError("Start removal using the installed protected service.")
             if (managed_guard.reference(guard.expected) != reviewed or
                     managed_guard.inventory(runtime, installed_files()) != guard.expected):
                 raise PermissionError("The installation changed. Review the current managed installation in Agents.")
@@ -780,9 +806,7 @@ def repair_service(reviewed_package):
     if input("Type REPAIR to continue: ").strip() != "REPAIR":
         raise PermissionError("Service repair cancelled.")
     reference = managed_guard.reference(expected)
-    proposed = {str(UNIT_PATH if file == SERVICE else CODE / "hcm" / file): digest
-                for file, digest in digests(payload()).items()}
-    if any(expected["files"].get(path) != digest for path, digest in proposed.items()):
+    if not installed_payload_matches(expected["files"]):
         maintain(reference, update=reviewed_package)
         return
     runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])

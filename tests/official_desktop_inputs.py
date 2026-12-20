@@ -8,8 +8,11 @@ import os
 from pathlib import Path
 import platform
 import re
+import tempfile
 import urllib.request
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 ASSETS = "hermes-assets.nousresearch.com"
 PROJECT = "https://api.github.com/repos/NousResearch/hermes-agent/"
@@ -49,7 +52,7 @@ def verify_linux(package, output):
 
 
 def verify_windows(release, arch):
-    """Verify the signed-package bytes through the upstream final release receipt."""
+    """Verify the release and inspect its real Windows execution model."""
     from hcm.windows_desktop import windows_desktop_package
 
     def read(host, path):
@@ -62,15 +65,44 @@ def verify_windows(release, arch):
     package = windows_desktop_package(release, arch, read)
     digest = hashlib.sha256()
     size = 0
-    with request(package["url"]) as response:
-        while chunk := response.read(1 << 20):
-            size += len(chunk)
-            if size > 4 * 1024**3:
-                raise ValueError("The Windows package exceeds the test's download limit.")
-            digest.update(chunk)
-    if size == 0 or digest.hexdigest() != package["sha256"]:
-        raise ValueError("Windows package bytes differ from the official release receipt.")
-    print(f"Verified the official Windows {arch} package ({size} bytes) against the release receipt.")
+    with tempfile.TemporaryFile() as staged:
+        with request(package["url"]) as response:
+            while chunk := response.read(1 << 20):
+                size += len(chunk)
+                if size > 4 * 1024**3:
+                    raise ValueError("The Windows package exceeds the test's download limit.")
+                digest.update(chunk)
+                staged.write(chunk)
+        if size == 0 or digest.hexdigest() != package["sha256"]:
+            raise ValueError("Windows package bytes differ from the official release receipt.")
+        print(f"Verified the official Windows {arch} package ({size} bytes) against the release receipt.")
+        inspect_windows_bundle(staged, arch)
+
+
+def inspect_windows_bundle(staged, arch):
+    def manifest(archive, name):
+        with archive.open(name) as stream:
+            data = stream.read((1 << 20) + 1)
+        if len(data) > 1 << 20:
+            raise ValueError("The Windows package manifest exceeds the inspection limit.")
+        return ElementTree.fromstring(data)
+
+    with ZipFile(staged) as bundle:
+        entries = [entry for entry in manifest(bundle, "AppxMetadata/AppxBundleManifest.xml").findall("./{*}Packages/{*}Package")
+                   if entry.get("Architecture") == arch and entry.get("Type") == "application"]
+        if len(entries) != 1:
+            raise ValueError("Expected one application package for the verified Windows architecture.")
+        with bundle.open(entries[0].attrib["FileName"]) as child, ZipFile(child) as application:
+            info = manifest(application, "AppxManifest.xml")
+            has_payload = any("/agent-payload/" in "/" + name.replace("\\", "/").lower()
+                              for name in application.namelist())
+    capabilities = {entry.get("Name") for entry in info.findall("./{*}Capabilities/*")}
+    for app in info.findall("./{*}Applications/{*}Application"):
+        attrs = {name.rsplit("}", 1)[-1]: value for name, value in app.attrib.items()}
+        print("Windows application entry:", {name: attrs.get(name) for name in
+              ("Executable", "EntryPoint", "RuntimeBehavior", "TrustLevel")})
+    print("Windows application declares runFullTrust:", "runFullTrust" in capabilities)
+    print("Windows package contains bundled Agent payload:", has_payload)
 
 
 def main():

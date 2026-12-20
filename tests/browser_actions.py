@@ -33,6 +33,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
         p = b.new_page()
         errors = []
         actions = []
+        desktop_display = "wayland"
         p.on("pageerror", lambda e: errors.append(str(e)))
         p.set_default_timeout(7000)
 
@@ -72,7 +73,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 return route.fulfill(json=j)
             if path == "overview":
                 response = route.fetch()
-                return route.fulfill(json={**response.json(), "managedDesktop": True})
+                return route.fulfill(json={**response.json(), "managedDesktop": True,
+                                           "desktopDisplay": desktop_display})
             if path == "managed/desktop":
                 assert req.post_data_json == {"environment": "local"}
                 actions.append((path, req.post_data_json))
@@ -91,7 +93,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             if path == "models":
                 return route.fulfill(
                     json=dict(
-                        settings=dict(source="wsl", context=2048, model="test", gpu="off"), message="Test"
+                        settings=dict(source="wsl", context=2048, model="test", gpu="off"), message="Test",
+                        modelReference="9" * 64
                     )
                 )
             if path.endswith("/plan"):
@@ -248,6 +251,10 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 ("Test generation", "verify"),
             ]:
                 test(btn, "models", action=action)
+            for name, vendor in (("LM Studio", "windows-lmstudio"), ("llmster", "windows-llmster")):
+                p.locator(".hc-list button").filter(has_text=name).filter(has_text="Windows").click()
+                test("Review pairing", "managed", operation="model-bind", environment="local",
+                     reference="9" * 64, modelVendor=vendor)
             expect(p.get_by_role("button", name="Apply to default agent", exact=True)).to_have_count(0)
             click("Components")
             select("Docker & sandbox")
@@ -281,6 +288,14 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Support")
             manage("OpenSSH Server")
             no_replacement(install=True)
+            desktop_display = "unavailable"
+            for width in (1340, 420):
+                p.set_viewport_size({"width": width, "height": 800})
+                p.reload()
+                click("Check Ubuntu display")
+                detail = p.locator(".hc-detail")
+                expect(detail).to_contain_text("WSLg unavailable")
+                expect(detail).to_contain_text("Confinement verification pending")
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:

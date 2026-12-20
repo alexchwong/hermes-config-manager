@@ -336,8 +336,11 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                  profile=None, keys=None, backup=None, *, model=None, generation=None, model_vendor=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
+    from hcm.vendor_model import WindowsVendorModel
 
-    if model_vendor is not None and (model_vendor != "lmstudio" or operation not in {"model-bind", "model-reconnect"}):
+    if model_vendor is not None and (not isinstance(model_vendor, str)
+            or model_vendor not in {"lmstudio", *WindowsVendorModel.SOURCES}
+            or operation not in {"model-bind", "model-reconnect"}):
         raise ValueError("Choose a supported Local model server before reviewing the connection.")
 
     if operation in {"remove-managed", "resume-removal", "reinstall", "recover-transaction"}:
@@ -397,8 +400,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
         observed = []
-        if model_vendor == "lmstudio":
-            action.extend(("--source", "lmstudio"))
+        if model_vendor:
+            action.extend(("--source", model_vendor))
         elif connect:
             from hcm import models
 
@@ -430,6 +433,10 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
             ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else [])
         if model_vendor == "lmstudio":
             settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]
+        elif model_vendor in WindowsVendorModel.SOURCES:
+            vendor = "LM Studio" if model_vendor == "windows-lmstudio" else "llmster"
+            settings = [f"{vendor} on Windows. Start the HCM model helper with its loopback listener.",
+                        "Enter the relay port, pairing code, model ID and dedicated API token in the private terminal. Cloud has no access."]
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
                 "modelVendor": model_vendor,
