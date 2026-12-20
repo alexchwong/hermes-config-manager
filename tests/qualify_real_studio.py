@@ -103,7 +103,7 @@ def exercise(package, home):
             auth = page.get_by_text(re.compile(r"^Require Authentication", re.I)).first
         auth.click(timeout=10_000)
         control(page, r"^Manage (?:API )?Tokens$").click(timeout=10_000)
-        token_action = r"^(?:Create|Generate|Add|New) (?:an? )?(?:API )?Token(?:…|\.\.\.)?$"
+        token_action = r"^(?:Create|Generate|Add|New) (?:an? |new )?(?:API )?Token(?:…|\.\.\.)?$"
         try:
             dialogs = page.get_by_role("dialog")
             control(dialogs.last if dialogs.count() else page, token_action).click(timeout=10_000)
