@@ -54,6 +54,28 @@ class DesktopEnvironmentTest(unittest.TestCase):
                                                      "key": "synthetic-owner-token", "actionReference": None})
 
 class LocalModelAuthorityTest(unittest.TestCase):
+    def test_switch_rechecks_the_reviewed_tasks_even_when_count_is_unchanged(self):
+        from unittest.mock import Mock
+        from hcm import managed_service as service
+
+        guard = Mock(expected={})
+        guard.runtime.cloud_provider.return_value = ("cloud-config", "absent", None)
+        session = service.RunningModel(guard)
+        session.role = "local"
+        session.approval = ("local", 7, "now")
+        current = {role: {"Id": role, "Config": {"Cmd": service.managed_runtime.GATEWAY_ARGS},
+                          "State": {"Running": role == "local", "Pid": 7, "StartedAt": "now"}}
+                   for role in ("local", "cloud")}
+        with patch.object(service, "MODEL_ROUTE") as route, patch.object(
+                service.managed_runtime, "run_engine", side_effect=[b"1 " + b"a"*64, b"1 " + b"b"*64, b""]):
+            route.exists.return_value = False
+            before, after, unknown = [session.plan("cloud", current)[0] for _ in range(3)]
+        self.assertEqual(before["switchWorkers"], 1)
+        self.assertTrue(after["switchReference"])
+        self.assertNotEqual(before["switchReference"], after["switchReference"])
+        self.assertIsNone(unknown["actionReference"])
+        self.assertIsNone(unknown["switchReference"])
+
     def test_cloud_provider_policy_checks_primary_fallback_and_aliases(self):
         from hcm.managed_inference import cloud_provider_state
 

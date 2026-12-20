@@ -1282,8 +1282,9 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         start_after_review()
 
 
-# Inspect only inside the approved role. Return counts, never process environments.
+# Inspect only inside the approved role. Return a count and digest, never task names or process environments.
 COUNT_WORKERS = r"""
+import hashlib
 from pathlib import Path
 tasks = set()
 for path in Path("/proc").glob("[0-9]*/environ"):
@@ -1293,7 +1294,7 @@ for path in Path("/proc").glob("[0-9]*/environ"):
                 tasks.add(item)
     except (ProcessLookupError, FileNotFoundError):
         continue
-print(len(tasks))
+print(len(tasks), hashlib.sha256(b"\0".join(sorted(tasks))).hexdigest())
 """
 
 
@@ -1374,8 +1375,20 @@ class RunningModel:
         reference = (managed_guard.reference([role, model_reference(self.guard.expected, record), identities, fingerprint])
                      if notes is None else None)
         other = active[0] if len(active) == 1 and active[0] != role else None
-        switch = managed_guard.reference(["switch", reference, other]) if reference and other else None
-        return {"actionReference": reference, "switchReference": switch, "switchFrom": other,
+        switch = workers = None
+        if reference and other:
+            try:
+                count, digest = managed_runtime.run_engine(
+                    "exec", current[other]["Id"], "/opt/hermes/.venv/bin/python", "-I", "-c", COUNT_WORKERS,
+                    timeout=4).split()
+                if not count.isdigit() or not re.fullmatch(rb"[0-9a-f]{64}", digest):
+                    raise ValueError
+                workers = int(count)
+                switch = managed_guard.reference(["switch", reference, other, workers, digest.decode()])
+            except (ValueError, managed_runtime.RuntimeRefused):
+                reference = None
+                notes = "Could not verify active workers. Refresh Agents and review the current session before switching."
+        return {"actionReference": reference, "switchReference": switch, "switchFrom": other, "switchWorkers": workers,
                 "launchReason": notes, "providerState": provider, "providerDetail": provider_detail}, record, fingerprint
 
     def start(self, role, record, cloud_fingerprint=None):
@@ -1694,12 +1707,10 @@ def serve():
         for row in evidence["environments"]:
             role = row["environment"]
             row.update(model.plan(role, observed)[0])
-            if row["running"] and not row["paused"] and model.role == role and model.approved(observed[role]):
-                try:
-                    row["activeWorkers"] = int(managed_runtime.run_engine(
-                        "exec", observed[role]["Id"], "/opt/hermes/.venv/bin/python", "-I", "-c", COUNT_WORKERS, timeout=4))
-                except (ValueError, managed_runtime.RuntimeRefused):
-                    pass
+            workers = row.pop("switchWorkers")
+            if workers is not None:
+                prior = next(item for item in evidence["environments"] if item["environment"] == row["switchFrom"])
+                prior["activeWorkers"] = workers
             row["stopReference"] = model.stop_reference(role)
             row["gatewayReady"] = bool(model.role == role and model.desktop is not None and model.desktop.ready)
             row["desktopConnected"] = bool(model.role == role and model.desktop is not None and

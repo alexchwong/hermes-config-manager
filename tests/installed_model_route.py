@@ -112,6 +112,9 @@ entry = next(row for row in info["environments"] if row["environment"] == role)
 reference = entry.get("stopReference" if operation == "restart" else "actionReference")
 assert reference, entry.get("launchReason")
 action = {"actionReference": reference}
+if operation == "refuse":
+    source = next(row for row in info["environments"] if row["environment"] == "local")
+    assert source["activeWorkers"] == 1, "Review missed the active task"
 if switch:
     assert entry["switchReference"], [(item["environment"], item["running"], item.get("providerState"),
                                       item.get("reason")) for item in info["environments"]]
@@ -149,19 +152,6 @@ def verify_local_defaults(owner, identity, received):
 
 
 def measure_installed_writer_pauses(owner, identity):
-    # Separate inspection latency from actual writer downtime on this runner.
-    import cProfile
-    runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])
-    with cProfile.Profile() as profile:
-        for _ in range(3):
-            root = managed_runtime.verify_daemon(owner.pw_uid)
-            managed_guard.inventory(runtime, installed_files(), root=root)
-            with runtime.stores(root=root):
-                pass
-    for entry in profile.getstats():
-        if getattr(entry.code, "co_name", "") in {"verify_daemon", "inspect", "inventory", "directory_identity", "stores"}:
-            print(f"Inspection {entry.code.co_name}: {entry.callcount} calls, {entry.totaltime:.3f}s inclusive", flush=True)
-
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     script = """
 import io, json, secrets, sys, time
@@ -528,6 +518,9 @@ def exercise(owner, identity, source, desktop=False):
                         desktop_error = error
                         print("Desktop qualification failed. Continuing with the separate gateway switch and inference checks.", flush=True)
                     cloud = managed_guard.private_record(STATE / "boundary.json")["roles"]["cloud"]
+                    # Keep a marked process alive across cancellation and the confirmed stop.
+                    managed_runtime.run_engine("exec", "-d", "-e", "HERMES_KANBAN_TASK=hcm-switch-fixture",
+                                               identity, "/opt/hermes/.venv/bin/python", "-c", "import time; time.sleep(180)")
                     activate_role(owner, "cloud", rejected=True)
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
                     assert not managed_runtime.inspect("container", cloud)["State"]["Running"]

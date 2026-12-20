@@ -14,8 +14,6 @@
 #include <fstream>
 #include <iterator>
 #include <aclapi.h>
-#include <dbghelp.h>
-#pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -27,36 +25,16 @@ void check(bool ok, const char* operation) {
     }
 }
 
-// A live process with no window or request can be stuck in a modal OS
-// operation. Show only module and exported function names in this synthetic run.
-void reportWait(PROCESS_INFORMATION child) {
-    auto process = child.hProcess;
-    SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_NO_PROMPTS | SYMOPT_FAIL_CRITICAL_ERRORS);
-    if (!SymInitialize(process, "C:\\hcm-probe", TRUE)) return;
-    CONTEXT ctx{};
-    ctx.ContextFlags = CONTEXT_FULL;
-    if (SuspendThread(child.hThread) == DWORD(-1)) return;
-    if (GetThreadContext(child.hThread, &ctx)) {
-        STACKFRAME64 frame{};
-        frame.AddrPC = {ctx.Rip, 0, AddrModeFlat};
-        frame.AddrFrame = {ctx.Rbp, 0, AddrModeFlat};
-        frame.AddrStack = {ctx.Rsp, 0, AddrModeFlat};
-        for (int i = 0; i < 26 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, child.hThread,
-                &frame, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
-            IMAGEHLP_MODULE64 mod{};
-            mod.SizeOfStruct = sizeof(mod);
-            if (!SymGetModuleInfo64(process, frame.AddrPC.Offset, &mod)) break;
-            alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + 256]{};
-            auto symbol = reinterpret_cast<SYMBOL_INFO*>(storage);
-            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-            symbol->MaxNameLen = 255;
-            DWORD64 offset;
-            bool known = SymFromAddr(process, frame.AddrPC.Offset, &offset, symbol) && offset < 4096;
-            printf("Startup wait: %s %s\n", mod.ModuleName, known ? symbol->Name : "-");
-        }
-    }
-    ResumeThread(child.hThread);
-    SymCleanup(process);
+// Mirror the child-stdio pipe name and access in Node's Windows libuv.
+DWORD pipeResult(const char* prefix) {
+    char name[96];
+    sprintf_s(name, "%s%llu-%lu", prefix, ~0ULL, GetCurrentProcessId());
+    HANDLE pipe = CreateNamedPipeA(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED |
+        WRITE_DAC | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE |
+        PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return GetLastError();
+    CloseHandle(pipe);
+    return ERROR_SUCCESS;
 }
 
 // Dynamic policy is scoped to the disposable AppContainer SID. Install before resume.
@@ -135,6 +113,10 @@ int wmain(int argc, wchar_t** argv) {
     check(InetPtonW(AF_INET, argv[2], &address) == 1, "WSL address");
     check(connects(address, 38121), "allowed WSL endpoint");
     check(connects(address, 38122) == (argc == 3), "other WSL endpoint");
+    DWORD uv = pipeResult(R"(\\?\pipe\uv\)");
+    DWORD local = pipeResult(R"(\\.\pipe\LOCAL\hcm-)");
+    printf("Pipe control (%s): libuv %lu, LOCAL %lu\n", argc == 3 ? "host" : "restricted", uv, local);
+    check(argc == 3 ? uv == ERROR_SUCCESS : local == ERROR_SUCCESS, "pipe control");
     HANDLE file = CreateFileW(argv[1], GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (argc > 3) {
         check(file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED, "marker denial");
@@ -215,7 +197,6 @@ int wmain(int argc, wchar_t** argv) {
         if (desktop && !startup) {
             if (WaitForSingleObject(child.hProcess, 35000) == WAIT_TIMEOUT) {
                 puts("Official client stayed running for the endpoint observation.");
-                reportWait(child);
                 EnumWindows([](HWND window, LPARAM pid) -> BOOL {
                     DWORD owner;
                     GetWindowThreadProcessId(window, &owner);
