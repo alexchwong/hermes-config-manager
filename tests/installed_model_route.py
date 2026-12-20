@@ -42,7 +42,7 @@ def review_route():
     return model_reference(managed_guard.private_record(STATE / "boundary.json"), previous)
 
 
-def binding(owner, source, port, pid=None, executable=None, pairing=None):
+def binding(owner, source, port, pid=None, executable=None, pairing=None, *, model=MODEL, token=TOKEN, start=True):
     review = review_route()
     args = command(owner, "model-bind", review, "--environment", "local", "--source", source, "--port", str(port))
     if pid is not None:
@@ -56,8 +56,8 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None):
     try:
         transcript = b""
         deadline = time.monotonic() + 220
-        prompts = [(b"Exact loaded model ID: ", MODEL), (b"Type the environment name to approve: ", "local"),
-                   (b"Dedicated vendor API token: ", TOKEN)]
+        prompts = [(b"Exact loaded model ID: ", model), (b"Type the environment name to approve: ", "local"),
+                   (b"Dedicated vendor API token: ", token)]
         if pairing:
             prompts.append((b"Windows model pairing code: ", pairing))
         for prompt, answer in prompts:
@@ -87,7 +87,8 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None):
         os.close(terminal)
     active = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
     assert not managed_runtime.inspect("container", active)["State"]["Running"], "Approval unexpectedly started Local Hermes."
-    activate_role(owner, "local")
+    if start:
+        activate_role(owner, "local")
 
 
 def activate_role(owner, role, *, switch=False, rejected=False, test=False, restart=False):
@@ -428,8 +429,26 @@ def windows_route(owner, source, port):
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
 
 
+def real_linux_route(source, pid, model):
+    from hcm.vendor_model import valid_vendor_token
+
+    owner = pwd.getpwuid(int(os.environ["SUDO_UID"]))
+    token = sys.stdin.read(514).strip()
+    assert valid_vendor_token(token) and source in {"lmstudio", "llmster"}
+    executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
+    binding(owner, source, 1234, pid, executable, model=model, token=token, start=False)
+    try:
+        activate_role(owner, "local", test=True)
+    finally:
+        subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
+                       check=True, timeout=220)
+    print(f"PASS the installed pinned Hermes Agent generated through the verified real {source} listener", flush=True)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "--disposable-windows" and os.geteuid() == 0:
         windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    elif len(sys.argv) == 5 and sys.argv[1] == "--disposable-linux-vendor" and os.geteuid() == 0:
+        real_linux_route(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     else:
         main()

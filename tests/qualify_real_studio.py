@@ -78,6 +78,10 @@ def verify_hcm_route(token, source="lmstudio", model=MODEL):
     with binary.open("rb") as process:
         digest = hashlib.file_digest(process, "sha256").hexdigest()
     exercise_protected_channel(source, pid, PORT, model, token, digest if source == "lmstudio" else None)
+    if os.environ.get("HCM_QUALIFY_PINNED_VENDOR") == "1" and model == MODEL:
+        installed_route = Path(__file__).with_name("installed_model_route.py").resolve()
+        subprocess.run(["sudo", "-n", "/usr/bin/python3", installed_route, "--disposable-linux-vendor",
+                        source, str(pid), model], text=True, input=token, check=True, timeout=450)
 
 
 def exercise(package, home):

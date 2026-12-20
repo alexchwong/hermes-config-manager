@@ -158,7 +158,7 @@ jobs:
   real-lm-studio:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && (contains(github.event.head_commit.message, '[qualify real studio]') || contains(github.event.head_commit.message, '[qualify real headless]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
       - name: Verify and open the official Linux LM Studio AppImage
@@ -169,6 +169,20 @@ jobs:
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          if [ '${{ contains(github.event.head_commit.message, '[qualify pinned vendor]') }}' = true ]; then
+            sudo systemctl is-active --quiet docker
+            sudo chmod 0600 /run/docker.sock
+            if /usr/bin/docker --host unix:///run/docker.sock info >/dev/null 2>&1; then
+              echo 'The owner unexpectedly has direct access to the system Docker socket.' >&2
+              exit 1
+            fi
+            state_dir="$HOME/.local/state/hermes-config-manager"
+            test ! -e "$state_dir" && install -d -m 0700 "$state_dir"
+            python3 tools/build-zip.py "$RUNNER_TEMP/hcm-live.zip"
+            python3 -m zipfile -e "$RUNNER_TEMP/hcm-live.zip" "$RUNNER_TEMP/hcm-live"
+            sudo /usr/bin/python3 -I "$RUNNER_TEMP/hcm-live/hcm/managed_service.py" install "$state_dir"
+            export HCM_QUALIFY_PINNED_VENDOR=1
+          fi
           python3 -m venv "$RUNNER_TEMP/hcm-studio-browser"
           "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
           PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" ${{ contains(github.event.head_commit.message, '[qualify real headless]') && '--headless' || '' }}
