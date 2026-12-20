@@ -425,7 +425,33 @@ jobs:
           cl /std:c++17 /EHsc tests\windows_desktop_boundary.cpp /Fe:C:\hcm-probe\probe.exe || exit /b 1
           icacls C:\hcm-probe /grant "*S-1-15-2-1:(OI)(CI)RX" /T || exit /b 1
           echo marker > "%USERPROFILE%\hcm-host-marker.txt"
-          python tests/windows_desktop_network.py C:\hcm-probe\probe.exe "%USERPROFILE%\hcm-host-marker.txt"
+      - name: Locate the last Electron startup file access under the confined token
+        shell: powershell
+        run: |
+          $trace = Join-Path $env:RUNNER_TEMP 'hcm-startup.etl'
+          logman start HCMStartup -p Microsoft-Windows-Kernel-File 0x1f0 5 -o $trace -ets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          try {
+            python tests/windows_desktop_network.py C:\hcm-probe\probe.exe "$env:USERPROFILE\hcm-host-marker.txt"
+            $result = $LASTEXITCODE
+          } finally {
+            logman stop HCMStartup -ets
+          }
+          if ($result -and (Test-Path C:\hcm-probe\startup-pid)) {
+            $client = [int](Get-Content C:\hcm-probe\startup-pid)
+            # Only report the staged application's resource names and status codes.
+            Get-WinEvent -Path $trace -Oldest | Where-Object ProcessId -eq $client | ForEach-Object {
+              $values = $_.Properties.Value
+              foreach ($value in $values) {
+                if ($value -is [string] -and $value -match '\\(hcm-client|hcm-session)\\') {
+                  Write-Output ("File event {0} {1}" -f $_.Id, [IO.Path]::GetFileName($value))
+                } elseif ($value -is [uint32] -and $value -ge 3221225472) {
+                  Write-Output ("Status event {0} 0x{1:x8}" -f $_.Id, $value)
+                }
+              }
+            } | Select-Object -Last 50
+          }
+          exit $result
   windows-vendor:
     if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify Windows vendors]') || contains(github.event.head_commit.message, '[qualify Windows studio]'))
     runs-on: windows-2025

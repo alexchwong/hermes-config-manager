@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <string>
 #include <fstream>
+#include <iterator>
 #include <aclapi.h>
 #pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -110,7 +111,10 @@ int wmain(int argc, wchar_t** argv) {
             HANDLE app = CreateFileW(archive.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
             check(app != INVALID_HANDLE_VALUE, "confined package archive read");
             CloseHandle(app);
-            puts("PASS restricted token can read app.asar");
+            std::ifstream entry(archive + L".unpacked\\dist\\electron-main.mjs");
+            std::string source((std::istreambuf_iterator<char>(entry)), std::istreambuf_iterator<char>());
+            check(source.find("--hermes-sandbox-probe") != std::string::npos, "official startup check in staged entry");
+            puts("PASS restricted token reads app.asar and the compiled Hermes startup check");
         }
     } else {
         check(file != INVALID_HANDLE_VALUE, "positive control");
@@ -162,6 +166,7 @@ int wmain(int argc, wchar_t** argv) {
         check(GetTokenInformation(token, TokenIsAppContainer, &lowbox, sizeof(lowbox), &length) && lowbox, "lowbox");
         BOOL member = FALSE;
         check(IsProcessInJob(child.hProcess, job, &member) && member, "job membership");
+        if (startup) std::ofstream(L"C:\\hcm-probe\\startup-pid") << child.dwProcessId;
         check(ResumeThread(child.hThread) != DWORD(-1), "resume");
         if (desktop && !startup) {
             if (WaitForSingleObject(child.hProcess, 35000) == WAIT_TIMEOUT) {
