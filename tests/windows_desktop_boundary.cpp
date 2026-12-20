@@ -11,6 +11,8 @@
 #include <userenv.h>
 #include <cstdio>
 #include <string>
+#include <fstream>
+#include <aclapi.h>
 #pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "advapi32.lib")
 
@@ -132,24 +134,67 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::wstring command = std::wstring(L"\"") + argv[0] + L"\" \"" + argv[1] + L"\" " + argv[2] + L" child";
     if (!job) command += L" descendant";
-    PROCESS_INFORMATION child{};
-    check(CreateProcessW(argv[0], command.data(), nullptr, nullptr, FALSE, flags, nullptr, L"C:\\Windows",
-                         &start.StartupInfo, &child), "create suspended");
-    if (job) check(AssignProcessToJobObject(job, child.hProcess), "assign job");
-    HANDLE token;
-    check(OpenProcessToken(child.hProcess, TOKEN_QUERY, &token), "open token");
-    DWORD lowbox = 0, length;
-    check(GetTokenInformation(token, TokenIsAppContainer, &lowbox, sizeof(lowbox), &length) && lowbox, "lowbox");
-    BOOL member = FALSE;
-    check(IsProcessInJob(child.hProcess, job, &member) && member, "job membership");
-    check(ResumeThread(child.hThread) != DWORD(-1), "resume");
-    check(WaitForSingleObject(child.hProcess, 15000) == WAIT_OBJECT_0, "wait");
-    DWORD result;
-    check(GetExitCodeProcess(child.hProcess, &result), "exit status");
+    auto run = [&](const wchar_t* exe, std::wstring line, wchar_t* environment, bool desktop) {
+        PROCESS_INFORMATION child{};
+        check(CreateProcessW(exe, line.data(), nullptr, nullptr, FALSE, flags | CREATE_UNICODE_ENVIRONMENT, environment, L"C:\\Windows",
+                             &start.StartupInfo, &child), "create suspended");
+        if (job) check(AssignProcessToJobObject(job, child.hProcess), "assign job");
+        HANDLE token;
+        check(OpenProcessToken(child.hProcess, TOKEN_QUERY, &token), "open token");
+        DWORD lowbox = 0, length;
+        check(GetTokenInformation(token, TokenIsAppContainer, &lowbox, sizeof(lowbox), &length) && lowbox, "lowbox");
+        BOOL member = FALSE;
+        check(IsProcessInJob(child.hProcess, job, &member) && member, "job membership");
+        check(ResumeThread(child.hThread) != DWORD(-1), "resume");
+        if (desktop) {
+            if (WaitForSingleObject(child.hProcess, 35000) == WAIT_TIMEOUT) {
+                puts("Official client stayed running for the endpoint observation.");
+                return DWORD(0);
+            }
+            DWORD status;
+            check(GetExitCodeProcess(child.hProcess, &status), "client exit status");
+            fprintf(stderr, "Official client exited before observation: %08lx\n", status);
+            return DWORD(1);
+        }
+        check(WaitForSingleObject(child.hProcess, 15000) == WAIT_OBJECT_0, "wait");
+        DWORD result;
+        check(GetExitCodeProcess(child.hProcess, &result), "exit status");
+        return result;
+    };
+    DWORD result = run(argv[0], command, nullptr, false);
+    if (job && !result) {
+        puts("PASS AppContainer and descendant refused host marker and alternate endpoint, reached selected WSL listener");
+        std::wifstream entry(L"C:\\hcm-client\\entry.txt");
+        std::wstring exe;
+        if (std::getline(entry, exe)) {
+            EXPLICIT_ACCESSW grant{};
+            grant.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+            grant.grfAccessMode = GRANT_ACCESS;
+            grant.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+            BuildTrusteeWithSidW(&grant.Trustee, caps.AppContainerSid);
+            PACL acl;
+            check(SetEntriesInAclW(1, &grant, nullptr, &acl) == ERROR_SUCCESS, "session ACL");
+            wchar_t directory[] = L"C:\\hcm-session";
+            check(SetNamedSecurityInfoW(directory, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                        nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS, "session permissions");
+            std::wstring env;
+            auto add = [&](std::wstring value) { env += value; env += L'\0'; };
+            add(L"APPDATA=C:\\hcm-session");
+            add(L"HERMES_DESKTOP_REMOTE_TOKEN=disposable_synthetic_test_token");
+            add(std::wstring(L"HERMES_DESKTOP_REMOTE_URL=http://") + argv[2] + L":38121");
+            add(L"HERMES_DESKTOP_USER_DATA_DIR=C:\\hcm-session\\desktop");
+            add(L"LOCALAPPDATA=C:\\hcm-session");
+            add(L"PATH=C:\\Windows\\System32;C:\\Windows");
+            add(L"SystemRoot=C:\\Windows");
+            add(L"TEMP=C:\\hcm-session");
+            add(L"TMP=C:\\hcm-session");
+            add(L"USERPROFILE=C:\\hcm-session");
+            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --enable-logging=stderr", env.data(), true);
+        }
+    }
     if (job) {
         CloseHandle(job);
         DeleteAppContainerProfile(profile);
-        if (!result) puts("PASS AppContainer and descendant refused host marker and alternate endpoint, reached selected WSL listener");
     }
     return result;
 }

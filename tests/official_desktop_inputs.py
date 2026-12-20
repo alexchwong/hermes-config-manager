@@ -51,7 +51,7 @@ def verify_linux(package, output):
     print(f"Verified official Linux package ({size} bytes) against the matched release entry.")
 
 
-def verify_windows(release, arch):
+def verify_windows(release, arch, stage=None):
     """Verify the release and inspect its real Windows execution model."""
     from hcm.windows_desktop import windows_desktop_package
 
@@ -76,10 +76,10 @@ def verify_windows(release, arch):
         if size == 0 or digest.hexdigest() != package["sha256"]:
             raise ValueError("Windows package bytes differ from the official release receipt.")
         print(f"Verified the official Windows {arch} package ({size} bytes) against the release receipt.")
-        inspect_windows_bundle(staged, arch)
+        inspect_windows_bundle(staged, arch, stage)
 
 
-def inspect_windows_bundle(staged, arch):
+def inspect_windows_bundle(staged, arch, stage=None):
     def manifest(archive, name):
         with archive.open(name) as stream:
             data = stream.read((1 << 20) + 1)
@@ -96,6 +96,22 @@ def inspect_windows_bundle(staged, arch):
             info = manifest(application, "AppxManifest.xml")
             has_payload = any("/agent-payload/" in "/" + name.replace("\\", "/").lower()
                               for name in application.namelist())
+            if stage:
+                apps = info.findall("./{*}Applications/{*}Application")
+                if len(apps) != 1 or not has_payload:
+                    raise ValueError("Review the changed Windows application layout.")
+                exe = Path(apps[0].attrib["Executable"])
+                stage.mkdir()
+                for entry in application.infolist():
+                    path = Path(entry.filename)
+                    if path.anchor or ".." in path.parts or ":" in entry.filename:
+                        raise ValueError("Invalid Windows package path.")
+                    if ("agent-payload" not in path.as_posix().lower().split("/")
+                            and path.is_relative_to(exe.parent)):
+                        application.extract(entry, stage)
+                if not exe.parts or exe.anchor or ".." in exe.parts or not (stage / exe).is_file():
+                    raise ValueError("Missing Windows client executable.")
+                (stage / "entry.txt").write_text(str(stage / exe), encoding="utf-8")
     capabilities = {entry.get("Name") for entry in info.findall("./{*}Capabilities/*")}
     for app in info.findall("./{*}Applications/{*}Application"):
         attrs = {name.rsplit("}", 1)[-1]: value for name, value in app.attrib.items()}
@@ -110,6 +126,7 @@ def main():
     parser.add_argument("--verify-linux", type=Path, metavar="APPIMAGE")
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--verify-windows", action="store_true")
+    parser.add_argument("--stage-windows", type=Path)
     args = parser.parse_args()
     if args.verify_linux and args.verify_linux.exists():
         parser.error("Choose a fresh output path.")
@@ -155,7 +172,7 @@ def main():
                 with args.metadata.open("x") as output:
                     json.dump(verified, output)
     if system == "Windows" and args.verify_windows:
-        verify_windows(release, "arm64" if arm else "x64")
+        verify_windows(release, "arm64" if arm else "x64", args.stage_windows)
     with request(package, method="HEAD") as response:
         print(f"Official package available at {response.url}, bytes {response.headers.get('Content-Length')}")
 

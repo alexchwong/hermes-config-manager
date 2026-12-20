@@ -383,9 +383,19 @@ jobs:
   native-boundary:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify native boundary]')
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Stage the verified official Windows client without the bundled Agent
+        if: contains(github.event.head_commit.message, '[qualify Windows client]')
+        env:
+          HCM_RELEASE_API_TOKEN: ${{ github.token }}
+          PYTHONPATH: .
+        run: |
+          python tests/official_desktop_inputs.py --verify-windows --stage-windows C:\hcm-client
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir C:\hcm-session
+          icacls C:\hcm-client /grant '*S-1-15-2-1:(OI)(CI)RX'
       - name: Prepare a disposable WSL2 network
         run: |
           wsl.exe --set-default-version 2
