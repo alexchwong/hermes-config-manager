@@ -246,7 +246,7 @@
 
   function setBusy(message) {
     busy = !!message;
-    const area = view.querySelector("[data-model-reload] .hc-progress") || view.querySelector(".hc-progress");
+    const area = view.querySelector(".hc-progress");
     if (area) area.textContent = message;
     view.setAttribute("aria-busy", String(busy));
     for (const el of view.querySelectorAll("button,input,select,textarea")) {
@@ -267,7 +267,7 @@
     try {
       await fn();
     } catch (e) {
-      const target = view.querySelector("[data-model-reload] .hc-error") || view.querySelector(".hc-error");
+      const target = view.querySelector(".hc-error");
       if (target && target.parentElement.getClientRects().length) {
         target.textContent = e.message;
         target.scrollIntoView({ block: "nearest" });
@@ -383,6 +383,7 @@
       confirmation: confirmText(route, plan),
     };
     render();
+    if (plan.action === "apply-reload") view.querySelector("[data-cancel-reload]")?.focus();
   }
   function cancelReview() {
     const reload = review.plan.action === "apply-reload";
@@ -493,6 +494,7 @@
   }
   function previewPanel() {
     const { label, plan, confirmation } = review;
+    if (plan.action === "apply-reload") return reloadPanel(plan);
     if (plan.operation === "cloud-provider") {
       const environments = detailCache[managedStatusRoute]?.environments || [];
       const cloud = environments.find(row => row.environment === "cloud");
@@ -520,11 +522,10 @@
       )
     );
   }
-  function reloadDialog() {
-    const { entry, loaded, warning, effect } = review.plan;
+  function reloadPanel({ entry, loaded, warning, effect }) {
     const gpu = entry.gpu === "off" ? 0 : entry.gpu === "max" ? 100 : entry.gpu * 100;
     const overrides = Object.keys(entry.generation || {}).length;
-    return `<dialog class="hc-card hc-switch-review" data-model-reload aria-labelledby="hc-reload-title">` +
+    return '<section class="hc-stack" aria-labelledby="hc-reload-title">' +
       `<h2 id="hc-reload-title">Apply Local settings?</h2>` +
       info(["Model", esc(entry.model)], ["Loaded context → proposed", tokenCount(loaded.context) + " → " + tokenCount(entry.context)],
         ["GPU offload", gpu.toFixed(2) + "%"], ["Parallel predictions", esc(entry.parallel ?? "Default")],
@@ -533,8 +534,7 @@
       actions(primary("Apply and reload", apply, "check"), btn("Save preset only", async () => {
         await preview("Save model preset", "models", { ...entry, action: "save-preset" });
         await apply();
-      }, "archive"), btn("Cancel", cancelReview, "", "hc-btn", "autofocus")) +
-      '<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></dialog>';
+      }, "archive"), btn("Cancel", cancelReview, "", "hc-btn", "data-cancel-reload")) + "</section>";
   }
   async function apply() {
     const { route, plan, confirmation, afterVerified } = review;
@@ -542,7 +542,7 @@
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     const command = plan.windowsCommand;
     review = null;
-    const progress = () => view.querySelector("[data-model-reload] .hc-progress") || view.querySelector(".hc-progress");
+    const progress = () => view.querySelector(".hc-progress");
     let response;
     try {
       progress().textContent = plan.diagnostics
@@ -1263,9 +1263,7 @@
     if (!dialog) return;
     dialog.addEventListener("cancel", event => {
       event.preventDefault();
-      if (dialog.hasAttribute("data-model-reload")) {
-        if (!busy) cancelReview();
-      } else if (switchReview) cancelSwitch();
+      if (switchReview) cancelSwitch();
       else dismissDesktopProblem();
     });
     dialog.showModal();
@@ -2956,22 +2954,21 @@
       return;
     }
     const name = tab === 2 ? "Model source" : tabs[tab];
-    const reload = review?.plan.action === "apply-reload";
     view.innerHTML =
       header +
       notice +
       `<div class="hc-main ${opened ? "hc-open" : ""}">
   <div class="hc-master">${split("<h1>" + name + "</h1>", tools, "hc-head")}${left}</div>
-  <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review && !reload ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
+  <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
  </div>` +
       split(
         `<div class="hc-row"><span class="hc-indicator"></span>${data.managedServiceInstalled ? "Protected service installed" : "Managed setup required"}</div>`,
         btn("Rescan", scan, "scan", "hc-link"),
         "hc-footer",
-      ) + (reload ? reloadDialog() : tab === 1 && !review && !stopReview ? switchRecovery(detailCache[managedStatusRoute] || {}) : "");
+      ) + (tab === 1 && !review && !stopReview ? switchRecovery(detailCache[managedStatusRoute] || {}) : "");
     if (review)
       for (const el of view.querySelectorAll("button,input,select,textarea"))
-        if (!el.closest(reload ? "[data-model-reload]" : ".hc-detail")) el.disabled = true;
+        if (!el.closest(".hc-detail")) el.disabled = true;
     syncGenerationSliders();
     if (review || opened || result) window.scrollTo(0, 0);
     showSwitchDialog();
@@ -2982,6 +2979,11 @@
     const fn = jobs[Number(el.dataset.job)];
     if (el.hasAttribute("data-file-job")) void fn(el);
     else task(() => fn(el));
+  });
+  view.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || busy || review?.plan.action !== "apply-reload") return;
+    event.preventDefault();
+    cancelReview();
   });
   for (const kind of ["dragover", "drop"])
     document.addEventListener(kind, event => {

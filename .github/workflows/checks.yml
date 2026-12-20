@@ -44,18 +44,39 @@ jobs:
           python tests/official_desktop_inputs.py --verify-windows
       - name: Check whether the Windows 11 runner can boot WSL2 Ubuntu
         if: ${{ !cancelled() }}
+        env:
+          HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           wsl.exe --version
           $installed = $LASTEXITCODE -eq 0
           $PSNativeCommandUseErrorActionPreference = $true
+          $wsl = 'wsl.exe'
           if (!$installed) {
-            wsl.exe --install --no-distribution --web-download
+            $headers = @{ Authorization = "Bearer $env:HCM_RELEASE_API_TOKEN" }
+            $release = Invoke-RestMethod 'https://api.github.com/repos/microsoft/WSL/releases/latest' -Headers $headers
+            $msi = @($release.assets | Where-Object {
+              $_.name -match '^wsl\.[0-9.]+\.arm64\.msi$' -and
+              $_.browser_download_url -match '^https://github\.com/microsoft/WSL/releases/download/[0-9.]+/wsl\.[0-9.]+\.arm64\.msi$'
+            })
+            if ($msi.Count -ne 1) { throw 'The Microsoft release did not identify exactly one ARM64 WSL installer.' }
+            $package = Join-Path $env:RUNNER_TEMP $msi[0].name
+            Invoke-WebRequest $msi[0].browser_download_url -OutFile $package
+            $signature = Get-AuthenticodeSignature -LiteralPath $package
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '\bO=Microsoft Corporation\b') {
+              throw 'The WSL installer did not have a valid Microsoft signature.'
+            }
+            $feature = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart
+            $install = Start-Process msiexec.exe -ArgumentList @('/i', "`"$package`"", '/quiet', '/norestart') -PassThru -Wait
+            Write-Output "VirtualMachinePlatform restart needed: $($feature.RestartNeeded). Windows Installer exit: $($install.ExitCode)."
+            if ($feature.RestartNeeded -or $install.ExitCode -eq 3010) { throw 'This Windows 11 runner needs a reboot to activate WSL2.' }
+            if ($install.ExitCode -ne 0) { throw 'The verified Microsoft WSL installer failed.' }
+            $wsl = Join-Path $env:ProgramFiles 'WSL/wsl.exe'
           }
-          wsl.exe --version
-          wsl.exe --set-default-version 2
-          wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r; uname -m; uname -r | grep -qi wsl2; test -d /mnt/wslg'
+          & $wsl --version
+          & $wsl --set-default-version 2
+          & $wsl --install --distribution Ubuntu-24.04 --web-download --no-launch
+          & $wsl --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r; uname -m; uname -r | grep -qi wsl2; test -d /mnt/wslg'
   official-desktop-inputs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify desktop inputs]')
     strategy:
