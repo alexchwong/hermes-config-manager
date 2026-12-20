@@ -740,6 +740,13 @@
     const p = data.parts[id],
       [name, i, t, sub] = catalog[id],
       installed = p.status === "Installed";
+    if (id === "desktop" && mode === "desktop-package") {
+      return back("Desktop", () => show()) + formHead("Official Hermes Agent Desktop",
+        "Download the verified Linux package or use a matching local copy.") +
+        field("Local AppImage path (optional)", "desktopPath", "") +
+        actions(primary("Review package", () => preview("Install official Desktop", "desktop",
+          { source: val("desktopPath").trim() }), "shield"));
+    }
     if (mode === "manage") return lifecycle(id);
     if (mode === "remove") return retirement(id);
     if (mode) return guidance(id, mode);
@@ -767,7 +774,8 @@
       main = primary(p.officialRelease ? "Check Linux release again" : "Check official Linux release", async () => {
         p.officialRelease = await api("versions/check", { app: "desktop-linux" });
         render();
-      }, "scan");
+      }, "scan") + btn(data.desktopVersion ? "Review Desktop repair or update" : "Review Desktop installation",
+        () => show("desktop-package"), "shield");
     else if (id === "windesktop")
       main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Review managed setup", go(1), "shield");
     else if (id === "docker" && installed)
@@ -836,6 +844,7 @@
       }, "scan");
     }
     if (id === "desktop") {
+      rows.push(["Managed Desktop version", esc(data.desktopVersion || "Not verified")]);
       rows.push(["Official Linux release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
       if (p.officialRelease?.architecture) rows.push(["Architecture", esc(p.officialRelease.architecture)]);
       rows.push(["Managed client", esc(p.officialRelease?.status || "Package verification required.")]);
@@ -1187,6 +1196,7 @@
       list(rows.join("")) + actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "lock"),
         btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")),
       switching + stopping + title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+        (!data.managedDesktop ? actions(reviewBtn("Review Desktop installation", "desktop", {}, "download")) : "") +
         section(msg(record?.paused
           ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
           : record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
@@ -1200,6 +1210,10 @@
         (data.managedDesktop && record?.modelReady && !record.actionReference && !record.paused
           ? actions(btn("Open Hermes Desktop", () => openManagedDesktop(selected[0]), "desktop")) : "") +
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
+        (selected[0] === "local" && record?.modelConfigured && !record.modelReady && !record.paused
+          ? actions(reviewBtn("Review Local reconnect", "managed", {
+            operation: "model-reconnect", reference: evidence.modelReference, environment: "local",
+          }, "shield")) : "") +
         (evidence.modelReference && record && !record.paused && (selected[0] === "local" || record.modelConfigured) &&
           (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?
           actions(reviewBtn(record.modelConfigured ? "Review model stop" : "Connect model server", "managed", {

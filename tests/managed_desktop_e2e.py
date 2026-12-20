@@ -1,8 +1,13 @@
 """Launch a disposable native client through the actual managed Desktop edge."""
 import os
 from pathlib import Path
+import base64
+import json
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -110,3 +115,51 @@ def exercise(owner, state, role="local"):
                 "raise SystemExit(launch_confined(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])))",
                 str(state), role, str(bundle), str(root)]
         subprocess.run(args, check=True, timeout=130, cwd=launcher.parent)
+        if os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
+            exercise_official(owner, state, root, launcher, role)
+
+
+def exercise_official(owner, state, root, launcher, role):
+    # These bytes and metadata were independently verified against the official
+    # feed on the runner. Exercise the actual packaged launch CLI and its second
+    # verification. The deterministic control above remains useful on WSLg.
+    package = Path(os.environ["HCM_TEST_OFFICIAL_DESKTOP"])
+    release = json.loads(Path(os.environ["HCM_TEST_OFFICIAL_METADATA"]).read_text())
+    cache = state / "desktop-packages"
+    cache.mkdir(mode=0o700)
+    os.chown(cache, owner.pw_uid, owner.pw_gid)
+    path = cache / (base64.b64decode(release["sha512"], validate=True).hex() + ".AppImage")
+    shutil.copyfile(package, path)
+    path.chmod(0o500)
+    os.chown(path, owner.pw_uid, owner.pw_gid)
+    receipt = cache / "current.json"
+    receipt.write_text(json.dumps(release))
+    receipt.chmod(0o600)
+    os.chown(receipt, owner.pw_uid, owner.pw_gid)
+    args = ["runuser", "-u", owner.pw_name, "--", "env", "-u", "WAYLAND_DISPLAY", "-u", "XDG_RUNTIME_DIR",
+            f"XDG_STATE_HOME={state.parent}", "xvfb-run", "-a", str(launcher), "--desktop", role]
+    command = """
+import sys
+from pathlib import Path
+from hcm.desktop_client import open_gateway
+from hcm.managed_files import owner_token
+connection, result = open_gateway(sys.argv[2], "status", owner_token(Path(sys.argv[1])))
+connection.close()
+print(result["status"])
+"""
+    probe = ["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", command, str(state), role]
+    with (root / "official-launch.log").open("w") as log:
+        process = subprocess.Popen(args, cwd=launcher.parent, start_new_session=True, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 160
+            while time.monotonic() < deadline and process.poll() is None:
+                result = subprocess.run(probe, cwd=launcher.parent, capture_output=True, timeout=20)
+                if result.returncode == 0 and result.stdout.strip() == b"connected":
+                    print("PASS installed HCM launched the verified official Desktop through the managed gateway", flush=True)
+                    return
+                time.sleep(1)
+            raise AssertionError("The official HCM Desktop launch did not establish a verified gateway session.")
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=20)

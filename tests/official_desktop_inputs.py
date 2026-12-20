@@ -91,6 +91,7 @@ def verify_windows(release, arch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-linux", type=Path, metavar="APPIMAGE")
+    parser.add_argument("--metadata", type=Path)
     parser.add_argument("--verify-windows", action="store_true")
     args = parser.parse_args()
     if args.verify_linux and args.verify_linux.exists():
@@ -133,6 +134,9 @@ def main():
             except Exception:
                 args.verify_linux.unlink(missing_ok=True)
                 raise
+            if args.metadata:
+                with args.metadata.open("x") as output:
+                    json.dump(verified, output)
     if system == "Windows" and args.verify_windows:
         verify_windows(release, "arm64" if arm else "x64")
     with request(package, method="HEAD") as response:

@@ -3,6 +3,8 @@ import argparse
 import base64
 import hashlib
 import hmac
+from http.client import HTTPSConnection
+import json
 import os
 from pathlib import Path
 import re
@@ -13,14 +15,110 @@ import subprocess
 import sys
 import tempfile
 import threading
+from urllib.parse import urlsplit
 
+from hcm.confinement import private_text
 from hcm.managed_desktop import SOCKET, line, reply, transfer
 from hcm.managed_files import owner_token, peer
+from hcm.privilege import write_record
 from hcm.services import managed_desktop_environment
-from hcm.versions import linux_desktop_release
+from hcm.versions import HERMES_ASSETS, RELEASE, linux_desktop_release
+from hcm.workspace import private_directory
 
 PORT = 19119
 BWRAP = "/usr/bin/bwrap"
+
+
+def package_name(release):
+    if (not isinstance(release, dict) or set(release) != {"version", "architecture", "url", "sha512", "size"}
+            or not isinstance(release["version"], str) or not re.fullmatch(RELEASE, release["version"])
+            or release["architecture"] != {"x86_64": "x86_64", "aarch64": "arm64"}.get(os.uname().machine)
+            or type(release["size"]) is not int or not 0 < release["size"] <= 2 * 1024**3):
+        raise ValueError("Managed Desktop metadata does not match this platform.")
+    digest = base64.b64decode(release["sha512"], validate=True)
+    origin = urlsplit(release["url"])
+    if (len(digest) != 64 or origin.scheme != "https" or origin.netloc != HERMES_ASSETS
+            or origin.fragment or origin.query or not re.fullmatch(
+                rf"/releases/tag/[A-Za-z0-9_.-]+/HermesBundled-{re.escape(release['version'])}-linux-{release['architecture']}\.AppImage",
+                origin.path)):
+        raise ValueError("Managed Desktop metadata is not an official release record.")
+    return digest.hex() + ".AppImage"
+
+
+def installed_package(state):
+    directory = state / "desktop-packages"
+    receipt = directory / "current.json"
+    if directory.resolve() != directory:
+        raise ValueError("Managed Desktop data has a linked directory.")
+    release = json.loads(private_text(receipt, 16384))
+    return directory / package_name(release), release
+
+
+def installed_version(state):
+    try:
+        file, release = installed_package(state)
+        info = file.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size == release["size"]:
+            return release["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def verify_package_bytes(source, destination, release):
+    remaining = release["size"]
+    digest = hashlib.sha512()
+    with destination.open("xb") as staged:
+        while remaining and (chunk := source.read(min(remaining, 1 << 20))):
+            remaining -= len(chunk)
+            digest.update(chunk)
+            staged.write(chunk)
+        if remaining or source.read(1):
+            raise ValueError("The Desktop file size does not match the reviewed official release.")
+        if not hmac.compare_digest(digest.digest(), base64.b64decode(release["sha512"], validate=True)):
+            raise ValueError("The Desktop bytes do not match the verified official release.")
+        staged.flush()
+        os.fsync(staged.fileno())
+    destination.chmod(0o500)
+
+
+def install_package(state, plan, record):
+    release = plan["release"]
+    try:
+        if linux_desktop_release() != release:
+            raise ValueError("The official release changed after review. Check versions and review the new package.")
+        directory = state / "desktop-packages"
+        private_directory(directory)
+        if directory.resolve() != directory or not Path(BWRAP).is_file():
+            raise ValueError("Desktop needs a private package directory and bubblewrap in Ubuntu.")
+        filename = package_name(release)
+        with tempfile.TemporaryDirectory(prefix="stage-", dir=directory) as temporary:
+            staged = Path(temporary) / "Hermes.AppImage"
+            write_record(record, {"status": "pending", "message": "Verifying the official Desktop package."})
+            if plan.get("source"):
+                stage_application(Path(plan["source"]), staged, release)
+            else:
+                connection = HTTPSConnection(HERMES_ASSETS, timeout=35)
+                try:
+                    connection.request("GET", urlsplit(release["url"]).path,
+                                       headers={"User-Agent": "Hermes-Config-Manager"})
+                    with connection.getresponse() as response:
+                        if response.status != 200:
+                            raise ValueError("Official Desktop download unavailable. Retry or review a matching local copy.")
+                        verify_package_bytes(response, staged, release)
+                finally:
+                    connection.close()
+            extract = Path(temporary) / "verify"
+            extract.mkdir(mode=0o700)
+            unpack(staged, extract)
+            os.replace(staged, directory / filename)
+            write_record(directory / "current.json", release)
+        write_record(record, {"status": "verified", "message": "Official Desktop installed. Open Agents to connect it to a managed gateway."})
+    except ValueError as error:
+        write_record(record, {"status": "failed", "message": str(error)})
+    except (OSError, subprocess.SubprocessError):
+        write_record(record, {"status": "failed",
+                              "message": "Desktop setup stopped. Check disk space, the official download and bubblewrap before trying again."})
 
 
 def open_gateway(role, operation, key, *, confined=False, action=None):
@@ -83,18 +181,7 @@ def stage_application(source, destination, release):
         info = os.fstat(opened)
         if not stat.S_ISREG(info.st_mode) or info.st_size != release["size"]:
             raise ValueError("The Desktop file size does not match the reviewed official release.")
-        remaining = release["size"]
-        digest = hashlib.sha512()
-        with destination.open("xb") as staged:
-            while remaining and (chunk := package.read(min(remaining, 1 << 20))):
-                remaining -= len(chunk)
-                digest.update(chunk)
-                staged.write(chunk)
-            if remaining or package.read(1):
-                raise ValueError("The Desktop file changed while it was being verified.")
-    if not hmac.compare_digest(digest.digest(), base64.b64decode(release["sha512"], validate=True)):
-        raise ValueError("The Desktop bytes do not match the verified official release.")
-    destination.chmod(0o500)
+        verify_package_bytes(package, destination, release)
 
 
 def display_socket(path):
@@ -201,8 +288,11 @@ def launch_confined(state, role, bundle, directory, action=None):
 def launch(state, role, application, release=None, action=None):
     if os.geteuid() == 0 or not Path(BWRAP).is_file():
         raise PermissionError("Managed Desktop requires an ordinary Linux login and bubblewrap. Start HCM without sudo. If bubblewrap is missing, run sudo apt install bubblewrap in Ubuntu.")
-    if release is None:
+    if application is None:
+        application, release = installed_package(state)
+    elif release is None:
         release = linux_desktop_release()
+    package_name(release)
     with tempfile.TemporaryDirectory(prefix="desktop-", dir=state) as scratch:
         directory = Path(scratch)
         executable = directory / "Hermes.AppImage"
@@ -216,7 +306,7 @@ def entry():
     parser = argparse.ArgumentParser()
     parser.add_argument("state", type=Path)
     parser.add_argument("role", choices=("cloud", "local"))
-    parser.add_argument("app", type=Path)
+    parser.add_argument("app", type=Path, nargs="?")
     parser.add_argument("--action-reference")
     parser.add_argument("--switch-reference")
     args = parser.parse_args()

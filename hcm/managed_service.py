@@ -706,7 +706,8 @@ def configure_cloud(reviewed):
             start_after_review()
 
 
-def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *, recover_writer=False):
+def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
+                 recover_writer=False, reconnect=False, proposed_model=None):
     if source is not None and role != "local":
         raise PermissionError("LM Studio and llmster are reserved for Local Hermes. Remove any former Cloud binding in Agents.")
     config = owner_configuration()
@@ -729,11 +730,15 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                     else model_reference(guard.expected, prior))
         if expected is None or expected != reference:
             raise PermissionError("The reviewed route or paused process changed. Refresh Agents and review the current affected environment.")
+        if role == "local" and runtime.role("cloud", guard.expected["image"])["State"]["Running"]:
+            raise PermissionError("Stop Cloud through Agents before changing Local model authority.")
+        if reconnect and (not prior or not prior["enabled"] or prior["role"] != "local"):
+            raise PermissionError("There is no existing Local approval. Review a new model connection.")
         pairing = None
         if source is not None:
             if prior and prior["enabled"] and prior["role"] != role:
                 raise PermissionError("The vendor installation is reserved for its original environment. Select the original environment or configure a separate model source.")
-            if prior and prior["enabled"]:
+            if prior and prior["enabled"] and not reconnect:
                 raise PermissionError("Stop the current model route before reviewing another process.")
             if not sys.stdin.isatty():
                 raise PermissionError("Use a private terminal to review the model and enter its token.")
@@ -743,7 +748,9 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             if not windows and (type(pid) is not int or pid < 2):
                 raise ValueError("Select the PID of the vendor's native Linux listener.")
             executable = None if windows else Path(f"/proc/{pid}/exe").resolve(strict=True)
-            model = input("Exact loaded model ID: ").strip()
+            model = proposed_model or input("Exact loaded model ID: ").strip()
+            if not managed_inference.MODEL.fullmatch(model) or ".." in model:
+                raise ValueError("Enter the exact supported loaded model ID.")
             location = "paired Windows helper" if windows else f"PID {pid}, {executable}"
             print(f"Review {role} → {source}, {location}, 127.0.0.1:{port}, model {model}")
             if input("Type the environment name to approve: ").strip() != role:
@@ -1222,7 +1229,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "rollback",
-                                              "model-bind", "model-stop", "recover-writer", "cloud-provider"))
+                                              "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
     parser.add_argument("--profiles")
@@ -1234,6 +1241,7 @@ def main():
     parser.add_argument("--source", choices=("lmstudio", "llmster", *sorted(managed_inference.WindowsVendorModel.SOURCES)))
     parser.add_argument("--pid", type=int)
     parser.add_argument("--port", type=int)
+    parser.add_argument("--model")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("The protected service operation requires the system installer. Launch protected setup from Agents as the original owner.")
@@ -1266,7 +1274,7 @@ def main():
             maintain(str(args.owner_state), args.environment, remove_profile=args.profile)
         elif args.operation == "cloud-provider" and args.owner_state:
             configure_cloud(str(args.owner_state))
-        elif args.operation == "model-bind" and args.owner_state and args.environment:
+        elif args.operation in {"model-bind", "model-reconnect"} and args.owner_state and args.environment:
             if args.environment != "local":
                 raise PermissionError("LM Studio and llmster are reserved for Local Hermes.")
             if not sys.stdin.isatty():
@@ -1283,7 +1291,8 @@ def main():
             digest = args.digest
             if source == "lmstudio" and not digest:
                 digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()
-            select_model(str(args.owner_state), args.environment, source, pid, port, digest)
+            select_model(str(args.owner_state), args.environment, source, pid, port, digest,
+                         reconnect=args.operation == "model-reconnect", proposed_model=args.model)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:
             select_model(str(args.owner_state), args.environment, recover_writer=args.operation == "recover-writer")
         elif args.operation == "serve" and args.owner_state is None:

@@ -158,8 +158,16 @@ jobs:
           sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium
       - name: Allow Bubblewrap to create its private network on Ubuntu
         run: sudo apparmor_parser --replace tests/apparmor/bwrap
+      - name: Stage the official release for the installed Desktop test
+        if: contains(github.event.head_commit.message, '[qualify production desktop]')
+        env:
+          HCM_RELEASE_API_TOKEN: ${{ github.token }}
+        run: |
+          PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/official.AppImage" --metadata "$RUNNER_TEMP/official-desktop.json"
+          echo "HCM_TEST_OFFICIAL_DESKTOP=$RUNNER_TEMP/official.AppImage" >> "$GITHUB_ENV"
+          echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
       - name: Test the packaged File Browser with the pinned managed image
-        run: sudo env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" bash tests/run-installed-browser.sh --disposable
+        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" bash tests/run-installed-browser.sh --disposable
   installed-browser-wsl:
     if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]'))
     runs-on: windows-2025

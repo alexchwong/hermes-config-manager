@@ -161,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
                              "remainingCount": len(result.get("remaining", initial_steps))})
-        elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result"):
+        elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result", "/api/desktop/result"):
             job = self.server.vendor_job
             if job is None:
                 self.reply(404, {"error": "No user operation started in this session. Rescan the affected components before repeating the operation."})
@@ -226,9 +226,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in ("/api/agents/dispatch", "/api/agents/privacy"):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
+            from hcm.desktop_client import installed_version
+            desktop_version = installed_version(self.server.workspace.state)
             self.reply(200, {
                 "platform": self.server.platform,
-                "managedDesktop": self.server.desktop is not None,
+                "managedDesktop": bool(desktop_version or self.server.desktop is not None),
+                "desktopVersion": desktop_version,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
                 "defaultPath": str(self.server.workspace.home / "hermes-work"),
                 "pending": self.server.workspace.pending() + pending_operations(self.server.workspace.state),
@@ -277,11 +280,13 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/managed/desktop":
                 role = request.get("environment")
                 refs = {"actionReference", "switchReference"}
+                from hcm.desktop_client import installed_version
                 if (role not in ("cloud", "local") or request.keys() - ({"environment"} | refs)
-                        or self.server.desktop is None):
+                        or (self.server.desktop is None and installed_version(self.server.workspace.state) is None)):
                     raise ValueError("Choose an environment and configure the official Hermes Agent Desktop package.")
-                args = [sys.executable, "-m", "hcm.desktop_client", str(self.server.workspace.state),
-                        role, str(self.server.desktop)]
+                args = [sys.executable, "-m", "hcm.desktop_client", str(self.server.workspace.state), role]
+                if self.server.desktop is not None:
+                    args.append(str(self.server.desktop))
                 for key, flag in (("actionReference", "--action-reference"), ("switchReference", "--switch-reference")):
                     if key in request:
                         value = request[key]
@@ -293,6 +298,37 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.desktop_processes[role] = subprocess.Popen(
                         args, stdin=subprocess.DEVNULL, start_new_session=True)
                 self.reply(202, {"status": "launching"})
+            elif self.path in ("/api/desktop/plan", "/api/desktop/apply"):
+                from hcm.desktop_client import install_package, installed_version
+                state = self.server.workspace.state
+                if self.path.endswith("/plan"):
+                    source = request.get("source")
+                    if request.keys() - {"source"} or (source and (not isinstance(source, str) or
+                            len(source) > 4096 or not Path(source).is_absolute())):
+                        raise ValueError("Supply an absolute path to a matching official AppImage, or leave it empty to download.")
+                    try:
+                        release = versions.linux_desktop_release()
+                    except (ValueError, OSError, HTTPException):
+                        raise ValueError("The official Linux release metadata could not be verified. Check your connection and retry.") from None
+                    plan = {"release": release, "source": source or None, "targetVersion": release["version"],
+                            "installedVersion": installed_version(state), "sha512": release["sha512"],
+                            "url": release["url"], "settings": [f"{release['architecture']} · {release['size']:,} bytes"],
+                            "effect": "Verify and install the packaged Desktop. Keep the previous package and both Hermes environments."}
+                    code = code_for(plan)
+                    self.server.plans.clear()
+                    self.server.plans["desktop"] = (code, plan)
+                    self.reply(200, {"code": code, **plan})
+                else:
+                    approved = self.server.plans.get("desktop")
+                    if not approved or request.get("code") != approved[0]:
+                        raise ValueError("Review the exact Desktop package before installing.")
+                    code, plan = self.server.plans.pop("desktop")
+                    record = state / f"desktop-{code}.json"
+                    write_record(record, {"status": "pending", "message": "Checking the official Desktop release."})
+                    worker = threading.Thread(target=install_package, args=(state, plan, record))
+                    self.server.vendor_job = (worker, record)
+                    worker.start()
+                    self.reply(202, {"status": "pending"})
             elif self.path in ("/api/agents/create/plan", "/api/agents/create/apply",
                              "/api/agents/tooling/plan", "/api/agents/tooling/apply"):
                 self.server.plans.pop("create", None)
@@ -510,7 +546,7 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
-                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"), request.get("reference"), request.get("environment"), request.get("profiles"), request.get("profile"), request.get("keys"), request.get("backup"))
+                    plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"), request.get("reference"), request.get("environment"), request.get("profiles"), request.get("profile"), request.get("keys"), request.get("backup"), model=request.get("model"))
                 elif kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
                 elif kind == "wsl-restore":
@@ -607,6 +643,8 @@ def main():
     parser.add_argument("--report", action="store_true", help="Write a sanitized diagnostic report under report/.")
     parser.add_argument("--desktop", choices=("cloud", "local"), help="Launch the selected contained Hermes Desktop client.")
     parser.add_argument("--desktop-app", type=Path, help="Local copy of the official Hermes Agent Desktop AppImage.")
+    parser.add_argument("--desktop-action-reference", help="Reviewed action reference for an explicit Desktop launch.")
+    parser.add_argument("--desktop-switch-reference", help="Confirmed reference for stopping the active role.")
     args = parser.parse_args()
     try:
         label = platform(require_display=not args.report)
@@ -614,10 +652,12 @@ def main():
         state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
         private_directory(state)
         if args.desktop:
-            if args.desktop_app is None or args.report:
-                raise ValueError("Choose one Desktop environment and supply a local copy of the official Desktop AppImage.")
+            if args.report:
+                raise ValueError("Choose Desktop or the diagnostic report.")
             from hcm.desktop_client import launch
-            return launch(state, args.desktop, args.desktop_app)
+            action = {key: value for key, value in (("actionReference", args.desktop_action_reference),
+                                                    ("switchReference", args.desktop_switch_reference)) if value}
+            return launch(state, args.desktop, args.desktop_app, action=action)
         if args.report:
             directory = Path(__file__).resolve().parent.parent / "report"
             private_directory(directory)

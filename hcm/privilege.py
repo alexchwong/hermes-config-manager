@@ -300,7 +300,7 @@ def wsl_restore_plan(state, nonce, source_code=None):
 
 def current_plan(state, plan):
     if plan.get("kind") == "managed":
-        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"), plan.get("backup"))
+        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"), plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"), plan.get("backup"), model=plan.get("model"))
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
@@ -329,7 +329,7 @@ def current_plan(state, plan):
 
 
 def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None,
-                 profile=None, keys=None, backup=None):
+                 profile=None, keys=None, backup=None, *, model=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
 
@@ -343,15 +343,20 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "warnings": ["The active managed environment will stop. Launch it explicitly after setup.",
                              "The setup process has no network access. Review the provider status after closing the terminal."]}
 
-    if operation in {"model-bind", "model-stop", "recover-writer"}:
-        if operation == "model-bind" and environment != "local":
+    if operation in {"model-bind", "model-reconnect", "model-stop", "recover-writer"}:
+        connect = operation in {"model-bind", "model-reconnect"}
+        if connect and environment != "local":
             raise ValueError("LM Studio and llmster are reserved for Local Hermes.")
         if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
                 or environment not in ("cloud", "local")):
             raise ValueError("Rescan and choose the managed environment.")
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
-        connect = operation == "model-bind"
+        if connect and model is not None:
+            from hcm.managed_inference import MODEL
+            if not isinstance(model, str) or not MODEL.fullmatch(model) or ".." in model:
+                raise ValueError("Select the exact supported model ID.")
+            action.extend(("--model", model))
         if operation == "recover-writer":
             effect = f"Stop the reviewed paused writer for {environment.title()} Hermes and clear its model approval."
             return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
@@ -362,7 +367,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
         settings = ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else []
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
-                "reference": reference, "environment": environment, "target": environment.title() + " Hermes",
+                "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
                 "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}
     if operation in DATA_OPERATIONS:
         from hcm.managed_runtime import platform_image
@@ -903,7 +908,7 @@ def run(state, code):
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
             process = invoke([SUDO, "-n", "--", *action],
-                             capture=not stream_install and plan.get("operation") not in {"model-bind", "cloud-provider"},
+                             capture=not stream_install and plan.get("operation") not in {"model-bind", "model-reconnect", "cloud-provider"},
                              stream_stdout=stream_managed, timeout=timeout)
             if process.returncode:
                 failure = "administrator-step"

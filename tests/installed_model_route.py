@@ -104,8 +104,10 @@ connection, _ = open_gateway(role, "open", owner_token(state), action=action)
 connection.close()
 """
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
+    candidate = Path("/var/tmp/hcm-installed-browser/candidate")
+    source = candidate if candidate.is_dir() else Path(__file__).resolve().parents[1]
     result = subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", code,
-                             str(state), role, "yes" if switch else "no"], check=not rejected, timeout=145)
+                             str(state), role, "yes" if switch else "no"], check=not rejected, timeout=145, cwd=source)
     if rejected:
         assert result.returncode, "An unconfirmed switch unexpectedly activated the target role."
 
