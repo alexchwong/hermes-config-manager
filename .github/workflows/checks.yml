@@ -289,6 +289,8 @@ jobs:
           mkdir "$RUNNER_TEMP/hcm-baseline"
           git archive "$baseline" | tar -x -C "$RUNNER_TEMP/hcm-baseline"
           echo "HCM_TEST_COMPAT_SOURCE=$RUNNER_TEMP/hcm-baseline" >> "$GITHUB_ENV"
+      - name: Fetch the pinned image before timing provider checks
+        run: docker pull "$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')"
       - name: Check the pinned Cloud endpoint from the contained user
         run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Test the packaged File Browser with the pinned managed image
