@@ -29,7 +29,15 @@ class SimulatedVendor(BaseHTTPRequestHandler):
                              for message in submitted["messages"])
             desktop_test = any(message.get("role") == "user" and message.get("content") == "Official Desktop synthetic marker"
                                for message in submitted["messages"])
-            if local_test:
+            # Hold the real worker at its first generation until the switch stops it.
+            if "HCM-SWITCH-PROBE" in str(submitted["messages"]):
+                import time
+                active = pathlib.Path(sys.argv[3] + "-worker")
+                if not active.exists():
+                    active.touch()
+                    time.sleep(90)
+                    return
+            elif local_test:
                 with open(sys.argv[3] + "-generation", "w") as log:
                     json.dump({name: submitted.get(name) for name in
                                ("temperature", "top_p", "top_k", "repeat_penalty", "seed")}, log)

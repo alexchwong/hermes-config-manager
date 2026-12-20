@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hcm import managed_guard, managed_runtime
 from hcm.managed_desktop import LOCAL_TEST_TIMEOUT
 from hcm.managed_service import (
-    CODE, MODEL_ROUTE, SERVICE, STATE, installed_files, model_reference, owner_configuration, paused_writer_reference,
+    CODE, MODEL_ROUTE, SERVICE, STATE, dispatch_target, installed_files, model_reference, owner_configuration, paused_writer_reference,
     replace_private,
 )
 from hcm.vendor_model import TOKEN_REFUSED_EXIT
@@ -45,9 +45,9 @@ def review_route():
 
 
 def binding(owner, source, port, pid=None, executable=None, pairing=None, *, model=MODEL, token=TOKEN,
-            start=True, token_refused=False):
+            start=True, token_refused=False, reconnect=False):
     review = review_route()
-    args = command(owner, "model-bind", review, "--environment", "local", "--source", source, "--port", str(port))
+    args = command(owner, "model-reconnect" if reconnect else "model-bind", review, "--environment", "local", "--source", source, "--port", str(port))
     if pid is not None:
         args.extend(("--pid", str(pid)))
     if source == "lmstudio":
@@ -235,7 +235,7 @@ else:
             session_file = fixture_dir / "session"
             session_file.write_text(address)
             queued = json.loads(subprocess.check_output(
-                [os.environ["HCM_BROWSER_PYTHON"], "tests/browser_files_installed.py",
+                [os.environ.get("HCM_BROWSER_PYTHON", sys.executable), "tests/browser_files_installed.py",
                  "--session-file", str(session_file), "--queue"], timeout=990, text=True))
         finally:
             launcher.terminate()
@@ -513,6 +513,17 @@ def exercise(owner, identity, source, desktop=False):
         os.chown(path, owner.pw_uid, owner.pw_gid)
     args = ["runuser", "-u", owner.pw_name, "--", str(target), "-c", VENDOR, "127.0.0.1", str(settings), str(received)]
     desktop_error = None
+    if desktop:
+        runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])
+        root = managed_runtime.verify_daemon(owner.pw_uid)
+
+        def dispatch(names):
+            _, reference = dispatch_target(runtime, root, "local", managed_guard.private_record(STATE / "boundary.json"))
+            subprocess.run(command(owner, "dispatch", reference, "--environment", "local", "--profiles",
+                                   json.dumps(names)), check=True, timeout=300)
+
+        previous = json.loads((managed_runtime.POLICY / "local/config.yaml").read_bytes())["kanban"]["dispatch_profiles"]
+        dispatch(["default"])
     with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as process:
         try:
             assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
@@ -537,15 +548,22 @@ def exercise(owner, identity, source, desktop=False):
                         desktop_error = error
                         print("Desktop qualification failed. Continuing with the separate gateway switch and inference checks.", flush=True)
                     cloud = managed_guard.private_record(STATE / "boundary.json")["roles"]["cloud"]
-                    # Keep a marked process alive across cancellation and the confirmed stop.
-                    managed_runtime.run_engine("exec", "-d", "-e", "HERMES_KANBAN_TASK=hcm-switch-fixture",
-                                               identity, "/opt/hermes/.venv/bin/python", "-c", "import time; time.sleep(180)")
+                    worker = ("exec", identity, managed_runtime.GATEWAY, "kanban")
+                    managed_runtime.run_engine(*worker, "create", "HCM switch check", "--assignee", "default",
+                                               "--body", "Include HCM-SWITCH-PROBE in your answer.")
+                    managed_runtime.run_engine(*worker, "dispatch", "--json")
+                    deadline = time.monotonic() + 60
+                    while not Path(str(received) + "-worker").exists():
+                        assert time.monotonic() < deadline, "No request from the dispatched Kanban task"
+                        time.sleep(0.5)
                     activate_role(owner, "cloud", rejected=True)
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
                     assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
                     activate_role(owner, "cloud", switch=True)
                     assert not managed_runtime.inspect("container", identity)["State"]["Running"]
                     assert managed_runtime.inspect("container", cloud)["State"]["Running"]
+                    print("PASS a dispatched Local Kanban worker reached the model, survived cancellation "
+                          "and stopped on confirmed switch", flush=True)
                     verify_closed_publication(owner, cloud)
                     if os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
                         from managed_desktop_e2e import exercise_official_cloud
@@ -574,6 +592,19 @@ def exercise(owner, identity, source, desktop=False):
                 wait_until_stopped(identity)
                 assert received.read_text() == marker + "\n"
                 subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True)
+                if desktop:
+                    settings.write_text("2048")
+                    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as replacement:
+                        try:
+                            assert select.select([replacement.stdout], [], [], 12)[0]
+                            new_port, new_pid = map(int, replacement.stdout.readline().split())
+                            assert new_pid != pid
+                            binding(owner, source, new_port, new_pid, target, reconnect=True)
+                            confirm_generation(identity, new_port, "replacement marker")
+                            assert received.read_text().endswith("replacement marker\n")
+                            print("PASS reviewed reconnect to a replacement listener after drift", flush=True)
+                        finally:
+                            replacement.terminate()
             finally:
                 subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
                                check=True, timeout=220)
@@ -584,6 +615,8 @@ def exercise(owner, identity, source, desktop=False):
                 review_paused_writer(owner, identity)
         finally:
             process.terminate()
+    if desktop:
+        dispatch(previous)
     return desktop_error
 
 
