@@ -2,7 +2,7 @@
 
 Hermes Config Manager provides a local browser interface for preparing protected Cloud and Local Hermes environments and managing their files.
 
-This development build prepares the protected runtime resources and the owner File Browser. Starting a managed agent requires qualified model and client connections. The [qualification matrix](docs/owner-validation.md#isolated-cloud-and-local-hermes-v3) describes the automated checks and remaining platform limits.
+This development build prepares the protected runtimes and the owner File Browser. Agents starts one selected gateway at a time. The [qualification matrix](docs/owner-validation.md#isolated-cloud-and-local-hermes-v3) describes the required platform checks.
 
 ## Contents
 
@@ -42,7 +42,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 | Tab | What you can do |
 | --- | --- |
 | **Components** | Inspect and maintain **Hermes**, **LM Studio & llmster**, and **Docker & sandbox**. Select a part to see its status, paths and actions. **Support** includes prerequisites, linger, legacy services and WSL setup. |
-| **Agents** | Review protected setup and inspect the Cloud and Local environments. Create and initialise profiles in Hermes. |
+| **Agents** | Set up and launch either environment. Use **Manage** for profiles, dispatch, service updates, backup and recovery. |
 | **Inference** | Configure and test supported local model services. The managed default agent requires a verified model route. |
 | **Checks** | Inspect host and runtime evidence, review unfinished operations, recover backups and download a sanitized activity report. |
 | **File Browser** | Open the Cloud Library or Local Safe. Browse the tree, preview compatible Markdown and text, upload to the store root, download the selected file and move entries within a store. |
@@ -53,7 +53,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 
 Actions marked **Guided steps** open instructions for software managed outside HCM. Examples include the LM Studio AppImage, removing a vendor runtime and removing a Docker image tag. Keep your model files. HCM can remove its own model service definitions separately. The Ubuntu refresh actions use the current package lists and refuse transactions involving other packages.
 
-Under **Agents**, review **Protected setup**. The system service uses Docker to prepare the two containers, while keeping existing host installations and their data in place. Setup does not change the owner's Docker group membership or grant Docker access to either agent.
+Start in **Agents → Get Hermes running**. Review the prerequisites and installation, then review the official Desktop package. The system service uses Docker to prepare two containers and keeps independent software and data in place. Both gateways start stopped and neither starts at boot.
 
 ### Files and models
 
@@ -82,17 +82,21 @@ In **Inference → Configure** on native Ubuntu, select an available model from 
 
 The **Context length** slider and exact token field use the model's reported maximum, capped at 262,144 tokens by HCM. If the server is unavailable, the form shows that the model maximum is unknown and uses the HCM cap. Context size is not a memory estimate. HCM remembers settings independently for each native llmster model. Context, GPU offload and optional parallel predictions take effect on the next managed load. Flash attention and KV-cache placement are reported when known and are not overridden by HCM.
 
-The advanced inference fields save per-model tuning values for a managed route. Review protected setup in Agents for current execution evidence. An endpoint generation check uses a fixed prompt.
+The advanced inference fields save per-model presets. After choosing a verified Local connection, use **Configure and Test** to review application to the Local default agent and run a fixed-prompt check through the approved model route.
 
 ### Managed Hermes Desktop on Linux
 
-Use the Hermes Light AppImage and its reviewed SHA-256. The launcher needs the Ubuntu `bubblewrap` package and a local X11 or Wayland session. Start HCM with those package details, then open **Agents**, select the running environment, and choose **Open Hermes Desktop**.
+Use **Review Desktop installation** to inspect the official build. HCM checks the upstream release and updater feed before installing the AppImage. You can select a local copy that matches the same release evidence. The launcher needs `bubblewrap` and a local Wayland or X11 session.
 
 ```sh
-./hermes-config-manager --desktop-app /absolute/path/Hermes-Light.AppImage --desktop-sha256 SHA256
+./hermes-config-manager --desktop-app /absolute/path/to/official.AppImage
 ```
 
-Add `--desktop local` or `--desktop cloud` to launch directly. HCM gives each launch fresh client configuration and an authenticated connection to the selected contained gateway. The Linux client can run under WSLg.
+Use **Launch Local Hermes** or **Launch Cloud Hermes** in Agents. Review a switch before the active gateway stops. A gateway remains authorised when HCM closes. `--desktop local` and `--desktop cloud` can reopen Desktop for an active gateway. The client connects with a fresh role-specific ticket and runs in a private Linux environment. The Linux client can run under WSLg.
+
+Cloud can open without a provider. **Configure provider** opens Hermes’s model picker in the private Cloud home. The setup terminal has no network access. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
+
+Use **Agents → Manage → Review removal** to remove the managed runtimes and service and retire the owner’s managed client. The five protected volumes and private backups are retained. Use **Review reinstall** to verify and reconnect to the retained data.
 
 ## Windows 11 and WSL2
 
@@ -113,7 +117,7 @@ For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 123
 
 For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, open **Agents**, choose **Local Hermes** and review **Connect model server**. Select the corresponding Windows source and enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
-The managed Desktop launcher currently runs the Linux Hermes Light client, including under WSLg. A managed native Windows Desktop launcher remains pending.
+The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop still requires a qualified confinement path.
 
 ## Troubleshooting
 

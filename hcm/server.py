@@ -286,19 +286,45 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             if not isinstance(request, dict):
                 raise ValueError("Expected a JSON object. Reload HCM and submit the form again.")
-            if self.path == "/api/managed/desktop/stop":
+            if self.path in ("/api/managed/desktop/stop", "/api/managed/desktop/restart"):
                 role, reference = request.get("environment"), request.get("reference")
+                operation = self.path.rsplit("/", 1)[1]
                 if (role not in ("cloud", "local") or set(request) != {"environment", "reference"}
                         or not isinstance(reference, str) or not re.fullmatch(r"[0-9a-f]{64}", reference)):
-                    raise ValueError("Review the running environment before confirming Stop.")
+                    raise ValueError("Review the running environment before confirming the change.")
                 from hcm.desktop_client import open_gateway
-                connection, result = open_gateway(role, "stop", managed_files.owner_token(self.server.workspace.state),
-                                                  action={"actionReference": reference})
-                connection.close()
+                state = self.server.workspace.state
+                token = managed_files.owner_token(state)
                 process = self.server.desktop_processes.get(role)
-                if process is not None and process.poll() is None:
-                    process.terminate()
-                self.reply(200, result)
+
+                def change_environment():
+                    connection, result = open_gateway(role, operation, token, action={"actionReference": reference})
+                    connection.close()
+                    if process is not None and process.poll() is None:
+                        process.terminate()
+                    return result
+
+                if operation == "stop":
+                    self.reply(200, change_environment())
+                else:
+                    pending = state / f"service-{secrets.token_hex(12)}.json"
+                    write_record(pending, {"status": "pending", "message": "Verifying the restarted managed gateway."})
+
+                    def restart():
+                        try:
+                            if change_environment() != {"status": "verified"}:
+                                raise ValueError("Restart result unavailable.")
+                        except (OSError, ValueError):
+                            write_record(pending, {"status": "failed",
+                                                   "message": "Restart was not verified. Rescan Agents and review the current environment before retrying."})
+                        else:
+                            write_record(pending, {"status": "verified",
+                                                   "message": "The managed gateway restarted. Open Desktop to reconnect."})
+
+                    worker = threading.Thread(target=restart)
+                    self.server.vendor_job = (worker, pending)
+                    worker.start()
+                    self.reply(202, {"status": "pending"})
             elif self.path == "/api/managed/desktop":
                 role = request.get("environment")
                 refs = {"actionReference", "switchReference"}

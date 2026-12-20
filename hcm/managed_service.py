@@ -1212,6 +1212,7 @@ class RunningModel:
         if managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != self.cloud_fingerprint:
             fingerprint, verdict = runtime.cloud_provider()
             if verdict not in {"absent", "configured"}:
+                print(f"Cloud provider verification returned {verdict}.", file=sys.stderr, flush=True)
                 raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
             self.cloud_fingerprint = fingerprint
 
@@ -1293,7 +1294,9 @@ class RunningModel:
                     if self.desktop is None:
                         self.desktop = managed_desktop.Gateway(self.approval, self.gateway_token)
                     self.desktop.start()
-                except (OSError, ValueError, RuntimeError):
+                except (OSError, ValueError, RuntimeError) as error:
+                    print("Desktop gateway readiness failed for " + role + " (" + type(error).__name__ + ").",
+                          file=sys.stderr, flush=True)
                     if not running:
                         self.close()
                     raise
@@ -1304,7 +1307,8 @@ class RunningModel:
             if role == "cloud":
                 try:
                     self.verify_cloud_provider()
-                except (OSError, ValueError, RuntimeError):
+                except (OSError, ValueError, RuntimeError) as error:
+                    print("Cloud settings reread failed (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
                     self.close()
                     raise
             return self.desktop
@@ -1323,6 +1327,19 @@ class RunningModel:
                 raise PermissionError("The running role changed. Rescan Agents before confirming Stop.")
             self.close()
             self.guard.check()
+
+    def restart(self, role, reference):
+        with self.guard.lock:
+            self.guard.check()
+            plan, record, _ = self.plan(role)
+            if not reference or reference != self.stop_reference(role) or not plan["actionReference"]:
+                raise PermissionError("Review the running environment and its model or provider before restarting.")
+            if role == "local":
+                self.local_target(record).close()
+            self.close()
+            self.guard.check()
+            reviewed, _, _ = self.plan(role)
+            self.desktop_gateway(role, start=True, reference=reviewed["actionReference"])
 
     def test_local(self, reference):
         with self.guard.lock:
@@ -1352,7 +1369,8 @@ class RunningModel:
                 if not item["State"]["Running"] or not self.approved(item):
                     raise PermissionError("The Cloud process changed.")
                 self.verify_cloud_provider()
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError) as error:
+                print("Cloud supervision stopped the runtime (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
                 self.close()
                 self.reason = "Cloud settings could not be verified. Review the provider in Agents."
         if self.target is not None:
@@ -1511,7 +1529,7 @@ def serve():
 
         desktop = session.enter_context(managed_desktop.Broker(
             managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop,
-            model.test_local))
+            model.test_local, restart=model.restart))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
         desktop_thread.start()
         session.callback(desktop_thread.join)
@@ -1574,8 +1592,10 @@ def main():
     if os.geteuid() != 0:
         raise SystemExit("The protected service operation requires the system installer. Launch protected setup from Agents as the original owner.")
     try:
-        if args.operation in {"install", "reinstall"} and args.owner_state is not None:
-            install(args.owner_state, reinstall=args.operation == "reinstall")
+        if args.operation == "install" and args.owner_state is not None:
+            install(args.owner_state)
+        elif args.operation == "reinstall" and args.owner_state is not None:
+            install(args.owner_state, reinstall=True)
         elif args.operation == "remove-managed" and args.owner_state is not None:
             remove_managed(str(args.owner_state))
         elif args.operation == "resume-removal" and args.owner_state is None:

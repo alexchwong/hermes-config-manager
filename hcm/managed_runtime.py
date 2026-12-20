@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tarfile
 import time
 
@@ -325,18 +326,22 @@ class ManagedDocker:
         from hcm.managed_inference import cloud_provider_state
 
         home = self.cloud_home()
-        starting = cloud_policy_fingerprint(home)
-        if self.cloud_review is not None and self.cloud_review[0] == starting:
-            return self.cloud_review
-        names = [name for name, _ in starting]
-        verdict = self.inspect_role_config("cloud", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
-                                           json.dumps(names)).decode("ascii").strip()
-        if re.fullmatch(r"invalid:[A-Za-z_]+", verdict):
-            verdict = "invalid"
-        if verdict not in {"absent", "configured", "blocked", "invalid"} or cloud_policy_fingerprint(home) != starting:
-            raise RuntimeRefused("Cloud provider settings changed during review. Rescan Agents before activating Cloud.")
-        self.cloud_review = (starting, verdict)
-        return self.cloud_review
+        for _ in range(3):
+            starting = cloud_policy_fingerprint(home)
+            if self.cloud_review is not None and self.cloud_review[0] == starting:
+                return self.cloud_review
+            names = [name for name, _ in starting]
+            verdict = self.inspect_role_config("cloud", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
+                                               json.dumps(names)).decode("ascii").strip()
+            if re.fullmatch(r"invalid:[A-Za-z_]+", verdict):
+                print("Cloud configuration reader returned " + verdict, file=sys.stderr, flush=True)
+                verdict = "invalid"
+            if verdict not in {"absent", "configured", "blocked", "invalid"}:
+                raise RuntimeRefused("Cloud configuration review did not return a recognized result.")
+            if cloud_policy_fingerprint(home) == starting:
+                self.cloud_review = (starting, verdict)
+                return self.cloud_review
+        raise RuntimeRefused("Cloud provider settings changed during review. Rescan Agents before activating Cloud.")
 
     def label(self):
         return f"{LABEL}={self.installation}"

@@ -1263,12 +1263,22 @@
       names[switchReview.evidence.switchFrom] + " will stop. Its Desktop and active work will disconnect.") +
       actions(primary("Confirm switch", () => openManagedDesktop(switchReview.role, switchReview.evidence, true), "check"),
         btn("Cancel", () => { switchReview = null; render(); }))) : "";
-    const stopping = stopReview ? section(heading("Stop " + names[stopReview.role],
+    const reviewAction = stopReview?.restart ? "Restart" : "Stop";
+    const stopping = stopReview ? section(heading(reviewAction + " " + names[stopReview.role],
       "Active Hermes work will stop and Desktop will disconnect. Files and model settings are kept.") +
-      actions(primary("Confirm stop", async () => {
-        const { role, reference } = stopReview;
+      actions(primary("Confirm " + reviewAction.toLowerCase(), async () => {
+        const { role, reference, restart } = stopReview;
         stopReview = null;
-        await api("managed/desktop/stop", { environment: role, reference });
+        let outcome = await api("managed/desktop/" + (restart ? "restart" : "stop"), { environment: role, reference });
+        const deadline = Date.now() + 185000;
+        while (outcome.status === "pending" && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          outcome = await api("desktop/result");
+        }
+        if (restart) {
+          toast(outcome.message || "Restart is still being verified. Check Agents before retrying.");
+        }
+        delete detailCache[sectionRoute()];
         await move(1, 0, role);
       }, "stop"), btn("Cancel", () => { stopReview = null; render(); }))) : "";
     return [
@@ -1279,10 +1289,11 @@
         section(msg(record?.paused
           ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
           : record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
-        (record?.stopReference && !record.paused ? actions(btn("Stop " + selected[1], () => {
-          stopReview = { role: selected[0], reference: record.stopReference };
+        (record?.stopReference && !record.paused ? actions(...[false, true].map(restart => btn(
+          (restart ? "Restart " : "Stop ") + selected[1], () => {
+          stopReview = { role: selected[0], reference: record.stopReference, restart };
           render();
-        }, "stop")) : "") +
+        }, restart ? "scan" : "stop"))) : "") +
         (record?.pausedWriterReference ? actions(reviewBtn("Review paused writer recovery", "managed", {
           operation: "recover-writer", reference: record.pausedWriterReference, environment: selected[0],
         }, "shield")) : "") +

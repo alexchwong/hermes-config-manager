@@ -152,7 +152,8 @@ browser_test --verify "$fixture/created"
 echo "PASS service identity drift revoked both stores until reviewed recovery"
 
 python3 tests/installed_maintenance.py --disposable
-HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop
+model_status=0
+HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop || model_status=$?
 browser_test --verify "$fixture/created"
 
 # Remove only the verified managed software, then reconnect to the same volumes.
@@ -173,3 +174,4 @@ printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3
 test ! -e "$protected/retained.json"
 browser_test --verify "$fixture/created"
 echo "PASS reviewed managed removal and reinstall preserved the original stored bytes and backups"
+exit "$model_status"

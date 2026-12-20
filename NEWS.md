@@ -1,5 +1,9 @@
 # Development
 
+- Add reviewed, exclusive Local and Cloud gateway launch and connect the verified official Linux Desktop package directly to the selected runtime.
+- Check effective Cloud provider settings and open the private Hermes model picker from Agents. Keep managed LM Studio and llmster approvals in Local.
+- Apply generation settings to the managed Local default agent and add an explicit route test.
+- Add reviewed managed software removal and reinstall using the retained homes, stores and backups.
 - Open Agents first. Add a File Browser tree and preview, root uploads and reviewed same-store moves.
 - Reserve managed LM Studio and llmster access for Local Hermes. Keep an owned daemon running when its API asks for authentication.
 
