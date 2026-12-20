@@ -290,8 +290,8 @@
     detailCache = {};
   }
   function sectionRoute() {
-    return tab === 1
-      ? "files/status?store=library&path="
+    return tab === 1 || (tab === 0 && group === 0 && (!focus || focus === "managed") && data.managedServiceInstalled)
+      ? managedStatusRoute
       : tab === 2
         ? "models"
         : tab === 3
@@ -344,6 +344,11 @@
     review = null;
     instance = 0;
     render();
+    if (tab === 0 && id === "managed" && data.managedServiceInstalled && !detailCache[managedStatusRoute]) {
+      void loadSection().then(() => {
+        if (tab === 0 && focus === "managed" && !review) render();
+      });
+    }
   }
   function show(next = "") {
     mode = next;
@@ -742,11 +747,18 @@
 
   function componentDetail(id) {
     if (id === "managed") {
+      const observed = detailCache[managedStatusRoute] || {};
+      const runtime = ["local", "cloud"].map(role => {
+        const row = observed.environments?.find(item => item.environment === role);
+        return row?.paused ? "Paused" : row?.running === true ? "Running" : row?.running === false ? "Stopped" : "Unknown";
+      }).join(" / ");
       return title("shield", "accent", "Managed Hermes", "One protected installation for Local and Cloud.") +
-        info(["HCM", esc(data.appVersion || "Unknown")],
-          ["Protected service", data.managedServiceInstalled ? "Installed" : "Missing"],
-          ["Official Linux Desktop", esc(data.desktopVersion || "Not verified")]) +
-        actions(btn("Open Agents", go(1), "people"), btn("Manage installation", go(1, 0, "cloud"), "sliders"),
+        info(["Local / Cloud", runtime], ["Official Linux Desktop", esc(data.desktopVersion || "Not verified")],
+          ["Protected service", esc(data.managedInstallation || (data.managedServiceInstalled ? "Installed" : "Missing"))],
+          ["Hermes Agent", esc(observed.agentVersion || "Unknown")], ["HCM", esc(data.appVersion || "Unknown")]) +
+        (data.hcmRestartRequired ? msg("Relaunch HCM to finish the package update.") : "") +
+        actions(primary("Versions and updates", go(1, 0, "cloud"), "sliders"),
+          !data.hcmRestartRequired ? btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update") : "",
           btn("Checks", go(3), "shield"));
     }
     if (["group", "linger", "legacy", "wsl", "connection", "keys", "helper"].includes(id)) return systemDetail(id);
@@ -1107,7 +1119,8 @@
   }
 
   let managedAgentRelease;
-  const desktopLaunches = new Set();
+  const managedStatusRoute = "files/status?store=library&path=";
+  const desktopLaunches = new Map();
   let desktopProblem = null;
   let switchReview = null;
   let stopReview = null;
@@ -1117,21 +1130,32 @@
       operation: "model-bind", environment: "local", reference: evidence.modelReference,
     }, async () => {
       const local = detailCache[sectionRoute()]?.environments?.find(record => record.environment === "local");
-      if (local?.actionReference && !local.switchReference && data.managedDesktop) await openManagedDesktop("local", local);
+      if (local?.actionReference && !local.switchReference && data.managedDesktop) openManagedDesktop("local", local);
     });
   }
 
-  async function openManagedDesktop(role, evidence = {}, switched = false) {
-    if (desktopLaunches.has(role)) return;
+  function openManagedDesktop(role, evidence = {}, switched = false) {
+    if (desktopLaunches.size) return;
     if (evidence.switchReference && !switched) {
-      switchReview = { role, evidence };
+      switchReview = { role, evidence, trigger: document.activeElement?.textContent.trim() };
       render();
       return;
     }
     switchReview = null;
     desktopProblem = null;
-    desktopLaunches.add(role);
+    desktopLaunches.set(role, "Checking the reviewed environment.");
     render();
+    void connectManagedDesktop(role, evidence, switched);
+  }
+
+  function desktopProgress(role, message) {
+    if (desktopLaunches.get(role) === message) return;
+    desktopLaunches.set(role, message);
+    const status = view.querySelector(`[data-desktop-progress="${role}"]`);
+    if (status) status.textContent = message;
+  }
+
+  async function connectManagedDesktop(role, evidence, switched) {
     try {
       const started = await api("managed/desktop", {
         environment: role,
@@ -1142,7 +1166,7 @@
         toast("Desktop is already open for " + (role === "local" ? "Local" : "Cloud") + " Hermes.");
         return;
       }
-      toast("Hermes Desktop is launching. Waiting for the verified gateway session.");
+      desktopProgress(role, "Launch requested. Waiting for the managed gateway.");
       const deadline = Date.now() + 180000;
       while (Date.now() < deadline) {
         const { status } = await api("managed/desktop/" + role);
@@ -1150,7 +1174,7 @@
           toast("Hermes Desktop connected to " + (role === "local" ? "Local" : "Cloud") + " Hermes.");
           return;
         }
-        if (status === "gateway-ready") setBusy("Gateway verified. Waiting for the official Desktop session…");
+        if (status === "gateway-ready") desktopProgress(role, "Gateway verified. Waiting for the official Desktop session.");
         if (["failed", "closed"].includes(status)) {
           throw Error("Hermes Desktop closed before connecting. Check the official package and display.");
         }
@@ -1162,10 +1186,10 @@
       if (opened) toast(error.message);
     } finally {
       desktopLaunches.delete(role);
-      if (tab === 1) {
-        delete detailCache[sectionRoute()];
+      delete detailCache[managedStatusRoute];
+      if (tab === 1 && !review && !stopReview) {
         await loadSection();
-        render();
+        if (tab === 1 && !review && !stopReview) render();
       }
     }
   }
@@ -1174,22 +1198,41 @@
     const { role, evidence } = switchReview;
     const destination = role === "local" ? "Local" : "Cloud";
     const source = evidence.switchFrom === "local" ? "Local" : "Cloud";
-    return `<section class="hc-card hc-switch-review" aria-label="Review environment switch">` +
-      heading("Switch to " + destination + " Hermes", "Save any work in " + source + " Hermes before switching.") +
-      info(["Stop", source + " Hermes"], ["Local model server", "Keep running"]) +
-      msg("Active Hermes requests and workers in " + source + " will stop.", "note") +
-      actions(primary("Confirm switch", () => openManagedDesktop(role, evidence, true), "check"),
-        btn("Cancel", () => {
-          switchReview = null;
-          render();
-          view.querySelector(`.hc-role-${role} .hc-role-launch`)?.focus();
-        })) + "</section>";
+    return `<dialog class="hc-card hc-switch-review hc-switch-${role}" aria-labelledby="hc-switch-title">` +
+      `<h2 id="hc-switch-title">Switch to ${destination} Hermes?</h2>` +
+      info(["Current session", source + " Hermes"], ["Local model server", "Will stay running"]) +
+      msg(`Save your work. HCM will stop ${source} Hermes and its workers before opening ${destination} Hermes.`, "note") +
+      actions(primary(`Stop ${source} and open ${destination}`, () => openManagedDesktop(role, evidence, true), "check"),
+        btn("Cancel", cancelSwitch, "", "hc-btn", "autofocus")) + "</dialog>";
+  }
+
+  function cancelSwitch() {
+    const { role, trigger } = switchReview;
+    switchReview = null;
+    render();
+    const controls = [...view.querySelectorAll(".hc-role-launch, .hc-master button[data-job]")];
+    const launch = controls.find(button => button.textContent.trim() === trigger);
+    (launch || view.querySelector(`.hc-role-${role} .hc-role-launch`))?.focus();
+  }
+
+  function showSwitchDialog() {
+    const dialog = view.querySelector(".hc-switch-review");
+    if (!dialog) return;
+    dialog.addEventListener("cancel", event => {
+      event.preventDefault();
+      cancelSwitch();
+    });
+    dialog.showModal();
   }
 
   function agentsHome(evidence) {
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
     const manage = btn("Manage", () => choose("cloud"), "sliders", "hc-link");
-    if (switchReview) return split("<h1>Agents</h1>", manage, "hc-head") + switchConfirmation();
+    if (evidence.error && data.managedServiceInstalled) {
+      return split("<h1>Agents</h1>", manage, "hc-head") + section(
+        heading("Protected service status is unavailable", "Rescan before launching or review the existing installation in Manage.") +
+        msg(evidence.error, "note") + actions(btn("Rescan", scan, "scan")));
+    }
     if (!evidence.incident && (!evidence.environments?.length || !data.managedDesktop || data.x11IsolationRequired)) {
       const verified = !!evidence.reference;
       const setup = data.managedServiceInstalled ? "Check installation" : "Review installation";
@@ -1237,22 +1280,35 @@
         !evidence.incident && !evidence.modelEnvironment && !!evidence.modelReference && !record.launchReason?.includes("migration");
       const starting = desktopLaunches.has(role);
       const disconnected = desktopProblem?.role === role && record.running && !record.desktopConnected;
-      const label = starting ? "Starting…" : record.desktopConnected ? "Show session" : disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
+      const providerInput = { operation: "cloud-provider", environment: "cloud", reference: record.providerReference };
+      const providerRepair = record.providerReference && ["blocked", "invalid"].includes(record.providerState);
+      const recover = record.paused && record.pausedWriterReference;
+      const incident = !!evidence.incident;
+      const label = starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
+        providerRepair ? "Configure provider" : record.desktopConnected ? "Show session" :
+          disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
       const state = evidence.incident ? "Incident" : starting ? "Starting" : record.desktopConnected ? "Already open" :
-        record.paused ? "Paused" : disconnected ? "Disconnected" :
+        record.paused ? "Paused" : disconnected ? "Disconnected" : record.providerState === "blocked" ? "Provider blocked" :
+        record.providerState === "invalid" ? "Settings unreadable" :
         record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
-      const provider = record.providerReference && !evidence.incident
-        ? btn("Configure provider", () => preview("Configure provider", "managed", {
-          operation: "cloud-provider", environment: "cloud", reference: record.providerReference,
-        }), "terminal", "hc-link") : "";
+      const configure = () => preview("Configure provider", "managed", providerInput);
+      const provider = record.providerReference && !incident && !providerRepair
+        ? btn("Configure provider", configure, "terminal", "hc-link") : "";
+      const activate = incident ? () => choose(role) : recover ? () => preview("Recover paused writer", "managed", {
+        operation: "recover-writer", reference: recover, environment: role,
+      }) : providerRepair ? configure : () => record.desktopConnected
+        ? toast(name + " is already open. Switch to its Desktop window.")
+        : needsApproval ? reviewLocalLaunch(evidence) : openManagedDesktop(role, record);
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
           status(state, ready ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
-        (record.launchReason ? desc(record.launchReason) : "") +
-        actions(btn(label, () => record.desktopConnected
-          ? toast(name + " is already open. Switch to its Desktop window.") : needsApproval ? reviewLocalLaunch(evidence) : openManagedDesktop(role, record),
-        "play", "hc-btn hc-primary hc-role-launch", !starting && (ready || record.desktopConnected || needsApproval) ? "" : "disabled")) +
+        (record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
+          ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
+            ? desc("Provider configured. Connectivity unverified.") : "") +
+        actions(btn(label, activate, incident || recover ? "shield" : providerRepair ? "terminal" : "play",
+          "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && (incident || recover || providerRepair || ready || record.desktopConnected || needsApproval) ? "" : "disabled")) +
+        (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
           local ? btn("Model settings", go(2), "sliders", "hc-link") : provider) + "</section>";
     });
@@ -1266,7 +1322,7 @@
         ? primary("Open " + names[prior.environment], () => openManagedDesktop(prior.environment, prior), "play") : "",
       btn("View Checks", go(3), "shield"), btn("Dismiss", () => { desktopProblem = null; render(); }))) : "";
     return split("<h1>Agents</h1>", manage, "hc-head") +
-      `<div class="hc-role-cards">${cards.join("")}</div>` + msg(notice) + recovery;
+      `<div class="hc-role-cards">${cards.join("")}</div>` + msg(notice) + recovery + (switchReview ? switchConfirmation() : "");
   }
 
   function agents() {
@@ -1285,9 +1341,11 @@
           observed?.modelReady ? "Model ready" : "Setup required";
       const launch = (data.managedDesktop && observed?.actionReference && !evidence.incident
         ? actions(btn((observed.running ? "Open " : "Launch ") + name,
-          () => openManagedDesktop(role, observed), "desktop", role === "local" ? "hc-primary" : "hc-blue")) : "");
+          () => openManagedDesktop(role, observed), "desktop", role === "local" ? "hc-primary" : "hc-blue",
+          desktopLaunches.size ? "disabled" : "")) : "");
       return section(item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn", readiness) +
         (observed?.launchReason ? desc(observed.launchReason) : "") + launch +
+        (desktopLaunches.has(role) ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         (role === "cloud" && observed?.providerReference ? actions(reviewBtn("Configure provider", "managed", {
           operation: "cloud-provider", environment: "cloud", reference: observed.providerReference,
         }, "wrench")) : ""));
@@ -2810,6 +2868,7 @@
       view.innerHTML = header + notice + '<section class="hc-agents-home" aria-label="Agents overview">' +
         agentsHome(detailCache[sectionRoute()] || {}) + '<div class="hc-error" role="alert"></div>' +
         '<div class="hc-progress" role="status"></div></section>';
+      showSwitchDialog();
       return;
     }
     const name = tab === 2 ? "Model source" : tabs[tab];
@@ -2830,6 +2889,7 @@
         if (!el.closest(".hc-detail")) el.disabled = true;
     syncGenerationSliders();
     if (review || opened || result) window.scrollTo(0, 0);
+    showSwitchDialog();
   }
   view.addEventListener("click", (event) => {
     const el = event.target.closest("button[data-job]");

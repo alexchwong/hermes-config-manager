@@ -282,7 +282,23 @@ body {
   padding: clamp(14px, 2vw, 22px);
 }
 #hcm-studio .hc-switch-review {
-  max-width: 610px;
+  position: fixed;
+  width: min(490px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  color: var(--ink);
+}
+#hcm-studio .hc-switch-review:not([open]) {
+  display: none;
+}
+#hcm-studio .hc-switch-review::backdrop {
+  background: rgb(15 34 45 / 46%);
+}
+#hcm-studio .hc-switch-review .hc-actions {
+  justify-content: start;
+}
+#hcm-studio .hc-switch-review .hc-actions > .hc-btn.hc-primary {
+  flex: 0 1 auto;
 }
 #hcm-studio .hc-role-card .hc-stat {
   border-radius: 999px;
@@ -300,7 +316,7 @@ body {
   min-height: 48px;
   font-size: 15px;
 }
-#hcm-studio .hc-role-cloud .hc-role-launch {
+#hcm-studio :is(.hc-role-cloud .hc-role-launch, .hc-switch-cloud .hc-primary) {
   --solid: light-dark(#2555c7, #97baff);
   --contrast: light-dark(white, #12234b);
 }

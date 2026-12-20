@@ -21,6 +21,24 @@ def component(paths, status=None, **fields):
     return {"paths": paths, "status": status or ("Installed" if paths else "Not detected"), **fields}
 
 
+def managed_installation():
+    from hcm.managed_service import CODE, UNIT_PATH
+
+    markers = []
+    for path, expected in ((UNIT_PATH, stat.S_ISREG), (CODE, stat.S_ISDIR)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            markers.append(False)
+        except OSError:
+            return "Review required"
+        else:
+            if not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                return "Review required"
+            markers.append(True)
+    return "Installed" if all(markers) else "Review required" if any(markers) else "Missing"
+
+
 def unit_details(home, names, user, *, loads=None):
     manager = ["/usr/bin/systemctl"] + (["--user"] if user else [])
     if loads is not None:

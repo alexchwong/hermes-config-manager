@@ -57,6 +57,14 @@ class LocalServer(ThreadingHTTPServer):
         self.desktop = desktop
         self.desktop_processes = {}
         self.file_client = managed_files.FileClient(state)
+        self.restart_required = False
+        source = Path(__file__).resolve().parent
+        self.app_version = (source.parent / "VERSION").read_text().strip()
+        self.assets = {path: ((source / name).read_bytes(), mime) for path, name, mime in (
+            ("/", "index.html", "text/html"), ("/app.js", "app.js", "text/javascript"),
+            ("/style.css", "style.css", "text/css"),
+        )}
+        self.windows_helper = (source.parent / "hermes-config-manager-windows.ps1").read_bytes() if "WSL2" in platform else None
         super().__init__(("127.0.0.1", 0), Handler)
         self.authority = f"127.0.0.1:{self.server_port}"
 
@@ -139,14 +147,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/files/"):
             self.file_browser()
             return
-        assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-                  "/style.css": ("style.css", "text/css")}
-        if self.path in assets:
-            filename, mime = assets[self.path]
-            self.reply(200, Path(__file__).with_name(filename).read_bytes(), mime + "; charset=utf-8")
-        elif self.path == "/hermes-config-manager-windows.ps1" and "WSL2" in self.server.platform:
-            path = Path(__file__).resolve().parent.parent / "hermes-config-manager-windows.ps1"
-            self.reply(200, path.read_bytes(), "application/octet-stream")
+        if self.path in self.server.assets:
+            data, mime = self.server.assets[self.path]
+            self.reply(200, data, mime + "; charset=utf-8")
+        elif self.path == "/hermes-config-manager-windows.ps1" and self.server.windows_helper is not None:
+            self.reply(200, self.server.windows_helper, "application/octet-stream")
         elif self.path in ("/api/managed/result", "/api/docker/result", "/api/wsl/result", "/api/wsl-restore/result",
                            "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result", "/api/docker-remove/result", "/api/ssh-remove/result", "/api/legacy-model-migrate/result", "/api/legacy-gateway-migrate/result"):
             job = self.server.popup
@@ -161,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
                              "remainingCount": len(result.get("remaining", initial_steps))})
-        elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result", "/api/desktop/result"):
+        elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result", "/api/desktop/result", "/api/hcm-update/result"):
             job = self.server.vendor_job
             if job is None:
                 self.reply(404, {"error": "No user operation started in this session. Rescan the affected components before repeating the operation."})
@@ -249,9 +254,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/overview":
             from hcm.confinement import private_text
             from hcm.desktop_client import BWRAP, XEPHYR, installed_version, wayland_socket
-            from hcm.managed_service import UNIT_PATH
             state = self.server.workspace.state
             desktop_version = installed_version(state)
+            managed_installation = inventory.managed_installation()
             retained = None
             try:
                 marker = json.loads(private_text(state / "managed-retained.json", 128)).get("status")
@@ -261,13 +266,15 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             self.reply(200, {
                 "platform": self.server.platform,
-                "appVersion": (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip(),
+                "appVersion": self.server.app_version,
+                "hcmRestartRequired": self.server.restart_required,
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
                 "clientIsolation": os.access(BWRAP, os.X_OK),
                 "x11IsolationRequired": bool(os.environ.get("DISPLAY") and wayland_socket(os.environ) is None
                                              and not os.access(XEPHYR, os.X_OK)),
-                "managedServiceInstalled": UNIT_PATH.is_file(),
+                "managedServiceInstalled": managed_installation != "Missing",
+                "managedInstallation": managed_installation,
                 "managedRetained": retained,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
                 "defaultPath": str(self.server.workspace.home / "hermes-work"),
@@ -279,6 +286,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed(api=True):
             self.reply(403, {"error": "Request refused. Reopen the private launch URL from the running HCM terminal."})
+            return
+        if self.server.restart_required:
+            self.reply(409, {"error": "HCM was updated. Relaunch it from its standard installation path before making changes."})
             return
         if self.path.startswith("/api/files/"):
             self.file_browser()
@@ -372,6 +382,46 @@ class Handler(BaseHTTPRequestHandler):
                     except (OSError, ValueError):
                         pass
                 self.reply(202, {"status": "launching"})
+            elif self.path in ("/api/hcm-update/plan", "/api/hcm-update/apply"):
+                from hcm import application_update
+
+                state, home = self.server.workspace.state, self.server.workspace.home
+                if self.path.endswith("/plan"):
+                    if request:
+                        raise ValueError("Review the official HCM release and current installation.")
+                    path = application_update.target(home)
+                    installed = self.server.app_version
+                    try:
+                        package = application_update.release()
+                    except (OSError, ValueError, HTTPException, KeyError, TypeError):
+                        raise ValueError("No verified HCM release is available. Check again after a stable release is published.") from None
+                    current = installed.removesuffix("-dev")
+                    comparison = versions.comparison("hermes", current, package["version"])
+                    if comparison != "Newer version available" and not (installed.endswith("-dev") and current == package["version"]):
+                        raise ValueError("No compatible newer HCM package was found for the current installation.")
+                    plan = {"release": package, "identity": application_update.identity(path), "target": str(path),
+                            "effect": "Install the reviewed HCM package and keep the previous directory. Relaunch HCM after installation.",
+                            "settings": [f"{installed} → {package['version']}", "SHA-256 " + package["sha256"]]}
+                    code = code_for(plan)
+                    self.server.plans.clear()
+                    self.server.plans["hcm-update"] = (code, plan)
+                    self.reply(200, {"code": code, **plan})
+                else:
+                    approved = self.server.plans.get("hcm-update")
+                    if not approved or approved[0] != request.get("code"):
+                        raise ValueError("Review the official HCM package before confirming its update.")
+                    code, plan = self.server.plans.pop("hcm-update")
+                    pending = state / f"service-{code}.json"
+                    write_record(pending, {"status": "pending", "message": "Verifying the official HCM package."})
+
+                    def apply_hcm_update():
+                        self.server.restart_required = application_update.install(home, plan, pending)
+
+                    worker = threading.Thread(target=apply_hcm_update)
+                    self.server.vendor_job = (worker, pending)
+                    self.server.restart_required = True
+                    worker.start()
+                    self.reply(202, {"status": "pending"})
             elif self.path in ("/api/desktop/plan", "/api/desktop/apply"):
                 from hcm.desktop_client import install_package, installed_version
                 state = self.server.workspace.state
