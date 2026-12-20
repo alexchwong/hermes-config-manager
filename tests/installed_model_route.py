@@ -438,7 +438,19 @@ def real_linux_route(source, pid, model):
     executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
     binding(owner, source, 1234, pid, executable, model=model, token=token, start=False)
     try:
-        activate_role(owner, "local", test=True)
+        try:
+            activate_role(owner, "local", test=True)
+        except subprocess.CalledProcessError:
+            # Capture the synthetic test's actual Agent response without printing bearer tokens.
+            activate_role(owner, "local")
+            identity = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
+            result = subprocess.run([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "exec", identity,
+                                     managed_runtime.GATEWAY, "--oneshot", "Respond with exactly OK."],
+                                    timeout=65, capture_output=True, text=True)
+            print(f"Pinned Agent diagnostic for {source}, exit {result.returncode}, output {result.stdout[:1024]!r}", flush=True)
+            if result.returncode and result.stderr:
+                print(f"Pinned Agent failure diagnostic: {result.stderr[:1024]!r}", flush=True)
+            raise
     finally:
         subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
                        check=True, timeout=220)

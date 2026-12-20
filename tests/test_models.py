@@ -127,6 +127,22 @@ class ModelTuningTest(unittest.TestCase):
                     ["start", models.SERVICE], ["start", models.TIMER],
                 ])
 
+    def test_service_start_requires_listener_evidence_after_systemd_returns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            result = home / "result.json"
+            plan = {"action": "start", "entry": {"source": "native", "model": "fixture"},
+                    "argv": [[*models.USER_SYSTEMCTL, "start", models.SERVICE, models.TIMER]]}
+            with (patch.object(models, "preview", return_value=plan), patch.object(models, "call"),
+                  patch.object(models, "cli", return_value="/verified/lms"), patch.object(models, "verify_managed_units"),
+                  patch.object(models, "managed_listener_health", return_value="unreachable"),
+                  patch.object(models.subprocess, "run") as run):
+                models.apply(home, home, "Ubuntu", plan, result)
+            self.assertEqual(json.loads(result.read_text())["status"], "failed")
+            self.assertIn("listener did not stay available", result.read_text())
+            run.assert_called_once_with([*models.USER_SYSTEMCTL, "disable", "--now", models.TIMER, models.SERVICE],
+                                        timeout=40, capture_output=True)
+
     @unittest.skipUnless(safe_load, "Preserving YAML parser unavailable")
     def test_generation_route_preserves_other_providers_and_resets_to_builtin(self):
         raw = "# profile\nmodel:\n  default: old\nproviders:\n  other: {base_url: 'https://example.test/v1'} # keep\nterminal: {}\n"

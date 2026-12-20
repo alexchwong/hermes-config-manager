@@ -27,6 +27,7 @@ MODEL_KEY = "qwen2.5-1.5b-instruct"
 REPO = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
 FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 PORT = 1234
+PINNED_FAILURES = []
 
 
 @contextmanager
@@ -80,8 +81,10 @@ def verify_hcm_route(token, source="lmstudio", model=MODEL):
     exercise_protected_channel(source, pid, PORT, model, token, digest if source == "lmstudio" else None)
     if os.environ.get("HCM_QUALIFY_PINNED_VENDOR") == "1" and model == MODEL:
         installed_route = Path(__file__).with_name("installed_model_route.py").resolve()
-        subprocess.run(["sudo", "-n", "/usr/bin/python3", installed_route, "--disposable-linux-vendor",
-                        source, str(pid), model], text=True, input=token, check=True, timeout=450)
+        outcome = subprocess.run(["sudo", "-n", "/usr/bin/python3", installed_route, "--disposable-linux-vendor",
+                                  source, str(pid), model], text=True, input=token, check=False, timeout=450)
+        if outcome.returncode:
+            PINNED_FAILURES.append(source)
 
 
 def exercise(package, home):
@@ -281,3 +284,4 @@ if __name__ == "__main__":
         token = exercise(package, home if args.headless else directory / "home")
         if args.headless:
             check_headless(home, token)
+        assert not PINNED_FAILURES, "Installed pinned Agent test failed for " + ", ".join(PINNED_FAILURES)
