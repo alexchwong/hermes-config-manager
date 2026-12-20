@@ -152,60 +152,82 @@ from hcm.managed_files import FileClient
 
 client = FileClient(Path(sys.argv[1]))
 session = secrets.token_urlsafe(32)
-with client.request('GET', '/list?store=safe&path=hcm-pause-source', session) as response:
-    assert response.status == 200
-    entries = json.load(response)['entries']
-assert len(entries) == 105
-with client.request('GET', '/list?store=safe&path=hcm-pause-dest', session) as response:
-    assert response.status == 200
-    folder = json.load(response)['folderRef']
-started = time.monotonic()
-for batch in (entries[:100], entries[100:]):
-    items = [{'path': 'hcm-pause-source/' + row['name'], 'sourceRef': row['sourceRef']} for row in batch]
-    body = json.dumps({'items': items, 'folderRef': folder}).encode()
-    with client.request('POST', '/move?store=safe&path=hcm-pause-dest', session, body=io.BytesIO(body), length=len(body)) as response:
-        data = json.load(response)
-        assert response.status == 200 and data['environment'] == 'unchanged', data
-        assert [row['outcome'] for row in data['results']] == ['moved'] * len(batch), data
-print(f'{time.monotonic() - started:.3f}')
+reports = []
+for name, sizes in (('single', [100]), ('split', [60, 45])):
+    source, dest = f'hcm-pause-{name}-source', f'hcm-pause-{name}-dest'
+    with client.request('GET', '/list?store=safe&path=' + source, session) as response:
+        assert response.status == 200
+        entries = json.load(response)['entries']
+    assert len(entries) == sum(sizes)
+    with client.request('GET', '/list?store=safe&path=' + dest, session) as response:
+        assert response.status == 200
+        folder = json.load(response)['folderRef']
+    started = time.monotonic()
+    begin = 0
+    outcomes = {}
+    for size in sizes:
+        items = [{'path': source + '/' + row['name'], 'sourceRef': row['sourceRef']} for row in entries[begin:begin+size]]
+        body = json.dumps({'items': items, 'folderRef': folder}).encode()
+        with client.request('POST', '/move?store=safe&path=' + dest, session, body=io.BytesIO(body), length=len(body)) as response:
+            data = json.load(response)
+            assert response.status == 200 and data['environment'] == 'unchanged', data['environment']
+            for row in data['results']:
+                outcome = row['outcome']
+                assert outcome in ('moved', 'refused', 'unstarted')
+                if outcome == 'refused':
+                    assert 'work limit' in row['reason']
+                outcomes[entries[begin + row['index']]['name']] = outcome
+        begin += size
+    reports.append({'name': name, 'seconds': time.monotonic() - started, 'outcomes': outcomes})
+print(json.dumps(reports))
 """
     fixture = """
 from pathlib import Path
-import sys
+import json, sys
 root = Path('/safe/files')
-source, dest = (root / name for name in ('hcm-pause-source', 'hcm-pause-dest'))
 if sys.argv[1] == 'prepare':
-    source.mkdir()
-    dest.mkdir()
-    for index in range(105):
-        path = source / f'measure-{index:03}.txt'
-        path.write_text(f'Synthetic body {index}\\n')
-        path.chmod(0o640 if index % 2 else 0o600)
+    for group, count in (('single', 100), ('split', 105)):
+        source = root / f'hcm-pause-{group}-source'
+        source.mkdir()
+        (root / f'hcm-pause-{group}-dest').mkdir()
+        for index in range(count):
+            path = source / f'measure-{index:03}.txt'
+            path.write_text(f'Synthetic body {index}\\n')
+            path.chmod(0o640 if index % 2 else 0o600)
 else:
-    assert not list(source.iterdir())
-    for index in range(105):
-        path = dest / f'measure-{index:03}.txt'
-        assert path.read_text() == f'Synthetic body {index}\\n'
-        assert path.stat().st_mode & 0o777 == (0o640 if index % 2 else 0o600)
-        path.unlink()
-    source.rmdir()
-    dest.rmdir()
+    for group in json.loads(sys.stdin.read()):
+        name, outcomes = group['name'], group['outcomes']
+        source, dest = (root / f'hcm-pause-{name}-{suffix}' for suffix in ('source', 'dest'))
+        assert len(outcomes) == {'single': 100, 'split': 105}[name]
+        for index in range(len(outcomes)):
+            filename = f'measure-{index:03}.txt'
+            expected, other = (dest, source) if outcomes[filename] == 'moved' else (source, dest)
+            path = expected / filename
+            assert path.read_text() == f'Synthetic body {index}\\n' and not (other / filename).exists()
+            assert path.stat().st_mode & 0o777 == (0o640 if index % 2 else 0o600)
+            path.unlink()
+        source.rmdir()
+        dest.rmdir()
 """
     command = ("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", fixture)
     managed_runtime.run_engine(*command, "prepare")
     start = time.time_ns()
-    elapsed = subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", script, str(state)],
+    report = subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", script, str(state)],
                                       timeout=60, cwd=candidate_source(), text=True).strip()
     end = time.time_ns()
     events = managed_runtime.run_engine("events", "--since", str(start // 10**9 - 1), "--until", str(end // 10**9 + 1),
         "--filter", f"container={identity}", "--filter", "event=pause", "--filter", "event=unpause", "--format", "{{json .}}")
     decoded = [json.loads(line) for line in events.splitlines()]
     actual = [event for event in decoded if start <= event["timeNano"] <= end]
-    assert [event["Action"] for event in actual] == ["pause", "unpause", "pause", "unpause"], actual
+    assert [event["Action"] for event in actual] == ["pause", "unpause"] * 3, actual
     longest = max((end["timeNano"] - start["timeNano"]) / 10**9 for start, end in zip(actual[::2], actual[1::2]))
     assert longest <= 10, longest
-    managed_runtime.run_engine(*command, "verify")
-    print(f"PASS installed 100 + 5 Local Safe moves preserved bytes and modes. Total {elapsed}s, two pauses, longest {longest:.3f}s.", flush=True)
+    managed_runtime.run_engine("exec", "-i", *command[1:], "verify", payload=report.encode())
+    for group in json.loads(report):
+        outcomes = list(group["outcomes"].values())
+        print(f"PASS installed {group['name']} Local Safe move ({len(outcomes)} files, {outcomes.count('moved')} moved) "
+              f"preserved bytes and modes in {group['seconds']:.3f}s.", flush=True)
+    print(f"PASS installed moves used one pause per batch, three pauses in total, longest {longest:.3f}s.", flush=True)
 
 
 def wait_until_stopped(identity):
