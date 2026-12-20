@@ -103,10 +103,19 @@ def exercise(package, home):
             auth = page.get_by_text(re.compile(r"^Require Authentication", re.I)).first
         auth.click(timeout=10_000)
         control(page, r"^Manage (?:API )?Tokens$").click(timeout=10_000)
-        control(page, r"^Create (?:API )?Token$").click(timeout=10_000)
-        page.get_by_role("textbox").last.fill("HCM qualification", timeout=10_000)
-        control(page, r"^Create(?: Token)?$").click(timeout=10_000)
-        control(page, r"^Copy(?: Token)?$").click(timeout=10_000)
+        token_action = r"^(?:Create|Generate|Add|New) (?:an? )?(?:API )?Token(?:…|\.\.\.)?$"
+        try:
+            dialogs = page.get_by_role("dialog")
+            control(dialogs.last if dialogs.count() else page, token_action).click(timeout=10_000)
+            form = dialogs.last if dialogs.count() else page
+            form.get_by_role("textbox").last.fill("HCM qualification", timeout=10_000)
+        except Error as error:
+            labels = page.locator("button, [role=button]").evaluate_all(
+                "buttons => buttons.slice(-40).map(b => (b.getAttribute('aria-label') || b.title || b.innerText).trim()).filter(Boolean)")
+            print("LM Studio token setup controls:", labels, flush=True)
+            raise AssertionError("The token creation prompt could not be reached.") from error
+        control(form, r"^(?:Create|Generate)(?: (?:API )?Token)?$").click(timeout=10_000)
+        control(page, r"^Copy(?: (?:API )?Token)?$").click(timeout=10_000)
         token = subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], text=True, timeout=10).strip()
         assert re.fullmatch(r"[A-Za-z0-9_.~-]{20,250}", token), "The official app did not create an API token."
 
@@ -134,7 +143,7 @@ def exercise(package, home):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=sys.argv[1]) as staged:
+    with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=sys.argv[1], ignore_cleanup_errors=True) as staged:
         directory = Path(staged)
         package = verify_package(directory)
         exercise(package, directory / "home")

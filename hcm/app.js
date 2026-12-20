@@ -1241,13 +1241,36 @@
   }
 
   function showSwitchDialog() {
-    const dialog = view.querySelector(".hc-switch-review");
+    const dialog = view.querySelector(".hc-switch-review, .hc-switch-recovery");
     if (!dialog) return;
     dialog.addEventListener("cancel", event => {
       event.preventDefault();
-      cancelSwitch();
+      if (switchReview) cancelSwitch();
+      else dismissDesktopProblem();
     });
     dialog.showModal();
+  }
+
+  function dismissDesktopProblem() {
+    desktopProblem = null;
+    render();
+  }
+
+  function switchRecovery(evidence) {
+    if (!desktopProblem?.prior || switchReview) return "";
+    const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
+    const previous = evidence.environments?.find(record => record.environment === desktopProblem.prior);
+    const target = evidence.environments?.find(record => record.environment === desktopProblem.role);
+    const state = (record) => record?.paused ? "Paused" : record?.running === true ? "Running" :
+      record?.running === false ? "Stopped" : "Unverified";
+    const canReopen = previous?.running === false && target?.running === false && previous.actionReference && !evidence.incident;
+    return `<dialog class="hc-card hc-switch-review hc-switch-recovery" aria-labelledby="hc-switch-recovery-title">` +
+      `<h2 id="hc-switch-recovery-title">${names[desktopProblem.role]} could not open</h2>` +
+      info([names[desktopProblem.prior], state(previous)], [names[desktopProblem.role] + " gateway", state(target)],
+        ["Local model service", "Unchanged by the switch"]) +
+      msg(desktopProblem.message, "note") + actions(
+        canReopen ? primary("Open " + names[previous.environment], () => openManagedDesktop(previous.environment, previous), "play") : "",
+        btn("View Checks", go(3), "shield"), btn("Close", dismissDesktopProblem, "", "hc-btn", "autofocus")) + "</dialog>";
   }
 
   function agentsHome(evidence) {
@@ -1347,11 +1370,8 @@
       : active?.desktopConnected ? `${names[active.environment]} is running. Desktop is already open. Switch to its window to continue.`
       : active?.running ? `${names[active.environment]} is running. Open it to reconnect Desktop.`
       : "Choose one environment. Confirm a switch before HCM stops the current session.";
-    const prior = evidence.environments.find(record => record.environment === desktopProblem?.prior);
-    const recovery = desktopProblem ? section(heading(names[desktopProblem.role] + " Desktop could not connect", desktopProblem.message) +
-      actions(prior?.actionReference && !prior.switchReference && !evidence.incident
-        ? primary("Open " + names[prior.environment], () => openManagedDesktop(prior.environment, prior), "play") : "",
-      btn("View Checks", go(3), "shield"), btn("Dismiss", () => { desktopProblem = null; render(); }))) : "";
+    const recovery = desktopProblem && !desktopProblem.prior ? section(heading(names[desktopProblem.role] + " Desktop could not connect", desktopProblem.message) +
+      actions(btn("View Checks", go(3), "shield"), btn("Dismiss", dismissDesktopProblem))) : "";
     return split("<h1>Agents</h1>", manage, "hc-head") +
       `<div class="hc-role-cards">${cards.join("")}</div>` + msg(notice) + recovery + (switchReview ? switchConfirmation() : "");
   }
@@ -2898,7 +2918,7 @@
     if (tab === 1 && !opened && !review && !stopReview) {
       view.innerHTML = header + notice + '<section class="hc-agents-home" aria-label="Agents overview">' +
         agentsHome(detailCache[sectionRoute()] || {}) + '<div class="hc-error" role="alert"></div>' +
-        '<div class="hc-progress" role="status"></div></section>';
+        '<div class="hc-progress" role="status"></div></section>' + switchRecovery(detailCache[managedStatusRoute] || {});
       showSwitchDialog();
       return;
     }
@@ -2914,7 +2934,7 @@
         `<div class="hc-row"><span class="hc-indicator"></span>${data.managedServiceInstalled ? "Protected service installed" : "Managed setup required"}</div>`,
         btn("Rescan", scan, "scan", "hc-link"),
         "hc-footer",
-      );
+      ) + (tab === 1 && !review && !stopReview ? switchRecovery(detailCache[managedStatusRoute] || {}) : "");
     if (review)
       for (const el of view.querySelectorAll("button,input,select,textarea"))
         if (!el.closest(".hc-detail")) el.disabled = true;
