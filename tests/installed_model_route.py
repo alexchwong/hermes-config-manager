@@ -517,13 +517,23 @@ def main():
         raise desktop_error
 
 
-def windows_route(owner, source, port):
+def windows_route(owner, source, port, *, real):
     pairing = sys.stdin.readline().strip()
     assert pairing and source in {"windows-llmster", "windows-lmstudio"}
     boundary = managed_guard.private_record(STATE / "boundary.json")
-    binding(owner, source, port, pairing=pairing)
+    if real:
+        from hcm.vendor_model import valid_vendor_token
+        token = sys.stdin.readline(514).strip()
+        assert valid_vendor_token(token)
+        binding(owner, source, port, pairing=pairing, token=token, model="hcm-qwen", start=False)
+    else:
+        binding(owner, source, port, pairing=pairing)
     try:
-        confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")
+        if real:
+            activate_role(owner, "local", test=True)
+            print(f"PASS installed WSL pinned Agent generated through real authenticated {source}", flush=True)
+        else:
+            confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")
     finally:
         subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
@@ -573,8 +583,8 @@ finally:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "--disposable-windows" and os.geteuid() == 0:
-        windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    if len(sys.argv) == 5 and sys.argv[1] in ("--disposable-windows", "--real-windows") and os.geteuid() == 0:
+        windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], int(sys.argv[4]), real=sys.argv[1] == "--real-windows")
     elif len(sys.argv) == 5 and sys.argv[1] == "--disposable-linux-vendor" and os.geteuid() == 0:
         real_linux_route(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     else:

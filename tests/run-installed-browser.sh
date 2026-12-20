@@ -7,7 +7,7 @@ if [ "$(id -u)" != 0 ] || [ "${1:-}" != --disposable ]; then
     exit 2
 fi
 case ${2:-} in
-    "") after_reboot=false ;;
+    ""|--install-only) after_reboot=false ;;
     --after-reboot) after_reboot=true ;;
     *) echo "Unknown test mode." >&2; exit 2 ;;
 esac
@@ -77,6 +77,10 @@ fi
 if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
     echo "The ordinary owner unexpectedly has engine access." >&2
     exit 1
+fi
+# A dedicated vendor job uses the same clean package installation and owner.
+if [ "${2:-}" = --install-only ]; then
+    exit 0
 fi
 umask 077
 start_browser() {

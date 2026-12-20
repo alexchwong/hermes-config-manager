@@ -35,7 +35,8 @@ if ($Vendor -eq 'studio') {
     }
     if (!$ready) { throw "LM Studio model service unavailable after startup. $status" }
 }
-& $lms load qwen2.5-1.5b-instruct --identifier hcm-qwen --context-length 2048 --gpu off --yes
+$context = if ($env:HCM_REAL_WINDOWS_WSL -eq '1') { 16384 } else { 2048 }
+& $lms load qwen2.5-1.5b-instruct --identifier hcm-qwen --context-length $context --gpu off --yes
 & $lms server start --bind 127.0.0.1 --port 1234
 $body = @{ model='hcm-qwen'; messages=@(@{role='user'; content='What is two plus two?'}); max_tokens=24 } | ConvertTo-Json -Depth 4
 $result = Invoke-RestMethod http://127.0.0.1:1234/v1/chat/completions -Method Post -ContentType application/json -Body $body -TimeoutSec 120

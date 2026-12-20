@@ -12,6 +12,7 @@ concurrency:
       (contains(github.event.head_commit.message, '[qualify native boundary]') ||
        contains(github.event.head_commit.message, '[qualify Windows studio]') ||
        contains(github.event.head_commit.message, '[qualify Windows vendors]') ||
+       contains(github.event.head_commit.message, '[qualify real WSL vendors]') ||
        contains(github.event.head_commit.message, '[qualify wsl browser]') ||
        contains(github.event.head_commit.message, '[qualify ubuntu browser]') ||
        contains(github.event.head_commit.message, '[qualify installed browser]') ||
@@ -303,7 +304,7 @@ jobs:
           path: ${{ runner.temp }}/hcm-official-desktop.png
           if-no-files-found: ignore
   installed-browser-wsl:
-    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]'))
+    if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]') || contains(github.event.head_commit.message, '[qualify real WSL vendors]'))
     runs-on: windows-2025
     timeout-minutes: 35
     defaults:
@@ -349,7 +350,16 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:WSLENV = (@($env:WSLENV, 'HCM_RELEASE_API_TOKEN/u') | Where-Object { $_ }) -join ':'
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
+      - name: Exercise real Windows models through the packaged WSL2 service
+        if: contains(github.event.head_commit.message, '[qualify real WSL vendors]')
+        env:
+          HCM_REAL_WINDOWS_WSL: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec bash tests/run-installed-browser.sh --disposable --install-only
+          ./tests/windows-vendor.ps1 -Vendor studio
       - name: Test the packaged File Browser and Desktop inside WSL2 Ubuntu
+        if: ${{ !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $desktop = @()
@@ -367,18 +377,20 @@ jobs:
           }
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
       - name: Stop the WSL2 distro and shut down its VM
+        if: ${{ !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
         timeout-minutes: 2
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --terminate Ubuntu-24.04
           wsl.exe --shutdown
       - name: Read the original test files after a new WSL2 boot
+        if: ${{ !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
         timeout-minutes: 3
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
       - name: Route contained WSL inference to a paired native Windows fixture
-        if: ${{ !cancelled() && steps.wsl-setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.wsl-setup.outcome == 'success' && !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
         timeout-minutes: 9
         shell: powershell
         run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
