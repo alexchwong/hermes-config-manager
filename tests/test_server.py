@@ -154,13 +154,16 @@ class LocalSessionTest(unittest.TestCase):
         state = self.server.workspace.state
         record = state / ("privilege-" + "c" * 64 + ".json")
         record.write_text(json.dumps({"status": "failed", "message": "synthetic-private-value",
+                                      "plan": {"kind": "managed", "operation": "restore", "environment": "synthetic-private-role"},
                                       "completed": [["synthetic-private-argument"]], "remaining": [["other"]]}))
         record.chmod(0o600)
         self.assertEqual(self.request("/api/report")[0], 403)
         status, payload = self.request("/api/report", **self.auth())
         self.assertEqual(status, 200)
-        self.assertEqual(payload["operations"], [{"category": "privilege", "id": "cccccccccccc",
-                                                  "status": "failed", "completed": 1, "remaining": 1}])
+        row, = payload["operations"]
+        self.assertRegex(row.pop("updatedAt"), r"^\d{4}-\d{2}-\d{2}T")
+        self.assertEqual(row, {"category": "privilege", "id": "cccccccccccc", "operation": "Restore managed data",
+                              "status": "failed", "completed": 1, "remaining": 1})
         self.assertNotIn("synthetic-private", json.dumps(payload))
 
     def test_retired_setup_endpoints_refuse_old_plans(self):

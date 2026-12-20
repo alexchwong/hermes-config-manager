@@ -100,11 +100,27 @@ OPERATION_LABEL = {
     "service": "User service operation", "agent-operation": "Agent operation",
     "model-operation": "Model operation",
 }
+MANAGED_OPERATION_LABEL = {
+    "install": "Install managed Hermes", "update": "Update protected service",
+    "backup": "Create managed backup", "restore": "Restore managed data",
+    "migrate-storage": "Migrate storage", "migrate-image": "Migrate equivalent image",
+    "recover-transaction": "Recover interrupted maintenance", "repair-service": "Repair protected service",
+    "remove-managed": "Remove managed software", "resume-removal": "Resume managed removal",
+    "reinstall": "Reinstall managed software", "recheck": "Review isolation incident",
+    "cloud-provider": "Configure Cloud provider", "recover-writer": "Recover paused writer",
+    "model-bind": "Approve Local model access", "model-reconnect": "Reconnect Local model",
+}
 
 
 def operation_records(state):
-    candidates = [(path, match) for path in state.glob("*.json") if (match := OPERATION_RECORD.fullmatch(path.name))]
-    for path, match in sorted(candidates, key=lambda item: item[0].name)[-512:]:
+    candidates = []
+    for path in state.glob("*.json"):
+        if match := OPERATION_RECORD.fullmatch(path.name):
+            try:
+                candidates.append((path.lstat().st_mtime_ns, path, match))
+            except OSError:
+                continue
+    for _, path, match in sorted(candidates, key=lambda item: (item[0], item[1].name), reverse=True)[:512]:
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(descriptor, encoding="utf-8") as stream:
@@ -114,24 +130,33 @@ def operation_records(state):
                     continue
                 entry = json.loads(stream.read(131073))
             if isinstance(entry, dict):
-                yield match[1], match[2][:12], entry
+                yield match[1], match[2][:12], entry, info.st_mtime
         except (OSError, ValueError):
             continue
 
 
 def pending_operations(state):
     return [f"{OPERATION_LABEL[kind]} {code}. Inspect detected state before retrying."
-            for kind, code, entry in operation_records(state) if entry.get("status") == "pending"]
+            for kind, code, entry, _ in operation_records(state) if entry.get("status") == "pending"]
 
 
 def diagnostic_report(state, platform):
     statuses = {"pending", "failed", "verified", "restored", "interrupted", "restart required",
                 "installed with findings", "running", "launched", "login pending"}
     operations = []
-    for kind, code, entry in operation_records(state):
+    for kind, code, entry, modified in operation_records(state):
         status = entry.get("status")
         row = {"category": kind, "id": code,
-               "status": status if isinstance(status, str) and status in statuses else "unknown"}
+               "status": status if isinstance(status, str) and status in statuses else "unknown",
+               "updatedAt": datetime.fromtimestamp(modified, timezone.utc).isoformat()}
+        plan = entry.get("plan")
+        if kind == "privilege" and isinstance(plan, dict) and plan.get("kind") == "managed":
+            operation = plan.get("operation")
+            if isinstance(operation, str) and operation in MANAGED_OPERATION_LABEL:
+                row["operation"] = MANAGED_OPERATION_LABEL[operation]
+            environment = plan.get("environment")
+            if environment in ("local", "cloud"):
+                row["environment"] = environment.title() + " Hermes"
         for key in ("completed", "remaining"):
             if isinstance(entry.get(key), list):
                 row[key] = len(entry[key])

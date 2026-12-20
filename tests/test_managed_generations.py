@@ -61,7 +61,7 @@ class GenerationTest(unittest.TestCase):
 
     def test_corrupted_snapshot_prevents_staging_every_volume(self):
         (self.snapshot / "local-home" / "marker").write_text("corrupt")
-        with self.assertRaisesRegex(ValueError, "changed"):
+        with self.assertRaises(managed_backup.BackupRejected):
             managed_backup.stage_generations(self.snapshot, self.record, self.volumes, secrets.token_hex(16))
         self.assertFalse(list(self.root.rglob(".hcm-*")))
 

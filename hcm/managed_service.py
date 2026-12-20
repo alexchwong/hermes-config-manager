@@ -859,10 +859,14 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
         if pending_maintenance():
             raise PermissionError("Interrupted maintenance requires reviewed recovery. Review the interrupted change in Agents and complete recovery before making further changes.")
         if data_operation == "restore":
-            backup = managed_backup.backup_record(STATE, restore)
-            if (restore_review(guard.expected, restore, backup) != reviewed
-                    or not managed_backup.compatible(backup["boundary"], guard.expected)):
-                raise PermissionError("The selected backup is incompatible or has changed. Select a verified backup matching the installation, storage format and security policy.")
+            try:
+                backup = managed_backup.backup_record(STATE, restore)
+                verified = (restore_review(guard.expected, restore, backup) == reviewed and
+                            managed_backup.compatible(backup["boundary"], guard.expected))
+            except (FileNotFoundError, PermissionError, ValueError, KeyError, TypeError):
+                verified = False
+            if not verified:
+                raise managed_backup.BackupRejected("The selected backup is incompatible or changed since review.")
         binding = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
         if update:
             proposed = digests(payload())
@@ -1860,6 +1864,8 @@ def main():
         code = "protected-service"
         if isinstance(error, protected_engine.EngineRefused) and error.code in protected_engine.FAILURES:
             code = error.code
+        elif isinstance(error, managed_backup.BackupRejected):
+            code = "backup-rejected"
         elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
             code = "storage-full"
         elif isinstance(error, managed_runtime.RuntimeRefused):

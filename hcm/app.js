@@ -290,7 +290,8 @@
     detailCache = {};
   }
   function sectionRoute() {
-    return tab === 1 || (tab === 0 && group === 0 && (!focus || focus === "managed") && data.managedServiceInstalled)
+    return tab === 1 || (tab === 3 && group === 1 && focus === "protected-recovery") ||
+      (tab === 0 && group === 0 && (!focus || focus === "managed") && data.managedServiceInstalled)
       ? managedStatusRoute
       : tab === 2
         ? "models"
@@ -311,6 +312,8 @@
   async function scan() {
     await readInventory();
     await loadSection();
+    if (tab === 1 && !opened && setupStep === "model" && !installationPending(detailCache[managedStatusRoute] || {}))
+      await showSetup("model", false);
     review = null;
     mode = "";
     instance = 0;
@@ -369,8 +372,25 @@
     if (route === "maintenance" && plan.action === "backups") return "REMOVE BACKUPS";
     return "";
   }
+  const reviewFields = ":is(.hc-detail, .hc-setup-review) [name]";
+  function captureFields() {
+    return [...view.querySelectorAll(reviewFields)].map(el => [el.name, el.value, el.checked]);
+  }
+  function restoreFields(draft) {
+    for (const el of view.querySelectorAll(reviewFields)) {
+      const field = draft.find(([name]) => name === el.name);
+      if (field) {
+        el.value = field[1];
+        el.checked = field[2];
+      }
+    }
+    if (view.querySelector('[name="contextRange"]')) syncContext();
+    syncGpu(true);
+    syncGenerationSliders();
+  }
   async function preview(label, route, body = {}, afterVerified = null) {
-    const draft = Array.from(view.querySelectorAll(".hc-detail [name]"), (el) => [el.name, el.value, el.checked]);
+    const setup = tab === 1 && !opened && setupStep === "install";
+    const draft = captureFields();
     const plan = await api(route + "/plan", body);
     result = null;
     review = {
@@ -379,11 +399,13 @@
       plan,
       draft,
       opened,
+      setup,
       afterVerified,
       confirmation: confirmText(route, plan),
     };
     opened = true;
     render();
+    if (setup) view.querySelector(".hc-setup-review h2")?.scrollIntoView({ block: "nearest" });
     if (plan.action === "apply-reload") view.querySelector("[data-cancel-reload]")?.focus();
   }
   function cancelReview() {
@@ -392,16 +414,7 @@
     opened = review.opened;
     review = null;
     render();
-    for (const [name, value, on] of draft) {
-      const el = view.querySelector(`.hc-detail [name="${name}"]`);
-      if (el) {
-        el.value = value;
-        el.checked = on;
-      }
-    }
-    if (view.querySelector('[name="contextRange"]')) syncContext();
-    syncGpu();
-    syncGenerationSliders();
+    restoreFields(draft);
     if (reload) view.querySelector("[data-review-reload]")?.focus();
   }
   const shellArg = (word) =>
@@ -495,7 +508,7 @@
     return lines.join("");
   }
   function previewPanel() {
-    const { label, plan, confirmation } = review;
+    const { label, plan, confirmation, setup } = review;
     if (plan.action === "apply-reload") return reloadPanel(plan);
     if (plan.operation === "cloud-provider") {
       const environments = detailCache[managedStatusRoute]?.environments || [];
@@ -514,12 +527,20 @@
       : plan.diagnostics
         ? "Enter your password only in the separate terminal window. Keep it open until the operation finishes."
         : "Only the reviewed operation will run.";
+    const recoveryScope = {
+      backup: [["Includes", "Both homes and three stores"], ["Settings", "Policies and protected state"],
+        ["Destination", "Protected backup storage"]],
+      restore: [["Scope", "Both homes and three stores"], ["Credentials", "Included · review required"],
+        ["Current data", "A verified pre-restore snapshot is required"]],
+      "remove-managed": [["Stop", "Managed gateways and workers"], ["Remove", "Reviewed runtimes, service and client"],
+        ["Keep", "Both homes, all stores, backups and recovery records"]],
+    }[plan.operation];
     return (
       back("Back", cancelReview) +
       heading(label, "Review changes") +
-      `<div class="hc-review">${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
+      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
       actions(
-        btn("Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
+        btn(setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
         btn("Cancel", cancelReview),
       )
     );
@@ -539,11 +560,14 @@
       }, "archive"), btn("Cancel", cancelReview, "", "hc-btn", "data-cancel-reload")) + "</section>";
   }
   async function apply() {
-    const { route, plan, confirmation, afterVerified } = review;
+    const { route, plan, confirmation, afterVerified, setup } = review;
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     const command = plan.windowsCommand;
+    const backup = plan.operation === "restore" &&
+      detailCache[managedStatusRoute]?.backups?.find(entry => entry.backup === plan.backup);
     review = null;
+    if (setup) opened = false;
     const progress = () => view.querySelector(".hc-progress");
     let response;
     try {
@@ -576,6 +600,9 @@
       status: response.status,
       message,
       command: response.status === "verified" ? command : null,
+      operation: route === "desktop" ? "desktop-install" : plan.operation,
+      rejectedBackup: response.failure === "backup-rejected" ? plan.backup : null,
+      backupCreated: backup?.created,
     };
     if (typeof response.remainingCount === "number")
       result.message += ` ${response.completedCount} completed, ${response.remainingCount} remaining.`;
@@ -592,6 +619,7 @@
     try {
       await readInventory();
       await loadSection();
+      if (setup && !installationPending(detailCache[managedStatusRoute] || {})) await showSetup("model", false);
       if (plan.operation === "cloud-provider" && response.status === "verified") {
         const observed = detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud");
         result.message = "Cloud provider settings · " + cloudProviderLabel(observed?.providerState);
@@ -900,6 +928,8 @@
       rows.push(["Managed Desktop version", esc(data.desktopVersion || "Not verified")]);
       rows.push(["Official Linux release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
       if (p.officialRelease?.architecture) rows.push(["Architecture", esc(p.officialRelease.architecture)]);
+      if (p.officialRelease?.latest && data.desktopVersion && p.officialRelease.latest !== data.desktopVersion)
+        rows.push(["Installed → available", esc(data.desktopVersion + " → " + p.officialRelease.latest)]);
       rows.push(["Managed client", esc(p.officialRelease?.status || "Package verification required.")]);
     } else if (id === "windesktop") {
       rows.push(["Observed Windows package", p.desktopPackages?.map(item => esc(item.version) + " · " + esc(item.architecture)).join(", ") || "Not verified"]);
@@ -1172,7 +1202,7 @@
       operation: "model-bind", environment: "local", reference: evidence.modelReference,
     }, async () => {
       const local = detailCache[sectionRoute()]?.environments?.find(record => record.environment === "local");
-      if (local?.actionReference && !local.switchReference && data.managedDesktop) openManagedDesktop("local", local);
+      if (local?.actionReference && !local.switchReference && data.managedDesktop) finishSetupLaunch("local", local);
     });
   }
 
@@ -1290,24 +1320,62 @@
         btn("View Checks", go(3), "shield"), btn("Close", dismissDesktopProblem, "", "hc-btn", "autofocus")) + "</dialog>";
   }
 
-  function agentsHome(evidence) {
-    const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
-    const manage = btn("Manage", go(1, 0, "cloud"), "sliders", "hc-link");
-    if (evidence.error && data.managedServiceInstalled && !data.managedRetained) {
-      return split("<h1>Agents</h1>", manage, "hc-head") + section(
-        heading("Protected service status is unavailable", "Rescan before launching or review the existing installation in Manage.") +
-        msg(evidence.error, "note") + actions(btn("Rescan", scan, "scan")));
+  let setupStep = "";
+  function installationPending(evidence) {
+    return !!data.managedRetained || !evidence.environments?.length || !data.managedDesktop ||
+      !data.clientIsolation || data.x11IsolationRequired || (data.wsl && data.desktopDisplay === "unavailable");
+  }
+  async function showSetup(step, redraw = true) {
+    setupStep = step;
+    if (step === "model" && !detailCache.models) {
+      try {
+        detailCache.models = await api("models");
+      } catch {
+        detailCache.models = { error: true };
+      }
     }
-    const wslDisplayMissing = data.wsl && data.desktopDisplay === "unavailable";
-    if (!evidence.incident && (!evidence.environments?.length || !data.managedDesktop || data.x11IsolationRequired || wslDisplayMissing)) {
-      const verified = !!evidence.reference;
-      const setup = data.managedServiceInstalled ? "Check installation" : "Review installation";
+    if (redraw) {
+      render();
+      view.querySelector(".hc-setup-review h2")?.focus();
+    }
+  }
+  function setupShell(evidence, panel, reviewing = false) {
+    const pending = installationPending(evidence);
+    const steps = [
+      ["install", "Install Hermes", "Desktop included", "box"],
+      ["model", "On-device model", "Required for Local only", "cpu"],
+      ["launch", "Launch Hermes", "Choose an environment", "play"],
+    ];
+    return split("<h1>Get Hermes running</h1>",
+      actions(btn("Manage", go(1, 0, "cloud"), "sliders", "hc-link"), btn("Rescan", scan, "scan", "hc-link")), "hc-head") +
+      `<div class="hc-setup-steps"><nav aria-label="Setup steps" class="hc-list">` +
+      steps.map(([id, title, detail, iconName]) => btn(title, () => showSetup(id), iconName, "hc-setup-step",
+        `${setupStep === id ? 'aria-current="step"' : ""} ${id !== "install" && pending ? "disabled" : ""} aria-label="${title}. ${detail}"`)).join("") +
+      `</nav><section class="hc-card hc-setup-review" aria-label="${reviewing ? "Review setup change" : "Setup step"}">${panel}</section></div>` +
+      actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "folder", "hc-link"),
+        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
+  }
+  function setupInstallation(evidence) {
+      const wslDisplayMissing = data.wsl && data.desktopDisplay === "unavailable";
+      const verified = !!evidence.reference && !!evidence.environments?.length;
       const docker = data.parts.docker;
-      const steps = list(
-        item(focus, "Install Hermes", "Desktop included", "box", "accent", "", "", () => choose("", false)) +
-        item("inference", "On-device model", "Required for Local only", "cpu", "accent", "", "", go(2)) +
-        item("open", "Launch Hermes", "Check the installation first", "play", "accent", "", "", () => choose("cloud"))
-      );
+      if (evidence.error && data.managedServiceInstalled && !data.managedRetained) {
+        return '<h2 tabindex="-1">Protected service status is unavailable</h2>' +
+          info(["Independent Hermes", data.assets.hermes?.length ? "Detected · Leave in place" : "Not detected"],
+            ["Managed service", "Unreachable"], ["Installation records", "Present"], ["Protected storage", "Unverified"]) +
+          msg(evidence.error, "note") + actions(primary("Rescan", scan, "scan"), btn("Review recovery", go(1, 3, "cloud"), "shield"));
+      }
+      if (verified && !data.managedDesktop && data.clientIsolation && !data.x11IsolationRequired && !wslDisplayMissing) {
+        const failed = result?.operation === "desktop-install" && result.status !== "verified";
+        return '<h2 tabindex="-1">Finish Desktop setup</h2>' +
+          info(["Managed installation", "Verified"], ["Desktop setup", failed ? "Interrupted · Review required" : "Pending"],
+            ["File Browser", "Available"], ["Verified client", "None available for launch"]) +
+          msg("Check your connection or use a matching official AppImage.", failed ? "note" : "info") +
+          actions(primary(failed ? "Retry Desktop" : "Review Desktop installation", () => preview(
+            failed ? "Retry Desktop" : "Review Desktop installation", "desktop"), "download")) +
+          fold("Select a local AppImage", field("Local AppImage path", "desktopPath", "") +
+            actions(reviewBtn("Review matching local copy", "desktop", () => ({ source: val("desktopPath") }), "shield")));
+      }
       const next = wslDisplayMissing ? btn("Check Ubuntu display", go(0, 1, "wsl"), "monitor")
         : data.managedRetained === "removing"
         ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield")
@@ -1318,15 +1386,19 @@
         : data.x11IsolationRequired
           ? reviewBtn("Review private X11 display installation", "prerequisite", { kind: "xephyr" }, "shield")
         : verified
-          ? reviewBtn("Review Desktop installation", "desktop", {}, "download")
+            ? primary("Continue to model", () => showSetup("model"), "right")
           : docker?.status === "Not installed"
             ? reviewBtn("Review Docker installation", "docker", {}, "shield")
-            : reviewBtn(setup, "managed", {}, "shield");
-      return split("<h1>Get Hermes running</h1>", actions(manage, btn("Rescan", scan, "scan", "hc-link")), "hc-head") +
-        `<div class="hc-setup-steps">${steps}<section class="hc-card hc-setup-review">` +
-        `<h2>${data.managedRetained === "retained" ? "Retained installation found" :
-          data.managedRetained === "removing" ? "Removal interrupted" :
-          wslDisplayMissing ? "Restore the Ubuntu display" : verified ? "Prepare Hermes Desktop" : "Review installation"}</h2>` +
+            : reviewBtn(data.managedServiceInstalled ? "Check installation" : "Review installation", "managed", {}, "shield");
+      const retained = data.managedRetained;
+      if (retained) {
+        return `<h2 tabindex="-1">${retained === "retained" ? "Retained installation found" : "Removal interrupted"}</h2>` +
+          info(["Homes and stores", retained === "retained" ? "Retained · Identity check required" : "Verify remaining resources"],
+            ["Private backups", "Review in the protected terminal"], ["Protected service", data.managedServiceInstalled ? "Check required" : "Missing"]) +
+          msg("HCM will check the saved installation identities. Independent applications and personal files stay in place.") +
+          actions(next, btn("Details", go(1, 3, "cloud"), "shield"));
+      }
+      return `<h2 tabindex="-1">${wslDisplayMissing ? "Restore the Ubuntu display" : "Review installation"}</h2>` +
         info(["Docker Engine", esc(docker?.compatibility || docker?.status || "Unknown")],
           ["Managed Hermes", verified ? "Verified" : data.managedServiceInstalled ? "Check required" : "Missing"],
           ["Hermes Desktop", esc(data.desktopVersion || "Official package required")],
@@ -1334,15 +1406,30 @@
         msg(wslDisplayMissing
           ? "Restore WSLg in this Ubuntu distribution to open managed Desktop and private terminals."
           : "Existing independent software will stay in place.") +
-        (verified && !data.managedDesktop ? fold("Package details", field("Local AppImage path (optional)", "desktopPath", "") +
-          actions(reviewBtn("Review matching local copy", "desktop", () => ({ source: val("desktopPath") }), "shield"))) : "") +
-        actions(next) + "</section></div>" +
-        actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "folder", "hc-link"),
-          btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
+        actions(next);
+  }
+  function agentsHome(evidence) {
+    const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
+    const manage = btn("Manage", go(1, 0, "cloud"), "sliders", "hc-link");
+    if (!evidence.incident && installationPending(evidence)) {
+      setupStep = "install";
     }
-    const active = evidence.environments.find(record => record.running);
+    if (!evidence.incident && setupStep === "install") {
+      return setupShell(evidence, setupInstallation(evidence));
+    }
+    if (!evidence.incident && setupStep === "model") {
+      const models = detailCache.models;
+      return setupShell(evidence, '<h2 tabindex="-1">On-device model</h2>' +
+        info(["LM Studio", esc(data.parts.studio?.status || "Unknown")],
+          ["llmster", esc(data.parts.llm?.status || "Unknown")],
+          ["Saved presets", models && !models.error ? Object.keys(models.presets || {}).length : "Unverified"]) +
+        msg("Only Local needs an on-device model. Cloud providers are configured in Hermes.") +
+        actions(primary("Choose Local source", go(2), "sliders"),
+          btn("Continue to launch", () => showSetup("launch"), "right")));
+    }
+    const active = evidence.environments?.find(record => record.running);
     const cards = Object.entries(names).map(([role, name]) => {
-      const record = evidence.environments.find(item => item.environment === role) || {};
+      const record = evidence.environments?.find(item => item.environment === role) || {};
       const local = role === "local";
       const ready = !evidence.incident && !!record.actionReference;
       const needsApproval = local && !ready && !active && !record.paused && !record.modelConfigured &&
@@ -1368,7 +1455,7 @@
         operation: "recover-writer", reference: recover, environment: role,
       }) : providerRepair ? configure : () => record.desktopConnected
         ? toast(name + " is already open. Switch to its Desktop window.")
-        : needsApproval ? reviewLocalLaunch(evidence) : openManagedDesktop(role, record);
+        : needsApproval ? reviewLocalLaunch(evidence) : finishSetupLaunch(role, record);
       const enabled = incident || recover || (!record.paused && (providerRepair || ready || record.desktopConnected || needsApproval));
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
@@ -1396,8 +1483,22 @@
       : "Choose one environment. Confirm a switch before HCM stops the current session.";
     const recovery = desktopProblem && !desktopProblem.prior ? section(heading(names[desktopProblem.role] + " Desktop could not connect", desktopProblem.message) +
       actions(btn("View Checks", go(3), "shield"), btn("Dismiss", dismissDesktopProblem))) : "";
+    if (!evidence.incident && setupStep === "launch") {
+      const local = evidence.environments?.find(row => row.environment === "local");
+      const cloud = evidence.environments?.find(row => row.environment === "cloud");
+      return setupShell(evidence, '<h2 tabindex="-1">Launch Hermes</h2>' +
+        info(["Local model", esc(local?.model || (local?.actionReference ? "Selected" : "Review on launch"))],
+          ["Cloud provider", esc(cloudProviderLabel(cloud?.providerState))],
+          ["Desktop", esc(data.desktopVersion || "Installed")]) +
+        `<div class="hc-role-cards">${cards.join("")}</div>` + recovery + (switchReview ? switchConfirmation() : ""));
+    }
     return split("<h1>Agents</h1>", manage, "hc-head") +
       `<div class="hc-role-cards">${cards.join("")}</div>` + msg(notice) + recovery + (switchReview ? switchConfirmation() : "");
+  }
+
+  function finishSetupLaunch(role, evidence) {
+    setupStep = "";
+    openManagedDesktop(role, evidence);
   }
 
   function agents() {
@@ -1524,23 +1625,7 @@
         actions(btn("Review Desktop versions", go(0, 0, "desktop"), "monitor"),
           btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update"),
           btn("Model updates", go(0, 0, "llm"), "sliders"));
-    const recoveryPanel =
-        heading("Backup and recovery", "Review protected storage and interrupted work.") +
-        (evidence.backups?.length ? `<div class="hc-section" data-restore-points>` + (
-          heading("Restore a private backup", "Review the backup before replacing both environments.") +
-          evidence.backups.map(entry => actions(reviewBtn(
-            "Restore " + new Date(entry.created * 1000).toLocaleString() + " · " + entry.backup.slice(0, 8),
-            "managed", { operation: "restore", backup: entry.backup, reference: entry.reference }, "shield"))).join("")
-        ) + "</div>" : "") +
-        actions(reviewBtn("Review protected setup", "managed", {}, "shield"),
-          !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review interrupted maintenance", "managed", { operation: "recover-transaction" }, "shield") : "",
-          !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review compatible service repair", "managed", { operation: "repair-service" }, "shield") : "",
-          data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") : "",
-          data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") : "",
-          evidence.incident ? reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield") : "",
-          evidence.reference ? reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "shield") : "",
-          evidence.reference ? reviewBtn("Review removal", "managed", { operation: "remove-managed", reference: evidence.reference }, "remove") : "",
-          btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan"));
+    const recoveryPanel = protectedRecovery(evidence);
 
     const manageTabs = ["Gateway and CLI", "Profiles and access", "Versions and updates", "Backup and recovery"];
     const manageNav = '<div class="hc-segment" role="group" aria-label="Managed Hermes sections">' +
@@ -1667,6 +1752,7 @@
   async function detectModels(refresh = false) {
     const cache = detailCache.models;
     const previous = refresh ? val("model") : cache.settings.source === "native" ? cache.settings.model : "";
+    const draft = refresh ? captureFields().filter(([name]) => !["availableModel", "model"].includes(name)) : [];
     try {
       cache.catalog = await api("models/detect", {});
     } catch (e) {
@@ -1674,6 +1760,10 @@
     }
     cache.key = previous || cache.catalog.models[0]?.key || "";
     show("configure");
+    if (refresh && cache.key === previous) {
+      restoreFields(draft);
+      view.querySelector('[name="model"]')?.focus({ preventScroll: true });
+    }
   }
 
   function nativeSettings(configure) {
@@ -1706,14 +1796,14 @@
     };
     return formHead("Configure llmster", "Settings apply on the next managed load. Detection does not load models.") +
       stack(
-        actions(btn("Refresh models", () => detectModels(true), "scan")),
         catalog.message ? msg(catalog.message) : "",
-        catalog.models.length || Object.keys(presets || {}).length ? select("Available model", "availableModel",
+        `<div class="hc-inference-fields">` +
+        (catalog.models.length || Object.keys(presets || {}).length ? select("Available model", "availableModel",
           [...new Set([...catalog.models.map((item) => item.key), ...Object.keys(presets || {})]), manualModel],
-          model?.key || (saved ? key : manualModel)) : "",
+          model?.key || (saved ? key : manualModel)) : "") +
+        field("Model key", "model", key, model || saved ? "readonly" : "") + `</div>`,
         saved && !model ? msg("Saved model not detected. Its settings are retained.", "note") : "",
-        field("Model key", "model", key, model || saved ? "readonly" : ""),
-        model ? info(
+        model ? fold("Detected model details", info(
           ["Model status", count == null ? "Unknown" : count === 0 ? "Not loaded" : count === 1 ? "Loaded" : "Multiple loaded instances"],
           ["Quantization", esc(model.quant || "Unknown")],
           ...(model.format ? [["Format", esc(model.format.toUpperCase())]] : []),
@@ -1724,12 +1814,13 @@
           ["Loaded parallel predictions", esc(model.parallel ?? "Unknown")],
           ["Flash attention", model.flash == null ? "Unknown" : model.flash ? "Enabled" : "Disabled"],
           ["GPU KV-cache offload", model.kv == null ? "Unknown" : model.kv ? "Enabled" : "Disabled"],
-        ) : "",
-        saved ? info(["Saved context", tokens(saved.context)], ["Saved GPU offload", gpuPercent(saved.gpu) + "%"]) : "",
+        )) : "",
+        saved ? small(`Saved preset · ${tokens(saved.context)} · ${gpuPercent(saved.gpu)}% GPU`) : "",
         contextControl(context, model?.maximum),
         `<span class="hc-small" id="context-note">${context > limit ? "Requested context exceeds the limit; choose a new value to save." : model?.loaded && context > model.loaded ? "Requested context exceeds loaded context." : ""}</span>`,
-        field("Requested GPU offload", "gpu", gpu, `type="range" class="hc-range" min="0" max="100" step="0.01" aria-valuetext="${gpu}%"`),
-        field("GPU offload (%)", "gpuExact", gpu, 'type="number" min="0" max="100" step="0.01" required'),
+        `<div class="hc-inference-fields">` +
+          field("Requested GPU offload", "gpu", gpu, `type="range" class="hc-range" min="0" max="100" step="0.01" aria-valuetext="${gpu}%"`) +
+          field("GPU offload (%)", "gpuExact", gpu, 'type="number" min="0" max="100" step="0.01" required') + `</div>`,
         `<span class="hc-small" id="gpu-value">${gpu}% GPU offload requested</span>`,
         ...(controls.generation ? [select("Temperature mode", "temperatureMode", ["Use default", "Custom"],
           saved?.generation?.temperature == null ? "Use default" : "Custom"),
@@ -1740,9 +1831,9 @@
           "Maximum simultaneous requests; higher values may increase memory use.") : desc("This llmster CLI does not expose parallel predictions.")) +
           desc("Flash attention and KV-cache offload use llmster defaults on this managed CLI load path.")),
         controls.generation ? fold("Advanced generation settings", `<div class="hc-inference-fields">${generation.slice(1).join("")}</div>`) : "",
-        actions(btn("Reset overrides", reset)),
         actions(btn(reload ? "Review changes" : "Review source", () => configure(reload ? "apply-reload" : "configure"), "check",
           "hc-btn hc-primary", reload ? "data-review-reload" : ""),
+          btn("Reset overrides", reset), btn("Refresh models", () => detectModels(true), "scan"),
           btn("Save preset only", () => configure("save-preset"), "archive"), btn("Cancel", () => show())),
       );
   }
@@ -1835,7 +1926,9 @@
             formEnd("Review source", () => configure("configure")),
           ),
       ];
-    const sourceButton = nativeStudio ? (modelReference ? reviewBtn("Review Local model access", "managed", {
+    const sourceButton = local && installEligibility(component) === "install"
+      ? primary("Review llmster installation", () => install(component), "download")
+      : nativeStudio ? (modelReference ? reviewBtn("Review Local model access", "managed", {
       operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
       reference: modelReference, modelVendor: "lmstudio",
     }, "shield") : btn("Open Agents", go(1), "people")) : primary(focus === settings.source ? "Edit settings" : "Configure",
@@ -1887,6 +1980,7 @@
     if (managedLocal?.modelConfigured) {
       right += section(heading("Managed Local default agent", "Generation settings apply to this agent. Model presets are saved separately.") +
         info(["Loaded model", esc(managedLocal.model || "Unknown")],
+          ["Local route", managedLocal.modelReady ? "Verified" : "Review required"],
           ["Applied overrides", esc(Object.entries(managedLocal.generation || {}).map(([key, value]) =>
             key + " " + value).join(", ") || "Model defaults")]) +
         actions(btn("Configure and Test", () => show("managed-generation"), "sliders"),
@@ -2072,6 +2166,52 @@
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
+  function protectedRecovery(evidence) {
+    const reviewInterrupted = reviewBtn("Review interrupted maintenance", "managed",
+      { operation: "recover-transaction" }, "shield");
+    const restoreInterrupted = result?.operation === "restore" && result.status === "interrupted";
+    const choices = (evidence.backups || []).filter(entry => entry.backup !== result?.rejectedBackup);
+    let issue = "";
+    if (evidence.incident) {
+      issue = section(heading("Protection stopped Hermes", "Review the recorded boundary before starting either environment.") +
+        info(["Affected environments", "Local and Cloud"], ["Launch", "Blocked"]) +
+        actions(reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield")));
+    } else if (result?.rejectedBackup && !result.backupRejectionDismissed) {
+      const dismiss = () => {
+        result.backupRejectionDismissed = true;
+        render();
+      };
+      return "<h2>Backup verification failed</h2>" +
+        info(["Selected", result.backupCreated ? esc(new Date(result.backupCreated * 1000).toLocaleString()) : esc(result.rejectedBackup.slice(0, 8))],
+          ["Integrity", "Unverified"], ["Current data", "Unchanged by this restore"]) +
+        msg(choices.length ? "Keep the rejected snapshot for inspection and select another backup to review."
+          : "Keep the rejected snapshot for inspection. No other backup is listed. Check for another protected copy before retrying.", "note") +
+        actions(choices.length ? primary("Choose another backup", () => {
+          dismiss();
+          requestAnimationFrame(() => view.querySelector("[data-restore-points] button")?.focus());
+        }, "archive") : "", btn("Cancel", dismiss));
+    } else if (data.managedServiceInstalled && !evidence.reference) {
+      issue = section(heading(restoreInterrupted ? "Restore interrupted" : "Protected service requires review",
+        "Keep both environments stopped until the protected service verifies a complete installation.") +
+        info(["Current state", "Unverified"], ["Recovery point", "Check the protected journal in the terminal"]) +
+        actions(reviewInterrupted, btn("Operation details", go(3, 2), "clock"),
+          reviewBtn("Review compatible service repair", "managed", { operation: "repair-service" }, "shield")));
+    }
+    return heading("Backup and recovery", "Review protected storage and interrupted work.") + issue +
+      (evidence.reference ? section(heading("Back up both environments", "Keep a protected copy of both homes, three stores and their policies.") +
+        actions(reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "archive"))) : "") +
+      (choices.length ? `<div class="hc-section" data-restore-points>` +
+        heading("Restore a private backup", "Review the selected backup before replacing both environments.") +
+        choices.map(entry => actions(reviewBtn(
+          "Restore " + new Date(entry.created * 1000).toLocaleString() + " · " + entry.backup.slice(0, 8),
+          "managed", { operation: "restore", backup: entry.backup, reference: entry.reference }, "shield"))).join("") + "</div>" : "") +
+      actions(
+        data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") :
+          data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") :
+            reviewBtn("Review protected setup", "managed", {}, "shield"),
+        evidence.reference ? reviewBtn("Review removal", "managed", { operation: "remove-managed", reference: evidence.reference }, "remove") : "",
+        btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan"));
+  }
   function checks() {
     if (group === 1) return recovery();
     if (group === 2) {
@@ -2079,7 +2219,8 @@
       const row = operations.find((a) => a.id === focus) || operations[0];
       focus = row?.id || "@report";
       const left = list(
-        operations.map((a) => item(a.id, a.category, a.id.slice(0, 12), "clock", "accent", a.status)).join("") ||
+        operations.map((a) => item(a.id, a.operation || a.category,
+          a.updatedAt ? new Date(a.updatedAt).toLocaleString() : a.id.slice(0, 12), "clock", "accent", a.status)).join("") ||
           item("@report", "Diagnostic report", "No operations recorded", "archive", "accent", ""),
       );
       const right =
@@ -2087,8 +2228,9 @@
         (row
           ? section(
               info(
-                ["Operation", esc(row.category)],
+                ["Operation", esc(row.operation || row.category)],
                 ["Status", esc(row.status)],
+                ...(row.environment ? [["Environment", esc(row.environment)]] : []),
                 ...(row.reason ? [["Reason", esc(row.reason)]] : []),
                 ...(Number.isInteger(row.exitCode) ? [["Exit code", esc(row.exitCode)]] : []),
                 ["Completed", esc(row.completed ?? "—")],
@@ -2129,7 +2271,7 @@
             environment: paused.environment, reference: paused.pausedWriterReference }, "shield"));
       } else if (!verified && data.managedServiceInstalled) {
         right += msg("The protected service could not be verified. Review its status before starting Hermes.", "note") +
-          actions(btn("Review service in Agents", go(1, 3, "cloud"), "shield"));
+          actions(btn("Review protected recovery", go(3, 1, "protected-recovery"), "shield"));
       }
       right += section(info(["Cloud gateway", state("cloud")], ["Local gateway", state("local")],
         ["Local Safe", verified ? "Cloud mount denied" : "Unverified"],
@@ -2149,15 +2291,15 @@
     return [list(entries.map((e) => item(...e)).join("")), right];
   }
   function recovery() {
-    const { backups } = detailCache.maintenance;
+    const backups = detailCache.maintenance?.backups || [];
     const copies = data.assets.recoveries;
-    if (focus !== "copies") focus = "backups";
+    if (!["copies", "protected-recovery"].includes(focus)) focus = "backups";
     const left = list(
-      item("backups", "Private backups", "Review before removing", "archive", "blue", String(backups.length)) +
-        item("copies", "Hermes recovery", "Restore an installation", "folder", "accent", String(copies.length)),
-    ) + actions(
-      btn("Protected backup and recovery", go(1, 3, "cloud"), "shield"),
+      item("protected-recovery", "Protected backup and recovery", "Managed Hermes", "shield", "accent", "", "", go(3, 1, "protected-recovery")) +
+      item("backups", "Private backups", "Review before removing", "archive", "blue", "", "", go(3, 1, "backups")) +
+      item("copies", "Hermes recovery", "Restore an installation", "folder", "accent", String(copies.length), "", go(3, 1, "copies")),
     );
+    if (focus === "protected-recovery") return [left, protectedRecovery(detailCache[managedStatusRoute] || {})];
     if (focus === "copies")
       return [
         left,
@@ -2746,6 +2888,7 @@
       button.setAttribute("aria-level", row.level + 1);
       button.setAttribute("aria-selected", state.selected.has(row.path));
       if (row.directory) button.setAttribute("aria-expanded", state.expanded.has(row.path));
+      else button.removeAttribute("aria-expanded");
       const label = (row.directory && row.path ? icon(state.expanded.has(row.path) ? "down" : "right") : "") +
         icon(row.directory ? row.path ? "folder" : currentStore === "safe" ? "lock" : "cloud" : "copy") + esc(row.name);
       if (button.innerHTML !== label) button.innerHTML = label;
@@ -2792,11 +2935,16 @@
     const pane = explorer.querySelector(".hc-file-preview");
     pane.hidden = !!fileOperation;
     const selectedPath = selected.length === 1 ? selected[0].path : "";
+    const unsupported = file && filePreview?.error && text === undefined;
+    const attachment = unsupported ? info(
+      ["File type", /\.pdf$/i.test(file.name) ? "PDF document" : "Original file"],
+      ["Size", Number.isFinite(file.size) ? esc(file.size.toLocaleString() + " bytes") : "Unknown"],
+      ["Preview", "Unavailable"]) + (file.size > fileLimit ? desc("This file exceeds the transfer limit.") : "") : "";
     pane.innerHTML = '<div class="hc-file-path">' + esc(stores[currentStore] + " / " + selectedPath) +
       (filePreview?.format ? '<small>' + (filePreview.format === "plain" ? "Plain text" : "Markdown") + '</small>' : '') +
       '</div>' + '<div class="hc-preview-body">' +
       (filePreview && text !== undefined ? filePreview.format === "plain" ? '<pre class="hc-plain-text">' + esc(text) + '</pre>' : markdown(text)
-        : desc(filePreview?.error || (selected.length > 1 ? selected.length + " items selected." : "Select a file to preview it."))) + '</div>';
+        : attachment + desc(filePreview?.error || (selected.length > 1 ? selected.length + " items selected." : "Select a file to preview it."))) + '</div>';
     renderFileOperation();
     if (storeChanged) {
       explorer.classList.remove("hc-preview-open");
@@ -3020,7 +3168,7 @@
       return;
     }
     const views = [components, agents, inference, checks, () => ["", ""]];
-    const error = tab === 1 || (tab === 3 && group === 0) ? "" : detailCache[sectionRoute()]?.error;
+    const error = tab === 1 || (tab === 3 && sectionRoute() === managedStatusRoute) ? "" : detailCache[sectionRoute()]?.error;
     let [left, right] = error ? [msg(error, "note") + actions(btn("Retry", scan, "scan")), ""] : views[tab]();
     if (error) opened = false;
     const groups = groupNames[tab];
@@ -3063,10 +3211,15 @@
           "hc-banner" + (failed ? " hc-danger" : ""),
         )
       : "";
-    if (tab === 1 && !opened && !review && !stopReview) {
+    if (tab === 1 && ((!opened && !review && !stopReview) || review?.setup)) {
+      const evidence = detailCache[sectionRoute()] || {};
+      const home = review?.setup ? setupShell(evidence, previewPanel(), true) : agentsHome(evidence);
       view.innerHTML = header + notice + '<section class="hc-agents-home" aria-label="Agents overview">' +
-        agentsHome(detailCache[sectionRoute()] || {}) + '<div class="hc-error" role="alert"></div>' +
+        home + '<div class="hc-error" role="alert"></div>' +
         '<div class="hc-progress" role="status"></div></section>' + switchRecovery(detailCache[managedStatusRoute] || {});
+      if (review)
+        for (const el of view.querySelectorAll("button,input,select,textarea"))
+          if (!el.closest(".hc-setup-review")) el.disabled = true;
       showSwitchDialog();
       return;
     }
@@ -3108,7 +3261,7 @@
     });
   view.addEventListener("input", (event) => {
     if (review?.confirmation && event.target.name === "confirmation")
-      view.querySelector(".hc-detail .hc-primary").disabled = event.target.value !== review.confirmation;
+      view.querySelector(":is(.hc-detail, .hc-setup-review) .hc-primary").disabled = event.target.value !== review.confirmation;
     if (event.target.name === "launcher") instance = event.target.selectedIndex;
     if (event.target.name === "availableModel") {
       detailCache.models.key = event.target.value === manualModel ? "" : event.target.value;

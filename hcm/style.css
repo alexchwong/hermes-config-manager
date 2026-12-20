@@ -323,6 +323,14 @@ body {
 #hcm-studio .hc-setup-steps .hc-list button {
   min-height: 72px;
 }
+#hcm-studio .hc-setup-steps .hc-list button[aria-current="step"] {
+  background: var(--wash);
+  color: var(--accent);
+  font-weight: 650;
+}
+#hcm-studio .hc-setup-review .hc-role-cards {
+  margin-bottom: 0;
+}
 #hcm-studio .hc-inference-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

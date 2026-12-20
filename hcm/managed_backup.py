@@ -13,6 +13,10 @@ from hcm.publication import descriptor, mount_identity, signature
 from hcm.store_files import DIRECTORY
 
 
+class BackupRejected(ValueError):
+    """The chosen backup could not be verified before activation."""
+
+
 def tree_digest(root):
     """Hash content and ownership without opening links or crossing mounts."""
     digest = hashlib.sha256()
@@ -140,10 +144,13 @@ def exchange_generation(live, held):
 def stage_generations(backup, record, roots, transaction):
     """Verify the whole snapshot before creating generations beside live roots."""
     if set(record["digests"]) != {*roots, "installation"}:
-        raise ValueError("The selected backup does not contain every protected store. Choose a complete backup from this installation with a compatible storage format.")
-    for key, expected in record["digests"].items():
-        if tree_digest(backup / key) != expected:
-            raise ValueError("The private backup has changed. Do not rely on this copy. Choose another verified backup or create a fresh one from a trusted source.")
+        raise BackupRejected("The selected backup does not contain every protected store.")
+    try:
+        for key, expected in record["digests"].items():
+            if tree_digest(backup / key) != expected:
+                raise BackupRejected("The private backup does not match its recorded contents.")
+    except FileNotFoundError:
+        raise BackupRejected("A required backup file is missing.") from None
     volumes = {}
     for key, root in roots.items():
         wrapper = root.parent / (".hcm-" + transaction)

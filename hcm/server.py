@@ -173,7 +173,9 @@ class Handler(BaseHTTPRequestHandler):
             initial_steps = result.get("plan", {}).get("actions", [])
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
-                             "remainingCount": len(result.get("remaining", initial_steps))})
+                             "remainingCount": len(result.get("remaining", initial_steps)),
+                             **({"failure": "backup-rejected"} if result["status"] == "failed" and
+                                result.get("failure") == "backup-rejected" else {})})
         elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result", "/api/desktop/result", "/api/hcm-update/result"):
             job = self.server.vendor_job
             if job is None:

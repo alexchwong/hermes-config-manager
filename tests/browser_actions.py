@@ -73,7 +73,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 return route.fulfill(json=j)
             if path == "overview":
                 response = route.fetch()
-                return route.fulfill(json={**response.json(), "managedDesktop": True,
+                return route.fulfill(json={**response.json(), "managedDesktop": True, "clientIsolation": True,
                                            "desktopDisplay": desktop_display})
             if path == "managed/desktop":
                 assert req.post_data_json == {"environment": "local"}
@@ -303,6 +303,71 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 detail = p.locator(".hc-detail")
                 expect(detail).to_contain_text("WSLg unavailable")
                 expect(detail).to_contain_text("Confinement verification pending")
+
+            # Keep setup together across package review, optional model setup and launch.
+            def workflow_status(route):
+                if package_state.get("unreachable"):
+                    return route.fulfill(status=503, json={"error": "The protected service is unavailable."})
+                route.fulfill(json={"reference": "c" * 64, "checkedAt": 123456,
+                                    "environments": [
+                                        {"environment": "local", "profiles": [], "running": False,
+                                         "launchReason": "Configure Local model access."},
+                                        {"environment": "cloud", "profiles": [], "running": False, "providerState": "absent",
+                                         "actionReference": "a" * 64}],
+                                    "backups": [{"backup": mark * 32, "reference": mark * 64, "created": 123456}
+                                                for mark in ("b", "d")]})
+
+            def complete_desktop(route):
+                assert route.request.post_data_json["code"] == "x"
+                if not package_state.get("retried"):
+                    package_state["retried"] = True
+                    return route.fulfill(json={"status": "failed", "message": "The package could not be verified."})
+                package_state["installed"] = True
+                route.fulfill(json={"status": "verified", "message": "Desktop installed"})
+
+            def workflow_overview(route):
+                response = route.fetch()
+                route.fulfill(json={**response.json(), "managedServiceInstalled": True,
+                                    "managedDesktop": package_state["installed"], "clientIsolation": True,
+                                    "desktopDisplay": "wayland", "x11IsolationRequired": False})
+
+            p.route("**/api/overview", workflow_overview)
+            p.route("**/api/files/status?*", workflow_status)
+            p.route("**/api/desktop/apply", complete_desktop)
+            p.route("**/api/managed/apply", lambda route: route.fulfill(json={
+                "status": "failed", "failure": "backup-rejected", "message": "The selected backup could not be verified."}))
+            for width in (1340, 420):
+                package_state = {"installed": False, "unreachable": True}
+                p.set_viewport_size({"width": width, "height": 800})
+                p.reload()
+                expect(p.get_by_role("heading", name="Protected service status is unavailable")).to_be_visible()
+                expect(p.get_by_role("button", name="Review installation", exact=True)).to_have_count(0)
+                package_state["unreachable"] = False
+                click("Rescan")
+                expect(p.get_by_role("heading", name="Finish Desktop setup")).to_be_visible()
+                test("Review Desktop installation", "desktop")
+                click("Review Desktop installation")
+                click("Confirm")
+                expect(p.get_by_role("button", name="Retry Desktop")).to_be_visible()
+                click("Retry Desktop")
+                click("Confirm")
+                expect(p.get_by_role("heading", name="On-device model", exact=True)).to_be_visible()
+                click("Continue to launch")
+                expect(p.get_by_role("heading", name="Launch Hermes", exact=True)).to_be_visible()
+                expect(p.get_by_role("button", name="Launch Local Hermes", exact=True)).to_be_disabled()
+                expect(p.get_by_role("button", name="Launch Cloud Hermes", exact=True)).to_be_enabled()
+                assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+                click("Checks")
+                click("Recovery")
+                select("Protected backup and recovery")
+                p.get_by_role("button", name=" · bbbbbbbb", exact=False).click()
+                p.locator("[name=confirmation]").fill("RESTORE")
+                click("Confirm")
+                expect(p.get_by_role("heading", name="Backup verification failed")).to_be_visible()
+                click("Choose another backup")
+                expect(p.get_by_role("button", name=" · dddddddd", exact=False)).to_be_focused()
+                expect(p.get_by_role("button", name=" · bbbbbbbb", exact=False)).to_have_count(0)
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:

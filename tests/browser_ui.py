@@ -305,6 +305,9 @@ def exercise(browser, home, platform):
                 click("Edit settings")
                 detail.locator("[name=context]").fill("8192")
                 detail.locator("[name=gpuExact]").fill("37.5")
+                click("Refresh models")
+                expect(detail.locator("[name=context]")).to_have_value("8192")
+                expect(detail.locator("[name=gpuExact]")).to_have_value("37.5")
                 with patch("hcm.models.reload_review", return_value={"loaded": {"context": 4096},
                            "effect": "Reloading interrupts Local requests. Save current work first."}):
                     click("Review changes")

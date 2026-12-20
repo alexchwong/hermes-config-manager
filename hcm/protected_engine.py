@@ -17,6 +17,7 @@ FAILURES = {
     "docker-operation": "Docker could not complete the operation. Check systemctl status docker and available disk space, then rescan Agents.",
     "docker-pull": "The approved Hermes image could not be pulled. Check registry connectivity and Docker storage, then rescan Agents.",
     "storage-full": "Storage is full. Check df -h in Ubuntu and free space before rescanning.",
+    "backup-rejected": "The selected backup could not be verified. Keep it for inspection and review another backup.",
     "model-token": "The Local model API rejected the token before generation. Review Local access and enter a valid dedicated token in the private terminal.",
     "protected-service": "Protected service verification failed. Check Docker and review service setup and recovery in Agents before retrying.",
     "administrator-step": "An administrator command failed. Review completed steps and rescan before repeating any changes.",
