@@ -94,6 +94,8 @@ Use **Review Desktop installation** to inspect the official build. HCM checks th
 
 Use **Launch Local Hermes** or **Launch Cloud Hermes** in Agents. Review a switch before the active gateway stops. A gateway remains authorised when HCM closes. `--desktop local` and `--desktop cloud` can reopen Desktop for an active gateway. The client connects with a fresh role-specific ticket and runs in a private Linux environment. The Linux client can run under WSLg.
 
+For authenticated llmster on Linux, enable API authentication and create a dedicated token from LM Studio’s Model Server settings under the same Linux login. Quit LM Studio before starting llmster. Enter the token in HCM’s private Local launch terminal so it can verify the server and loaded model.
+
 Cloud can open without a provider. **Configure provider** opens Hermes’s model picker in the private Cloud home. The setup terminal has no network access. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
 
 Use **Agents → Manage → Review removal** to remove the managed runtimes and service and retire the owner’s managed client. The five protected volumes and private backups are retained. Use **Review reinstall** to verify and reconnect to the retained data.
@@ -115,7 +117,7 @@ For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 123
 .\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
 ```
 
-For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, open **Agents**, choose **Local Hermes** and review **Connect model server**. Select the corresponding Windows source and enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, choose **Launch Local Hermes** in Agents and review the Local connection. Select the corresponding Windows source and enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
 The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop still requires a qualified confinement path.
 

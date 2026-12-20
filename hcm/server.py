@@ -812,7 +812,7 @@ def platform(require_display=True):
         raise ValueError("A graphical session is required. Start HCM from your Ubuntu desktop terminal, not a text-only console.")
     if require_display and "wsl2" in kernel and not Path("/mnt/wslg").is_dir():
         raise ValueError("WSLg is required. Save all WSL work. In Windows PowerShell run wsl --update and then wsl --shutdown. Reopen Ubuntu.")
-    return "Windows 11 / WSL2 Ubuntu" if "wsl2" in kernel else "Native Ubuntu"
+    return "WSL2 Ubuntu" if "wsl2" in kernel else "Native Ubuntu"
 
 
 def main():

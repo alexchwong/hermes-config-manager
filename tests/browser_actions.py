@@ -23,7 +23,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
     (profile / "config.yaml").write_text('{"model":{"provider":"lmstudio"},"terminal":{"backend":"docker"}}')
     (home / ".hermes/config.yaml").write_text('{"model":{"provider":"lmstudio"}}')
     state = home / "state"
-    with LocalServer(home, state, "Windows 11 / WSL2 Ubuntu") as srv:
+    with LocalServer(home, state, "WSL2 Ubuntu") as srv:
         (state / "agent-worker.json").write_text(
             json.dumps(dict(name="worker", status="verified", mode="docker", workspace=str(home / "work")))
         )

@@ -410,7 +410,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         os.environ["WSL_DISTRO_NAME"] = "Ubuntu"
-        for label in ("Native Ubuntu", "Windows 11 / WSL2 Ubuntu"):
+        for label in ("Native Ubuntu", "WSL2 Ubuntu"):
             with tempfile.TemporaryDirectory() as directory:
                 exercise(browser, Path(directory), label)
         browser.close()
