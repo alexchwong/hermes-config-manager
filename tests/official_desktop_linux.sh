@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/bin/sh
 # Exercise a verified official package on the disposable Ubuntu Actions runner.
-set -euo pipefail
+set -eu
 
 fixture=$1
 target=$2
@@ -19,7 +19,9 @@ test -d squashfs-root/resources/agent-payload
 
 display_number=${DISPLAY#:}
 display_number=${display_number%%.*}
-[[ "$display_number" =~ ^[0-9]+$ ]]
+case "$display_number" in
+    ""|*[!0-9]*) exit 1 ;;
+esac
 display_socket="/tmp/.X11-unix/X$display_number"
 test -S "$display_socket"
 test -f "$XAUTHORITY"
@@ -49,7 +51,8 @@ sudo --preserve-env=HERMES_DASHBOARD_SESSION_TOKEN \
 launcher=$!
 trap 'kill "$launcher" 2>/dev/null || true' EXIT
 
-for (( attempt=0; attempt<90; attempt++ )); do
+attempt=0
+while test "$attempt" -lt 90; do
   if grep -Fxq "PASS packaged Desktop opened its authenticated session on the pinned gateway." "$observer"; then
     cat "$observer"
     exit 0
@@ -59,6 +62,7 @@ for (( attempt=0; attempt<90; attempt++ )); do
     exit 1
   fi
   sleep 1
+  attempt=$((attempt + 1))
 done
 echo "No authenticated session was observed from the official Desktop." >&2
 exit 1
