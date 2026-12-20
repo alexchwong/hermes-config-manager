@@ -496,7 +496,7 @@
       const cloud = environments.find(row => row.environment === "cloud");
       return back("Agents", () => choose("", false)) + heading("Configure provider",
         "Open hermes model in a private terminal. You choose the provider and enter credentials there.") +
-        info(["Environment", "Cloud Hermes"], ["Current provider", cloudProviderLabel(cloud?.providerState)],
+        info(["Environment", "Cloud Hermes"], ["Current provider", cloud?.providerDetail === "ollama" ? "Ollama" : cloudProviderLabel(cloud?.providerState)],
           ["Configuration", "Private Cloud home"]) +
         msg(environments.some(row => row.running)
           ? "Save your work. The active Hermes environment will stop when you open the terminal."
@@ -1141,6 +1141,10 @@
     absent: "None configured", configured: "Configured", blocked: "Prohibited route",
     invalid: "Could not verify settings", unreachable: "Unreachable",
   })[status] || "Unknown";
+  const cloudRouteLabel = (detail) => ({
+    ollama: "Ollama", fallback: "Fallback provider", auxiliary: "Auxiliary provider", model: "Model settings",
+    custom: "Custom provider settings", environment: "Environment override", settings: "Provider settings",
+  })[detail];
   const desktopLaunches = new Map();
   let desktopProblem = null;
   let switchReview = null;
@@ -1315,6 +1319,7 @@
       const configure = () => preview("Configure provider", "managed", providerInput);
       const provider = record.providerReference && !incident && !providerRepair
         ? btn("Configure provider", configure, "terminal", "hc-link") : "";
+      const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
       const activate = incident ? () => choose(role) : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
       }) : providerRepair ? configure : () => record.desktopConnected
@@ -1324,6 +1329,7 @@
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
           status(state, ready ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
+        (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
         (record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
           ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
             ? desc("Provider configured. Connectivity unverified.") : "") +
@@ -1331,7 +1337,11 @@
           "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && (incident || recover || providerRepair || ready || record.desktopConnected || needsApproval) ? "" : "disabled")) +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
-          local ? btn("Model settings", go(2), "sliders", "hc-link") : provider) + "</section>";
+          local ? btn("Model settings", go(2), "sliders", "hc-link") : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
+        (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", () => {
+          choose("cloud");
+          view.querySelector('[data-restore-points] button')?.focus();
+        }, "shield", "hc-link") : "") + "</section>";
     });
     const notice = evidence.incident ? "Both environments require a security review in Manage."
       : active?.desktopConnected ? `${names[active.environment]} is running. Desktop is already open. Switch to its window to continue.`
@@ -1453,12 +1463,12 @@
             managedAgentRelease = await api("versions/check", { app: "managed-agent" });
             render();
           }, "scan"))) : "") +
-        (evidence.backups?.length ? section(
+        (evidence.backups?.length ? `<div class="hc-section" data-restore-points>` + (
           heading("Restore a private backup", "Review the backup before replacing both environments.") +
           evidence.backups.map(entry => actions(reviewBtn(
             "Restore " + new Date(entry.created * 1000).toLocaleString() + " · " + entry.backup.slice(0, 8),
             "managed", { operation: "restore", backup: entry.backup, reference: entry.reference }, "shield"))).join("")
-        ) : "") +
+        ) + "</div>" : "") +
         actions(reviewBtn("Review protected setup", "managed", {}, "shield"),
           !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review interrupted maintenance", "managed", { operation: "recover-transaction" }, "shield") : "",
           !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review compatible service repair", "managed", { operation: "repair-service" }, "shield") : "",

@@ -261,8 +261,19 @@ from hermes_constants import set_hermes_home_override, reset_hermes_home_overrid
 
 PORT = 1123
 
+def blocked_category(settings):
+    for label, fields in (
+        ("fallback", ("fallback_model", "fallback_providers")),
+        ("auxiliary", ("auxiliary",)), ("model", ("model",)),
+        ("custom", ("providers", "custom_providers", "named_models", "model_profiles")),
+    ):
+        if cloud_provider_state({key: settings[key] for key in fields if key in settings}) == "blocked":
+            return label
+    return "settings"
+
 def review(names):
     verdict = "absent"
+    known_model = None
     for name in names:
         home = Path("/opt/data") / "profiles" / name if name else Path("/opt/data")
         scope = set_hermes_home_override(home)
@@ -280,16 +291,20 @@ def review(names):
                 if value and (key.endswith(("_BASE_URL", "_API_BASE", "_ENDPOINT"))
                               or key in {"OLLAMA_HOST", "OPENAI_BASE_URL"})
             ]}
-            checks = [cloud_provider_state(raw), cloud_provider_state(effective), cloud_provider_state(additions)]
-            if "blocked" in checks:
-                return "blocked"
+            checks = [cloud_provider_state(settings) for settings in (raw, effective, additions)]
+            for settings, status in zip((raw, effective, additions), checks):
+                if status == "blocked":
+                    return "blocked:" + ("environment" if settings is additions else blocked_category(settings))
             if "invalid" in checks[1:]:
                 return "invalid"
             if "configured" in checks:
                 verdict = "configured"
+                current = effective.get("model")
+                if not name and isinstance(current, dict) and current.get("provider") == "ollama":
+                    known_model = "ollama"
         finally:
             reset_hermes_home_override(scope)
-    return verdict
+    return verdict + ":" + known_model if known_model is not None else verdict
 
 try:
     with contextlib.redirect_stdout(sys.stderr):
@@ -334,13 +349,16 @@ class ManagedDocker:
             names = [name for name, _ in starting]
             verdict = self.inspect_role_config("cloud", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
                                                json.dumps(names)).decode("ascii").strip()
+            detail = None
             if re.fullmatch(r"invalid:[A-Za-z_]+", verdict):
                 print("Cloud configuration reader returned " + verdict, file=sys.stderr, flush=True)
                 verdict = "invalid"
+            elif verdict == "configured:ollama" or re.fullmatch(r"blocked:(fallback|auxiliary|model|custom|environment|settings)", verdict):
+                verdict, detail = verdict.split(":")
             if verdict not in {"absent", "configured", "blocked", "invalid"}:
                 raise RuntimeRefused("Cloud configuration review did not return a recognized result.")
             if cloud_policy_fingerprint(home) == starting:
-                self.cloud_review = (starting, verdict)
+                self.cloud_review = (starting, verdict, detail)
                 return self.cloud_review
         raise RuntimeRefused("Cloud provider settings changed during review. Rescan Agents before activating Cloud.")
 

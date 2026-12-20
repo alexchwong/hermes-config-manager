@@ -29,9 +29,9 @@ def test():
         script = inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW
         for name, default, named, expected in (
             ("no provider", {}, {}, "absent"),
-            ("allowed Ollama", {"model": {"provider": "ollama", "base_url": "http://127.0.0.1:11434/v1"}}, {}, "configured"),
-            ("named LM Studio fallback", {}, {"fallback_providers": [{"provider": "lm-studio"}]}, "blocked"),
-            ("configured vendor destination", {"model": {"provider": "custom", "base_url": "http://127.0.0.1:1234/v1"}}, {}, "blocked"),
+            ("allowed Ollama", {"model": {"provider": "ollama", "base_url": "http://127.0.0.1:11434/v1"}}, {}, "configured:ollama"),
+            ("named LM Studio fallback", {}, {"fallback_providers": [{"provider": "lm-studio"}]}, "blocked:fallback"),
+            ("configured vendor destination", {"model": {"provider": "custom", "base_url": "http://127.0.0.1:1234/v1"}}, {}, "blocked:model"),
         ):
             (home / "config.yaml").write_text(json.dumps(default))
             (home / "profiles" / "research" / "config.yaml").write_text(json.dumps(named))

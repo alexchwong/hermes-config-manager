@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.request import urlopen
 
 from playwright.sync_api import Error, sync_playwright
 
@@ -75,10 +76,13 @@ def exercise(package, home):
         deadline = time.monotonic() + 100
         while time.monotonic() < deadline and app.poll() is None:
             try:
-                browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=2000)
-                break
-            except Error:
-                time.sleep(1)
+                with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
+                    if any(target.get("type") == "page" for target in json.load(response)):
+                        browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=2000)
+                        break
+            except (OSError, ValueError, Error):
+                pass
+            time.sleep(1)
         else:
             raise AssertionError("The verified official LM Studio process did not expose its disposable renderer.")
         page = browser.contexts[0].pages[0]

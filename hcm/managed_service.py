@@ -1296,6 +1296,7 @@ class RunningModel:
                       for name, item in current.items()}
         fingerprint = None
         provider = None
+        provider_detail = None
         notes = None
         if current[role]["Config"]["Cmd"] != managed_runtime.GATEWAY_ARGS:
             notes = "Review the compatible runtime migration in Agents to enable the gateway listener."
@@ -1308,7 +1309,7 @@ class RunningModel:
                 provider = "blocked"
             else:
                 try:
-                    fingerprint, provider = self.guard.runtime.cloud_provider()
+                    fingerprint, provider, provider_detail = self.guard.runtime.cloud_provider()
                 except (OSError, ValueError, managed_runtime.RuntimeRefused):
                     provider = "invalid"
             notes = {
@@ -1323,7 +1324,7 @@ class RunningModel:
         other = active[0] if len(active) == 1 and active[0] != role else None
         switch = managed_guard.reference(["switch", reference, other]) if reference and other else None
         return {"actionReference": reference, "switchReference": switch, "switchFrom": other,
-                "launchReason": notes, "providerState": provider}, record, fingerprint
+                "launchReason": notes, "providerState": provider, "providerDetail": provider_detail}, record, fingerprint
 
     def start(self, role, record, cloud_fingerprint=None):
         self.role = role
@@ -1358,7 +1359,7 @@ class RunningModel:
     def verify_cloud_provider(self):
         runtime = self.guard.runtime
         if managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != self.cloud_fingerprint:
-            fingerprint, verdict = runtime.cloud_provider()
+            fingerprint, verdict, _detail = runtime.cloud_provider()
             if verdict not in {"absent", "configured"}:
                 print(f"Cloud provider verification returned {verdict}.", file=sys.stderr, flush=True)
                 raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")

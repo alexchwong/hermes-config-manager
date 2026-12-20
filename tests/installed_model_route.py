@@ -232,14 +232,21 @@ def verify_cloud_provider_terminal(owner, cloud):
             read_until(prompt)
             os.write(terminal, answer + b"\n")
         read_until(b"Default model set to: hcm-synthetic-model")
+        read_until(b"Skip (keep current)")
+        skip = re.search(rb"(\d+)\. Skip \(keep current\)", transcript)
+        assert skip, "Hermes did not offer its keep-current reasoning choice."
+        os.write(terminal, skip[1] + b"\n")
         while time.monotonic() < deadline:
             exited, status = os.waitpid(child, os.WNOHANG)
             if exited:
                 waited = True
                 assert os.waitstatus_to_exitcode(status) == 0, "The protected provider terminal returned an error."
                 break
-            time.sleep(.2)
-        assert waited and not managed_runtime.inspect("container", cloud)["State"]["Running"]
+            if select.select([terminal], [], [], .2)[0]:
+                with suppress(OSError):
+                    os.read(terminal, 4096)
+        assert waited, "The protected provider terminal did not finish after choosing to keep the current reasoning setting."
+        assert not managed_runtime.inspect("container", cloud)["State"]["Running"], "Provider setup started Cloud."
         assert cloud_status(owner)["providerState"] == "configured"
         print("PASS native hermes model saved Cloud provider changes without starting a gateway", flush=True)
     finally:
