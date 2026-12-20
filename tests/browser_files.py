@@ -57,6 +57,15 @@ def exercise(browser, fixture, width):
         page.get_by_role("button", name="Confirm upload", exact=True).click()
         replace = page.get_by_role("button", name="Replace", exact=True)
         expect(replace).to_be_visible()
+        with fixture.broker.lock:
+            for key, ticket in fixture.broker.tickets.items():
+                fixture.broker.tickets[key] = (0, *ticket[1:])
+        replace.click()
+        review_again = page.get_by_role("button", name="Review destination", exact=True)
+        expect(review_again).to_be_visible()
+        assert (fixture.directory / "library/note.md").read_bytes().startswith(b"# Synthetic heading\n")
+        review_again.click()
+        expect(replace).to_be_visible()
         fixture.broker.preflight = delay_library
         replace.click()
         assert mark.wait(5)

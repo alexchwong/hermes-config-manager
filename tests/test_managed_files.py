@@ -80,6 +80,7 @@ class ManagedFilesTest(unittest.TestCase):
         status, reply, _ = self.fixture.request("POST", "upload", "safe", "private.md", b"test",
                                                 **{"X-HCM-Upload-Approval": secret})
         self.assertEqual(status, 409)
+        self.assertIs(reply["reviewRequired"], True)
         self.assertIn("Review the destination", reply["error"])
         self.assertIn("120 seconds", reply["error"])
         self.assertNotIn(secret, reply["error"])

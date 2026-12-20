@@ -1771,7 +1771,9 @@
     }
     if (!response.ok || !body || typeof body !== "object") {
       const uncertain = ["upload", "move"].includes(action) && body?.outcome !== "refused" && response.status !== 503;
-      throw Object.assign(Error(body?.error || "The file service returned an incomplete result."), { uncertain });
+      throw Object.assign(Error(body?.error || "The file service returned an incomplete result."), {
+        uncertain, reviewRequired: !uncertain && body?.reviewRequired === true,
+      });
     }
     return body;
   }
@@ -1808,7 +1810,7 @@
   }
 
   async function openEnvironmentFiles(store) {
-    currentStore = store;
+    currentStore = fileOperation?.store || store;
     await move(filesTab);
   }
 
@@ -1961,6 +1963,14 @@
           break;
         }
       } catch (error) {
+        if (error.reviewRequired && !op.stop) {
+          op.ticket = null;
+          op.stage = "review-again";
+          op.message = error.message;
+          renderFileBrowser();
+          explorer?.querySelector('[data-fs="review-upload-again"]')?.focus();
+          return;
+        }
         op.results.push([file.name, error.uncertain ? "Uncertain" : "Refused"]);
         op.message = error.message;
         op.index++;
@@ -2124,7 +2134,7 @@
         (row.path === item.path || row.path.startsWith(item.path + "/")));
       const expanded = ' aria-expanded="' + open + '"';
       const issue = open ? state.folders.get(row.path)?.error : "";
-      return '<div class="hc-destination-row" style="--depth:' + row.level + '">' +
+      return '<div class="hc-destination-row" data-depth="' + row.level + '">' +
         fileButton((open ? "Collapse " : "Expand ") + row.name, "destination-toggle", open ? "down" : "right",
           path + expanded + ' aria-label="' + esc((open ? "Collapse " : "Expand ") + row.name) + '"', "hc-folder-toggle") +
         fileButton(row.name, "destination", "folder", path + ' aria-pressed="' +
@@ -2146,7 +2156,11 @@
     const pending = (isUpload ? op.files : op.items).slice(op.index);
     const label = stores[op.store] + " / " + (isUpload ? "" : op.destination ?? "");
     let title, content, buttons;
-    if (op.stage === "review") {
+    if (op.stage === "review-again") {
+      title = "Review " + label + op.files[op.index].name + " again";
+      content = '<p>Keep completed files and check this destination before continuing.</p>';
+      buttons = fileButton("Review destination", "review-upload-again", "scan", "", "hc-primary") + stop;
+    } else if (op.stage === "review") {
       title = isUpload ? "Upload to " + label : "Move within " + stores[op.store];
       content = isUpload
         ? '<ul class="hc-transfer-list">' + op.files.map(file => '<li><span>' + esc(file.name) +
@@ -2191,6 +2205,7 @@
     if (panel.innerHTML === html) return;
     const scroll = panel.scrollTop;
     panel.innerHTML = html;
+    for (const row of panel.querySelectorAll("[data-depth]")) row.style.setProperty("--depth", row.dataset.depth);
     panel.scrollTop = scroll;
     if (focused) [...panel.querySelectorAll("[data-fs]")].find(button =>
       button.dataset.fs === focused.fs && button.dataset.folder === focused.folder &&
@@ -2260,7 +2275,8 @@
     const text = filePreview?.text;
     const pane = explorer.querySelector(".hc-file-preview");
     pane.hidden = !!fileOperation;
-    pane.innerHTML = '<div class="hc-file-path">' + esc(stores[currentStore] + " / " + state.active) +
+    const selectedPath = selected.length === 1 ? selected[0].path : "";
+    pane.innerHTML = '<div class="hc-file-path">' + esc(stores[currentStore] + " / " + selectedPath) +
       (filePreview?.format ? '<small>' + (filePreview.format === "plain" ? "Plain text" : "Markdown") + '</small>' : '') +
       '</div>' + '<div class="hc-preview-body">' +
       (filePreview && text !== undefined ? filePreview.format === "plain" ? '<pre class="hc-plain-text">' + esc(text) + '</pre>' : markdown(text)
@@ -2326,7 +2342,10 @@
         const op = fileOperation;
         void Promise.all((op.type === "upload" ? [""] : [...op.refreshPaths]).map(path => loadFolder(op.store, path)));
       }
-      if (["start-upload", "replace", "skip"].includes(kind)) void runUpload(kind);
+      if (["start-upload", "replace", "skip", "review-upload-again"].includes(kind)) {
+        if (kind === "review-upload-again") fileOperation.message = "";
+        void runUpload(kind);
+      }
       if (kind === "stop") {
         if (fileOperation?.type === "upload") void runUpload(kind);
         else if (fileOperation) fileOperation.stop = true;

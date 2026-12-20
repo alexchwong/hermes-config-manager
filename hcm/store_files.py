@@ -27,6 +27,10 @@ class FileConflict(FileRequestError):
     """A destination is already occupied."""
 
 
+class UploadReviewRequired(FileRequestError):
+    """The reviewed upload may proceed only after a new decision."""
+
+
 class FileCommitUncertain(OSError):
     """A directory change occurred before durability could be confirmed."""
 
@@ -221,7 +225,7 @@ class StoreFiles:
         if not parts:
             raise FileRequestError("Choose a destination file.")
         if self.review_upload(relative, library=library, reserved=reserved) != expected:
-            raise FileRequestError("The destination changed. Review the upload again.")
+            raise UploadReviewRequired("The destination changed. Review the upload again.")
         staged_name = os.path.basename(staged.name)
         saved = os.stat(staged_name, dir_fd=self.staging, follow_symlinks=False)
         if not regular_file(saved) or signature(saved) != signature(os.fstat(staged.fileno())):
@@ -234,13 +238,16 @@ class StoreFiles:
         with self.directory(parts[:-1]) as parent:
             self.check_capacity(parent, parts[-1], library, replacing=True)
             if (relative, directory_identity(parent), self.target_signature(parent, parts[-1])) != expected:
-                raise FileRequestError("The destination changed. Review the upload again.")
+                raise UploadReviewRequired("The destination changed. Review the upload again.")
             if before_rename:
                 before_rename()
             if expected[2] is None:
                 # The kernel refuses a racing replacement even if another writer
                 # reaches a destination expected to be absent.
-                atomic_rename(staged_name, parts[-1], self.staging, parent, 1)
+                try:
+                    atomic_rename(staged_name, parts[-1], self.staging, parent, 1)
+                except FileExistsError as error:
+                    raise UploadReviewRequired("The destination changed. Review the upload again.") from error
             else:
                 os.replace(staged_name, parts[-1], src_dir_fd=self.staging, dst_dir_fd=parent)
             sync_parents(parent, self.staging)

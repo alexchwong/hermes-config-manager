@@ -16,7 +16,7 @@ import threading
 import time
 from urllib.parse import parse_qs, quote, urlsplit
 
-from hcm.store_files import MAX_UPLOAD, FileCommitUncertain, FileConflict, FileRequestError, components
+from hcm.store_files import MAX_UPLOAD, FileCommitUncertain, FileConflict, FileRequestError, UploadReviewRequired, components
 
 
 CONTROL_SOCKET = Path("/run/hermes-config-manager/files.sock")
@@ -359,6 +359,8 @@ class FileHandler(BaseHTTPRequestHandler):
                 self.move(store, relative, session, files, move)
             else:
                 self.upload(operation, store, relative, session, files, source)
+        except UploadReviewRequired as error:
+            self.reply(409, {"error": str(error), "outcome": "refused", "reviewRequired": True})
         except FileRequestError as error:
             self.reply(409, {"error": str(error), "outcome": "refused"})
         except (OSError, RuntimeError, ValueError):
@@ -396,14 +398,14 @@ class FileHandler(BaseHTTPRequestHandler):
             code = secret_header(self.headers, "X-HCM-Upload-Approval")
             ticket = service.tickets.pop(code, None)
             if not ticket or ticket[0] <= now or ticket[1:4] != (session, store, relative):
-                raise FileRequestError(f"Expired or changed upload approval. Review the destination again and complete the upload within {TICKET_LIFETIME} seconds.")
+                raise UploadReviewRequired(f"Expired or changed upload approval. Review the destination again and complete the upload within {TICKET_LIFETIME} seconds.")
         saved = False
         uncertain = False
         try:
             with files.stage_upload(source, length) as staged, service.lock:
                 def verify_approval():
                     if time.monotonic() >= ticket[0]:
-                        raise FileRequestError(f"The upload approval expired. Review the destination again within {TICKET_LIFETIME} seconds.")
+                        raise UploadReviewRequired(f"The upload approval expired. Review the destination again within {TICKET_LIFETIME} seconds.")
                     self.verify_write(store)
 
                 verify_approval()
