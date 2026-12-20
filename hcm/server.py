@@ -59,12 +59,20 @@ class LocalServer(ThreadingHTTPServer):
         self.file_client = managed_files.FileClient(state)
         self.restart_required = False
         source = Path(__file__).resolve().parent
-        self.app_version = (source.parent / "VERSION").read_text().strip()
+        try:
+            self.app_version = (source.parent / "VERSION").read_text().strip()
+        except OSError:
+            self.app_version = "Unknown"
         self.assets = {path: ((source / name).read_bytes(), mime) for path, name, mime in (
             ("/", "index.html", "text/html"), ("/app.js", "app.js", "text/javascript"),
             ("/style.css", "style.css", "text/css"),
         )}
-        self.windows_helper = (source.parent / "hermes-config-manager-windows.ps1").read_bytes() if "WSL2" in platform else None
+        self.windows_helper = None
+        if "WSL2" in platform:
+            try:
+                self.windows_helper = (source.parent / "hermes-config-manager-windows.ps1").read_bytes()
+            except FileNotFoundError:
+                pass
         super().__init__(("127.0.0.1", 0), Handler)
         self.authority = f"127.0.0.1:{self.server_port}"
 
