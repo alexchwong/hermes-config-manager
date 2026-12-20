@@ -46,6 +46,26 @@ class StoreFilesTest(unittest.TestCase):
             self.assertEqual(stream.read(), b"revised")
         self.assertEqual(list(self.stage.iterdir()), [])
 
+    def test_refusal_before_rename_and_uncertainty_after_rename(self):
+        from unittest.mock import patch
+        from hcm.store_files import FileCommitUncertain
+
+        self.upload("note.md", b"old")
+        with patch("hcm.store_files.os.replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+            self.upload("note.md", b"refused")
+        self.assertEqual((self.root / "note.md").read_bytes(), b"old")
+        sync = os.fsync
+
+        def fail_directory(fd):
+            if os.path.isdir(f"/proc/self/fd/{fd}"):
+                raise OSError("sync failed")
+            sync(fd)
+
+        with patch("hcm.store_files.os.fsync", fail_directory), self.assertRaises(FileCommitUncertain):
+            self.upload("note.md", b"new")
+        self.assertEqual((self.root / "note.md").read_bytes(), b"new")
+        self.assertEqual(list(self.stage.iterdir()), [])
+
     def test_stale_target_and_switched_path_leave_files_intact(self):
         self.upload("note.md", b"first")
         review = self.files.review_upload("note.md")

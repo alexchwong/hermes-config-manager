@@ -11,6 +11,26 @@ from hcm.managed_runtime import (
 
 
 class RuntimeInspectionTest(unittest.TestCase):
+    def test_move_checks_writer_identity_before_releasing_a_pause(self):
+        runtime = ManagedDocker(1000, "1" * 32)
+        state = {"Pid": 0, "StartedAt": "first", "Running": False, "Paused": False}
+        with patch.object(runtime, "image", return_value="image"), \
+             patch.object(runtime, "role", return_value={"State": state, "Id": "local"}), \
+             patch("hcm.managed_runtime.run_engine") as engine:
+            with runtime.stop_writers("safe") as writer:
+                self.assertEqual(writer, "stopped")
+            with self.assertRaises(RuntimeRefused), runtime.stop_writers("safe"):
+                state.update(Running=True, Pid=1)
+            state["Paused"] = True
+            with self.assertRaises(RuntimeRefused), runtime.stop_writers("safe"):
+                self.fail("Entered a foreign pause")
+            engine.assert_not_called()
+            state["Paused"] = False
+            engine.side_effect = lambda action, *args, **kwargs: state.update(Paused=action == "pause")
+            with self.assertRaises(RuntimeRefused), runtime.stop_writers("safe"):
+                state.update(StartedAt="replacement")
+            engine.assert_called_once_with("pause", "local", timeout=10)
+
     def test_installed_version_falls_back_to_reviewed_container_metadata(self):
         container = {"Image": "fixture-image", "Id": "fixture-container"}
         archive = BytesIO()

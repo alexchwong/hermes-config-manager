@@ -1,5 +1,8 @@
 # Development
 
+- Use one transfer queue per session for imports, exports and moves. Continue large moves in short verified batches. Stop and reconcile unknown writes before continuing.
+- Use the official Linux Desktop on Ubuntu and through WSLg. Keep native Windows Desktop in the independent inventory.
+
 - Show detected model details separately from presets and return to setup from Inference. Open Manage on the running role.
 - Refresh publication and recovery status from transfer results. Reduce repeated Linux process launches and Docker inspection during protected moves.
 

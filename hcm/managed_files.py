@@ -397,7 +397,9 @@ class FileHandler(BaseHTTPRequestHandler):
                 identity = files.review_upload(relative, library=store == "library", reserved=service.reserved(store))
                 code = secrets.token_urlsafe(32)
                 service.tickets[code] = (now + TICKET_LIFETIME, session, store, relative, identity)
-                self.reply(200, {"approval": code, "overwrite": identity[2] is not None})
+                existing = identity[2]  # publication.signature of the reviewed target
+                self.reply(200, {"approval": code, "overwrite": existing is not None,
+                                 "existingBytes": existing[4] if existing else None})
                 return
             length = body_size(self.headers, MAX_UPLOAD)
             code = secret_header(self.headers, "X-HCM-Upload-Approval")
@@ -409,17 +411,24 @@ class FileHandler(BaseHTTPRequestHandler):
         try:
             with files.stage_upload(source, length) as staged, service.lock:
                 def verify_approval():
+                    self.verify_write(store)
                     if time.monotonic() >= ticket[0]:
                         raise UploadReviewRequired(f"The upload approval expired. Review the destination again within {TICKET_LIFETIME} seconds.")
-                    self.verify_write(store)
 
                 verify_approval()
+                deadline = time.monotonic() + 7
+
+                def before_rename():
+                    verify_approval()
+                    if time.monotonic() >= deadline:
+                        raise FileRequestError("The upload reached its work limit. Review the writer before retrying.")
+
                 with service.quiesce(store):
                     verify_approval()
                     try:
                         files.commit_upload(relative, staged, ticket[4], service.file_owner,
                                             library=store == "library", reserved=service.reserved(store),
-                                            before_rename=verify_approval)
+                                            before_rename=before_rename)
                         saved = True
                     except FileCommitUncertain:
                         uncertain = True
@@ -446,7 +455,7 @@ class FileHandler(BaseHTTPRequestHandler):
                 # Charge pause and initial verification to the ten-second budget.
                 # Reserve three seconds for the final guard check and resume on WSL2.
                 deadline = time.monotonic() + 7
-                with service.quiesce(store):
+                with service.quiesce(store) as writer:
                     self.verify_write(store)
                     reserved = service.reserved(store)
                     if len(results) > 1:
@@ -482,7 +491,8 @@ class FileHandler(BaseHTTPRequestHandler):
             if all(row["outcome"] == "unstarted" for row in results):
                 raise
             recovery = True
-        self.reply(200, {"results": results, "environment": "recovery-required" if recovery else "unchanged"})
+        self.reply(200, {"results": results, "environment": "recovery-required" if recovery else "unchanged",
+                         "writer": None if recovery else writer})
 
     def do_GET(self):
         self.handle_file()

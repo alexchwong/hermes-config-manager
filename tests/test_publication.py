@@ -99,6 +99,21 @@ class PublicationTest(unittest.TestCase):
         refresh(self.library, self.copy)
         self.assertEqual((self.current / "renamed.md").read_bytes(), b"new")
 
+    def test_rejected_move_depth_retains_the_last_readable_copy(self):
+        parent = self.library.joinpath(*(["dir"] * 31))
+        parent.mkdir(parents=True)
+        (parent / "note.md").write_bytes(b"published")
+        refresh(self.library, self.copy)
+        (parent / "deeper").mkdir()
+        (parent / "note.md").write_bytes(b"pending")
+        with self.assertRaises(PublicationError):
+            refresh(self.library, self.copy)
+        published = self.current / parent.relative_to(self.library) / "note.md"
+        self.assertEqual(published.read_bytes(), b"published")
+        (parent / "deeper").rmdir()
+        refresh(self.library, self.copy)
+        self.assertEqual(published.read_bytes(), b"pending")
+
     def test_rejects_missing_library_or_nested_publication(self):
         with self.assertRaises(FileNotFoundError):
             refresh(self.library / "missing", self.copy)

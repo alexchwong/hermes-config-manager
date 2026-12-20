@@ -127,11 +127,24 @@ class ManagedFilesTest(unittest.TestCase):
         status, ticket, _ = request("POST", "review", "safe", "note.md", b"")
         self.assertEqual(status, 200)
         self.assertTrue(ticket["overwrite"])
+        self.assertEqual(ticket["existingBytes"], 3)
         note.write_text("intervening write")
         self.assertEqual(request("POST", "upload", "safe", "note.md", b"replacement",
                                  **{"X-HCM-Upload-Approval": ticket["approval"]})[0], 409)
         self.assertEqual(note.read_text(), "intervening write")
         self.assertEqual(list((fixture.directory / "safe-stage").iterdir()), [])
+
+    def test_download_binds_bytes_to_the_open_file(self):
+        path = self.fixture.directory / "safe" / "table.csv"
+        path.write_bytes(b"original")
+        request = self.fixture.request
+        source = request("GET", "list", "safe")[1]["entries"][0]["sourceRef"]
+        for expected in (b"original", b"changed"):
+            if expected != b"original":
+                path.write_bytes(expected)
+            status, body, headers = request("GET", "download", "safe", "table.csv")
+            self.assertEqual((status, body), (200, expected))
+            self.assertEqual(headers["X-HCM-Source"] == source, expected == b"original")
 
     def test_drift_revokes_pending_upload_and_blocks_new_reads(self):
         fixture = self.fixture

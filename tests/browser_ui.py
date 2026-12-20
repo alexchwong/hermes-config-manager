@@ -174,6 +174,7 @@ def exercise(browser, home, platform):
             expect(detail).to_contain_text("Unknown")
             select("Managed Hermes")
             if "WSL2" in platform:
+                select("Independent Hermes")
                 click("Windows Desktop")
                 click("Check Windows")
                 expect(detail).to_contain_text("Download Windows helper")

@@ -643,7 +643,7 @@
     hermes: ["Hermes Agent", "hermes", "accent", "Runtime & command line"],
     gateway: ["Hermes Gateway", "gateway", "blue", "Optional messaging service"],
     desktop: ["Hermes Desktop", "monitor", "purple", "Optional Linux graphical interface"],
-    windesktop: ["Hermes Desktop", "monitor", "purple", "Optional Windows graphical interface"],
+    windesktop: ["Hermes Desktop", "monitor", "purple", "Independent Windows application"],
     studio: ["LM Studio", "wave", "purple", "Desktop inference"],
     llm: ["llmster", "server", "accent", "Headless inference"],
     winllm: ["llmster", "server", "blue", "Windows inference"],
@@ -663,8 +663,8 @@
     helper: ["Windows helper", "monitor", "blue", "Startup shortcut"],
   };
   const core = [
-    ["Managed Hermes", "Protected gateways and service", "shield", "accent", ["managed", "desktop", "windesktop"]],
-    ["Independent Hermes", "Existing installations", "hermes", "accent", ["hermes", "gateway"]],
+    ["Managed Hermes", "Protected gateways and service", "shield", "accent", ["managed", "desktop"]],
+    ["Independent Hermes", "Existing installations", "hermes", "accent", ["hermes", "gateway", "windesktop"]],
     ["LM Studio & llmster", "Local inference", "wave", "purple", ["studio", "llm", "winllm", "units"]],
     ["Docker & sandbox", "Agent isolation", "docker", "blue", ["docker", "image", "group"]],
   ];
@@ -864,7 +864,7 @@
       main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Check official Windows release", async () => {
         p.officialRelease = await api("versions/check", { app: "desktop-windows" });
         render();
-      }, "scan") + btn("Review managed setup", go(1), "shield");
+      }, "scan");
     }
     else if (id === "docker" && installed)
       main = primary("View sandbox image", go(0, 0, "image"), "box");
@@ -940,7 +940,7 @@
     } else if (id === "windesktop") {
       rows.push(["Observed Windows package", p.desktopPackages?.map(item => esc(item.version) + " · " + esc(item.architecture)).join(", ") || "Not verified"]);
       rows.push(["Official Windows release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
-      rows.push(["Managed launch", "Unavailable until Windows client confinement is verified"]);
+      rows.push(["Managed launch", "Independent only. Managed Desktop runs through WSLg."]);
     }
     if (id === "docker") {
       if (!p.version) rows.push(["Engine version", "Unknown"]);
@@ -1053,7 +1053,6 @@
       );
       if (data.assets.gateways.length) menu.push(option("System gateways", go(0, 1, "legacy"), "gateway"));
     } else if (id === "desktop") {
-      if (data.wsl) menu.push(option("Windows Desktop", go(0, 0, "windesktop"), "monitor"));
       menu.push(guide());
     } else if (id === "docker") {
       menu.push(uninstall(), option("Group membership", go(0, 0, "group"), "people"));
@@ -2123,7 +2122,7 @@
         section(info(["Selected distribution", esc(data.distro || "Unverified")],
           ["Ubuntu platform", esc(data.platform)],
           ["Protected service", esc(data.managedInstallation || "Unverified")],
-          ["Display", display], ["Native Windows Desktop", "Confinement verification pending"]) +
+          ["Display", display], ["Linux Desktop", data.desktopDisplay === "unavailable" ? "Requires WSLg" : "Via WSLg"]) +
           (data.desktopDisplay === "unavailable" ? msg("Save your work, run wsl --update and wsl --shutdown in Windows PowerShell, then reopen this Ubuntu distribution.", "note") : "") +
           actions(btn("Check again", scan, "scan"), btn("Windows helper", go(0, 1, "helper"), "monitor"))) +
         section(findings(data.hardening)) +
@@ -2439,7 +2438,7 @@
       });
       if (response.ok && action === "download") {
         const source = response.headers.get("X-HCM-Source");
-        if (source && options.source && source !== options.source) {
+        if (options.source && (source || options.queued) && source !== options.source) {
           await response.body.cancel();
           throw Object.assign(Error("The selected file changed. Refresh and choose it again."), { changed: true });
         }
@@ -2456,7 +2455,7 @@
     if (!response.ok || !body || typeof body !== "object") {
       const uncertain = ["upload", "move"].includes(action) && body?.outcome !== "refused" && response.status !== 503;
       throw Object.assign(Error(body?.error || "The file service returned an incomplete result."), {
-        uncertain, reviewRequired: !uncertain && body?.reviewRequired === true,
+        uncertain, recovery: body?.environment === "recovery-required", reviewRequired: !uncertain && body?.reviewRequired === true,
       });
     }
     return body;
@@ -2541,18 +2540,27 @@
 
   // The panel can show a draft or be closed while the FIFO keeps running.
   const transfers = [];
-  let releaseTransfers, acquiring = false;
+  let releaseTransfers, acquiring = false, finishedDuringReview;
   const transferRows = op => op.files || op.items;
   const transferName = op => ({ upload: "Import", download: "Export", move: "Move" })[op.type];
 
   function enqueue(op) {
     if (!op || acquiring || op.stage !== "review" || (op.type === "move" && !op.folderRef)) return;
+    if (transfers.length && op.type === "download" && !op.items[0].sourceRef) {
+      showFileNotice("Wait for the current transfer. This service cannot verify a queued download.");
+      return;
+    }
     if (transfers.length && !fileStores.get(op.store).folders.get("")?.capabilities?.includes("write-results-v1")) {
       showFileNotice("Wait for this older service to finish the current transfer.");
       return;
     }
     const append = () => {
+      op.queued = transfers.length > 0;
       op.stage = "waiting";
+      if (finishedDuringReview) {
+        op.previous = completedRows(finishedDuringReview);
+        finishedDuringReview = null;
+      }
       transfers.push(op);
       if (op.type !== "download") fileOperation = transfers[0];
       renderFileBrowser();
@@ -2577,7 +2585,7 @@
   async function saveFile(op) {
     const row = op.items[0];
     try {
-      const contents = await fileApi("download", op.store, row.path, { source: row.sourceRef });
+      const contents = await fileApi("download", op.store, row.path, { source: row.sourceRef, queued: op.queued });
       const address = URL.createObjectURL(contents), link = document.createElement("a");
       link.href = address;
       link.download = row.name;
@@ -2594,7 +2602,7 @@
 
   async function processTransfers(choice) {
     const op = transfers[0];
-    if (!op || op.stage === "working") return;
+    if (!op || op.stage === "working" || op.paused) return;
     const first = op.results.length;
     op.checked = false;
     op.stage = "working";
@@ -2609,7 +2617,7 @@
       return;
     }
     const interrupted = op.recovery || op.message || op.results.slice(first).some(([, result]) => result === "Uncertain");
-    if (!op.stop && interrupted && (transfers.length > 1 || op.index < transferRows(op).length)) {
+    if (!op.stop && interrupted && (transfers.length > 1 || fileOperation?.stage === "review" || op.index < transferRows(op).length)) {
       op.paused = true;
       if (fileOperation?.stage !== "review") fileOperation = op;
       renderFileBrowser();
@@ -2618,18 +2626,22 @@
     advanceTransfers(op);
   }
 
+  function completedRows(op) {
+    return [...(op.previous || []), ...op.results.map(([name, outcome, reason, type = op.type, target]) =>
+      [name, outcome, reason, type, target])];
+  }
+
   function advanceTransfers(op) {
     transfers.shift();
     if (op.stop) {
       for (const job of transfers) {
-        for (const row of transferRows(job)) op.results.push([row.path || row.name, "Unstarted"]);
+        for (const row of transferRows(job)) op.results.push([row.path || row.name, "Unstarted", "", job.type]);
       }
       transfers.length = 0;
     }
     const next = transfers[0];
     if (next) {
-      next.previous = [...(op.previous || []), ...op.results.map(([name, outcome, reason]) =>
-        [transferName(op) + " · " + name, outcome, reason])];
+      next.previous = completedRows(op);
       if (fileOperation === op) fileOperation = next;
       void processTransfers();
     } else {
@@ -2637,7 +2649,8 @@
       releaseTransfers = null;
       if (op.type === "download" && !fileOperation && !op.previous) {
         fileNotice = op.message || op.items[0].name + " · Sent to browser";
-      } else if (fileOperation?.stage !== "review") fileOperation = op;
+      } else if (fileOperation?.stage === "review") finishedDuringReview = op;
+      else fileOperation = op;
       renderFileBrowser();
     }
   }
@@ -2646,7 +2659,7 @@
     const op = transfers[0];
     if (!op) return;
     op.stop = true;
-    if (op.stage === "working") return;
+    if (op.stage === "working") { renderFileBrowser(); return; }
     op.stage = "done";
     op.paused = false;
     advanceTransfers(op);
@@ -2716,7 +2729,10 @@
       const file = op.files[op.index];
       try {
         if (!op.ticket) {
-          op.ticket = await fileApi("review", op.store, file.name, { body: "" });
+          const ticket = await fileApi("review", op.store, file.name, { body: "" });
+          if (typeof ticket.approval !== "string" || !ticket.approval || typeof ticket.overwrite !== "boolean")
+            throw Error("Incomplete upload review. Check the destination and review the file again.");
+          op.ticket = ticket;
           if (op.stop) break;
           if (op.ticket.overwrite) {
             op.stage = "conflict";
@@ -2727,7 +2743,9 @@
         }
         const { approval } = op.ticket;
         const result = await fileApi("upload", op.store, file.name, { body: file, approval });
-        if (result.uploaded !== true) throw Object.assign(Error("The upload result is unknown. Refresh the destination."), { uncertain: true });
+        const modern = fileStores.get(op.store).folders.get("")?.capabilities?.includes("write-results-v1");
+        if (result.uploaded !== true || (modern && (result.outcome !== "saved" ||
+            !["unchanged", "recovery-required"].includes(result.environment)))) throw Object.assign(Error("The upload result is unknown. Refresh the destination."), { uncertain: true });
         op.results.push([file.name, "Saved"]);
         op.index++;
         op.ticket = null;
@@ -2746,6 +2764,7 @@
           explorer?.querySelector('[data-fs="review-upload-again"]')?.focus();
           return;
         }
+        op.recovery = error.recovery;
         op.results.push([file.name, error.uncertain ? "Uncertain" : "Refused"]);
         op.message = error.message;
         op.index++;
@@ -2834,7 +2853,8 @@
         for (const result of reply.results) {
           if (result.outcome === "unstarted") break;
           const row = batch[result.index];
-          op.results.push([row.path, result.outcome[0].toUpperCase() + result.outcome.slice(1), result.reason]);
+          op.results.push([row.path, result.outcome[0].toUpperCase() + result.outcome.slice(1), result.reason, op.type,
+            result.outcome === "moved" ? fileJoin(op.destination, row.name) : undefined]);
           if (result.outcome === "refused") op.message = result.reason || "The move was refused.";
           if (result.outcome === "moved" && fileOperation === op) {
             state.selected.delete(row.path);
@@ -2844,6 +2864,7 @@
           }
         }
         op.index += tail < 0 ? batch.length : tail;
+        op.writer = reply.environment === "unchanged" ? reply.writer : null;
         renderFileBrowser();
         if (reply.environment === "recovery-required") {
           op.recovery = true;
@@ -2889,7 +2910,9 @@
 
   function closeFileOperation(showTree = false) {
     const type = fileOperation.type;
-    fileOperation = null;
+    const head = transfers[0];
+    fileOperation = finishedDuringReview || (!showTree && head?.stage !== "working" ? head : null);
+    finishedDuringReview = null;
     if (showTree) explorer.classList.remove("hc-preview-open");
     renderFileBrowser();
     explorer.querySelector(type === "move" ? '[data-fs="move"]' : '[name="hcmFile"]')?.focus();
@@ -2926,10 +2949,10 @@
     const focused = panel.contains(document.activeElement) ? document.activeElement.dataset : null;
     const state = fileStores.get(op.store);
     const cancel = fileButton("Cancel", "cancel");
-    const stop = fileButton("Stop remaining", "stop");
+    const stop = op.stop ? fileButton("Stopping…", "stop", "", "disabled") : fileButton("Stop remaining", "stop");
     const isUpload = op.type === "upload";
     const pending = (isUpload ? op.files : op.items).slice(op.index);
-    const label = stores[op.store] + " / " + (isUpload ? "" : op.destination ?? "");
+    const label = stores[op.store] + " / " + (op.type === "download" ? op.items[0].path : op.destination ?? "");
     const prior = op.previous || [];
     const waiting = transfers.slice(1);
     let title, content, buttons;
@@ -2950,70 +2973,99 @@
       buttons = (isUpload ? fileButton("Confirm upload", "start-upload", "up", "", "hc-primary")
         : fileButton("Move here", "start-move", "folder", op.folderRef ? "" : "disabled", "hc-primary")) + cancel;
     } else if (op.stage === "conflict") {
-      title = "Upload to " + label;
-      content = '<p>' + op.results.filter(([, outcome]) => outcome === "Saved").length + ' of ' +
-        op.files.length + ' uploaded · Waiting for your decision</p>';
+      title = "Replace " + op.files[op.index].name + "?";
+      content = desc("Import to " + stores[op.store] + " root · Waiting for your decision");
       buttons = fileButton("Replace", "replace", "check") + fileButton("Skip", "skip", "", "", "hc-primary") + stop;
     } else {
       title = op.paused ? "Transfers stopped" : op.stage === "done" ? "Transfer results" :
+        waiting.length || prior.length ? "Transfers · " + stores[op.store] :
         op.type === "download" ? "Exporting from " + label : isUpload ? "Uploading to " + label : "Moving to " + label;
-      content = op.stage === "done" ? desc("Destination · " + label) : "";
+      content = op.stage === "done" || op.type === "move" && (waiting.length || prior.length)
+        ? desc(op.type === "download" ? "Source · " + label : "Destination · " + label) : "";
       buttons = op.stage === "done" ? fileButton("Close", "cancel") : stop;
     }
     if (op.stage !== "review") {
-      const count = prior.length + op.index;
-      const total = count + pending.length + waiting.reduce((n, job) => n + transferRows(job).length, 0);
+      const rows = prior.concat(op.results);
+      const uncertain = rows.filter(([, outcome]) => outcome === "Uncertain").length;
+      const count = rows.filter(([, outcome]) => outcome !== "Unstarted").length - uncertain;
+      const total = rows.length + pending.length + waiting.reduce((n, job) => n + transferRows(job).length, 0);
+      const active = op.stage === "working" && pending.length;
+      const queued = total - rows.length - (active ? 1 : 0);
+      if (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain"))
+        title = isUpload ? "Check the destination" : "Check both locations";
       content += '<p class="hc-transfer-info" role="status">Transfers · ' + esc(stores[op.store]) +
-        ' · ' + count + ' of ' + total + ' finished</p>';
-      content += '<ul class="hc-transfer-list">' + prior.concat(op.results).map(([name, outcome, reason]) =>
-        '<li><span>' + esc(name) + ' · ' + esc(outcome) + (reason ? '<small>' + esc(reason) + '</small>' : '') +
-        '</span>' + (op.stage === "done" && !op.paused && !prior.some(row => row[0] === name) && (isUpload ? outcome === "Saved" : outcome === "Skipped")
-          ? fileButton(isUpload ? "Reveal file" : "Show original", "reveal", "folder",
-            'data-file="' + esc(name) + '" aria-label="' + esc((isUpload ? "Reveal " : "Show original ") + name) + '"')
+        ' · ' + count + ' of ' + total + ' finished' + (uncertain ? ' · ' + uncertain + ' uncertain' : '') +
+        (active ? ' · 1 working' + (queued ? ' · ' + queued + ' waiting' : '') : '') + '</p>';
+      if (op.type === "move") content += desc("Old references may stop working after a move.");
+      if (op.type === "move" && op.stage === "working" && op.index && pending.length) {
+        content += desc(op.results.filter(([, result]) => result === "Moved").length + " of " +
+          op.items.length + " moved. Checking the next group.");
+        if (op.writer === "resumed" || op.writer === "stopped")
+          content += desc((op.store === "safe" ? "Local" : "Cloud") + " Hermes · " +
+            (op.writer === "resumed" ? "Writer resumed" : "Writer remained stopped"));
+      }
+      const compact = op.type === "move" && active && op.items.length > 12;
+      if (compact) content += '<details><summary>' + esc(pending[0].path) + ' · View all files</summary>';
+      content += '<ul class="hc-transfer-list">' + rows.map(([name, outcome, reason, type = op.type, target]) =>
+        '<li><span>' + (prior.length || waiting.length || type !== op.type ? transferName({ type }) + ' · ' : '') + esc(name) + ' · ' + esc(outcome) + (reason ? '<small>' + esc(reason) + '</small>' : '') +
+        '</span>' + (op.stage === "done" && !op.paused && (target || outcome === "Saved" || (type === "move" && outcome === "Skipped"))
+          ? fileButton(target || type === "upload" ? "Reveal file" : "Show original", "reveal", "folder",
+            'data-file="' + esc(target || name) + '" aria-label="' + esc((target || type === "upload" ? "Reveal " : "Show original ") + (target || name)) + '"')
           : '') + '</li>').join("") +
         pending.map((row, index) => {
           const conflict = op.stage === "conflict" && index === 0;
-          return '<li' + (conflict ? ' class="hc-transfer-conflict"' : '') + '><span>' + esc(row.name) + '</span><strong>' +
+          return '<li' + (conflict ? ' class="hc-transfer-conflict"' : '') + '><span>' + esc(row.path || row.name) + '</span><strong>' +
             (conflict ? 'Already exists' : op.stage === "done" ? 'Unstarted' :
               index === 0 && op.stage === "working" ? transferName(op) + " in progress" : 'Waiting') + '</strong></li>';
         }).join("") + waiting.map(job => transferRows(job).map(row =>
-          '<li><span>' + transferName(job) + ' · ' + esc(row.path || row.name) +
+          '<li><span>' + transferName(job) + ' · ' + esc(row.path || row.name) + (job.type === 'move' ? ' → ' + esc(job.destination || '/') : '') +
           '</span><strong>Waiting</strong></li>').join("")).join("") + '</ul>';
+      if (compact) content += '</details>';
       if (op.stage === "working") {
         content += desc("Keep HCM open. Stop remaining lets the current request finish.");
         buttons = fileButton("Back to files", "hide-transfers", "back") + stop;
       }
       if (op.paused) {
-        content += desc("Resolve the issue before continuing. Only untouched items will run.");
-        buttons = fileButton("Continue remaining", "continue", "right", op.checked ? "" : "disabled") + stop;
+        content += desc("Resolve the issue and refresh before continuing. Only untouched items will run.");
+        buttons = fileButton("Back to files", "hide-transfers", "back") +
+          fileButton("Continue remaining", "continue", "right", op.checked ? "" : "disabled") + stop;
       }
-      if (op.stage === "conflict") content += '<h3>Replace ' + esc(label + op.files[op.index].name) +
-        '?</h3><p>Replace overwrites this file. Skip keeps the existing copy.</p>';
+      if (op.stage === "conflict") {
+        const file = op.files[op.index];
+        const size = op.ticket.existingBytes;
+        content += info(["Existing", Number.isSafeInteger(size) ? size.toLocaleString() + " bytes" : "Size unavailable"],
+            ["Incoming", file.size.toLocaleString() + " bytes"]) +
+          '<p>Replace overwrites this file. Skip keeps the existing copy.</p>';
+      }
       if (op.stage === "done" && op.stop && pending.length)
         content += '<p>Stopped after ' + op.index + ' of ' + (isUpload ? op.files.length : op.items.length) +
           '. Completed files have been kept.</p>';
       if (op.stage === "done" && op.type === "move") {
         const remaining = pending.length + op.results.filter(([, outcome]) => outcome === "Unstarted").length;
-        if (remaining) content += msg(remaining + " unstarted. Review the source folders and select a smaller group to continue.", "note");
+        if (remaining && !op.paused) content += msg(remaining + " unstarted. Review the source folders and select a smaller group to continue.", "note");
         if (op.results.some(([, outcome]) => outcome === "Uncertain"))
-          content += msg("Move result unknown. Check both locations before retrying.", "note");
+          content += msg("Check both locations before retrying. A move may already have been saved.", "note");
       }
       if (op.stage === "done" && op.store === "library" &&
-          op.results.some(([, outcome]) => outcome === "Saved" || outcome === "Moved")) {
+          rows.some(([, outcome]) => outcome === "Saved" || outcome === "Moved")) {
         content += '<p class="hc-transfer-info">Local read-only copy · Publication awaiting verification</p>';
         buttons = fileButton("Check publication in Agents", "publication") + buttons;
       }
     }
-    if (op.message) content += '<p role="alert">' + esc(op.message) + '</p>';
+    if (op.message && !(op.type === "move" && op.results.some(([, outcome]) => outcome === "Uncertain")))
+      content += '<p role="alert">' + esc(op.message) + '</p>';
     if (op.recovery) buttons = fileButton("Review recovery in Agents", "recovery") + buttons;
     if (op.paused || (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain"))) {
-      buttons = fileButton(isUpload ? "Refresh destination" : "Refresh both folders", "refresh-transfer") + buttons;
+      buttons = fileButton(isUpload ? "Refresh destination" : op.type === "download" ? "Refresh source" : "Refresh both folders", "refresh-transfer") + buttons;
     }
     const html = '<h2 id="hc-transfer-heading">' + esc(title) + '</h2>' + content +
       '<div class="hc-actions">' + buttons + '</div>';
     if (panel.innerHTML === html) return;
     const scroll = panel.scrollTop;
+    const expanded = panel.querySelector("details[open]");
     panel.innerHTML = html;
+    const details = panel.querySelector("details");
+    if (expanded && details) details.open = true;
     for (const row of panel.querySelectorAll("[data-depth]")) row.style.setProperty("--depth", row.dataset.depth);
     panel.scrollTop = scroll;
     if (focused) [...panel.querySelectorAll("[data-fs]")].find(button =>
@@ -3174,15 +3226,22 @@
       if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {
         const op = fileOperation;
-        const paths = op.type === "move" ? [...op.refreshPaths] : [""];
-        void Promise.all(paths.map(path => loadFolder(op.store, path))).then(listings => {
-          op.checked = listings.every(list => list?.entries);
+        const paths = op.type === "move" ? [...op.refreshPaths] : [op.type === "download" ? fileParent(op.items[0].path) : ""];
+        void Promise.all(paths.map(path => loadFolder(op.store, path))).then(async listings => {
+          let ready = listings.every(list => list?.entries);
+          if (ready && op.recovery) {
+            const status = await api(managedStatusRoute).catch(() => null);
+            const role = op.store === "safe" ? "local" : "cloud";
+            ready = !status?.incident && status?.environments?.find(row => row.environment === role)?.paused === false;
+          }
+          op.checked = ready;
           renderFileBrowser();
         });
       }
       if (kind === "transfers") {
         fileOperation = transfers[0];
         renderFileBrowser();
+        explorer.querySelector('[data-fs="skip"], [data-fs="refresh-transfer"], [data-fs="hide-transfers"]')?.focus();
       }
       if (kind === "hide-transfers") closeFileOperation(true);
       if (kind === "start-upload" || kind === "start-move") enqueue(fileOperation);
@@ -3193,6 +3252,7 @@
       if (kind === "stop") stopTransfers();
       if (kind === "continue") {
         const op = transfers[0];
+        if (!op?.paused || !op.checked) return;
         op.paused = false;
         op.message = "";
         op.recovery = false;

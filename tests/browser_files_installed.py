@@ -191,9 +191,12 @@ def move_selection(page, address):
     page.on("request", lambda request: requests.append(request.url) if "/api/files/move?" in request.url else None)
     started = time.monotonic()
     button("Move here").click()
-    expect(page.get_by_role("heading", name="Transfer results", exact=True)).to_be_visible(timeout=900000)
-    expect(page.locator(".hc-transfer-list li")).to_have_count(205)
-    assert all(line.endswith(" · Moved") for line in page.locator(".hc-transfer-list li").all_text_contents())
+    heading = page.locator("#hc-transfer-heading")
+    expect(heading).to_have_text(re.compile("Transfer results|Transfers stopped|Check both locations"), timeout=900000)
+    assert heading.inner_text() == "Transfer results", page.locator(".hc-file-operation").inner_text()[-480:]
+    outcomes = page.locator(".hc-transfer-list li > span")
+    expect(outcomes).to_have_count(205)
+    assert outcomes.all_text_contents() == [f"hcm-pause-queue-source/measure-{i:03}.txt · Moved" for i in range(205)]
     return {"seconds": time.monotonic() - started, "batches": len(requests)}
 
 

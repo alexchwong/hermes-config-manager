@@ -1357,6 +1357,10 @@ class RunningModel:
             notes = "Review paused writer recovery in Agents."
         elif role == "local" and (not record or not record["enabled"] or record["role"] != "local"):
             notes = "Review the Local model connection before launching."
+        elif (role == "local" and record["source"] not in managed_inference.WindowsVendorModel.SOURCES
+              and record["evidence"].get("boot") != managed_inference.BOOT_ID):
+            self.reconnect_required = True
+            notes = "The previous model process cannot be verified after restart. Reconnect Local Hermes."
         elif role == "cloud":
             if record and record["enabled"] and record["role"] == "cloud":
                 provider = "blocked"

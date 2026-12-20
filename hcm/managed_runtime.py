@@ -726,26 +726,29 @@ class ManagedDocker:
         state = writer["State"]
         identity = (writer["Id"], state["Pid"], state["StartedAt"])
 
-        def verify(paused):
+        def verify(paused, running=True):
             if validate:
                 validate()
             current = self.role(role, image)
             current_state = current["State"]
             if ((current["Id"], current_state["Pid"], current_state["StartedAt"]) != identity
-                    or not current_state["Running"] or current_state["Paused"] != paused):
+                    or current_state["Running"] != running or current_state["Paused"] != paused):
                 raise RuntimeRefused("The writer state changed. Review the original runtime in Agents before writing again.")
 
         if state["Paused"]:
             raise RuntimeRefused("The writer is already paused. Review recovery in Agents before writing again.")
         if not state["Running"]:
-            yield
+            try:
+                yield "stopped"
+            finally:
+                verify(False, running=False)
             return
         if not state["Pid"]:
             raise RuntimeRefused("The writer identity is unavailable. Review the protected runtime in Agents.")
         run_engine("pause", identity[0], timeout=10)
         verify(True)
         try:
-            yield
+            yield "resumed"
         finally:
             verify(True)
             run_engine("unpause", identity[0], timeout=10)

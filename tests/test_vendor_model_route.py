@@ -90,6 +90,17 @@ class VendorRouteTest(unittest.TestCase):
                 self.assertEqual(ask(MODEL)[0], 403)
                 self.assertEqual(fixture.received.read_text(), "private marker\n")
 
+    def test_stale_process_rejected_before_authenticated_probe(self):
+        with self.vendor("llmster") as fixture, closing(LinuxVendorModel(*fixture.authority)) as route:
+            evidence = route.approval()
+            with closing(LinuxVendorModel.resume(os.getuid(), evidence, TOKEN)):
+                pass
+            with patch.object(LinuxVendorModel, "probe") as probe:
+                for change in ({"boot": "prior"}, {"start": "different"}):
+                    with self.assertRaises(ModelRefused):
+                        LinuxVendorModel.resume(os.getuid(), {**evidence, **change}, TOKEN)
+                probe.assert_not_called()
+
     def test_wrong_token_and_desktop_binary_receive_no_private_content(self):
         with self.vendor("lmstudio") as fixture:
             with self.assertRaisesRegex(ModelRefused, "binary changed"):

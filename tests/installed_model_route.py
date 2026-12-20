@@ -95,7 +95,7 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None, *, mod
         activate_role(owner, "local")
 
 
-def activate_role(owner, role, *, switch=False, rejected=False, test=False, restart=False):
+def activate_role(owner, role, *, switch=False, rejected=False, test=False, restart=False, endpoint=None):
     # The ordinary owner uses the same protected observation and authorization
     # used by the production Desktop launcher.
     code = """
@@ -120,19 +120,22 @@ if switch:
                                       item.get("reason")) for item in info["environments"]]
     action["switchReference"] = entry["switchReference"]
 try:
-    action_type = {"test": "test-local", "restart": "restart"}.get(operation, "open")
+    action_type = {"test": "test-local", "restart": "restart", "reachable": "check-cloud",
+                   "unreachable": "check-cloud"}.get(operation, "open")
     connection, result = open_gateway(role, action_type, owner_token(state), action=action)
 except PermissionError:
     if operation == "refuse" and entry["switchReference"]:
         sys.exit(9)
     raise
 connection.close()
+if action_type == "check-cloud":
+    assert result == {"status": operation}, result
 assert operation not in {"test", "restart"} or result == {"status": "verified"}, result
 """
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     operation = "refuse" if rejected else "switch" if switch else "test" if test else "restart" if restart else "open"
     result = subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", code,
-                             str(state), role, operation], check=not rejected,
+                             str(state), role, endpoint or operation], check=not rejected,
                             timeout=LOCAL_TEST_TIMEOUT + 130 if test else 145, cwd=candidate_source())
     if rejected:
         assert result.returncode == 9, "The reviewed target did not refuse the unconfirmed switch."
@@ -147,7 +150,12 @@ def verify_local_defaults(owner, identity, received):
     assert json.loads(Path(str(received) + "-generation").read_text()) == settings
     assert not managed_runtime.inspect("container", identity)["State"]["Running"]
     subprocess.run(command(owner, "local-generation", review_route(), "--generation", "{}"), check=True, timeout=240)
-    print("PASS all five Local default generation settings reached the approved model through the pinned Agent", flush=True)
+    observed = Path(str(received) + "-generation")
+    observed.unlink()
+    activate_role(owner, "local", test=True)
+    defaults = json.loads(observed.read_text())
+    assert all(defaults[key] != value for key, value in settings.items()), defaults
+    print("PASS all five Local generation settings reached the approved model and cleared on reset", flush=True)
     activate_role(owner, "local")
 
 
@@ -246,8 +254,10 @@ else:
     actual = [event for event in decoded if start <= event["timeNano"] <= end]
     batches = 3 + queued["batches"]
     assert [event["Action"] for event in actual] == ["pause", "unpause"] * batches, actual
-    longest = max((end["timeNano"] - start["timeNano"]) / 10**9 for start, end in zip(actual[::2], actual[1::2]))
+    pauses = [(end["timeNano"] - start["timeNano"]) / 10**9 for start, end in zip(actual[::2], actual[1::2])]
+    longest = max(pauses)
     assert longest <= 10, longest
+    print(f"QT3 queue used {queued['batches']} pauses, longest {max(pauses[3:]):.3f}s.", flush=True)
     results = json.loads(report)
     results.append({"name": "queue", "seconds": queued["seconds"],
                     "outcomes": {f"measure-{i:03}.txt": "moved" for i in range(205)}})
@@ -330,10 +340,20 @@ with Path('/safe/files/hcm-private.txt').open('x') as output:
 def verify_cloud_drift(owner, cloud, local):
     config = owner_configuration()
     runtime = managed_runtime.ManagedDocker(owner.pw_uid, config["installation"])
-    activate_role(owner, "cloud", switch=True)
     path = runtime.cloud_home() / "config.yaml"
     previous = path.read_bytes() if path.is_file() else None
     try:
+        # The synthetic TCP listener exists only inside the Cloud network.
+        route = {"provider": "ollama", "default": "fixture", "base_url": "http://127.0.0.1:11434/v1"}
+        replace_private(path, json.dumps({"model": route}).encode(), 0o600, managed_runtime.AGENT)
+        activate_role(owner, "cloud", switch=True)
+        assert role_status(owner)["providerDetail"] == "ollama"
+        activate_role(owner, "cloud", endpoint="unreachable")
+        managed_runtime.run_engine("exec", "-d", cloud, "/opt/hermes/.venv/bin/python", "-I", "-c",
+                                   "import socket; s = socket.create_server(('127.0.0.1',11434)); "
+                                   "s.settimeout(60); s.accept()[0].close()")
+        activate_role(owner, "cloud", endpoint="reachable")
+        print("PASS Cloud checked unreachable and reachable isolated Ollama endpoints without a model request", flush=True)
         program = '''
 from pathlib import Path
 assert all(not Path(value).exists() for value in ('/safe', '/copy', '/etc/hermes/model.sock', '/run/docker.sock'))
@@ -356,18 +376,18 @@ from hermes_constants import get_hermes_home
     print("PASS Cloud had no Local mounts and stopped after a native edit selected LM Studio", flush=True)
 
 
-def cloud_status(owner):
+def role_status(owner, role="cloud"):
     code = """
 import json, secrets, sys
 from pathlib import Path
 from hcm.managed_files import FileClient
 with FileClient(Path(sys.argv[1])).request('GET', '/status?store=library&path=', secrets.token_urlsafe(32)) as response:
     assert response.status == 200, response.status
-    print(json.dumps(next(row for row in json.load(response)['environments'] if row['environment'] == 'cloud')))
+    print(json.dumps(next(row for row in json.load(response)['environments'] if row['environment'] == sys.argv[2])))
 """
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     return json.loads(subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c",
-                                                code, str(state)], cwd=candidate_source(), timeout=45))
+                                                code, str(state), role], cwd=candidate_source(), timeout=45))
 
 
 def verify_cloud_provider_terminal(owner, cloud):
@@ -376,7 +396,7 @@ def verify_cloud_provider_terminal(owner, cloud):
     home = runtime.cloud_home()
     paths = [home / name for name in ("config.yaml", ".env", "auth.json")]
     original = {path: path.read_bytes() if path.is_file() else None for path in paths}
-    reference = cloud_status(owner)["providerReference"]
+    reference = role_status(owner)["providerReference"]
     args = command(owner, "cloud-provider", reference)
     child, terminal = pty.fork()
     if not child:
@@ -425,7 +445,7 @@ def verify_cloud_provider_terminal(owner, cloud):
                     os.read(terminal, 4096)
         assert waited, "The protected provider terminal did not finish after choosing to keep the current reasoning setting."
         assert not managed_runtime.inspect("container", cloud)["State"]["Running"], "Provider setup started Cloud."
-        assert cloud_status(owner)["providerState"] == "configured"
+        assert role_status(owner)["providerState"] == "configured"
         print("PASS native hermes model saved Cloud provider changes without starting a gateway", flush=True)
     finally:
         if not waited:
@@ -443,14 +463,14 @@ def verify_cloud_provider_terminal(owner, cloud):
 def review_paused_cloud_writer(owner, cloud):
     activate_role(owner, "cloud")
     managed_runtime.run_engine("pause", cloud)
-    reviewed = cloud_status(owner)["pausedWriterReference"]
+    reviewed = role_status(owner)["pausedWriterReference"]
     assert reviewed
     stale = subprocess.run(command(owner, "recover-writer", "0" * 64, "--environment", "cloud"),
                            timeout=30, capture_output=True)
     assert stale.returncode and managed_runtime.inspect("container", cloud)["State"]["Paused"]
     subprocess.run(command(owner, "recover-writer", reviewed, "--environment", "cloud"),
                    timeout=220, check=True)
-    observed = cloud_status(owner)
+    observed = role_status(owner)
     assert not observed["running"] and not observed["paused"]
     print("PASS reviewed Cloud writer recovery refused stale review and stopped the exact paused process", flush=True)
 
@@ -499,7 +519,7 @@ def review_paused_writer(owner, identity):
     print("PASS approved Local writer recovery refused stale review and stopped the exact paused process")
 
 
-def exercise(owner, identity, source, desktop=False):
+def exercise(owner, identity, source, desktop=False, reboot=None):
     home = Path(owner.pw_dir)
     target = home / (".lmstudio/bin/llmster" if source == "llmster" else "lm-studio")
     if target.parent != home:
@@ -528,6 +548,21 @@ def exercise(owner, identity, source, desktop=False):
         try:
             assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
             port, pid = map(int, process.stdout.readline().split())
+            if reboot == "--prepare-reboot":
+                binding(owner, source, port, pid, target, start=False)
+                return
+            if reboot == "--after-reboot":
+                local = role_status(owner, "local")
+                assert local["reconnectRequired"] and not local["actionReference"]
+                binding(owner, source, port, pid, target, reconnect=True)
+                try:
+                    confirm_generation(identity, port, "after WSL reboot")
+                    assert received.read_text().endswith("after WSL reboot\n")
+                finally:
+                    subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
+                                   check=True, timeout=220)
+                print("PASS both gateways stayed stopped across reboot and a fresh Local approval restored generation")
+                return
             if source == "llmster":
                 binding(owner, source, port, pid, target, token="deliberately-invalid-test-token", token_refused=True)
                 assert process.poll() is None and not received.exists()
@@ -569,7 +604,7 @@ def exercise(owner, identity, source, desktop=False):
                         from managed_desktop_e2e import exercise_official_cloud
                         launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(candidate_source() / "hermes-config-manager")))
                         try:
-                            assert cloud_status(owner)["providerState"] == "absent"
+                            assert role_status(owner)["providerState"] == "absent"
                             exercise_official_cloud(owner, home / ".local/state/hermes-config-manager", launcher)
                         except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
                             desktop_error = desktop_error or error
@@ -622,10 +657,15 @@ def exercise(owner, identity, source, desktop=False):
 
 def main():
     if (os.geteuid() != 0 or len(sys.argv) not in (3, 4) or sys.argv[1] != "--disposable"
-            or sys.argv[3:] not in ([], ["--desktop"])):
+            or sys.argv[3:] not in ([], ["--desktop"], ["--prepare-reboot"], ["--after-reboot"])):
         raise SystemExit("Use --disposable OWNER [--desktop] on the disposable installed-service test host.")
     owner = pwd.getpwnam(sys.argv[2])
     boundary = managed_guard.private_record(STATE / "boundary.json")
+    if sys.argv[3:] in (["--prepare-reboot"], ["--after-reboot"]):
+        for identity in boundary["roles"].values():
+            state = managed_runtime.inspect("container", identity)["State"]
+            assert not state["Running"] and not state["Paused"]
+        return exercise(owner, boundary["roles"]["local"], "llmster", reboot=sys.argv[3])
     desktop_error = None
     for source in ("llmster", "lmstudio"):
         desktop_error = exercise(owner, boundary["roles"]["local"], source,

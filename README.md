@@ -67,11 +67,15 @@ Image migration replaces both stopped Hermes containers using the approved platf
 
 If an operation is interrupted during a switch, the protected service keeps access stopped and preserves the verified backup and transaction record. Review the recorded operation as the ordinary owner with `sudo /usr/bin/python3 -I /usr/local/lib/hermes-config-manager/hcm/managed_service.py review-recovery`. Then run the same terminal command with `rollback <review-reference>` in place of `review-recovery` to recover the exact previous installation. Preserve the incident and review potentially exposed credentials if the integrity checks report possible exposure.
 
-After a Library transfer, choose **Check publication in Agents** to see the copier’s latest status and verification time. A completed transfer can precede publication. If a move stops with unstarted items, check both folders and select a smaller group.
+After a Library transfer, choose **Check publication in Agents** to see the copier’s latest status and verification time. A completed transfer can precede publication.
+
+**Transfers** runs one import, export or same-store move at a time. Choose **Back to files** to browse the same store or queue more work. Keep the tab open. Choose Replace or Skip for each existing file when it reaches the front. **Stop remaining** lets the current request finish and cancels unsent work. A large move continues in short groups while the writer is healthy. **Sent to browser** means the browser received the download. Check your downloads to confirm the save.
+
+If a transfer stops, check the destination and any source folder, recover a paused writer in Agents and refresh before continuing untouched work. After closing or reloading, the queue is gone. Check the files before submitting anything again because an in-flight change may have been saved.
 
 Cloud Hermes can use the Cloud Library. Local Hermes uses the read-only independent copy and can write to the Local Safe. The background copier handles ordinary files even when HCM is closed. The File Browser shows the original Cloud Library and the Local Safe separately. Downloads inherit the destination's permissions.
 
-When the approved Local server or loaded model changes, use **Reconnect Local Hermes** from Agents. Verify the process and model in the private terminal. HCM rechecks the new approval before continuing the launch. Cancel to leave the proposed connection unapproved.
+After a Linux or WSL restart, an upgrade from an approval without a boot identity, or a change to the approved Local server or loaded model, use **Reconnect Local Hermes** from Agents. Verify the process and model in the private terminal. HCM rechecks the new approval before continuing the launch. Cancel to leave the proposed connection unapproved.
 
 For a running, configured Cloud role, **Check Cloud endpoint** checks the explicit model URL from inside Cloud. A reachable TCP port establishes connectivity only. Hermes checks authentication and generation when you use the provider. A provider without an explicit URL needs verification in Hermes. The private provider setup terminal runs offline, so providers requiring interactive network sign-in need a separately supported setup path.
 
@@ -129,7 +133,7 @@ For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 123
 
 For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
-The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop still requires a qualified confinement path.
+The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop is independent and outside managed launch in 0.1.0. Windows model pairing remains available.
 
 ## Troubleshooting
 

@@ -57,6 +57,7 @@ else
     echo "PASS Bubblewrap initialized private loopback as the ordinary owner"
     runuser -u "$owner" -- mkdir -m 0700 -p "$state"
     python3 tools/build-zip.py "$fixture/candidate.zip"
+    sha256sum "$fixture/candidate.zip"
     python3 -m zipfile -e "$fixture/candidate.zip" "$fixture/candidate"
     chmod 0755 "$fixture/candidate/hermes-config-manager"
     installer="$fixture/candidate"
@@ -105,6 +106,9 @@ browser_test() {
 if "$after_reboot"; then
     browser_test --verify "$fixture/created"
     echo "PASS protected service and both stores survived a new kernel boot"
+    if [ -f "$fixture/reconnect" ]; then
+        python3 tests/installed_model_route.py --disposable "$owner" --after-reboot
+    fi
     exit 0
 fi
 
@@ -223,4 +227,8 @@ systemctl stop "$unit"
 printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$candidate' reinstall '$owner_state'" /dev/null
 browser_test --verify "$fixture/created"
 echo "PASS interrupted managed removal and reinstall preserved the original stored bytes and backups"
+if [ "${HCM_TEST_DESKTOP_WSLG:-}" = 1 ] && [ "$model_status" = 0 ]; then
+    python3 tests/installed_model_route.py --disposable "$owner" --prepare-reboot
+    touch "$fixture/reconnect"
+fi
 exit "$model_status"

@@ -1203,6 +1203,10 @@ body {
   padding: 8px 10px;
   border-bottom: 1px solid var(--line);
 }
+#hcm-studio .hc-transfer-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 #hcm-studio .hc-transfer-list strong {
   flex-shrink: 0;
 }

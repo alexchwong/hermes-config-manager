@@ -383,9 +383,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --terminate Ubuntu-24.04
           wsl.exe --shutdown
-      - name: Read the original test files after a new WSL2 boot
+      - name: Check stores and reconnect Local after a new WSL2 boot
         if: ${{ !contains(github.event.head_commit.message, '[qualify real WSL vendors]') }}
-        timeout-minutes: 3
+        timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot

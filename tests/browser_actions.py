@@ -178,9 +178,10 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             select("Managed Hermes")
             click("Linux Desktop")
             assert "/home/dev/legacy-linux/Hermes" in p.locator(".hc-detail").inner_text()
+            select("Independent Hermes")
             click("Windows Desktop")
             expect(p.get_by_role("button", name="Windows setup", exact=True)).to_have_count(0)
-            expect(p.get_by_role("button", name="Review managed setup", exact=True)).to_be_visible()
+            expect(p.get_by_role("button", name="Review managed setup", exact=True)).to_have_count(0)
             assert len(actions) == count
             select("LM Studio & llmster")
             click("llmster (WSL)")
@@ -302,7 +303,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Check Ubuntu display")
                 detail = p.locator(".hc-detail")
                 expect(detail).to_contain_text("WSLg unavailable")
-                expect(detail).to_contain_text("Confinement verification pending")
+                expect(detail).to_contain_text("Requires WSLg")
 
             # Keep setup together across package review, optional model setup and launch.
             def workflow_status(route):

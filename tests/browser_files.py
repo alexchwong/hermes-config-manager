@@ -1,4 +1,5 @@
 """Playwright check of the real File Browser and its protected service transport."""
+from contextlib import closing
 from pathlib import Path
 import shutil
 import tempfile
@@ -7,6 +8,7 @@ import threading
 from playwright.sync_api import expect, sync_playwright
 
 from test_managed_files import FilesFixture
+from hcm.store_files import MoveDeadline
 
 
 def exercise(browser, fixture, width):
@@ -154,15 +156,165 @@ def exercise(browser, fixture, width):
         page.close()
 
 
+def queue(browser, fixture, width):
+    root = fixture.directory / "safe"
+    (root / "Archive").mkdir()
+    (root / "notes.txt").write_bytes(b"original")
+    (root / "table.csv").write_bytes(b"a,b\r\n")
+    with browser.new_context(viewport={"width": width, "height": 840}, accept_downloads=True) as context:
+        context.set_default_timeout(6000)
+        page, other = context.new_page(), context.new_page()
+        address = "http://" + fixture.server.authority + "/#" + fixture.server.token
+        for tab in (page, other):
+            tab.goto(address)
+            tab.get_by_role("button", name="File Browser", exact=True).click()
+            tab.get_by_role("button", name="Local Safe", exact=True).click()
+            tab.get_by_role("treeitem", name="table.csv").click()
+
+        def click(name, tab=page):
+            tab.get_by_role("button", name=name, exact=True).click()
+
+        def upload(name):
+            page.locator('input[name="hcmFile"]').set_input_files({
+                "name": name, "mimeType": "text/plain", "buffer": b"new",
+            })
+            click("Confirm upload")
+
+        page.bring_to_front()
+        order, held = [], []
+
+        def gate(route):
+            action = route.request.url.split("/api/files/")[1].split("?")[0]
+            if action in ("upload", "review", "move", "download"):
+                assert not held, "another transfer started while one was pending"
+                order.append(action)
+                if action == "upload" and len(order) == 2:
+                    held.append(route)
+                    return
+            route.continue_()
+
+        page.route("**/api/files/**", gate)
+        upload("brief.md")
+        click("Back to files")
+        click("Download table.csv", other)
+        expect(other.get_by_text("Transfers are active", exact=False)).to_be_visible()
+        other.close()
+        expect(page.get_by_role("button", name="Cloud Library", exact=True)).to_be_disabled()
+        if width < 650:
+            back = page.get_by_role("button", name="Back to explorer")
+            if back.is_visible():
+                back.click()
+        page.get_by_role("treeitem", name="notes.txt").click()
+        click("Move to…")
+        click("Archive")
+        click("Move here")
+        click("Back to files")
+        page.get_by_role("treeitem", name="table.csv").click()
+        click("Download table.csv")
+        upload("draft.md")
+        panel = page.locator(".hc-file-operation")
+        expect(panel).to_contain_text("0 of 4 finished")
+        assert order == ["review", "upload"]
+        with page.expect_download() as result:
+            held.pop().continue_()
+        assert result.value.suggested_filename == "table.csv"
+        assert result.value.path().read_bytes() == b"a,b\r\n"
+        expect(panel).to_contain_text("4 of 4 finished")
+        expect(panel).to_contain_text("Sent to browser")
+        assert order == ["review", "upload", "move", "download", "review", "upload"]
+        assert (root / "Archive/notes.txt").read_bytes() == b"original"
+        click("Close")
+        order.clear()
+        upload("next.md")
+        click("Back to files")
+        upload("brief.md")
+        click("Stop remaining")
+        held.pop().continue_()
+        expect(panel).to_contain_text("Unstarted")
+        assert order == ["review", "upload"]
+        click("Close")
+        order.clear()
+        upload("hold.md")
+        click("Back to files")
+        page.get_by_role("treeitem", name="table.csv").click()
+        click("Download table.csv")
+        upload("after.md")
+        (root / "table.csv").write_bytes(b"replacement")
+        held.pop().continue_()
+        expect(panel).to_contain_text("The selected file changed")
+        assert order == ["review", "upload", "download"]
+        expect(page.get_by_role("button", name="Continue remaining")).to_be_disabled()
+        click("Refresh source")
+        click("Continue remaining")
+        expect(panel).to_contain_text("3 of 3 finished")
+        assert (root / "after.md").read_bytes() == b"new"
+        click("Close")
+        order.clear()
+        upload("brief.md")
+        expect(panel).to_contain_text("Waiting for your decision")
+        click("Stop remaining")
+        page.reload()
+        click("File Browser")
+        assert order == ["review"]
+        assert (root / "brief.md").read_bytes() == b"new"
+
+
+def interrupted_move(browser, fixture, width):
+    root = fixture.directory / "safe"
+    (root / "Archive").mkdir()
+    for name in ("first.txt", "second.txt", "third.txt"):
+        (root / name).write_text(name)
+    with browser.new_page(viewport={"width": width, "height": 840}) as page:
+        page.set_default_timeout(6000)
+        page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
+        button = lambda name: page.get_by_role("button", name=name, exact=True)
+        item = lambda name: page.get_by_role("treeitem", name=name, exact=True)
+        button("File Browser").click()
+        button("Local Safe").click()
+        item("first.txt").click()
+        if width < 650:
+            button("Back to explorer").click()
+        item("third.txt").click(modifiers=["Shift"])
+        button("Move to…").click()
+        button("Archive").click()
+        files = fixture.broker.stores["safe"]
+        move = files.move
+        attempted = []
+
+        def limited(path, *args, **kwargs):
+            attempted.append(path)
+            if len(attempted) in (2, 3):
+                raise MoveDeadline("Work limit")
+            return move(path, *args, **kwargs)
+
+        files.move = limited
+        button("Move here").click()
+        panel = page.locator(".hc-file-operation")
+        expect(panel).to_contain_text("No progress")
+        assert attempted == ["first.txt", "second.txt", "second.txt"]
+        assert (root / "Archive/first.txt").read_text() == "first.txt"
+        button("Refresh both folders").click()
+
+        def lose_response(route):
+            assert route.fetch().ok
+            route.abort("connectionreset")
+
+        page.route("**/api/files/move?**", lose_response)
+        button("Continue remaining").click()
+        expect(panel).to_contain_text("Check both locations")
+        assert attempted[3:] == ["second.txt", "third.txt"]
+        assert all((root / "Archive" / name).read_text() == name for name in attempted)
+        button("Refresh both folders").click()
+        button("Close").click()
+        assert len(attempted) == 5
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         for width in (1340, 420):
-            with tempfile.TemporaryDirectory() as directory:
-                fixture = FilesFixture(Path(directory))
-                try:
-                    exercise(browser, fixture, width)
-                finally:
-                    fixture.close()
+            for check in (exercise, queue, interrupted_move):
+                with tempfile.TemporaryDirectory() as directory, closing(FilesFixture(Path(directory))) as fixture:
+                    check(browser, fixture, width)
         browser.close()
-    print("PASS: separate stores, inert Markdown, transfers, keyboard navigation and oversized-folder recovery")
+    print("PASS: separate stores, inert Markdown, FIFO, stale exports, move interruption, keyboard navigation and oversized-folder recovery")

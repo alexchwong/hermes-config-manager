@@ -19,6 +19,7 @@ from hcm.model_channel import ModelHandler, VerifiedLoopback
 from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
 from hcm.publication import descriptor
 
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 PORT = 1123
 LOCAL_PROVIDER = "hcm-local"
 GENERATION = {
@@ -170,11 +171,13 @@ class LinuxVendorModel(VendorModel):
         approved = review_linux_vendor(source, owner, executable, desktop_digest=desktop_digest)
         self.bind(owner, pid, executable, port, model, secret, approved)
 
-    def bind(self, owner, pid, executable, port, model, secret, binary):
+    def bind(self, owner, pid, executable, port, model, secret, binary, expected_start=None):
         self.loopback = VerifiedLoopback(pid, executable, port, exclusive=True, binary=binary)
         self.model = model
         self.secret = secret
         try:
+            if expected_start is not None and self.loopback.start != expected_start:
+                raise ModelRefused("The vendor process changed. Reconnect Local Hermes before using this listener.")
             if self.loopback.process.stat().st_uid != owner:
                 raise ModelRefused("The approved model process is not owned by the selected login. Start the model server from the same regular account that configured HCM.")
             self.instance = self.probe()
@@ -184,15 +187,17 @@ class LinuxVendorModel(VendorModel):
 
     def approval(self):
         loopback = self.loopback
-        return {"pid": int(loopback.process.name), "executable": str(loopback.executable),
+        return {"boot": BOOT_ID, "pid": int(loopback.process.name), "executable": str(loopback.executable),
                 "port": loopback.port, "binary": list(loopback.binary), "start": loopback.start,
                 "model": self.model, "instance": self.instance}
 
     @classmethod
     def resume(cls, owner, evidence, secret):
+        if evidence.get("boot") != BOOT_ID or not evidence.get("start"):
+            raise ModelRefused("The original model process cannot be verified. Reconnect Local Hermes.")
         route = cls.__new__(cls)
         route.bind(owner, evidence["pid"], evidence["executable"], evidence["port"],
-                   evidence["model"], secret, tuple(evidence["binary"]))
+                   evidence["model"], secret, tuple(evidence["binary"]), evidence["start"])
         if route.approval() != evidence:
             route.close()
             raise ModelRefused("The approved vendor process or loaded model changed. Refresh Models and approve the current instance again.")

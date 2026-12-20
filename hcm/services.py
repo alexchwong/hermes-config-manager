@@ -309,7 +309,7 @@ def preview(home, kind):
                 "effect": "Run the vendor smoke container and pull the standard Hermes sandbox image."}
     if kind == "desktop":
         if "wsl2" in os.uname().release.lower():
-            raise ValueError("Install native Windows Hermes Desktop for use with WSL2.")
+            raise ValueError("Use managed Linux Desktop through WSLg in Agents.")
         launcher = trusted_hermes(home)
         if shutil.which("gcc", path=HOST_TOOLS) is None:
             raise ValueError("Install the compiler prerequisite before building Desktop.")
