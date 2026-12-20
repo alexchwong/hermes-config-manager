@@ -149,6 +149,19 @@ def verify_local_defaults(owner, identity, received):
 
 
 def measure_installed_writer_pauses(owner, identity):
+    # Separate inspection latency from actual writer downtime on this runner.
+    import cProfile
+    runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])
+    with cProfile.Profile() as profile:
+        for _ in range(3):
+            root = managed_runtime.verify_daemon(owner.pw_uid)
+            managed_guard.inventory(runtime, installed_files(), root=root)
+            with runtime.stores(root=root):
+                pass
+    for entry in profile.getstats():
+        if getattr(entry.code, "co_name", "") in {"verify_daemon", "inspect", "inventory", "directory_identity", "stores"}:
+            print(f"Inspection {entry.code.co_name}: {entry.callcount} calls, {entry.totaltime:.3f}s inclusive", flush=True)
+
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     script = """
 import io, json, secrets, sys, time

@@ -1755,8 +1755,8 @@ def serve():
         def ensure_store(store):
             # The guard already verifies the daemon, image, every volume and both roles.
             # Also match the open file and staging descriptors to the live mounts.
-            guard.check()
-            with runtime.stores() as current:
+            root = guard.check()
+            with runtime.stores(root=root) as current:
                 for new, old in ((current[store].root, stores[store].root),
                                  (current[store].staging, stores[store].staging)):
                     after, before = os.fstat(new), os.fstat(old)

@@ -1,10 +1,11 @@
 import io
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
-from hcm.store_files import DIRECTORY, MAX_UPLOAD, StoreFiles
+from hcm.store_files import DIRECTORY, MAX_UPLOAD, StoreFiles, directory_identity
 
 
 class StoreFilesTest(unittest.TestCase):
@@ -21,6 +22,12 @@ class StoreFilesTest(unittest.TestCase):
         self.addCleanup(os.close, stage)
         self.files = StoreFiles(root, stage)
         self.owner = os.getuid(), os.getgid()
+
+    def test_folder_identity_matches_existing_protected_records(self):
+        created = subprocess.check_output(["/usr/bin/stat", "--format=%w", self.root],
+                                          text=True, env={"LC_ALL": "C"})
+        info = self.root.stat()
+        self.assertEqual(directory_identity(self.files.root), [info.st_dev, info.st_ino, created])
 
     def upload(self, path, content, expected=None):
         if expected is None:

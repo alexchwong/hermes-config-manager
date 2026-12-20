@@ -51,8 +51,9 @@ def fingerprint(files):
     return result
 
 
-def retained_inventory(runtime, files):
-    root = engine.verify_daemon(runtime.owner)
+def retained_inventory(runtime, files, *, root=None):
+    if root is None:
+        root = engine.verify_daemon(runtime.owner)
     image = runtime.image()
     stores = {}
     for key in engine.VOLUMES:
@@ -63,8 +64,8 @@ def retained_inventory(runtime, files):
             "image": image, "volumes": stores, "files": fingerprint(files)}
 
 
-def inventory(runtime, files):
-    retained = retained_inventory(runtime, files)
+def inventory(runtime, files, *, root=None):
+    retained = retained_inventory(runtime, files, root=root)
     retained["network"] = runtime.network()
     retained["roles"] = {name: runtime.role(name, retained["image"])["Id"] for name in engine.ROLES}
     return retained
@@ -119,7 +120,8 @@ class Guard:
             if self.blocked:
                 raise engine.RuntimeRefused("Possible prior exposure. Review both environments and stores. Revoke potentially exposed credentials and restore protection before resuming work.")
             try:
-                if inventory(self.runtime, self.files) != self.expected:
+                root = engine.verify_daemon(self.runtime.owner)
+                if inventory(self.runtime, self.files, root=root) != self.expected:
                     raise engine.RuntimeRefused("Installation identity changed. Stop affected work and review the original installation and security incident in Agents.")
                 if self.worker and engine.inspect("container", engine.COPIER)["Id"] != self.worker:
                     raise engine.RuntimeRefused("The verified copier changed identity. Stop affected work and review the original installation and security incident in Agents.")
@@ -129,6 +131,7 @@ class Guard:
                             or current["State"]["Running"] and not self.approved_running(current)):
                         raise engine.RuntimeRefused("An unapproved Hermes process was detected. Stop affected work and review the original installation and security incident in Agents.")
                 self.checked = int(time.time())
+                return root
             except Exception:
                 self.trip()
                 raise

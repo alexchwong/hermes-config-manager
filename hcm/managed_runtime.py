@@ -606,8 +606,9 @@ class ManagedDocker:
                         raise RuntimeRefused("A managed file directory changed owner or permissions. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
 
     @contextmanager
-    def stores(self):
-        root = verify_daemon(self.owner)
+    def stores(self, *, root=None):
+        if root is None:
+            root = verify_daemon(self.owner)
         with ExitStack() as stack:
             stores = {}
             for key in ("library", "safe"):

@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from hcm import managed_backup as backup, managed_guard as guard
 from hcm.managed_inference import policy
@@ -18,11 +18,12 @@ class MaintenanceTest(unittest.TestCase):
         self.boundary = {"schema": 1, "roles": {"cloud": "a" * 64, "local": "b" * 64}}
         guard.durable_record(self.state / "boundary.json", self.boundary)
 
-    def test_stop_and_revoke_on_drift_survives_restart(self):
+    @patch.object(guard.engine, "verify_daemon")
+    def test_stop_and_revoke_on_drift_survives_restart(self, daemon):
         for key in ("image", "network", "roles", "volumes", "files", "owner"):
             with self.subTest(key=key), patch.object(guard, "inventory") as inventory, \
                     patch.object(guard, "halt", return_value=True) as stop:
-                active = guard.Guard(None, self.state, [])
+                active = guard.Guard(Mock(owner=1000), self.state, [])
                 revoked = []
                 active.revoke = lambda: revoked.append(True)
                 inventory.return_value = {**self.boundary, key: "changed"}
@@ -35,9 +36,9 @@ class MaintenanceTest(unittest.TestCase):
                 active.incident.unlink()
 
     def test_unavailable_engine_stays_blocked_without_claiming_stop(self):
-        with patch.object(guard, "inventory", side_effect=RuntimeRefused()), \
+        with patch.object(guard.engine, "verify_daemon", side_effect=RuntimeRefused()), \
                 patch.object(guard.engine, "inspect", side_effect=RuntimeRefused()):
-            active = guard.Guard(None, self.state, [])
+            active = guard.Guard(Mock(owner=1000), self.state, [])
             with self.assertRaises(RuntimeRefused):
                 active.check()
             self.assertFalse(guard.private_record(active.incident)["stopVerified"])

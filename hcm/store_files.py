@@ -1,9 +1,10 @@
 """File Browser operations for use inside the protected store service."""
 from contextlib import contextmanager, ExitStack
+import ctypes
 import errno
 import os
 import stat
-import subprocess
+import struct
 import tempfile
 import time
 import unicodedata
@@ -36,18 +37,19 @@ class FileCommitUncertain(OSError):
 
 
 def directory_identity(fd):
-    # One call per opened destination, never per listed entry. Birth time
-    # distinguishes a reused inode while remaining stable as children change.
+    # Read birth time on the open descriptor, including for renamed directories.
+    # Linux UAPI struct statx is 256 bytes, with stx_mask at 0 and stx_btime at 80.
     info = os.fstat(fd)
-    try:
-        result = subprocess.run(["/usr/bin/stat", "--format=%w", "--dereference", f"/proc/self/fd/{fd}"],
-                                capture_output=True, text=True, timeout=3, check=True, pass_fds=(fd,),
-                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
-    except (OSError, subprocess.SubprocessError) as error:
-        raise FileRequestError("The folder identity is unavailable. Verify that the store uses supported Linux storage.") from error
-    if not result.stdout or result.stdout.strip() == "-":
+    data = ctypes.create_string_buffer(256)
+    AT_EMPTY_PATH, STATX_BTIME = 0x1000, 0x800
+    if ctypes.CDLL(None).statx(fd, b"", AT_EMPTY_PATH, STATX_BTIME, data):
+        raise FileRequestError("The folder identity is unavailable. Verify that the store uses supported Linux storage.")
+    if not struct.unpack_from("=I", data)[0] & STATX_BTIME:
         raise FileRequestError("This store cannot identify folder creation times. Check storage in Agents before writing.")
-    return [info.st_dev, info.st_ino, result.stdout]
+    seconds, nanos = struct.unpack_from("=qI", data, 80)
+    # Preserve the exact local GNU stat %w representation in existing boundary.json.
+    stamp = time.strftime(f"%Y-%m-%d %H:%M:%S.{nanos:09d} %z\n", time.localtime(seconds))
+    return [info.st_dev, info.st_ino, stamp]
 
 
 def sync_parents(*directories):
