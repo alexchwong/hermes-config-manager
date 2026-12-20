@@ -13,7 +13,7 @@ import tempfile
 import time
 from urllib.request import urlopen
 
-from playwright.sync_api import Error, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
 
 from official_studio_input import verify_package
 
@@ -88,20 +88,29 @@ def exercise(package, home):
         page = browser.contexts[0].pages[0]
         print("PASS the official LM Studio AppImage opened its native renderer", flush=True)
         cli = home / ".lmstudio/bin/lms"
+
+        def run(*args):
+            subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           check=True, timeout=200)
+
+        run("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
         try:
             control(page, r"^(?:Model Server|Developer(?: Mode)?)$").click(timeout=30_000)
             control(page, r"^(?:Local )?Server Settings$").click(timeout=15_000)
-            page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first.wait_for(timeout=15_000)
+            label = page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first
+            label.wait_for(timeout=15_000)
+            row = label.locator("xpath=ancestor::*[descendant::*[@role='switch']][1]")
+            auth = row.get_by_role("switch").first
+            if auth.get_attribute("aria-checked", timeout=5000) != "true":
+                auth.click(timeout=10_000)
+            expect(auth).to_have_attribute("aria-checked", "true")
         except Error as error:
             # No API tokens exist at this point. Record only labels from the disposable window.
             labels = page.locator("button, [role=button]").evaluate_all(
                 "buttons => buttons.slice(0, 70).map(b => (b.getAttribute('aria-label') || b.title || b.innerText).trim()).filter(Boolean)")
             print("LM Studio visible control labels:", labels, flush=True)
             raise AssertionError("The documented LM Studio authentication panel could not be reached.") from error
-        auth = page.get_by_role("switch", name=re.compile("authentication", re.I))
-        if auth.count() == 0:
-            auth = page.get_by_text(re.compile(r"^Require Authentication", re.I)).first
-        auth.click(timeout=10_000)
         control(page, r"^Manage (?:API )?Tokens$").click(timeout=10_000)
         token_action = r"^(?:Create|Generate|Add|New) (?:an? |new )?(?:API )?Token(?:…|\.\.\.)?$"
         try:
@@ -135,17 +144,12 @@ def exercise(package, home):
                                  f"{sum(not char.isascii() for char in token)} non-ASCII, {len(fields)} visible code fields).")
         print("PASS created a dedicated API token through the real LM Studio interface", flush=True)
 
-        def run(*args):
-            subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           check=True, timeout=200)
-
         try:
-            run("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
-            run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
             for path in ("/api/v1/models", "/v1/models"):
-                assert api(path)[0] == 401, "The real vendor server accepted an anonymous model request."
+                anonymous = api(path)[0]
+                assert anonymous in {401, 403}, f"The real vendor server answered anonymous {path} with HTTP {anonymous}."
                 status, payload = api(path, token)
-                assert status == 200 and MODEL in json.dumps(payload), "The dedicated token did not identify the selected loaded model."
+                assert status == 200 and MODEL in json.dumps(payload), f"The token or model check at {path} returned HTTP {status}."
             status, response = api("/v1/chat/completions", token, {
                 "model": MODEL, "messages": [{"role": "user", "content": "What is two plus two?"}],
                 "temperature": 0, "max_tokens": 24,
