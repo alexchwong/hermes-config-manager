@@ -229,12 +229,17 @@ def check_managed_reload(home, state, token):
     result = state / "model-operation.json"
     selection = {"source": "native", "model": MODEL_KEY, "context": 2048, "gpu": "off"}
 
+    def service_details():
+        subprocess.run([*models.USER_SYSTEMCTL, "status", "--no-pager", models.SERVICE], check=False)
+        subprocess.run(["journalctl", "--user-unit", models.SERVICE, "--no-pager", "--lines", "25"], check=False)
+        subprocess.run(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], check=False)
+
     def apply(action, **settings):
         plan = models.preview(home, state, platform, {"action": action, **settings})
         models.apply(home, state, platform, plan, result)
         outcome = json.loads(result.read_text())
         if outcome["status"] != "verified":
-            subprocess.run([*models.USER_SYSTEMCTL, "status", "--no-pager", models.SERVICE], check=False)
+            service_details()
         assert outcome["status"] == "verified", outcome["message"]
 
     apply("configure", **selection)
@@ -254,6 +259,9 @@ def check_managed_reload(home, state, token):
             for model in listing["models"] for item in model.get("loaded_instances", [])), "The authenticated vendor did not report a 4,096-token context."
         verify_hcm_route(token, "llmster", MODEL_KEY)
         print("PASS managed Save preset only preserved the live daemon; reviewed Apply and reload verified a new daemon and 4,096-token context", flush=True)
+    except (AssertionError, ValueError, OSError):
+        service_details()
+        raise
     finally:
         apply("stop")
 

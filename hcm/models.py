@@ -783,7 +783,7 @@ def preview(home, state, platform, data):
         if any(not unit_path(home, name).is_file() for name in unit_files(state)):
             raise ValueError("The model service files are unavailable. Configure the source again.")
         argv = [
-            [*USER_SYSTEMCTL, "enable", "--now", SERVICE], [*USER_SYSTEMCTL, "enable", "--now", TIMER]
+            [*USER_SYSTEMCTL, "enable", SERVICE, TIMER], [*USER_SYSTEMCTL, "start", SERVICE, TIMER]
         ] if action == "start" else [
             [*USER_SYSTEMCTL, "disable", "--now", TIMER], [*USER_SYSTEMCTL, "disable", "--now", SERVICE]
         ]
@@ -1026,9 +1026,16 @@ def apply(home, state, platform, plan, record):
             try:
                 for argv in plan["argv"]:
                     call(argv, timeout=165)
+                if plan["action"] == "start":
+                    active = plan["entry"]
+                    verify_managed_units(home, state)
+                    health = managed_listener_health(home, cli(home), state, active["model"])
+                    if (health not in {"ready", "authentication-required"}
+                            or query([*USER_SYSTEMCTL, "is-active", SERVICE]) != "active"):
+                        raise ValueError("The managed listener did not stay available after startup. Check the model service in Inference.")
             except (OSError, ValueError, subprocess.SubprocessError):
                 if plan["action"] == "start":
-                    subprocess.run([*USER_SYSTEMCTL, "stop", SERVICE], timeout=40, capture_output=True)
+                    subprocess.run([*USER_SYSTEMCTL, "disable", "--now", TIMER, SERVICE], timeout=40, capture_output=True)
                 raise
             message = "Managed model and watchdog started." if plan["action"] == "start" else "Managed model and watchdog stopped."
         result.update(status="verified", message=message)
