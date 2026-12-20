@@ -189,7 +189,19 @@ int wmain(int argc, wchar_t** argv) {
             add(L"TEMP=C:\\hcm-session");
             add(L"TMP=C:\\hcm-session");
             add(L"USERPROFILE=C:\\hcm-session");
-            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --enable-logging=stderr", env.data(), true);
+            // Match the existing Linux client's nested Chromium startup flags, retaining the
+            // outer AppContainer, restricted network, suspended token check and non-breakaway job.
+            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --no-sandbox "
+                         L"--user-data-dir=C:\\hcm-session\\desktop --disable-crash-reporter "
+                         L"--enable-logging --log-file=C:\\hcm-session\\client.log", env.data(), true);
+            if (result) {
+                std::ifstream log(L"C:\\hcm-session\\client.log");
+                std::string line;
+                for (int i = 0; i < 20 && std::getline(log, line); ++i) {
+                    if (line.find("FATAL") != std::string::npos || line.find("ERROR") != std::string::npos)
+                        fprintf(stderr, "%.300s\n", line.c_str());
+                }
+            }
         }
     }
     if (job) {
