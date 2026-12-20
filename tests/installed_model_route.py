@@ -1,4 +1,5 @@
 """Exercise each Linux vendor protocol through the installed protected service."""
+from contextlib import suppress
 import errno
 import hashlib
 import json
@@ -6,8 +7,10 @@ import os
 from pathlib import Path
 import pty
 import pwd
+import re
 import select
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -22,6 +25,11 @@ from hcm.managed_service import (
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vendor_api_fixture import MODEL, TOKEN, VENDOR
+
+
+def candidate_source():
+    candidate = Path("/var/tmp/hcm-installed-browser/candidate")
+    return candidate if candidate.is_dir() else Path(__file__).resolve().parents[1]
 
 
 def command(owner, *arguments):
@@ -114,11 +122,9 @@ connection.close()
 assert operation not in {"test", "restart"} or result == {"status": "verified"}, result
 """
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
-    candidate = Path("/var/tmp/hcm-installed-browser/candidate")
-    source = candidate if candidate.is_dir() else Path(__file__).resolve().parents[1]
     operation = "refuse" if rejected else "switch" if switch else "test" if test else "restart" if restart else "open"
     result = subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", code,
-                             str(state), role, operation], check=not rejected, timeout=145, cwd=source)
+                             str(state), role, operation], check=not rejected, timeout=145, cwd=candidate_source())
     if rejected:
         assert result.returncode == 9, "The reviewed target did not refuse the unconfirmed switch."
 
@@ -170,6 +176,98 @@ from hermes_constants import get_hermes_home
             path.unlink(missing_ok=True)
     activate_role(owner, "local")
     print("PASS Cloud had no Local mounts and stopped after a native edit selected LM Studio", flush=True)
+
+
+def cloud_status(owner):
+    code = """
+import json, secrets, sys
+from pathlib import Path
+from hcm.managed_files import FileClient
+with FileClient(Path(sys.argv[1])).request('GET', '/status?store=library&path=', secrets.token_urlsafe(32)) as response:
+    assert response.status == 200, response.status
+    print(json.dumps(next(row for row in json.load(response)['environments'] if row['environment'] == 'cloud')))
+"""
+    state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
+    return json.loads(subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c",
+                                                code, str(state)], cwd=candidate_source(), timeout=45))
+
+
+def verify_cloud_provider_terminal(owner, cloud):
+    configuration = owner_configuration()
+    runtime = managed_runtime.ManagedDocker(owner.pw_uid, configuration["installation"])
+    home = runtime.cloud_home()
+    paths = [home / name for name in ("config.yaml", ".env", "auth.json")]
+    original = {path: path.read_bytes() if path.is_file() else None for path in paths}
+    reference = cloud_status(owner)["providerReference"]
+    args = command(owner, "cloud-provider", reference)
+    child, terminal = pty.fork()
+    if not child:
+        # This synthetic terminal has no curses entry. Hermes can use its numbered menu.
+        os.execve(args[0], args, {**os.environ, "TERM": "hcm-test-numbered"})
+    waited = False
+    transcript = bytearray()
+    deadline = time.monotonic() + 140
+
+    def read_until(prompt):
+        while prompt not in transcript:
+            if time.monotonic() >= deadline or not select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
+                raise AssertionError(f"The protected provider terminal did not reach {prompt!r}.")
+            try:
+                transcript.extend(os.read(terminal, 4096))
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                raise AssertionError(f"The protected provider terminal closed before {prompt!r}.") from error
+
+    try:
+        read_until(b"Choice [")
+        option = re.search(rb"(\d+)\. Custom endpoint \(enter URL manually\)", transcript)
+        assert option, "Hermes did not offer its custom endpoint menu item."
+        os.write(terminal, option[1] + b"\n")
+        for prompt, answer in (
+            (b"API base URL", b"https://hcm-provider.example/v1"), (b"API key [", b""),
+            (b"Enter to keep current/detected", b"2"), (b"Model name (e.g.", b"hcm-synthetic-model"),
+            (b"Context length in tokens", b"2048"), (b"Display name [", b"HCM synthetic provider"),
+        ):
+            read_until(prompt)
+            os.write(terminal, answer + b"\n")
+        read_until(b"Default model set to: hcm-synthetic-model")
+        while time.monotonic() < deadline:
+            exited, status = os.waitpid(child, os.WNOHANG)
+            if exited:
+                waited = True
+                assert os.waitstatus_to_exitcode(status) == 0, "The protected provider terminal returned an error."
+                break
+            time.sleep(.2)
+        assert waited and not managed_runtime.inspect("container", cloud)["State"]["Running"]
+        assert cloud_status(owner)["providerState"] == "configured"
+        print("PASS native hermes model saved Cloud provider changes without starting a gateway", flush=True)
+    finally:
+        if not waited:
+            with suppress(ProcessLookupError):
+                os.killpg(child, signal.SIGINT)
+            os.waitpid(child, 0)
+        os.close(terminal)
+        for path, data in original.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                replace_private(path, data, 0o600, managed_runtime.AGENT)
+
+
+def review_paused_cloud_writer(owner, cloud):
+    activate_role(owner, "cloud")
+    managed_runtime.run_engine("pause", cloud)
+    reviewed = cloud_status(owner)["pausedWriterReference"]
+    assert reviewed
+    stale = subprocess.run(command(owner, "recover-writer", "0" * 64, "--environment", "cloud"),
+                           timeout=30, capture_output=True)
+    assert stale.returncode and managed_runtime.inspect("container", cloud)["State"]["Paused"]
+    subprocess.run(command(owner, "recover-writer", reviewed, "--environment", "cloud"),
+                   timeout=220, check=True)
+    observed = cloud_status(owner)
+    assert not observed["running"] and not observed["paused"]
+    print("PASS reviewed Cloud writer recovery refused stale review and stopped the exact paused process", flush=True)
 
 
 def confirm_generation(identity, port, marker):
@@ -294,6 +392,9 @@ def main():
     for source in ("llmster", "lmstudio"):
         desktop_error = exercise(owner, boundary["roles"]["local"], source,
                                  desktop=len(sys.argv) == 4 and source == "llmster") or desktop_error
+    if len(sys.argv) == 4:
+        verify_cloud_provider_terminal(owner, boundary["roles"]["cloud"])
+        review_paused_cloud_writer(owner, boundary["roles"]["cloud"])
     assert not (STATE / "incident.json").exists()
     if desktop_error is not None:
         raise desktop_error

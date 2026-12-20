@@ -28,7 +28,7 @@ With the local Docker engine and the `ubuntu:24.04` image available, run `PYTHON
 
 ## Test cadence
 
-Run the full offline checks locally before each commit. Use `./tests/offline.sh` with PowerShell 7 available as `pwsh` or set `HCM_TEST_PWSH` to its executable. For the current candidate, set `HCM_SKIP_MODEL_TESTS=1` to apply the owner’s llmster and GGUF testing waiver, as routine CI does. Native Windows CI also exercises the helper logic under Windows PowerShell 5.1.
+Run the full offline checks locally before each commit. Use `./tests/offline.sh` with PowerShell 7 available as `pwsh` or set `HCM_TEST_PWSH` to its executable. Routine CI sets `HCM_SKIP_MODEL_TESTS=1`. The separate v4 vendor qualification uses the actual llmster runtime and GGUF model. Native Windows CI also exercises the helper logic under Windows PowerShell 5.1.
 
 Use `[qualify production desktop]` together with `[qualify installed browser]` to stage the official Linux release for the packaged Ubuntu and WSL2 launch tests. The hosted Ubuntu run uses a private Xephyr display and captures the disposable Desktop chat result. `[qualify desktop inputs]` checks the Linux package, the Windows release receipt and effective policy with the pinned Agent. `[qualify real vendor]` runs the actual llmster installer and public Qwen2.5 CPU generation on disposable Ubuntu. The real-vendor smoke check is independent of dedicated-token qualification.
 

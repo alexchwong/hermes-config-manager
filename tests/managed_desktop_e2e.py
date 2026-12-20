@@ -210,6 +210,8 @@ def exercise_chat(state, received, screenshot):
     try:
         window = xdo("search", "--sync", "--onlyvisible", "--name", "[Hh]ermes", timeout=30).splitlines()[-1]
         xdo("windowfocus", "--sync", window)
+        # The official first-use welcome panel makes the chat composer inert.
+        xdo("key", "--clearmodifiers", "Escape")
         xdo("key", "--clearmodifiers", "ctrl+n")
         time.sleep(2)
         xdo("type", "--clearmodifiers", "Official Desktop synthetic marker")
@@ -229,7 +231,7 @@ def exercise_chat(state, received, screenshot):
         capture()
         viewed = subprocess.run(["tesseract", str(screenshot), "stdout"], capture_output=True, text=True, timeout=15)
         content = " ".join(viewed.stdout.lower().split())
-        clues = [label for label in ("new chat", "new session", "official desktop synthetic marker", "cedar answer ready",
+        clues = [label for label in ("welcome to hermes", "new chat", "new session", "official desktop synthetic marker", "cedar answer ready",
                                      "connected", "disconnected", "no provider", "select a model", "ask anything", "message hermes")
                  if label in content]
         print("Desktop screenshot landmarks:", ", ".join(clues) or "none", flush=True)

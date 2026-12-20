@@ -983,6 +983,9 @@ def configure_cloud(reviewed):
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         guard.check()
         home = runtime.cloud_home()
+        terminal = os.environ.get("TERM", "dumb")
+        if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", terminal):
+            terminal = "dumb"
         try:
             subprocess.run([
                 managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "run", "--rm", "-it",
@@ -991,7 +994,8 @@ def configure_cloud(reviewed):
                 "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
                 "--mount", f"type=bind,src={home},dst=/opt/data",
                 "--mount", f"type=bind,src={managed_runtime.POLICY / 'cloud'},dst=/etc/hermes,readonly",
-                "--env", "HOME=/opt/data", "--entrypoint", managed_runtime.GATEWAY, managed_runtime.IMAGE, "model",
+                "--env", "HOME=/opt/data", "--env", f"TERM={terminal}",
+                "--entrypoint", managed_runtime.GATEWAY, managed_runtime.IMAGE, "model",
             ], env=managed_runtime.ENGINE_ENV, check=True)
         finally:
             guard.check()
