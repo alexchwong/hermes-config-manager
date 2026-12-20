@@ -286,6 +286,8 @@ jobs:
           mkdir "$RUNNER_TEMP/hcm-baseline"
           git archive "$baseline" | tar -x -C "$RUNNER_TEMP/hcm-baseline"
           echo "HCM_TEST_COMPAT_SOURCE=$RUNNER_TEMP/hcm-baseline" >> "$GITHUB_ENV"
+      - name: Check the pinned Cloud endpoint from the contained user
+        run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Test the packaged File Browser with the pinned managed image
         run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
       - name: Retain the disposable Desktop chat image
@@ -381,6 +383,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare a disposable WSL2 network
+        run: |
+          wsl.exe --set-default-version 2
+          wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
+          wsl.exe -d Ubuntu-24.04 -u root --exec uname -r
       - name: Verify native Windows client isolation prerequisites
         shell: cmd
         run: |
@@ -390,4 +397,15 @@ jobs:
           cl /std:c++17 /EHsc tests\windows_desktop_boundary.cpp /Fe:C:\hcm-probe\probe.exe || exit /b 1
           icacls C:\hcm-probe /grant "*S-1-15-2-1:(OI)(CI)RX" /T || exit /b 1
           echo marker > "%USERPROFILE%\hcm-host-marker.txt"
-          C:\hcm-probe\probe.exe "%USERPROFILE%\hcm-host-marker.txt"
+          python tests/windows_desktop_network.py C:\hcm-probe\probe.exe "%USERPROFILE%\hcm-host-marker.txt"
+  windows-vendor:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify Windows vendors]')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        vendor: [studio, llmster]
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/windows-vendor.ps1 -Vendor ${{ matrix.vendor }}

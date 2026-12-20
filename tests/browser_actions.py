@@ -335,7 +335,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.route("**/api/files/status?*", workflow_status)
             p.route("**/api/desktop/apply", complete_desktop)
             p.route("**/api/managed/apply", lambda route: route.fulfill(json={
-                "status": "failed", "failure": "backup-rejected", "message": "The selected backup could not be verified."}))
+                "status": "failed", "failure": "backup-changed", "message": "The selected backup could not be verified."}))
             for width in (1340, 420):
                 package_state = {"installed": False, "unreachable": True}
                 p.set_viewport_size({"width": width, "height": 800})
@@ -365,14 +365,33 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 p.locator("[name=confirmation]").fill("RESTORE")
                 click("Confirm")
                 expect(p.get_by_role("heading", name="Backup verification failed")).to_be_visible()
+                expect(p.get_by_text("Contents changed", exact=True)).to_be_visible()
                 click("Choose another backup")
                 expect(p.get_by_role("button", name=" · dddddddd", exact=False)).to_be_focused()
                 expect(p.get_by_role("button", name=" · bbbbbbbb", exact=False)).to_have_count(0)
+            local = {"environment": "local", "profiles": [], "running": False, "modelConfigured": True,
+                     "reconnectRequired": True, "actionReference": "b" * 64}
+            cloud = {"environment": "cloud", "profiles": [], "running": False, "providerState": "configured",
+                     "actionReference": "a" * 64}
+            p.route("**/api/files/status?*", lambda route: route.fulfill(json={
+                "reference": "c" * 64, "modelReference": "d" * 64, "environments": [local, cloud]}))
+            p.route("**/api/managed/check-cloud", lambda route: route.fulfill(json={"status": "unreachable"}))
+            for width in (1340, 420):
+                p.set_viewport_size({"width": width, "height": 800})
+                cloud["running"] = False
+                p.reload()
+                test("Reconnect Local Hermes", "managed", operation="model-reconnect",
+                     environment="local", reference="d" * 64)
+                cloud["running"] = True
+                p.reload()
+                click("Check Cloud endpoint")
+                expect(p.get_by_text("Cloud endpoint unreachable.", exact=False)).to_be_visible()
+                assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:
             print("Last action", actions[-1] if actions else None, "errors", errors)
-            print(p.locator(".hc-detail").inner_text()[:500])
+            print(p.locator("body").inner_text()[:500])
             raise
         finally:
             b.close()

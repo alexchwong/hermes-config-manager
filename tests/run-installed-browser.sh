@@ -80,6 +80,7 @@ if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
 fi
 umask 077
 start_browser() {
+    : >"$fixture/launcher-output"
     runuser -u "$owner" -- env DISPLAY=:99 "${1:-$fixture/candidate/hermes-config-manager}" --no-open >"$fixture/launcher-output" &
     app_pid=$!
     attempt=0
@@ -117,7 +118,8 @@ EOF
     SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" update "$boundary" --digest "$package"
     start_browser "$fixture/baseline/hermes-config-manager"
     browser_test --compatibility older-ui
-    exit 0
+    stop_browser
+    start_browser
 fi
 
 browser_test --record "$fixture/created"

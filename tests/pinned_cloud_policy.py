@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 from hcm.managed_inference import cloud_provider_state, policy as inference_policy
-from hcm.managed_runtime import CLOUD_REVIEW, IMAGE
+from hcm.managed_runtime import CLOUD_ENDPOINT_CHECK, CLOUD_REVIEW, IMAGE
 from hcm.managed_service import local_generation_probe
 
 
@@ -39,6 +39,15 @@ def test():
                                     text=True, timeout=55).stdout.strip()
             assert actual == expected, (name, actual, expected)
             print(f"PASS pinned Cloud policy · {name}", flush=True)
+
+        (home / "config.yaml").write_text(json.dumps({"model": {
+            "provider": "ollama", "base_url": "http://127.0.0.1:11434/v1"}}))
+        listener = "import socket; server = socket.create_server(('127.0.0.1', 11434))"
+        for setup, expected in [(listener, "reachable"), ("", "unreachable")]:
+            result = subprocess.run([*command, setup + "\n" + CLOUD_ENDPOINT_CHECK], text=True,
+                                    capture_output=True, check=True, timeout=30)
+            assert result.stdout.strip() == expected, result.stdout
+        print("PASS isolated Cloud endpoint availability and refusal", flush=True)
 
         class PinnedRuntime:
             def inspect_role_config(self, role, program, *args):

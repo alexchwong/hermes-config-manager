@@ -61,8 +61,9 @@ class GenerationTest(unittest.TestCase):
 
     def test_corrupted_snapshot_prevents_staging_every_volume(self):
         (self.snapshot / "local-home" / "marker").write_text("corrupt")
-        with self.assertRaises(managed_backup.BackupRejected):
+        with self.assertRaises(managed_backup.BackupRejected) as rejected:
             managed_backup.stage_generations(self.snapshot, self.record, self.volumes, secrets.token_hex(16))
+        self.assertEqual(rejected.exception.code, "backup-changed")
         self.assertFalse(list(self.root.rglob(".hcm-*")))
 
     def test_prior_code_generation_allowed_but_other_installations_and_storage_layouts_refused(self):
