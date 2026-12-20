@@ -25,6 +25,10 @@ class VersionTest(unittest.TestCase):
             "version": "3.7.1", "architecture": "x86_64", "size": 40, "sha512": digest,
             "url": f"https://{versions.HERMES_ASSETS}{path}",
         })
+        wrapped = (feed.replace("- url:", "  - url:").replace("  sha512: ", "    sha512:\n      ")
+                   .replace("  size:", "    size:").replace("\nsha512: ", "\nsha512:\n  "))
+        fetch.side_effect = [release, wrapped]
+        self.assertEqual(versions.linux_desktop_release()["sha512"], digest)
         for different in (feed.replace("rc.2", "rc.3"), feed.replace("version: 3.7.1", "version: 3.7.0"),
                           feed.replace("size: 40", "size: 0")):
             fetch.side_effect = [release, different]

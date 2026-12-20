@@ -110,10 +110,19 @@ def linux_desktop_package(release, version, arch, feed_url, metadata):
         raise ValueError(failure)
 
     def field(text, prefix, name):
-        matches = re.findall(rf"(?m)^{prefix}{name}:[ ]+([^\n]+)$", text)
+        matches = list(re.finditer(rf"(?m)^{prefix}{name}:[ \t]*([^\n]*)$", text))
         if len(matches) != 1:
             raise ValueError(failure)
-        return matches[0].strip().strip("'\"")
+        match = matches[0]
+        value = match[1].strip()
+        if not value:
+            # The upstream emitter can put long scalars on the next line.
+            line = text[match.end() + 1:].partition("\n")[0]
+            indent = len(match[0]) - len(match[0].lstrip(" "))
+            if len(line) - len(line.lstrip(" ")) <= indent:
+                raise ValueError(failure)
+            value = line.strip()
+        return value.strip("'\"")
 
     url = field(files[0], r" *(?:- )?", "url")
     digest = field(files[0], r" *(?:- )?", "sha512")
