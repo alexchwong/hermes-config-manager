@@ -261,6 +261,11 @@ def exercise(browser, home, platform):
             expect(detail).to_contain_text("sample")
             click("Cancel")
             if native:
+                click("Save preset only")
+                expect(detail).to_contain_text("Save a model preset for later use.")
+                confirm()
+                saved = json.loads(state_file.read_text())
+                assert saved["source"] == "unconfigured" and saved["presets"]["sample"]["model"] == "sample"
                 state_file.write_text(json.dumps({"source": "cloud", "presets": {
                     "fixture": {"source": "native", "model": "fixture", "context": 4000, "gpu": .75,
                                 "generation": {"temperature": 1.5, "max_tokens": 512}},

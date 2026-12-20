@@ -1619,8 +1619,8 @@
   function nativeSettings(configure) {
     const { catalog, key, settings, presets } = detailCache.models;
     const model = catalog.models.find((item) => item.key === key);
-    const saved = settings.source === "native" && settings.model === key ? settings
-      : presets && Object.hasOwn(presets, key) ? presets[key] : null;
+    const saved = Object.hasOwn(presets || {}, key) ? presets[key] :
+      settings.source === "native" && settings.model === key ? settings : null;
     const limit = Math.min(model?.maximum || contextCeiling, contextCeiling);
     const context = saved?.context ?? (model?.loaded && model.loaded <= limit ? model.loaded : Math.min(2048, limit));
     const tokens = tokenCount;
@@ -1680,7 +1680,8 @@
           desc("Flash attention and KV-cache offload use llmster defaults on this managed CLI load path.")),
         controls.generation ? fold("Advanced generation settings", `<div class="hc-inference-fields">${generation.slice(1).join("")}</div>`) : "",
         actions(btn("Reset overrides", reset)),
-        formEnd("Review source", configure),
+        actions(primary("Review source", () => configure("configure"), "check"),
+          btn("Save preset only", () => configure("save-preset"), "archive"), btn("Cancel", () => show())),
       );
   }
 
@@ -1725,14 +1726,14 @@
           generation: Object.fromEntries(generationFields.flatMap(([id]) => val(id) ? [[id, Number(val(id))]] : [])),
         }))];
     }
-    const configure = () => {
+    const configure = (action) => {
       const native = focus === "native";
       const input = view.querySelector('[name="context"]');
       const context = Number(input.value);
       if (!Number.isInteger(context) || context < 1 || context > Number(input.max))
         throw Error("Choose a context between 1 and " + tokenCount(input.max) + ".");
-      const previous = native && (settings.model === val("model") && settings.source === "native" ? settings
-        : Object.hasOwn(detailCache.models.presets || {}, val("model")) ? detailCache.models.presets[val("model")] : null);
+      const previous = native && (Object.hasOwn(detailCache.models.presets || {}, val("model")) ? detailCache.models.presets[val("model")] :
+        settings.model === val("model") && settings.source === "native" ? settings : null);
       const controls = detailCache.models.catalog?.controls || {};
       const generation = Object.fromEntries(generationFields.flatMap(([id]) => {
         if (!controls.generation) return Object.hasOwn(previous?.generation || {}, id) ? [[id, previous.generation[id]]] : [];
@@ -1747,8 +1748,8 @@
       const exactGpu = native ? view.querySelector('[name="gpuExact"]') : null;
       if (exactGpu && (!exactGpu.value || !exactGpu.validity.valid)) throw Error("Enter a GPU offload percentage from 0 to 100.");
       const gpu = exactGpu ? Number(exactGpu.value) : null;
-      return preview("Save model source", "models", {
-        action: "configure",
+      return preview(action === "save-preset" ? "Save model preset" : "Save model source", "models", {
+        action,
         source: focus,
         model: val("model"),
         context,
@@ -1767,7 +1768,7 @@
             field("Model key", "model", active ? settings.model : ""),
             contextControl(active ? settings.context : 2048),
             select("GPU offload", "gpu", ["off", "max"], active ? settings.gpu : "off"),
-            formEnd("Review source", configure),
+            formEnd("Review source", () => configure("configure")),
           ),
       ];
     const sourceButton = nativeStudio ? (modelReference ? reviewBtn("Review Local model access", "managed", {

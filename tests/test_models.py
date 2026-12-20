@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -71,6 +72,22 @@ class ModelTuningTest(unittest.TestCase):
             for platform in ("Ubuntu", "Ubuntu on WSL2"):
                 with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, "source is unavailable"):
                     models.preview(home, home, platform, {"action": "configure", "source": "cloud"})
+
+    def test_save_preset_preserves_the_active_source_and_service(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            active = dict(source="native", model="fixture", context=4096, gpu="off")
+            updated = dict(active, context=8192, generation={"seed": 42})
+            other = dict(active, model="other")
+            models.write_record(home / "model-source.json", dict(active, presets={"other": other}))
+            record = home / "result.json"
+            with patch.object(models, "verified_maximum", return_value=8192), patch.object(models, "call") as command:
+                plan = models.preview(home, home, "Native Ubuntu", dict(updated, action="save-preset"))
+                models.apply(home, home, "Native Ubuntu", plan, record)
+                command.assert_not_called()
+            self.assertEqual(json.loads(record.read_text())["status"], "verified")
+            self.assertEqual(models.current(home), active)
+            self.assertEqual(models.source_record(home)["presets"], {"fixture": updated, "other": other})
 
     @unittest.skipUnless(safe_load, "Preserving YAML parser unavailable")
     def test_generation_route_preserves_other_providers_and_resets_to_builtin(self):

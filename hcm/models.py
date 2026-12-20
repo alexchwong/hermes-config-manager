@@ -752,13 +752,14 @@ def preview(home, state, platform, data):
                 "lms": ([binary, "daemon", "up"], load_command(binary, active),
                         [binary, "server", "start", "--bind", "127.0.0.1", "--port", "1234"]) if action == "start" else [],
                 "effect": "Start the selected Linux model and watchdog." if action == "start" else "Stop the managed watchdog and model service."}
-    if action != "configure":
+    if action not in ("configure", "save-preset"):
         raise ValueError("Choose a supported model action.")
+    preset_only = action == "save-preset"
     source = data.get("source")
     allowed = {"wsl", *WINDOWS} if "WSL2" in platform else {"native"}
-    if not isinstance(source, str) or source not in allowed:
+    if not isinstance(source, str) or source not in allowed or (preset_only and source != "native"):
         raise ValueError("This source is unavailable on the current host. Choose a Linux source in Ubuntu or configure a Windows source through the Windows companion.")
-    if query([*USER_SYSTEMCTL, "is-active", SERVICE]) == "active":
+    if not preset_only and query([*USER_SYSTEMCTL, "is-active", SERVICE]) == "active":
         raise ValueError("Stop the managed Linux model source before changing it.")
     entry = {"source": source}
     name, context, gpu = data.get("model"), data.get("context"), data.get("gpu")
@@ -784,12 +785,13 @@ def preview(home, state, platform, data):
     record = source_record(state)
     next_source(record, entry)
     plan = {"action": action, "entry": entry, "previous": active,
-            "effect": "Record the selected model source. Starting it is a separate action."}
+            "effect": "Save a model preset for later use." if preset_only else
+                "Record the selected model source. Starting it is a separate action."}
     if record.get("presets"):
         plan["presetsBefore"] = hashlib.sha256(json.dumps(record["presets"], sort_keys=True).encode()).hexdigest()
     if entry.get("generation") or (source == "native" and active.get("generation")):
         plan["warning"] = "These generation settings are saved with the preset. Check the effective generation settings in the selected Hermes environment."
-    if source in LINUX:
+    if source in LINUX and not preset_only:
         plan["files"] = [str(unit_path(home, name)) for name in unit_files(state)]
     if source in WINDOWS:
         distro = windows_distro()
@@ -845,11 +847,12 @@ def apply(home, state, platform, plan, record):
     try:
         if plan["action"] in ("install", "update"):
             message = apply_installer(home, state, platform, plan)
-        elif plan["action"] == "configure":
+        elif plan["action"] in {"configure", "save-preset"}:
             original = plan["entry"]
-            if preview(home, state, platform, {"action": "configure", **original}) != plan:
+            action = plan["action"]
+            if preview(home, state, platform, {"action": action, **original}) != plan:
                 raise ValueError("The model source changed after preview. Refresh Models and review a new plan using the current selection.")
-            if original["source"] in LINUX:
+            if action == "configure" and original["source"] in LINUX:
                 for name, contents in unit_files(state).items():
                     path = unit_path(home, name)
                     if path.exists() and path.read_text() != contents:
@@ -857,8 +860,11 @@ def apply(home, state, platform, plan, record):
                 for name, contents in unit_files(state).items():
                     write_file(unit_path(home, name), contents.encode(), 0o600)
                 call([*USER_SYSTEMCTL, "daemon-reload"])
-            write_record(state / "model-source.json", next_source(source_record(state), original))
-            message = "Model source saved."
+            updated = next_source(source_record(state), original)
+            if action == "save-preset":
+                updated = {**plan["previous"], "presets": updated["presets"]}
+            write_record(state / "model-source.json", updated)
+            message = "Model preset saved for later use." if action == "save-preset" else "Model source saved."
         elif plan["action"] == "configure-profile":
             if preview(home, state, platform, {"action": "configure-profile"}) != plan:
                 raise ValueError("The source or default profile changed after preview. Refresh Models and review a new plan using the current selection.")
