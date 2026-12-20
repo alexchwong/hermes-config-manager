@@ -354,6 +354,15 @@ def exercise(owner, identity, source, desktop=False):
                     activate_role(owner, "cloud", switch=True)
                     assert not managed_runtime.inspect("container", identity)["State"]["Running"]
                     assert managed_runtime.inspect("container", cloud)["State"]["Running"]
+                    if os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
+                        from managed_desktop_e2e import exercise_official_cloud
+                        launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(candidate_source() / "hermes-config-manager")))
+                        try:
+                            assert cloud_status(owner)["providerState"] == "absent"
+                            exercise_official_cloud(owner, home / ".local/state/hermes-config-manager", launcher)
+                        except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
+                            desktop_error = desktop_error or error
+                            print("Providerless Cloud Desktop qualification failed. Continuing the remaining checks.", flush=True)
                     activate_role(owner, "local", switch=True)
                     assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]

@@ -1028,6 +1028,8 @@ def run(state, code):
                 message = "The interrupted operation returned to the saved state. Review service status before reopening either environment."
             if operation == "repair-service":
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
+            if operation == "cloud-provider":
+                message = "Hermes provider terminal closed. Review the observed Cloud settings before launching."
             result.update(status="verified", message=message)
         elif plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)

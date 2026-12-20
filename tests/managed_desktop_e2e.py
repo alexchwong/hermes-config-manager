@@ -146,6 +146,17 @@ assert outcome['status'] == 'verified', outcome.get('message')
     subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", install,
                     str(state), str(local_copy), str(release)], cwd=launcher.parent, check=True, timeout=160)
     print("PASS ordinary owner installed the matching official package through the production installer", flush=True)
+    launch_official(owner, state, root, launcher, role, received=received)
+
+
+def exercise_official_cloud(owner, state, launcher):
+    with tempfile.TemporaryDirectory(prefix="hcm-cloud-desktop-", dir=owner.pw_dir) as directory:
+        root = Path(directory)
+        os.chown(root, owner.pw_uid, owner.pw_gid)
+        launch_official(owner, state, root, launcher, "cloud")
+
+
+def launch_official(owner, state, root, launcher, role, *, received=None):
     display = (["-u", "DISPLAY", "-u", "XAUTHORITY", "WAYLAND_DISPLAY=wayland-0",
                 "XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir"] if os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1"
                else ["-u", "WAYLAND_DISPLAY", "-u", "XDG_RUNTIME_DIR"])
@@ -174,7 +185,7 @@ print(result["status"])
             while time.monotonic() < deadline and process.poll() is None:
                 result = subprocess.run(probe, cwd=launcher.parent, capture_output=True, timeout=20)
                 if result.returncode == 0 and result.stdout.strip() == b"connected":
-                    print("PASS installed HCM launched the verified official Desktop through the managed gateway", flush=True)
+                    print(f"PASS installed HCM launched the verified official Desktop through the managed {role} gateway", flush=True)
                     if capture_path and session_display.is_file() and received is not None:
                         exercise_chat(state, str(received) + "-desktop", Path(capture_path))
                     return

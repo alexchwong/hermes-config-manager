@@ -491,6 +491,18 @@
   }
   function previewPanel() {
     const { label, plan, confirmation } = review;
+    if (plan.operation === "cloud-provider") {
+      const environments = detailCache[managedStatusRoute]?.environments || [];
+      const cloud = environments.find(row => row.environment === "cloud");
+      return back("Agents", () => choose("", false)) + heading("Configure provider",
+        "Open hermes model in a private terminal. You choose the provider and enter credentials there.") +
+        info(["Environment", "Cloud Hermes"], ["Current provider", cloudProviderLabel(cloud?.providerState)],
+          ["Configuration", "Private Cloud home"]) +
+        msg(environments.some(row => row.running)
+          ? "Save your work. The active Hermes environment will stop when you open the terminal."
+          : "Cloud Desktop can open with no provider configured.", "note") +
+        actions(primary("Open terminal", apply, "terminal"), btn("Back to Agents", () => choose("", false)));
+    }
     const guidance = plan.windowsCommand
       ? "The Windows command runs separately in PowerShell."
       : plan.diagnostics
@@ -552,7 +564,7 @@
     if (route === "agents/delete" && response.status === "verified") focus = "";
     if (route === "agents/sandbox-prepare" && response.status === "verified") mode = "sandbox";
     if (tab === 1 && response.status === "verified" && (route === "desktop" ||
-        route === "managed" && [undefined, "install", "reinstall", "remove-managed", "resume-removal"].includes(plan.operation))) {
+        route === "managed" && [undefined, "install", "reinstall", "remove-managed", "resume-removal", "cloud-provider"].includes(plan.operation))) {
       opened = false;
       focus = "";
     }
@@ -560,6 +572,11 @@
     try {
       await readInventory();
       await loadSection();
+      if (plan.operation === "cloud-provider" && response.status === "verified") {
+        const observed = detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud");
+        result.message = "Cloud provider settings · " + cloudProviderLabel(observed?.providerState);
+        if (!["absent", "configured"].includes(observed?.providerState)) result.status = "review required";
+      }
     } catch (e) {
       result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
     }
@@ -1120,6 +1137,10 @@
 
   let managedAgentRelease;
   const managedStatusRoute = "files/status?store=library&path=";
+  const cloudProviderLabel = (status) => ({
+    absent: "None configured", configured: "Configured", blocked: "Prohibited route",
+    invalid: "Could not verify settings", unreachable: "Unreachable",
+  })[status] || "Unknown";
   const desktopLaunches = new Map();
   let desktopProblem = null;
   let switchReview = null;
