@@ -272,7 +272,7 @@ jobs:
           echo "HCM_TEST_OFFICIAL_DESKTOP=$RUNNER_TEMP/official.AppImage" >> "$GITHUB_ENV"
           echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
       - name: Test the packaged File Browser with the pinned managed image
-        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" bash tests/run-installed-browser.sh --disposable
+        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
       - name: Retain the disposable Desktop chat image
         if: contains(github.event.head_commit.message, '[qualify production desktop]') && !cancelled()
         uses: actions/upload-artifact@v4

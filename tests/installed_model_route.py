@@ -143,6 +143,70 @@ def verify_local_defaults(owner, identity, received):
     activate_role(owner, "local")
 
 
+def measure_installed_writer_pauses(owner, identity):
+    state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
+    script = """
+import io, json, secrets, sys, time
+from pathlib import Path
+from hcm.managed_files import FileClient
+
+client = FileClient(Path(sys.argv[1]))
+session = secrets.token_urlsafe(32)
+with client.request('GET', '/list?store=safe&path=hcm-pause-source', session) as response:
+    assert response.status == 200
+    entries = json.load(response)['entries']
+assert len(entries) == 105
+with client.request('GET', '/list?store=safe&path=hcm-pause-dest', session) as response:
+    assert response.status == 200
+    folder = json.load(response)['folderRef']
+started = time.monotonic()
+for batch in (entries[:100], entries[100:]):
+    items = [{'path': 'hcm-pause-source/' + row['name'], 'sourceRef': row['sourceRef']} for row in batch]
+    body = json.dumps({'items': items, 'folderRef': folder}).encode()
+    with client.request('POST', '/move?store=safe&path=hcm-pause-dest', session, body=io.BytesIO(body), length=len(body)) as response:
+        data = json.load(response)
+        assert response.status == 200 and data['environment'] == 'unchanged', data
+        assert [row['outcome'] for row in data['results']] == ['moved'] * len(batch), data
+print(f'{time.monotonic() - started:.3f}')
+"""
+    fixture = """
+from pathlib import Path
+import sys
+root = Path('/safe/files')
+source, dest = (root / name for name in ('hcm-pause-source', 'hcm-pause-dest'))
+if sys.argv[1] == 'prepare':
+    source.mkdir()
+    dest.mkdir()
+    for index in range(105):
+        path = source / f'measure-{index:03}.txt'
+        path.write_text(f'Synthetic body {index}\\n')
+        path.chmod(0o640 if index % 2 else 0o600)
+else:
+    assert not list(source.iterdir())
+    for index in range(105):
+        path = dest / f'measure-{index:03}.txt'
+        assert path.read_text() == f'Synthetic body {index}\\n'
+        assert path.stat().st_mode & 0o777 == (0o640 if index % 2 else 0o600)
+        path.unlink()
+    source.rmdir()
+    dest.rmdir()
+"""
+    command = ("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", fixture)
+    managed_runtime.run_engine(*command, "prepare")
+    start = time.time_ns()
+    elapsed = subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", script, str(state)],
+                                      timeout=60, cwd=candidate_source(), text=True).strip()
+    end = time.time_ns()
+    events = managed_runtime.run_engine("events", "--since", str(start // 10**9 - 1), "--until", str(end // 10**9 + 1),
+        "--filter", f"container={identity}", "--filter", "event=pause", "--filter", "event=unpause", "--format", "{{json .}}")
+    actual = [event for line in events.splitlines() if start <= (event := json.loads(line))["timeNano"] <= end]
+    assert [event["Action"] for event in actual] == ["pause", "unpause", "pause", "unpause"], actual
+    longest = max((end["timeNano"] - start["timeNano"]) / 10**9 for start, end in zip(actual[::2], actual[1::2]))
+    assert longest <= 10, longest
+    managed_runtime.run_engine(*command, "verify")
+    print(f"PASS installed 100 + 5 Local Safe moves preserved bytes and modes. Total {elapsed}s, two pauses, longest {longest:.3f}s.", flush=True)
+
+
 def wait_until_stopped(identity):
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
@@ -375,6 +439,8 @@ def exercise(owner, identity, source, desktop=False):
                     assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
                     print("PASS confirmed switch Local → providerless Cloud → Local with only one running gateway", flush=True)
+                    if os.environ.get("HCM_QUALIFY_WRITER_TIMING") == "1":
+                        measure_installed_writer_pauses(owner, identity)
                     verify_local_defaults(owner, identity, received)
                     before = managed_runtime.inspect("container", identity)["State"]["StartedAt"]
                     activate_role(owner, "local", restart=True)
