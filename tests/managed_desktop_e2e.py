@@ -134,9 +134,30 @@ def exercise_official(owner, state, root, launcher, role, received):
         path.chmod(0o400)
         os.chown(path, owner.pw_uid, owner.pw_gid)
     install = '''
-import json, sys
+import http.client, json, sys
 from pathlib import Path
 from hcm.desktop_client import install_package
+
+# Observe the installer's own live checks in this disposable subprocess.
+# Never print the URL, request headers, response body or arbitrary server text.
+class MetadataResponse(http.client.HTTPResponse):
+    def begin(self):
+        super().begin()
+        remaining = self.getheader("X-RateLimit-Remaining", "")
+        print("Desktop metadata HTTP", self.status, "quota remaining",
+              remaining if remaining.isdecimal() else "unknown", flush=True)
+
+    def read(self, amt=None):
+        data = super().read(amt)
+        print("Desktop metadata bytes read", len(data), flush=True)
+        return data
+
+def metadata_host(event, args):
+    if event == "http.client.connect":
+        print("Desktop metadata host", args[1], flush=True)
+
+sys.addaudithook(metadata_host)
+http.client.HTTPSConnection.response_class = MetadataResponse
 state, package, release = map(Path, sys.argv[1:])
 record = release.with_name('installation-result.json')
 install_package(state, {'source': str(package), 'release': json.loads(release.read_text())}, record)
