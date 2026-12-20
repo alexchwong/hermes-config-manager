@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard, managed_desktop, protected_engine
 from hcm.publication import descriptor, exchange, mount_identity
 from hcm.store_files import DIRECTORY
+from hcm.vendor_model import ModelTokenRefused, TOKEN_REFUSED_EXIT
 
 
 SERVICE = "hermes-config-manager.service"
@@ -1852,6 +1853,9 @@ def main():
             serve()
         else:
             parser.error("Supply a private owner state directory only for installation.")
+    except ModelTokenRefused:
+        print(protected_engine.FAILURES["model-token"], file=sys.stderr)
+        raise SystemExit(TOKEN_REFUSED_EXIT) from None
     except (OSError, RuntimeError, ValueError, KeyError, EOFError, GetPassWarning, subprocess.SubprocessError) as error:
         code = "protected-service"
         if isinstance(error, protected_engine.EngineRefused) and error.code in protected_engine.FAILURES:

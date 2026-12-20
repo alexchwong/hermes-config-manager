@@ -23,6 +23,7 @@ from hcm.managed_service import (
     CODE, MODEL_ROUTE, SERVICE, STATE, installed_files, model_reference, owner_configuration, paused_writer_reference,
     replace_private,
 )
+from hcm.vendor_model import TOKEN_REFUSED_EXIT
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vendor_api_fixture import MODEL, TOKEN, VENDOR
@@ -43,7 +44,8 @@ def review_route():
     return model_reference(managed_guard.private_record(STATE / "boundary.json"), previous)
 
 
-def binding(owner, source, port, pid=None, executable=None, pairing=None, *, model=MODEL, token=TOKEN, start=True):
+def binding(owner, source, port, pid=None, executable=None, pairing=None, *, model=MODEL, token=TOKEN,
+            start=True, token_refused=False):
     review = review_route()
     args = command(owner, "model-bind", review, "--environment", "local", "--source", source, "--port", str(port))
     if pid is not None:
@@ -83,12 +85,13 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None, *, mod
                 break
         else:
             raise AssertionError("The binding did not finish within the test deadline.")
-        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0, "The reviewed binding was refused."
+        status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        assert status == (TOKEN_REFUSED_EXIT if token_refused else 0), f"Unexpected binding exit status: {status}"
     finally:
         os.close(terminal)
     active = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
     assert not managed_runtime.inspect("container", active)["State"]["Running"], "Approval unexpectedly started Local Hermes."
-    if start:
+    if start and not token_refused:
         activate_role(owner, "local")
 
 
@@ -429,6 +432,10 @@ def exercise(owner, identity, source, desktop=False):
         try:
             assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
             port, pid = map(int, process.stdout.readline().split())
+            if source == "llmster":
+                binding(owner, source, port, pid, target, token="deliberately-invalid-test-token", token_refused=True)
+                assert process.poll() is None and not received.exists()
+                print("PASS rejected Local token left the listener running and made no generation request", flush=True)
             binding(owner, source, port, pid, target)
             try:
                 marker = f"private {source} marker"

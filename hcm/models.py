@@ -325,15 +325,20 @@ def status(state):
     record = source_record(state)
     entry = {key: value for key, value in record.items() if key != "presets"}
     message = "Not configured."
+    authentication_required = False
     if entry["source"] in WINDOWS:
         message = "Use the paired Windows helper to verify this model through Local Hermes."
     elif entry["source"] != "unconfigured":
         try:
             listed = observed_models()
             message = "Responding. Selected model listed." if entry["model"] in listed else "Responding. Selected model absent."
+        except ModelAuthenticationRequired as error:
+            message = str(error)
+            authentication_required = True
         except ValueError as error:
             message = str(error)
-    return {"settings": entry, "presets": record.get("presets", {}), "message": message}
+    return {"settings": entry, "presets": record.get("presets", {}), "message": message,
+            **({"authenticationRequired": True} if authentication_required else {})}
 
 
 def binding():

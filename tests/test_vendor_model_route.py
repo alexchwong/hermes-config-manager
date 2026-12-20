@@ -16,7 +16,7 @@ from unittest.mock import patch
 from hcm.managed_files import UnixConnection
 from hcm.managed_inference import Channel, LinuxVendorModel
 from hcm.model_channel import ModelRefused
-from hcm.vendor_model import valid_vendor_token
+from hcm.vendor_model import ModelTokenRefused, valid_vendor_token
 
 from vendor_api_fixture import MODEL, TOKEN, VENDOR
 
@@ -95,7 +95,7 @@ class VendorRouteTest(unittest.TestCase):
             with self.assertRaisesRegex(ModelRefused, "binary changed"):
                 LinuxVendorModel(*fixture.authority, desktop_digest="0" * 64)
             wrong = (*fixture.authority[:-1], "other-synthetic-token-01")
-            with self.assertRaisesRegex(ModelRefused, "authenticated native"):
+            with self.assertRaisesRegex(ModelTokenRefused, "rejected the token"):
                 LinuxVendorModel(*wrong, desktop_digest=self.desktop_digest(fixture))
             self.assertFalse(fixture.received.exists())
 

@@ -825,11 +825,13 @@
         render();
       }, "scan") + btn(data.desktopVersion ? "Review Desktop repair or update" : "Review Desktop installation",
         () => show("desktop-package"), "shield");
-    else if (id === "windesktop")
+    else if (id === "windesktop") {
+      showManage = false;
       main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Check official Windows release", async () => {
         p.officialRelease = await api("versions/check", { app: "desktop-windows" });
         render();
       }, "scan") + btn("Review managed setup", go(1), "shield");
+    }
     else if (id === "docker" && installed)
       main = primary("View sandbox image", go(0, 0, "image"), "box");
     else if (id === "units") {
@@ -1451,6 +1453,9 @@
             btn("Checks and recovery", go(3), "shield"))),
       switching + stopping + back("Agents", () => choose("", false)) +
         title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+        '<div class="hc-mobile">' +
+        actions(btn(selected[0] === "cloud" ? "Manage Local Hermes" : "Manage Cloud Hermes",
+          () => choose(selected[0] === "cloud" ? "local" : "cloud"), "sliders")) + "</div>" +
         (record ? section(info(
           ["Gateway", record.paused ? "Paused" : record.gatewayReady ? "Verified" : record.running === false ? "Stopped" : "Unverified"],
           ["Desktop", record.desktopConnected ? "Connected" : "No verified connection"],
@@ -1720,7 +1725,7 @@
   }
 
   function inference() {
-    const { settings, message, managedLocal, modelReference } = detailCache.models;
+    const { settings, message, managedLocal, modelReference, authenticationRequired } = detailCache.models;
     const sources = {
       [modelSource()]: ["llmster", data.wsl ? "Ubuntu on WSL2" : "Local Linux", "server", "accent"],
       ...(data.wsl
@@ -1830,8 +1835,18 @@
           ...(local && !data.parts.units.scopes ? [["Service", status(runtime(data.parts.units))]] : []),
         ),
       );
-    if (local) right += inferenceObservations() + fold("API authentication", desc(
-      "In LM Studio under the same Linux login, enable API authentication in Model Server settings and create a dedicated token. Quit LM Studio before starting llmster. Review Local access in Agents to verify the running server and loaded model."));
+    if (local) {
+      const authInstructions = desc("In LM Studio under the same Linux login, enable API authentication in Model Server settings and create a dedicated token. Quit LM Studio before starting llmster. Enter the token only in the private Local access terminal.");
+      right += (authenticationRequired && savedSource
+        ? section(heading("Authentication required", "The model API responded. The loaded model still requires verification.") +
+          info(["Address", "127.0.0.1 · 1234"], ["API access", "Dedicated token required"]) +
+          actions(modelReference ? reviewBtn("Review Local access", "managed", {
+            operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
+            reference: modelReference,
+          }, "shield") : btn("Open Agents", go(1), "people"), btn("Check again", scan, "scan")) +
+          fold("Setup instructions", authInstructions))
+        : fold("API authentication", authInstructions)) + inferenceObservations();
+    }
     if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (windowsModel) {
       const paired = managedLocal?.modelReady && managedLocal.modelSource === focus;
@@ -2094,6 +2109,8 @@
       }
       right += section(info(["Cloud gateway", state("cloud")], ["Local gateway", state("local")],
         ["Local Safe", verified ? "Cloud mount denied" : "Unverified"],
+        ["Cloud access to the Local model", verified && evidence.modelEnvironment === "local"
+          ? "Denied by protected service" : evidence.modelEnvironment === "cloud" ? "Review former binding" : "No verified Local binding"],
         ["Library publication", esc(verified ? evidence.publication?.status || "Unverified" : "Unverified")])) +
         actions(primary("Check now", scan, "scan"), btn("View activity", go(3, 2), "clock"));
     }

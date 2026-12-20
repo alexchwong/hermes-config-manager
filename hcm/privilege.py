@@ -1002,6 +1002,10 @@ def run(state, code):
             if process.returncode:
                 failure = "administrator-step"
                 if plan["kind"] == "managed":
+                    from hcm.vendor_model import TOKEN_REFUSED_EXIT
+
+                    if operation in {"model-bind", "model-reconnect"} and process.returncode == TOKEN_REFUSED_EXIT:
+                        failure = "model-token"
                     for line in (process.stderr or "").splitlines():
                         marker, _, code_name = line.partition(":")
                         if marker == "HCM-FAILURE" and code_name in protected_engine.FAILURES:

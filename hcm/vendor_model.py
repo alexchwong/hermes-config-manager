@@ -10,10 +10,15 @@ import ssl
 
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]{0,159}\Z")
 DISCOVERY_LIMIT = 512 * 1024
+TOKEN_REFUSED_EXIT = 5
 
 
 class ModelRefused(ValueError):
     """A request or model service is outside the approved connection."""
+
+
+class ModelTokenRefused(ModelRefused):
+    """The verified vendor endpoint refused the supplied credential."""
 
 
 def valid_vendor_token(secret):
@@ -37,6 +42,8 @@ class VendorModel:
                     if response.status not in {401, 403}:
                         raise ModelRefused("The native API permits requests without the dedicated token. Enable token authentication on the server before pairing.")
                     return None
+                if response.status in {401, 403}:
+                    raise ModelTokenRefused("The authenticated native model API rejected the token.")
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
                     raise ModelRefused("The authenticated native model inventory was refused. Check the local API server and dedicated token, then test the connection again.")
                 data = response.read(DISCOVERY_LIMIT + 1)
