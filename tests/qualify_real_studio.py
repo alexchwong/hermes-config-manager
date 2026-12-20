@@ -104,11 +104,18 @@ def exercise(package, home):
         print("PASS the official LM Studio AppImage opened its native renderer", flush=True)
         cli = home / ".lmstudio/bin/lms"
 
-        def run(*args):
+        def run(*args, capture_errors=False):
             subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           check=True, timeout=200)
+                           stderr=subprocess.PIPE if capture_errors else None, text=True, check=True, timeout=200)
 
-        run("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        load = ("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        try:
+            run(*load, capture_errors=True)
+        except subprocess.CalledProcessError as error:
+            if "No LM Runtime found for model format 'gguf'" not in error.stderr:
+                raise AssertionError(f"LM Studio could not load the disposable GGUF model: {error.stderr.strip()}") from error
+            run("runtime", "get", "llama.cpp", "--yes")
+            run(*load)
         run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
         try:
             control(page, r"^(?:Model Server|Developer(?: Mode)?)$").click(timeout=30_000)
