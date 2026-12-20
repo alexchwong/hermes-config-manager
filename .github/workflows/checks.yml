@@ -7,13 +7,49 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: foundation-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[qualify wsl browser]') || contains(github.event.head_commit.message, '[qualify ubuntu browser]')) && format('browser-{0}', github.run_id) || (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]') || contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') || contains(github.event.head_commit.message, '[qualify slice 4]') || contains(github.event.head_commit.message, '[qualify installed browser]')))) && 'qualification' || 'offline' }}
+  group: >-
+    foundation-${{ github.ref }}-${{
+      (contains(github.event.head_commit.message, '[qualify wsl browser]') ||
+       contains(github.event.head_commit.message, '[qualify ubuntu browser]') ||
+       contains(github.event.head_commit.message, '[qualify real headless]') ||
+       contains(github.event.head_commit.message, '[qualify Windows 11]')) && format('qualification-{0}', github.run_id) ||
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' &&
+       (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]') ||
+        contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') ||
+        contains(github.event.head_commit.message, '[qualify slice 4]') || contains(github.event.head_commit.message, '[qualify installed browser]')))) &&
+       'qualification' || 'offline' }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  windows-11-arm-inputs:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify Windows 11]')
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify native Windows 11 and the ARM64 release receipt
+        env:
+          HCM_RELEASE_API_TOKEN: ${{ github.token }}
+          PYTHONPATH: .
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Output "$($os.Caption) build $($os.BuildNumber) $($os.OSArchitecture)"
+          if ($os.Caption -notmatch 'Windows 11' -or $env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
+            throw 'The runner is not native Windows 11 ARM64.'
+          }
+          python tests/official_desktop_inputs.py --verify-windows
+      - name: Check whether the Windows 11 runner can boot WSL2 Ubuntu
+        if: ${{ !cancelled() }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl.exe --version
+          wsl.exe --set-default-version 2
+          wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
+          wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r; uname -m; uname -r | grep -qi wsl2; test -d /mnt/wslg'
   official-desktop-inputs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify desktop inputs]')
     strategy:

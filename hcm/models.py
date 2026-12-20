@@ -447,6 +447,17 @@ def windows_distro():
     return distro
 
 
+def verify_managed_units(home, state):
+    for name, contents in unit_files(state).items():
+        path = unit_path(home, name)
+        if private_text(path, 16384) != contents:
+            raise ValueError("The model units differ from HCM's managed definitions. Restore the managed definitions before proceeding.")
+        raw = query([*USER_SYSTEMCTL, "show", "--property=LoadState,FragmentPath,DropInPaths,NeedDaemonReload", name])
+        fields = dict(line.split("=", 1) for line in (raw or "").splitlines() if "=" in line)
+        if fields != {"LoadState": "loaded", "FragmentPath": str(path), "DropInPaths": "", "NeedDaemonReload": "no"}:
+            raise ValueError("A managed llmster unit has overrides, pending changes, or an unverified definition. Review the unit before proceeding.")
+
+
 def upgrade_layout(home, state):
     root = home / ".lmstudio"
     if os.path.lexists(home / ".lmstudio-home-pointer"):
@@ -459,14 +470,7 @@ def upgrade_layout(home, state):
             raise ValueError("The llmster installation is not in an owner-controlled layout. Review the installation path and use the vendor updater for custom installations.")
     if current(state)["source"] != "native":
         raise ValueError("HCM can upgrade only its configured native llmster source. Review the installation path and use the vendor updater for custom installations.")
-    for name, contents in unit_files(state).items():
-        path = unit_path(home, name)
-        if private_text(path, 16384) != contents:
-            raise ValueError("The model units do not match HCM's managed definitions. Review systemd overrides and restore the managed definitions before upgrading.")
-        raw = query([*USER_SYSTEMCTL, "show", "--property=LoadState,FragmentPath,DropInPaths,NeedDaemonReload", name])
-        fields = dict(line.split("=", 1) for line in (raw or "").splitlines() if "=" in line)
-        if fields != {"LoadState": "loaded", "FragmentPath": str(path), "DropInPaths": "", "NeedDaemonReload": "no"}:
-            raise ValueError("A managed llmster unit has overrides, pending changes, or an unverified definition. Review systemd overrides and restore the managed definitions before upgrading.")
+    verify_managed_units(home, state)
     for name in ("lmstudio.service", "lms-watchdog.timer"):
         active = query(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", name], returncodes=(0, 1, 4))
         if active != "inactive":
@@ -752,14 +756,15 @@ def preview(home, state, platform, data):
                 "lms": ([binary, "daemon", "up"], load_command(binary, active),
                         [binary, "server", "start", "--bind", "127.0.0.1", "--port", "1234"]) if action == "start" else [],
                 "effect": "Start the selected Linux model and watchdog." if action == "start" else "Stop the managed watchdog and model service."}
-    if action not in ("configure", "save-preset"):
+    if action not in ("configure", "save-preset", "apply-reload"):
         raise ValueError("Choose a supported model action.")
     preset_only = action == "save-preset"
+    reload = action == "apply-reload"
     source = data.get("source")
     allowed = {"wsl", *WINDOWS} if "WSL2" in platform else {"native"}
-    if not isinstance(source, str) or source not in allowed or (preset_only and source != "native"):
+    if not isinstance(source, str) or source not in allowed or ((preset_only or reload) and source != "native"):
         raise ValueError("This source is unavailable on the current host. Choose a Linux source in Ubuntu or configure a Windows source through the Windows companion.")
-    if not preset_only and query([*USER_SYSTEMCTL, "is-active", SERVICE]) == "active":
+    if not (preset_only or reload) and query([*USER_SYSTEMCTL, "is-active", SERVICE]) == "active":
         raise ValueError("Stop the managed Linux model source before changing it.")
     entry = {"source": source}
     name, context, gpu = data.get("model"), data.get("context"), data.get("gpu")
@@ -787,11 +792,15 @@ def preview(home, state, platform, data):
     plan = {"action": action, "entry": entry, "previous": active,
             "effect": "Save a model preset for later use." if preset_only else
                 "Record the selected model source. Starting it is a separate action."}
+    if reload:
+        if active.get("source") != "native" or active.get("model") != name:
+            raise ValueError("Choose the model already running in the managed llmster service. Use Save preset only for other models.")
+        plan.update(reload_review(home, state, name))
     if record.get("presets"):
         plan["presetsBefore"] = hashlib.sha256(json.dumps(record["presets"], sort_keys=True).encode()).hexdigest()
     if entry.get("generation") or (source == "native" and active.get("generation")):
-        plan["warning"] = "These generation settings are saved with the preset. Check the effective generation settings in the selected Hermes environment."
-    if source in LINUX and not preset_only:
+        plan["warning"] = "Generation overrides are saved with this preset. Review and test them in Local Hermes after reconnecting."
+    if source in LINUX and action == "configure":
         plan["files"] = [str(unit_path(home, name)) for name in unit_files(state)]
     if source in WINDOWS:
         distro = windows_distro()
@@ -801,6 +810,76 @@ def preview(home, state, platform, data):
         plan["windowsCommand"] = (f'.\\hermes-config-manager-windows.ps1 -Setup -Distro "{distro}" '
                                   f'-ModelSource {source} -Model "{entry["model"]}" -Context {entry["context"]} -Gpu {entry["gpu"]}')
     return plan
+
+
+def owned_model(home, state, model):
+    binary = cli(home)
+    listener = listener_identity(home)
+    owned = daemon_identity(binary)
+    marker = json.loads(private_text(state / "model-daemon.json", 8192)) if owned else None
+    if (not listener or not owned or owned != marker
+            or (listener[0], listener[2]) != (str(owned["pid"]), owned["startTime"])):
+        raise ValueError("The managed llmster listener could not be verified. Check the running service in Inference.")
+    rows = json.loads(query([binary, "ps", "--json"]) or "null")
+    context = loaded_context(model)
+    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+            or rows[0].get("identifier") != model or listener_identity(home) != listener):
+        raise ValueError("The selected model must be the only model loaded in the verified llmster process.")
+    return {"process": owned, "executable": str(listener[1]), "context": context}
+
+
+def reload_review(home, state, model):
+    if query([*USER_SYSTEMCTL, "is-active", SERVICE]) != "active":
+        raise ValueError("Start the verified managed llmster service before applying a reload. You can save the preset for later.")
+    timer = query([*USER_SYSTEMCTL, "show", "-p", "ActiveState", "--value", TIMER])
+    if timer not in {"active", "inactive"}:
+        raise ValueError("Wait for the model watchdog to settle, then review again.")
+    try:
+        verify_managed_units(home, state)
+        before = owned_model(home, state, model)
+    except (OSError, json.JSONDecodeError, subprocess.SubprocessError):
+        raise ValueError("The owned llmster process and selected model could not be confirmed. Refresh Inference.") from None
+    return {"loaded": before, "timer": timer,
+            "effect": "Reloading interrupts Local requests. Save current work first. Reconnect Local Hermes after the reload."}
+
+
+def apply_reload(home, state, plan):
+    entry = plan["entry"]
+    source = state / "model-source.json"
+    updated = next_source(source_record(state), entry)
+    saved = {**plan["previous"], "presets": updated["presets"]}
+    write_record(source, saved)
+    try:
+        call([*USER_SYSTEMCTL, "stop", TIMER, WATCHDOG], timeout=45)
+        if owned_model(home, state, entry["model"]) != plan["loaded"]:
+            raise ValueError("The loaded model changed after review.")
+        call([*USER_SYSTEMCTL, "stop", SERVICE], timeout=165)
+        if binding():
+            raise ValueError("A listener remains on port 1234.")
+        write_record(source, updated)
+        try:
+            call([*USER_SYSTEMCTL, "start", SERVICE], timeout=165)
+            live = owned_model(home, state, entry["model"])
+            if (live["process"] == plan["loaded"]["process"] or live["executable"] != plan["loaded"]["executable"]
+                    or (live["context"] is not None and live["context"] != entry["context"])):
+                raise ValueError("The reloaded model or process settings did not match the review.")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            write_record(source, saved)
+            call([*USER_SYSTEMCTL, "stop", SERVICE], timeout=165)
+            raise
+    except (OSError, ValueError, subprocess.SubprocessError):
+        prior = plan["loaded"]["context"]
+        observed = "unknown" if prior is None else f"{prior:,} tokens"
+        raise ValueError(f"Saved context {entry['context']:,} tokens. Last verified loaded context {observed}. "
+                         "The reload could not be verified. Refresh Inference to check the service and watchdog.") from None
+    if plan["timer"] == "active":
+        try:
+            call([*USER_SYSTEMCTL, "start", TIMER])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise ValueError("The model reloaded but the watchdog did not restart. Refresh Inference and review the watchdog before reconnecting.") from None
+    observed = "unknown" if live["context"] is None else f"{live['context']:,} tokens"
+    return (f"Model reloaded. Saved context {entry['context']:,} tokens. Loaded context {observed}. "
+            "Review Reconnect in Agents before using Local Hermes.")
 
 
 def call(argv, timeout=45):
@@ -847,24 +926,27 @@ def apply(home, state, platform, plan, record):
     try:
         if plan["action"] in ("install", "update"):
             message = apply_installer(home, state, platform, plan)
-        elif plan["action"] in {"configure", "save-preset"}:
+        elif plan["action"] in {"configure", "save-preset", "apply-reload"}:
             original = plan["entry"]
             action = plan["action"]
             if preview(home, state, platform, {"action": action, **original}) != plan:
                 raise ValueError("The model source changed after preview. Refresh Models and review a new plan using the current selection.")
-            if action == "configure" and original["source"] in LINUX:
-                for name, contents in unit_files(state).items():
-                    path = unit_path(home, name)
-                    if path.exists() and path.read_text() != contents:
-                        raise ValueError("An existing model service differs from the managed definition. Review systemd overrides and restore the managed definitions before upgrading.")
-                for name, contents in unit_files(state).items():
-                    write_file(unit_path(home, name), contents.encode(), 0o600)
-                call([*USER_SYSTEMCTL, "daemon-reload"])
-            updated = next_source(source_record(state), original)
-            if action == "save-preset":
-                updated = {**plan["previous"], "presets": updated["presets"]}
-            write_record(state / "model-source.json", updated)
-            message = "Model preset saved for later use." if action == "save-preset" else "Model source saved."
+            if action == "apply-reload":
+                message = apply_reload(home, state, plan)
+            else:
+                if action == "configure" and original["source"] in LINUX:
+                    for name, contents in unit_files(state).items():
+                        path = unit_path(home, name)
+                        if path.exists() and path.read_text() != contents:
+                            raise ValueError("An existing model service differs from the managed definition. Review systemd overrides and restore the managed definitions before upgrading.")
+                    for name, contents in unit_files(state).items():
+                        write_file(unit_path(home, name), contents.encode(), 0o600)
+                    call([*USER_SYSTEMCTL, "daemon-reload"])
+                updated = next_source(source_record(state), original)
+                if action == "save-preset":
+                    updated = {**plan["previous"], "presets": updated["presets"]}
+                write_record(state / "model-source.json", updated)
+                message = "Model preset saved for later use." if action == "save-preset" else "Model source saved."
         elif plan["action"] == "configure-profile":
             if preview(home, state, platform, {"action": "configure-profile"}) != plan:
                 raise ValueError("The source or default profile changed after preview. Refresh Models and review a new plan using the current selection.")

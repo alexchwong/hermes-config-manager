@@ -16,13 +16,14 @@ from urllib.request import urlopen
 
 from playwright.sync_api import Error, expect, sync_playwright
 
-from hcm.models import run_installer
+from hcm import models
 from hcm.vendor_model import valid_vendor_token
 from official_studio_input import verify_package
 from vendor_inference_live import exercise as exercise_protected_channel
 
 
 MODEL = "hcm-studio-qwen"
+MODEL_KEY = "qwen2.5-1.5b-instruct"
 REPO = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
 FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 PORT = 1234
@@ -68,7 +69,7 @@ def api(path, token=None, body=None):
         connection.close()
 
 
-def verify_hcm_route(token, source="lmstudio"):
+def verify_hcm_route(token, source="lmstudio", model=MODEL):
     listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
     processes = set(re.findall(r"pid=(\d+),", listener))
     assert len(processes) == 1, "The real model server did not identify exactly one Linux listener."
@@ -76,7 +77,7 @@ def verify_hcm_route(token, source="lmstudio"):
     binary = Path(f"/proc/{pid}/exe").resolve(strict=True)
     with binary.open("rb") as process:
         digest = hashlib.file_digest(process, "sha256").hexdigest()
-    exercise_protected_channel(source, pid, PORT, MODEL, token, digest if source == "lmstudio" else None)
+    exercise_protected_channel(source, pid, PORT, model, token, digest if source == "lmstudio" else None)
 
 
 def exercise(package, home):
@@ -108,7 +109,7 @@ def exercise(package, home):
             subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.PIPE if capture_errors else None, text=True, check=True, timeout=200)
 
-        load = ("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        load = ("load", MODEL_KEY, "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
         try:
             run(*load, capture_errors=True)
         except subprocess.CalledProcessError as error:
@@ -188,7 +189,7 @@ def exercise(package, home):
 def check_headless(home, token):
     state = home / ".hcm-qualification"
     state.mkdir(mode=0o700)
-    run_installer(home, state)
+    models.run_installer(home, state)
     cli = home / ".lmstudio/bin/lms"
     env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
            "XDG_DATA_HOME": str(home / ".local/share"), "XDG_CACHE_HOME": str(home / ".cache")}
@@ -198,7 +199,7 @@ def check_headless(home, token):
 
     try:
         run("daemon", "up")
-        run("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        run("load", MODEL_KEY, "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
         run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
         listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
         processes = set(re.findall(r"pid=(\d+),", listener))
@@ -216,6 +217,39 @@ def check_headless(home, token):
         with suppress(OSError, subprocess.SubprocessError):
             run("server", "stop")
             run("daemon", "down")
+    check_managed_reload(home, state, token)
+
+
+def check_managed_reload(home, state, token):
+    platform = "Native Ubuntu"
+    result = state / "model-operation.json"
+    selection = {"source": "native", "model": MODEL_KEY, "context": 2048, "gpu": "off"}
+
+    def apply(action, **settings):
+        plan = models.preview(home, state, platform, {"action": action, **settings})
+        models.apply(home, state, platform, plan, result)
+        outcome = json.loads(result.read_text())
+        if outcome["status"] != "verified":
+            subprocess.run([*models.USER_SYSTEMCTL, "status", "--no-pager", models.SERVICE], check=False)
+        assert outcome["status"] == "verified", outcome["message"]
+
+    apply("configure", **selection)
+    apply("start")
+    try:
+        before = models.owned_model(home, state, MODEL_KEY)["process"]
+        apply("save-preset", **{**selection, "context": 4096})
+        assert models.owned_model(home, state, MODEL_KEY)["process"] == before
+        assert models.current(state)["context"] == 2048
+        apply("apply-reload", **{**selection, "context": 4096})
+        after = models.owned_model(home, state, MODEL_KEY)["process"]
+        assert before != after
+        status, listing = api("/api/v1/models", token)
+        assert status == 200 and any(item.get("id") == MODEL_KEY and item.get("config", {}).get("context_length") == 4096
+            for model in listing["models"] for item in model.get("loaded_instances", [])), "The authenticated vendor did not report a 4,096-token context."
+        verify_hcm_route(token, "llmster", MODEL_KEY)
+        print("PASS managed Save preset only preserved the live daemon; reviewed Apply and reload verified a new daemon and 4,096-token context", flush=True)
+    finally:
+        apply("stop")
 
 
 if __name__ == "__main__":

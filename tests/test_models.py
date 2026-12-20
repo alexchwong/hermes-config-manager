@@ -89,6 +89,44 @@ class ModelTuningTest(unittest.TestCase):
             self.assertEqual(models.current(home), active)
             self.assertEqual(models.source_record(home)["presets"], {"fixture": updated, "other": other})
 
+    def test_reload_requires_fresh_evidence_and_keeps_preset_after_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            active = dict(source="native", model="fixture", context=4096, gpu="off")
+            proposed = dict(active, context=8192, gpu=.375)
+            loaded = {"process": {"pid": 14, "startTime": "4"}, "executable": "/usr/bin/fixture", "context": 4096}
+            reloaded = {**loaded, "process": {"pid": 15, "startTime": "9"}, "context": 8192}
+            source = home / "model-source.json"
+            result = home / "result.json"
+            models.write_record(source, active)
+            with (patch.object(models, "verified_maximum", return_value=8192),
+                  patch.object(models, "verify_managed_units"), patch.object(models, "query", return_value="active"),
+                  patch.object(models, "binding", return_value=[]), patch.object(models, "owned_model", return_value=loaded) as evidence,
+                  patch.object(models, "call") as call):
+                plan = models.preview(home, home, "Ubuntu", dict(proposed, action="apply-reload"))
+                evidence.return_value = {**loaded, "context": 2048}
+                models.apply(home, home, "Ubuntu", plan, result)
+                self.assertEqual(json.loads(result.read_text())["status"], "failed")
+                call.assert_not_called()
+                self.assertEqual(models.source_record(home), active)
+
+                evidence.side_effect = [loaded, loaded, ValueError("failed load")]
+                models.apply(home, home, "Ubuntu", plan, result)
+                self.assertIn("Saved context 8,192 tokens. Last verified loaded context 4,096 tokens.", result.read_text())
+                self.assertEqual(models.current(home), active)
+                self.assertEqual(models.source_record(home)["presets"]["fixture"], proposed)
+
+                evidence.side_effect = [loaded, loaded, loaded, reloaded]
+                plan = models.preview(home, home, "Ubuntu", dict(proposed, action="apply-reload"))
+                call.reset_mock()
+                models.apply(home, home, "Ubuntu", plan, result)
+                self.assertEqual(json.loads(result.read_text())["status"], "verified")
+                self.assertEqual(models.current(home), proposed)
+                self.assertEqual([item.args[0][2:] for item in call.call_args_list], [
+                    ["stop", models.TIMER, models.WATCHDOG], ["stop", models.SERVICE],
+                    ["start", models.SERVICE], ["start", models.TIMER],
+                ])
+
     @unittest.skipUnless(safe_load, "Preserving YAML parser unavailable")
     def test_generation_route_preserves_other_providers_and_resets_to_builtin(self):
         raw = "# profile\nmodel:\n  default: old\nproviders:\n  other: {base_url: 'https://example.test/v1'} # keep\nterminal: {}\n"

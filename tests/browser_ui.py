@@ -42,6 +42,7 @@ def exercise(browser, home, platform):
     original_scan = inventory.scan
     stopped_studio = False
     installed_llm = False
+    active_llm = False
 
     def fixture_scan(*args):
         result = original_scan(*args)
@@ -54,6 +55,8 @@ def exercise(browser, home, platform):
             if installed_llm:
                 parts["llm"].update(status="Installed", sharedOnly=False, newestInstalledVersion="0.1.5-1")
             parts["llm"].update(runtime="running", runningVersion=None)
+            if active_llm:
+                parts["units"]["runtime"] = "active"
             system, user = (parts["units"]["scopes"][scope] for scope in ("system", "user"))
             system["managerReachable"] = True
             system["units"][0].update(state="inactive", load="loaded")
@@ -292,6 +295,37 @@ def exercise(browser, home, platform):
                 click("Cancel")
                 expect(temperature_mode).to_have_value("Use default")
                 expect(temperature_slider).to_be_hidden()
+                saved_sources = state_file.read_bytes()
+                state_file.write_text(json.dumps({"source": "native", "model": "fixture", "context": 4096, "gpu": "off"}))
+                active_llm = True
+                page.set_viewport_size({"width": 420, "height": 800})
+                page.reload()
+                click("Inference")
+                select("llmster")
+                click("Edit settings")
+                detail.locator("[name=context]").fill("8192")
+                detail.locator("[name=gpuExact]").fill("37.5")
+                with patch("hcm.models.reload_review", return_value={"loaded": {"context": 4096},
+                           "effect": "Reloading interrupts Local requests. Save current work first."}):
+                    click("Review changes")
+                    dialog = page.get_by_role("dialog", name="Apply Local settings?")
+                    expect(dialog).to_contain_text("4,096 tokens → 8,192 tokens")
+                    expect(dialog).to_contain_text("37.50%")
+                    expect(dialog.get_by_role("button", name="Apply and reload")).to_be_enabled()
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    page.keyboard.press("Escape")
+                    expect(dialog).to_have_count(0)
+                    expect(button("Review changes")).to_be_focused()
+                    expect(detail.locator("[name=context]")).to_have_value("8192")
+                    click("Review changes")
+                    dialog.get_by_role("button", name="Save preset only", exact=True).click()
+                    expect(page.locator(".hc-banner")).to_contain_text("Model preset saved for later use.")
+                    saved = json.loads(state_file.read_text())
+                    assert saved["context"] == 4096 and saved["presets"]["fixture"]["context"] == 8192
+                state_file.write_bytes(saved_sources)
+                active_llm = False
+                page.set_viewport_size({"width": 1366, "height": 768})
+                click("Rescan")
             click("Components")
             select("LM Studio & llmster")
             click("Model services")

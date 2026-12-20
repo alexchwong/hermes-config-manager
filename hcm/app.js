@@ -246,7 +246,7 @@
 
   function setBusy(message) {
     busy = !!message;
-    const area = view.querySelector(".hc-progress");
+    const area = view.querySelector("[data-model-reload] .hc-progress") || view.querySelector(".hc-progress");
     if (area) area.textContent = message;
     view.setAttribute("aria-busy", String(busy));
     for (const el of view.querySelectorAll("button,input,select,textarea")) {
@@ -267,7 +267,7 @@
     try {
       await fn();
     } catch (e) {
-      const target = view.querySelector(".hc-error");
+      const target = view.querySelector("[data-model-reload] .hc-error") || view.querySelector(".hc-error");
       if (target && target.parentElement.getClientRects().length) {
         target.textContent = e.message;
         target.scrollIntoView({ block: "nearest" });
@@ -385,6 +385,7 @@
     render();
   }
   function cancelReview() {
+    const reload = review.plan.action === "apply-reload";
     const draft = review.draft;
     review = null;
     render();
@@ -398,6 +399,7 @@
     if (view.querySelector('[name="contextRange"]')) syncContext();
     syncGpu();
     syncGenerationSliders();
+    if (reload) view.querySelector("[data-review-reload]")?.focus();
   }
   const shellArg = (word) =>
     /^[a-z0-9./:=_+@-]+$/i.test(word) ? word : "'" + String(word).replaceAll("'", "'\\''") + "'";
@@ -518,13 +520,29 @@
       )
     );
   }
+  function reloadDialog() {
+    const { entry, loaded, warning, effect } = review.plan;
+    const gpu = entry.gpu === "off" ? 0 : entry.gpu === "max" ? 100 : entry.gpu * 100;
+    const overrides = Object.keys(entry.generation || {}).length;
+    return `<dialog class="hc-card hc-switch-review" data-model-reload aria-labelledby="hc-reload-title">` +
+      `<h2 id="hc-reload-title">Apply Local settings?</h2>` +
+      info(["Model", esc(entry.model)], ["Loaded context → proposed", tokenCount(loaded.context) + " → " + tokenCount(entry.context)],
+        ["GPU offload", gpu.toFixed(2) + "%"], ["Parallel predictions", esc(entry.parallel ?? "Default")],
+        ["Generation", overrides === 1 ? "1 override pending" : `${overrides} overrides pending`]) +
+      msg(effect, "note") + (warning ? desc(warning) : "") +
+      actions(primary("Apply and reload", apply, "check"), btn("Save preset only", async () => {
+        await preview("Save model preset", "models", { ...entry, action: "save-preset" });
+        await apply();
+      }, "archive"), btn("Cancel", cancelReview, "", "hc-btn", "autofocus")) +
+      '<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></dialog>';
+  }
   async function apply() {
     const { route, plan, confirmation, afterVerified } = review;
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     const command = plan.windowsCommand;
     review = null;
-    const progress = () => view.querySelector(".hc-progress");
+    const progress = () => view.querySelector("[data-model-reload] .hc-progress") || view.querySelector(".hc-progress");
     let response;
     try {
       progress().textContent = plan.diagnostics
@@ -1245,7 +1263,9 @@
     if (!dialog) return;
     dialog.addEventListener("cancel", event => {
       event.preventDefault();
-      if (switchReview) cancelSwitch();
+      if (dialog.hasAttribute("data-model-reload")) {
+        if (!busy) cancelReview();
+      } else if (switchReview) cancelSwitch();
       else dismissDesktopProblem();
     });
     dialog.showModal();
@@ -1628,6 +1648,7 @@
     const gpuPercent = (gpu) => gpu === "off" ? 0 : gpu === "max" ? 100 : Math.round(gpu * 10000) / 100;
     const gpu = saved ? gpuPercent(saved.gpu) : Number(model?.gpu?.split("%")[0]) || 0;
     const controls = catalog.controls || {};
+    const reload = settings.source === "native" && key === settings.model && data.parts.units.runtime === "active";
     const generation = controls.generation ? generationFields.map(([id, label, min, max, step, help]) =>
       generationControl(label, id, saved?.generation?.[id], min, max, step, help)) : [];
     const reset = () => {
@@ -1680,7 +1701,8 @@
           desc("Flash attention and KV-cache offload use llmster defaults on this managed CLI load path.")),
         controls.generation ? fold("Advanced generation settings", `<div class="hc-inference-fields">${generation.slice(1).join("")}</div>`) : "",
         actions(btn("Reset overrides", reset)),
-        actions(primary("Review source", () => configure("configure"), "check"),
+        actions(btn(reload ? "Review changes" : "Review source", () => configure(reload ? "apply-reload" : "configure"), "check",
+          "hc-btn hc-primary", reload ? "data-review-reload" : ""),
           btn("Save preset only", () => configure("save-preset"), "archive"), btn("Cancel", () => show())),
       );
   }
@@ -1748,7 +1770,8 @@
       const exactGpu = native ? view.querySelector('[name="gpuExact"]') : null;
       if (exactGpu && (!exactGpu.value || !exactGpu.validity.valid)) throw Error("Enter a GPU offload percentage from 0 to 100.");
       const gpu = exactGpu ? Number(exactGpu.value) : null;
-      return preview(action === "save-preset" ? "Save model preset" : "Save model source", "models", {
+      const title = { "apply-reload": "Apply Local settings?", "save-preset": "Save model preset", configure: "Save model source" }[action];
+      return preview(title, "models", {
         action,
         source: focus,
         model: val("model"),
@@ -2933,21 +2956,22 @@
       return;
     }
     const name = tab === 2 ? "Model source" : tabs[tab];
+    const reload = review?.plan.action === "apply-reload";
     view.innerHTML =
       header +
       notice +
       `<div class="hc-main ${opened ? "hc-open" : ""}">
   <div class="hc-master">${split("<h1>" + name + "</h1>", tools, "hc-head")}${left}</div>
-  <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
+  <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review && !reload ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
  </div>` +
       split(
         `<div class="hc-row"><span class="hc-indicator"></span>${data.managedServiceInstalled ? "Protected service installed" : "Managed setup required"}</div>`,
         btn("Rescan", scan, "scan", "hc-link"),
         "hc-footer",
-      ) + (tab === 1 && !review && !stopReview ? switchRecovery(detailCache[managedStatusRoute] || {}) : "");
+      ) + (reload ? reloadDialog() : tab === 1 && !review && !stopReview ? switchRecovery(detailCache[managedStatusRoute] || {}) : "");
     if (review)
       for (const el of view.querySelectorAll("button,input,select,textarea"))
-        if (!el.closest(".hc-detail")) el.disabled = true;
+        if (!el.closest(reload ? "[data-model-reload]" : ".hc-detail")) el.disabled = true;
     syncGenerationSliders();
     if (review || opened || result) window.scrollTo(0, 0);
     showSwitchDialog();
