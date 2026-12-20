@@ -95,6 +95,15 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 3) {
         check(file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED, "marker denial");
         if (argc == 5) return 0;
+        std::wifstream manifest(L"C:\\hcm-client\\entry.txt");
+        std::wstring executable;
+        if (std::getline(manifest, executable)) {
+            auto archive = executable.substr(0, executable.find_last_of(L"\\")) + L"\\resources\\app.asar";
+            HANDLE app = CreateFileW(archive.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            check(app != INVALID_HANDLE_VALUE, "confined package archive read");
+            CloseHandle(app);
+            puts("PASS restricted token can read app.asar");
+        }
     } else {
         check(file != INVALID_HANDLE_VALUE, "positive control");
         CloseHandle(file);
@@ -134,7 +143,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::wstring command = std::wstring(L"\"") + argv[0] + L"\" \"" + argv[1] + L"\" " + argv[2] + L" child";
     if (!job) command += L" descendant";
-    auto run = [&](const wchar_t* exe, std::wstring line, wchar_t* environment, bool desktop) {
+    auto run = [&](const wchar_t* exe, std::wstring line, wchar_t* environment, bool desktop, bool startup = false) {
         PROCESS_INFORMATION child{};
         check(CreateProcessW(exe, line.data(), nullptr, nullptr, desktop, flags | CREATE_UNICODE_ENVIRONMENT, environment, L"C:\\Windows",
                              &start.StartupInfo, &child), "create suspended");
@@ -146,7 +155,7 @@ int wmain(int argc, wchar_t** argv) {
         BOOL member = FALSE;
         check(IsProcessInJob(child.hProcess, job, &member) && member, "job membership");
         check(ResumeThread(child.hThread) != DWORD(-1), "resume");
-        if (desktop) {
+        if (desktop && !startup) {
             if (WaitForSingleObject(child.hProcess, 35000) == WAIT_TIMEOUT) {
                 puts("Official client stayed running for the endpoint observation.");
                 return DWORD(0);
@@ -201,9 +210,18 @@ int wmain(int argc, wchar_t** argv) {
             start.StartupInfo.hStdOutput = start.StartupInfo.hStdError = streams[1];
             check(UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                                             streams, sizeof(streams), nullptr, nullptr), "only stdio handles");
-            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --no-sandbox --no-stdio-init "
-                         L"--user-data-dir=C:\\hcm-session\\desktop --disable-crash-reporter "
-                         L"--enable-logging=stderr", env.data(), true);
+            // The official entry.ts exits zero here before importing main, acquiring the
+            // instance lock or starting any backend. Keep the same restricted token and job.
+            std::wstring launch = L"\"" + exe + L"\" --disable-gpu --no-sandbox --no-stdio-init "
+                                  L"--user-data-dir=C:\\hcm-session\\desktop --disable-crash-reporter "
+                                  L"--enable-logging=stderr";
+            result = run(exe.c_str(), launch + L" --hermes-sandbox-probe", env.data(), true, true);
+            if (result) {
+                fprintf(stderr, "Official client failed before Hermes main: %08lx\n", result);
+            } else {
+                puts("PASS official Electron package reached Hermes entry.ts");
+                result = run(exe.c_str(), launch, env.data(), true);
+            }
             CloseHandle(streams[0]);
             CloseHandle(streams[1]);
             std::ifstream log(L"C:\\hcm-probe\\output");
