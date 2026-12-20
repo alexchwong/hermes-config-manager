@@ -1,13 +1,14 @@
 """Exercise authenticated real Windows vendor connections on disposable CI."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
 
 from playwright.sync_api import sync_playwright
 from hcm.vendor_model import WindowsVendorModel
-from qualify_real_studio import api, create_token
+from qualify_real_studio import api, control, create_token
 
 
 def verify(source, token):
@@ -40,7 +41,18 @@ if __name__ == "__main__":
     assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
     with sync_playwright() as playwright:
         browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:19337")
-        token = create_token(browser.contexts[0].pages[0])
+        page = browser.contexts[0].pages[0]
+        # Fresh Windows installs open the welcome flow before Developer settings.
+        for step in range(8):
+            if control(page, r"^(?:Model Server|Developer(?: Mode)?)$").is_visible():
+                break
+            action = page.get_by_role("button", name=re.compile(
+                r"^(Get Started|Skip(?: for now)?|Not now|Continue|Next|Done|Go to the app|Start using LM Studio)$", re.I))
+            if not action.count():
+                break
+            action.first.click(timeout=5000)
+            page.wait_for_timeout(800)
+        token = create_token(page)
         subprocess.run(["pwsh", "-NoProfile", "-Command", "Set-Clipboard -Value ''"], check=True)
         verify("windows-lmstudio", token)
         browser.close()
@@ -48,6 +60,9 @@ if __name__ == "__main__":
     subprocess.run([cli, "server", "stop"], check=True)
     subprocess.run(["taskkill", "/IM", "LM Studio.exe", "/T", "/F"], check=True)
     time.sleep(2)
+    subprocess.run(["pwsh", "-NoProfile", "-Command",
+                    "Invoke-WebRequest https://lmstudio.ai/install.ps1 -OutFile $env:RUNNER_TEMP\\install-llmster.ps1; "
+                    "& $env:RUNNER_TEMP\\install-llmster.ps1"], check=True, timeout=300)
     for args in (["daemon", "up"], ["load", "qwen2.5-1.5b-instruct", "--identifier", "hcm-qwen",
                   "--context-length", "2048", "--gpu", "off", "--yes"],
                  ["server", "start", "--bind", "127.0.0.1", "--port", "1234"]):
