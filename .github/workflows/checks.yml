@@ -14,6 +14,36 @@ permissions:
   contents: read
 
 jobs:
+  official-desktop-inputs:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify desktop inputs]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the pinned gateway image's installed entry points
+        if: runner.os == 'Linux'
+        run: |
+          df -h /var/lib/docker
+          image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
+          docker pull "$image"
+          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" version
+          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --help
+          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" model --help
+          docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
+            cd /opt/hermes
+            for source in gateway/run_api.py gateway/platforms/api_server.py gateway/run.py; do
+              if test -f "$source"; then
+                grep -E -n "start_gateway_api|HERMES_.*API|API_SERVER_|/api/ws|/api/profiles" "$source" || true
+              fi
+            done
+          '
+      - name: Check official release and package availability
+        if: always()
+        run: python tests/official_desktop_inputs.py
   loopback:
     runs-on: ubuntu-24.04
     env:
