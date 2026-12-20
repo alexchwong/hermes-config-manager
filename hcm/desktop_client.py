@@ -1,11 +1,11 @@
 """Launch the native Linux client with only its selected gateway reachable."""
 import argparse
+import base64
 import hashlib
 import hmac
 import os
 from pathlib import Path
 import re
-import shutil
 import socket
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 import stat
@@ -17,6 +17,7 @@ import threading
 from hcm.managed_desktop import SOCKET, line, reply, transfer
 from hcm.managed_files import owner_token, peer
 from hcm.services import managed_desktop_environment
+from hcm.versions import linux_desktop_release
 
 PORT = 19119
 BWRAP = "/usr/bin/bwrap"
@@ -25,7 +26,7 @@ BWRAP = "/usr/bin/bwrap"
 def open_gateway(role, operation, key, *, confined=False):
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        connection.settimeout(30)
+        connection.settimeout(120 if operation == "open" else 15)
         connection.connect(str(SOCKET))
         # The host verifies root before mounting the service's socket. Inside
         # the single-user sandbox, the kernel reports unmapped root as overflowuid.
@@ -43,8 +44,8 @@ def open_gateway(role, operation, key, *, confined=False):
 
 
 def relay(role, application):
-    # The sandbox receives the session credential, never the service owner key.
-    key = os.environ["HERMES_DESKTOP_REMOTE_TOKEN"]
+    # Only the relay holds the separate owner-socket ticket.
+    key = os.environ.pop("HCM_DESKTOP_RELAY_TICKET")
 
     class Client(BaseRequestHandler):
         def handle(self):
@@ -67,28 +68,32 @@ def relay(role, application):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            return subprocess.run([application, "--appimage-extract-and-run", "--no-sandbox"],
+            return subprocess.run([application, "--no-sandbox"],
                                   check=False, stdin=subprocess.DEVNULL).returncode
         finally:
             server.shutdown()
             worker.join()
 
 
-def stage_application(source, destination, digest):
-    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
-        raise ValueError("Supply the reviewed SHA-256 of the Hermes Light AppImage.")
+def stage_application(source, destination, release):
     if not source.is_absolute() or source.resolve(strict=True) != source:
-        raise ValueError("Choose a canonical Hermes Light AppImage path.")
-    with source.open("rb") as package:
-        info = os.fstat(package.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 1024**3 or not info.st_size:
-            raise ValueError("The reviewed Desktop package is invalid. Choose a trusted Hermes Light AppImage and verify its SHA-256 again.")
+        raise ValueError("Choose the official Hermes Agent Desktop AppImage by its full path.")
+    opened = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(opened, "rb") as package:
+        info = os.fstat(opened)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != release["size"]:
+            raise ValueError("The Desktop file size does not match the reviewed official release.")
+        remaining = release["size"]
+        digest = hashlib.sha512()
         with destination.open("xb") as staged:
-            shutil.copyfileobj(package, staged)
-    with destination.open("rb") as staged:
-        actual = hashlib.file_digest(staged, "sha256").hexdigest()
-    if not hmac.compare_digest(actual, digest.lower()):
-        raise ValueError("The reviewed Desktop package changed. Choose a trusted Hermes Light AppImage and verify its SHA-256 again.")
+            while remaining and (chunk := package.read(min(remaining, 1 << 20))):
+                remaining -= len(chunk)
+                digest.update(chunk)
+                staged.write(chunk)
+            if remaining or package.read(1):
+                raise ValueError("The Desktop file changed while it was being verified.")
+    if not hmac.compare_digest(digest.digest(), base64.b64decode(release["sha512"], validate=True)):
+        raise ValueError("The Desktop bytes do not match the verified official release.")
     destination.chmod(0o500)
 
 
@@ -134,38 +139,77 @@ def display_mounts(env, session):
     return mounts
 
 
-def launch(state, role, application, digest):
+def sandbox():
+    command = [BWRAP, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+               "--ro-bind", "/usr", "/usr", "--tmpfs", "/usr/local", "--proc", "/proc", "--dev", "/dev",
+               "--tmpfs", "/dev/shm", "--tmpfs", "/tmp"]
+    for path in ("/bin", "/sbin", "/lib", "/lib64"):
+        if Path(path).is_symlink():
+            command.extend(("--symlink", os.readlink(path), path))
+    return command
+
+
+def unpack(executable, directory):
+    command = sandbox() + [
+        "--ro-bind", str(executable), "/package.AppImage", "--bind", str(directory), "/work",
+        "--chdir", "/work", "/package.AppImage", "--appimage-extract",
+    ]
+    subprocess.run(command, env={"HOME": "/tmp", "PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True, timeout=120)
+    bundle = directory / "squashfs-root"
+    app = (bundle / "AppRun").resolve(strict=True)
+    payload = bundle / "resources" / "agent-payload"
+    if (bundle.resolve() != bundle or not app.is_relative_to(bundle) or not app.is_file()
+            or not os.access(app, os.X_OK) or payload.resolve() != payload or not payload.is_dir()):
+        raise ValueError("The verified package does not have the supported gateway-only Desktop layout.")
+    return bundle
+
+
+def launch_confined(state, role, bundle, directory):
+    session = directory / "session"
+    session.mkdir(mode=0o700)
+    # Check the display before obtaining any authority or starting a runtime.
+    display_state = directory / "display"
+    display_state.mkdir(mode=0o700)
+    display_env = dict(os.environ)
+    display = display_mounts(display_env, display_state)
+    connection, ticket = open_gateway(role, "open", owner_token(state))
+    connection.close()
+    env = managed_desktop_environment(session, role, PORT, ticket["token"], display_env)
+    if env.get("WAYLAND_DISPLAY"):
+        env["XDG_SESSION_TYPE"] = "wayland"
+    env["HCM_DESKTOP_RELAY_TICKET"] = ticket["ticket"]
+    passwd, group = directory / "passwd", directory / "group"
+    passwd.write_text(f"hermes-client:x:{os.getuid()}:{os.getgid()}:Hermes Desktop:{env['HOME']}:/bin/sh\n")
+    group.write_text(f"hermes-client:x:{os.getgid()}:\n")
+    code = str(Path(__file__).resolve().parent.parent)
+    command = sandbox() + [
+        "--ro-bind", "/etc/fonts", "/etc/fonts",
+        "--ro-bind", str(passwd), "/etc/passwd", "--ro-bind", str(group), "/etc/group",
+        "--ro-bind", str(SOCKET), str(SOCKET),
+        "--ro-bind", code + "/hcm", "/hcm-launch/hcm",
+        "--ro-bind", str(bundle), "/client", "--tmpfs", "/client/resources/agent-payload",
+        "--bind", str(session), str(session), "--ro-bind", str(display_state), str(display_state),
+        *display, "--chdir", "/client",
+        "/usr/bin/python3", "-I", "-c",
+        "import sys; sys.path.insert(0, '/hcm-launch'); from hcm.desktop_client import relay; "
+        "raise SystemExit(relay(sys.argv[1], '/client/AppRun'))", role,
+    ]
+    return subprocess.run(command, env=env, check=False).returncode
+
+
+def launch(state, role, application, release=None):
     if os.geteuid() == 0 or not Path(BWRAP).is_file():
         raise PermissionError("Managed Desktop requires an ordinary Linux login and bubblewrap. Start HCM without sudo. If bubblewrap is missing, run sudo apt install bubblewrap in Ubuntu.")
+    if release is None:
+        release = linux_desktop_release()
     with tempfile.TemporaryDirectory(prefix="desktop-", dir=state) as scratch:
         directory = Path(scratch)
-        executable = directory / "Hermes-Light.AppImage"
-        stage_application(Path(application), executable, digest)
-        session = directory / "session"
-        session.mkdir(mode=0o700)
-        connection, ticket = open_gateway(role, "open", owner_token(state))
-        connection.close()
-        env = managed_desktop_environment(session, role, PORT, ticket["token"], os.environ)
-        display = display_mounts(env, session)
-        passwd, group = directory / "passwd", directory / "group"
-        passwd.write_text(f"hermes-client:x:{os.getuid()}:{os.getgid()}:Hermes Desktop:{env['HOME']}:/bin/sh\n")
-        group.write_text(f"hermes-client:x:{os.getgid()}:\n")
-        code = str(Path(__file__).resolve().parent.parent)
-        command = [BWRAP, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-                   "--ro-bind", "/usr", "/usr", "--tmpfs", "/usr/local", "--proc", "/proc", "--dev", "/dev",
-                   "--tmpfs", "/dev/shm", "--tmpfs", "/tmp", "--ro-bind", "/etc/fonts", "/etc/fonts"]
-        for path in ("/bin", "/sbin", "/lib", "/lib64"):
-            if Path(path).is_symlink():
-                command.extend(("--symlink", os.readlink(path), path))
-        command.extend(["--ro-bind", str(passwd), "/etc/passwd", "--ro-bind", str(group), "/etc/group",
-                        "--ro-bind", str(SOCKET), str(SOCKET),
-                        "--ro-bind", code + "/hcm", "/client/hcm",
-                        "--ro-bind", str(executable), "/client/Hermes-Light.AppImage",
-                        "--bind", str(session), str(session), *display, "--chdir", "/client",
-                        "/usr/bin/python3", "-I", "-c",
-                        "import sys; sys.path.insert(0, '/client'); from hcm.desktop_client import relay; "
-                        "raise SystemExit(relay(sys.argv[1], '/client/Hermes-Light.AppImage'))", role])
-        return subprocess.run(command, env=env, check=False).returncode
+        executable = directory / "Hermes.AppImage"
+        stage_application(Path(application), executable, release)
+        extracted = directory / "unpack"
+        extracted.mkdir(mode=0o700)
+        return launch_confined(state, role, unpack(executable, extracted), directory)
 
 
 def entry():
@@ -173,11 +217,10 @@ def entry():
     parser.add_argument("state", type=Path)
     parser.add_argument("role", choices=("cloud", "local"))
     parser.add_argument("app", type=Path)
-    parser.add_argument("digest")
     args = parser.parse_args()
     try:
-        return launch(args.state, args.role, args.app, args.digest)
-    except (OSError, ValueError, KeyError) as error:
+        return launch(args.state, args.role, args.app)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         return 1
 

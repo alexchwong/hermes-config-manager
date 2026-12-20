@@ -42,7 +42,11 @@ COPIER_COMMAND = [
     "import sys; sys.path.insert(0, '/app'); from hcm.publication import supervise; supervise('/library/files', '/copy')",
 ]
 GATEWAY = "/opt/hermes/.venv/bin/hermes"
-GATEWAY_ARGS = ["gateway", "run"]
+GATEWAY_PORT = 9120
+LEGACY_GATEWAY_ARGS = ["gateway", "run"]
+GATEWAY_ARGS = [*LEGACY_GATEWAY_ARGS, "--listen", f"127.0.0.1:{GATEWAY_PORT}"]
+GATEWAY_TOKEN_FILE = "hcm-gateway-token"
+GATEWAY_TOKEN_ENV = f"HERMES_DASHBOARD_SESSION_TOKEN=file:/etc/hermes/{GATEWAY_TOKEN_FILE}"
 POLICY = Path("/var/lib/hermes-config-manager/policy")
 ROLES = {
     "cloud": {
@@ -88,9 +92,9 @@ def platform_image():
     return IMAGE.split("@", 1)[0] + "@" + digest
 
 
-def role_environment(role):
+def role_environment(role, *, native=True):
     store = {"cloud": "/library/files", "local": "/safe/files"}[role]
-    return ["HOME=/opt/data", "HERMES_WRITE_SAFE_ROOT=/opt/data:" + store]
+    return ["HOME=/opt/data", "HERMES_WRITE_SAFE_ROOT=/opt/data:" + store] + ([GATEWAY_TOKEN_ENV] if native else [])
 
 
 def run_engine(*arguments, timeout=30, payload=None, show_pull_output=False):
@@ -274,11 +278,14 @@ class ManagedDocker:
         networks = container.get("NetworkSettings", {}).get("Networks") or {}
         cloud_id = self.network() if role == "cloud" else None
         inherited = inspect("image", selected)["Config"].get("Env") or []
-        expected_env = [entry for entry in inherited if not entry.startswith(("HOME=", "HERMES_WRITE_SAFE_ROOT="))]
-        if sorted(config.get("Env") or []) != sorted(expected_env + role_environment(role)):
+        native = config.get("Cmd") == GATEWAY_ARGS
+        overrides = role_environment(role, native=native)
+        names = tuple(value.split("=", 1)[0] + "=" for value in overrides)
+        expected_env = [entry for entry in inherited if not entry.startswith(names)]
+        if sorted(config.get("Env") or []) != sorted(expected_env + overrides):
             raise RuntimeRefused("The selected runtime inherited unapproved settings or store rights. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         if (config.get("Labels", {}).get(LABEL) != self.installation
-                or config.get("User") != f"{AGENT[0]}:{AGENT[1]}" or config.get("Cmd") != GATEWAY_ARGS
+                or config.get("User") != f"{AGENT[0]}:{AGENT[1]}" or config.get("Cmd") not in (GATEWAY_ARGS, LEGACY_GATEWAY_ARGS)
                 or config.get("Entrypoint") != [GATEWAY] or not host.get("Init") or host.get("GroupAdd")
                 or host.get("NetworkMode") != policy["network"] or set(networks) != {policy["network"]}
                 or (cloud_id and networks[policy["network"]].get("NetworkID") not in {"", cloud_id})

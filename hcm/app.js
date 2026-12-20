@@ -1109,6 +1109,33 @@
   }
 
   let managedAgentRelease;
+  const desktopLaunches = new Set();
+
+  async function openManagedDesktop(role) {
+    if (desktopLaunches.has(role)) return;
+    desktopLaunches.add(role);
+    try {
+      await api("managed/desktop", { environment: role });
+      toast("Hermes Desktop is launching. Waiting for the verified gateway session.");
+      const deadline = Date.now() + 180000;
+      while (Date.now() < deadline) {
+        const { status } = await api("managed/desktop/" + role);
+        if (status === "connected") {
+          toast("Hermes Desktop connected to " + (role === "local" ? "Local" : "Cloud") + " Hermes.");
+          return;
+        }
+        if (["failed", "closed"].includes(status)) {
+          toast("Hermes Desktop closed before connecting. Check the package, display and gateway in Agents.");
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      toast("The Desktop connection is still unverified. Rescan Agents before reopening it.");
+    } finally {
+      desktopLaunches.delete(role);
+    }
+  }
+
   function agents() {
     const evidence = detailCache[sectionRoute()] || {};
     const roles = [
@@ -1132,10 +1159,8 @@
         (record?.pausedWriterReference ? actions(reviewBtn("Review paused writer recovery", "managed", {
           operation: "recover-writer", reference: record.pausedWriterReference, environment: selected[0],
         }, "shield")) : "") +
-        (data.managedDesktop && record?.modelReady && !record.paused ? actions(btn("Open Hermes Desktop", async () => {
-          await api("managed/desktop", { environment: selected[0] });
-          toast("Hermes Desktop is launching. Check the HCM terminal if its window does not open.");
-        }, "desktop")) : "") +
+        (data.managedDesktop && record?.modelReady && !record.paused
+          ? actions(btn("Open Hermes Desktop", () => openManagedDesktop(selected[0]), "desktop")) : "") +
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
         (evidence.modelReference && record && !record.paused && (selected[0] === "local" || record.modelConfigured) &&
           (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?

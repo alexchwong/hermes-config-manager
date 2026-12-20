@@ -204,6 +204,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, models.status(self.server.workspace.state))
             except (OSError, ValueError):
                 self.reply(409, {"error": "The selected model source could not be read. Check the model installation, then refresh Models and select the source again."})
+        elif self.path in ("/api/managed/desktop/local", "/api/managed/desktop/cloud"):
+            role = self.path.rsplit("/", 1)[1]
+            process = self.server.desktop_processes.get(role)
+            status = "closed"
+            if process is not None:
+                if process.poll() is not None:
+                    status = "failed" if process.returncode else "closed"
+                else:
+                    status = "launching"
+                    try:
+                        from hcm.desktop_client import open_gateway
+                        connection, state = open_gateway(role, "status", managed_files.owner_token(self.server.workspace.state))
+                        connection.close()
+                        if state.get("status") == "connected":
+                            status = "connected"
+                    except (OSError, ValueError):
+                        pass
+            self.reply(200, {"status": status})
         elif self.path in ("/api/agents/dispatch", "/api/agents/privacy"):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
@@ -245,13 +263,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/managed/desktop":
                 role = request.get("environment")
                 if role not in ("cloud", "local") or set(request) != {"environment"} or self.server.desktop is None:
-                    raise ValueError("Choose an environment and start HCM with a reviewed Hermes Light AppImage.")
+                    raise ValueError("Choose an environment and configure the official Hermes Agent Desktop package.")
                 current = self.server.desktop_processes.get(role)
                 if current is None or current.poll() is not None:
-                    app, digest = self.server.desktop
                     self.server.desktop_processes[role] = subprocess.Popen(
                         [sys.executable, "-m", "hcm.desktop_client", str(self.server.workspace.state),
-                         role, str(app), digest], stdin=subprocess.DEVNULL, start_new_session=True)
+                         role, str(self.server.desktop)], stdin=subprocess.DEVNULL, start_new_session=True)
                 self.reply(202, {"status": "launching"})
             elif self.path in ("/api/agents/create/plan", "/api/agents/create/apply",
                              "/api/agents/tooling/plan", "/api/agents/tooling/apply"):
@@ -566,8 +583,7 @@ def main():
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening the browser.")
     parser.add_argument("--report", action="store_true", help="Write a sanitized diagnostic report under report/.")
     parser.add_argument("--desktop", choices=("cloud", "local"), help="Launch the selected contained Hermes Desktop client.")
-    parser.add_argument("--desktop-app", type=Path, help="Reviewed Linux Hermes Light AppImage.")
-    parser.add_argument("--desktop-sha256", help="Reviewed SHA-256 of the Hermes Light AppImage.")
+    parser.add_argument("--desktop-app", type=Path, help="Local copy of the official Hermes Agent Desktop AppImage.")
     args = parser.parse_args()
     try:
         label = platform(require_display=not args.report)
@@ -575,10 +591,10 @@ def main():
         state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
         private_directory(state)
         if args.desktop:
-            if args.desktop_app is None or not args.desktop_sha256 or args.report:
-                raise ValueError("Choose one Desktop environment and provide an AppImage path and reviewed SHA-256.")
+            if args.desktop_app is None or args.report:
+                raise ValueError("Choose one Desktop environment and supply a local copy of the official Desktop AppImage.")
             from hcm.desktop_client import launch
-            return launch(state, args.desktop, args.desktop_app, args.desktop_sha256)
+            return launch(state, args.desktop, args.desktop_app)
         if args.report:
             directory = Path(__file__).resolve().parent.parent / "report"
             private_directory(directory)
@@ -586,9 +602,7 @@ def main():
             write_record(target, diagnostic_report(state, label))
             print(target)
             return 0
-        if bool(args.desktop_app) != bool(args.desktop_sha256):
-            raise ValueError("Provide both the native AppImage and its reviewed SHA-256.")
-        desktop = (args.desktop_app, args.desktop_sha256) if args.desktop_app else None
+        desktop = args.desktop_app
         with (state / "session.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

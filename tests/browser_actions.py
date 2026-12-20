@@ -77,6 +77,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 assert req.post_data_json == {"environment": "local"}
                 actions.append((path, req.post_data_json))
                 return route.fulfill(status=202, json={"status": "launching"})
+            if path == "managed/desktop/local":
+                return route.fulfill(json={"status": "connected"})
             if path.startswith("files/status?"):
                 return route.fulfill(json={"reference": "c" * 64, "modelReference": "9" * 64, "migrationImage": "synthetic",
                                            "backups": [{"backup": "f" * 32, "reference": "1" * 64, "created": 123456}],
@@ -224,7 +226,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                  environment="cloud", reference="a" * 64)
             select("Local Hermes")
             click("Open Hermes Desktop")
-            expect(p.get_by_text("Hermes Desktop is launching.", exact=False)).to_be_visible()
+            expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
             assert actions[-1] == ("managed/desktop", {"environment": "local"})
             test("Connect model server", "managed", operation="model-bind",
                  environment="local", reference="9" * 64)

@@ -1,4 +1,5 @@
-"""Owner-only transport to the selected contained Hermes dashboard."""
+"""Owner-only transport to the selected contained Hermes gateway."""
+from collections import Counter
 from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPException
 import hmac
@@ -13,16 +14,16 @@ import threading
 import time
 
 from hcm.managed_files import peer
-from hcm.managed_runtime import inspect, run_engine
+from hcm.managed_runtime import GATEWAY_PORT, inspect, run_engine
 
 SOCKET = Path("/run/hermes-config-manager/desktop.sock")
-PORT = 9120
+PORT = GATEWAY_PORT
 INSIDE = "/tmp/hcm-desktop.sock"
 
 # The protected service starts this inside the exact reviewed container.
 RELAY = '''
-from pathlib import Path
 import socket
+import sys
 from socketserver import BaseRequestHandler, ThreadingUnixStreamServer
 from threading import Thread
 
@@ -40,7 +41,7 @@ def copy(source, destination):
 
 class Handler(BaseRequestHandler):
     def handle(self):
-        with socket.create_connection(("127.0.0.1", 9120), timeout=5) as remote:
+        with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as remote:
             remote.settimeout(600)
             self.request.settimeout(600)
             outbound = Thread(target=copy, args=(self.request, remote), daemon=True)
@@ -48,8 +49,7 @@ class Handler(BaseRequestHandler):
             copy(remote, self.request)
             outbound.join(1)
 
-path = Path("/tmp/hcm-desktop.sock")
-with ThreadingUnixStreamServer(str(path), Handler) as server:
+with ThreadingUnixStreamServer(sys.argv[2], Handler) as server:
     server.daemon_threads = True
     server.serve_forever()
 '''
@@ -88,10 +88,13 @@ def token_matches(candidate, secret):
             and candidate.isascii() and hmac.compare_digest(candidate, secret))
 
 
-class Dashboard:
-    def __init__(self, approval):
+class Gateway:
+    def __init__(self, approval, token):
         self.approval = approval
-        self.token = secrets.token_urlsafe(32)
+        self.token = token
+        self.ticket = None
+        self.sessions = Counter()
+        self.lock = threading.Lock()
         self.ready = False
         self.started = False
 
@@ -100,7 +103,7 @@ class Dashboard:
         identity, pid, started = self.approval
         found = inspect("container", identity)
         state = found["State"]
-        if (found["Id"] != identity or not state["Running"]
+        if (found["Id"] != identity or not state["Running"] or state.get("Paused")
                 or (state["Pid"], state["StartedAt"]) != (pid, started)):
             raise PermissionError("The approved Desktop runtime changed. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
         process = Path(f"/proc/{pid}")
@@ -119,20 +122,9 @@ class Dashboard:
         identity = self.approval[0]
         python = "/opt/hermes/.venv/bin/python"
         if not self.started:
-            # Keep the token off Docker's command line and out of writable
-            # profile configuration; the ephemeral file stays in the container temporary filesystem.
-            write = ("import os,sys; os.umask(0o077); "
-                     "open('/tmp/hcm-desktop.key','x').write(sys.stdin.readline().strip())")
-            bootstrap = (
-                "import os,pathlib; p=pathlib.Path('/tmp/hcm-desktop.key'); "
-                "os.environ['HERMES_DASHBOARD_SESSION_TOKEN']=p.read_text(); p.unlink(); "
-                "os.execl('/opt/hermes/.venv/bin/hermes','hermes','dashboard','--host','127.0.0.1','--port','9120','--no-open')"
-            )
-            run_engine("exec", "-i", identity, python, "-I", "-c", write, payload=(self.token + "\n").encode())
-            run_engine("exec", "--detach", identity, python, "-I", "-c", bootstrap)
-            run_engine("exec", "--detach", identity, python, "-I", "-c", RELAY)
+            run_engine("exec", "--detach", identity, python, "-I", "-c", RELAY, str(PORT), INSIDE)
             self.started = True
-        deadline = time.monotonic() + 16
+        deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             try:
                 if self.status(None) == 401 and self.status(self.token) == 200:
@@ -142,6 +134,38 @@ class Dashboard:
                 pass
             time.sleep(0.25)
         raise OSError("The contained gateway did not verify Desktop authentication. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
+
+    def authorize(self):
+        with self.lock:
+            self.ticket = secrets.token_urlsafe(32)
+            return {"token": self.token, "ticket": self.ticket}
+
+    def client_status(self):
+        with self.lock:
+            return "connected" if self.sessions[self.ticket] else "waiting"
+
+    def relay(self, remote, client, ticket):
+        # Forward the actual gateway response and count only admitted WebSocket
+        # sessions. Credentials, request paths and message bodies are never logged.
+        first = b""
+        while b"\n" not in first and len(first) < 4096:
+            chunk = remote.recv(4096 - len(first))
+            if not chunk:
+                return
+            first += chunk
+        upgraded = first.startswith((b"HTTP/1.1 101 ", b"HTTP/1.0 101 "))
+        if upgraded:
+            with self.lock:
+                self.sessions[ticket] += 1
+        try:
+            client.sendall(first)
+            transfer(remote, client)
+        finally:
+            if upgraded:
+                with self.lock:
+                    self.sessions[ticket] -= 1
+                    if not self.sessions[ticket]:
+                        del self.sessions[ticket]
 
     def status(self, token):
         with self.connection() as connection:
@@ -160,8 +184,8 @@ class Dashboard:
 class Broker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, owner, key, dashboard):
-        self.path, self.owner, self.key, self.dashboard = path, owner, key, dashboard
+    def __init__(self, path, owner, key, gateway):
+        self.path, self.owner, self.key, self.gateway = path, owner, key, gateway
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(str(path), Handler)
         path.chmod(0o666)
@@ -199,20 +223,28 @@ class Handler(BaseRequestHandler):
             if role not in ("cloud", "local") or set(request) != {"role", "operation", "key"}:
                 raise ValueError("Choose one Desktop environment.")
             if request["operation"] == "open" and token_matches(request["key"], self.server.key):
-                dashboard = self.server.dashboard(role, start=True)
-                reply(self.request, {"token": dashboard.token})
+                gateway = self.server.gateway(role, start=True)
+                reply(self.request, gateway.authorize())
+                return
+            if request["operation"] == "status" and token_matches(request["key"], self.server.key):
+                try:
+                    gateway = self.server.gateway(role, start=False)
+                except PermissionError:
+                    reply(self.request, {"status": "waiting"})
+                else:
+                    reply(self.request, {"status": gateway.client_status()})
                 return
             if request["operation"] != "connect":
                 raise PermissionError("Desktop authorisation is required. Start Desktop from HCM and approve the new connection.")
-            dashboard = self.server.dashboard(role, start=False)
-            if not token_matches(request["key"], dashboard.token):
+            gateway = self.server.gateway(role, start=False)
+            if gateway.ticket is None or not token_matches(request["key"], gateway.ticket):
                 raise PermissionError("The Desktop launch expired. Start Desktop from HCM and approve the new connection.")
-            with dashboard.connection() as remote:
+            with gateway.connection() as remote:
                 reply(self.request, {"connected": True})
                 self.request.settimeout(600)
                 sending = threading.Thread(target=transfer, args=(self.request, remote), daemon=True)
                 sending.start()
-                transfer(remote, self.request)
+                gateway.relay(remote, self.request, request["key"])
                 sending.join(1)
         except (OSError, ValueError, RuntimeError, KeyError):
             try:

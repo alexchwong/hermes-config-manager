@@ -297,6 +297,15 @@ def policy_paths():
     return {role: managed_runtime.POLICY / role / "config.yaml" for role in managed_runtime.ROLES}
 
 
+def provision_gateway_token(role):
+    # The outer protected policy directory is root-only. Its role subdirectory
+    # is mounted read-only in exactly one container.
+    token = secrets.token_urlsafe(32)
+    replace_private(policy_paths()[role].with_name(managed_runtime.GATEWAY_TOKEN_FILE),
+                    (token + "\n").encode("ascii"), 0o444)
+    return token
+
+
 def restore_review(current, backup, record):
     return managed_guard.reference([current, backup, record])
 
@@ -570,8 +579,9 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
             target = managed_runtime.platform_image()
             if target != image:
                 raise PermissionError("The reviewed manifest differs from the installed migration policy. Review the installed service version and choose a compatible approved HCM update.")
-            if all(runtime.role(role, guard.expected["image"])["Config"]["Image"].removeprefix("docker.io/")
-                   == target.removeprefix("docker.io/") for role in managed_runtime.ROLES):
+            existing = [runtime.role(role, guard.expected["image"])["Config"] for role in managed_runtime.ROLES]
+            if all(config["Image"].removeprefix("docker.io/") == target.removeprefix("docker.io/")
+                   and config["Cmd"] == managed_runtime.GATEWAY_ARGS for config in existing):
                 raise ValueError("Both verified runtimes already use the approved platform manifest. Rescan Agents instead of migrating the same image again.")
             managed_runtime.run_engine("image", "pull", target, timeout=900)
             runtime.compatible_platform_image(guard.expected["image"])
@@ -767,10 +777,12 @@ class RunningModel:
         self.approval = None
         self.target = None
         self.desktop = None
+        self.gateway_token = None
 
     def close(self):
         self.work.close()
         self.desktop = None
+        self.gateway_token = None
         self.approval = None
         self.target = None
 
@@ -817,6 +829,8 @@ class RunningModel:
         channel_path = policy_paths()[role].with_name("model.sock")
         if channel_path.is_socket():
             channel_path.unlink()
+        if guard.runtime.role(role, guard.expected["image"])["Config"]["Cmd"] == managed_runtime.GATEWAY_ARGS:
+            self.gateway_token = provision_gateway_token(role)
         self.work.callback(self.halt, identity)
         managed_runtime.run_engine("start", identity, timeout=90)
         current = guard.runtime.role(role, guard.expected["image"])
@@ -852,8 +866,10 @@ class RunningModel:
                 raise PermissionError("The selected contained environment is unavailable. Complete setup or recovery in Agents before connecting the model.")
             if start:
                 self.guard.check()
+                if self.gateway_token is None:
+                    raise PermissionError("Review the compatible runtime migration in Agents to enable the gateway listener.")
                 if self.desktop is None:
-                    self.desktop = managed_desktop.Dashboard(self.approval)
+                    self.desktop = managed_desktop.Gateway(self.approval, self.gateway_token)
                 self.desktop.start()
             if self.desktop is None or not self.desktop.ready:
                 raise PermissionError("Start Desktop for the selected environment first.")

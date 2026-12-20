@@ -1,5 +1,4 @@
 """Launch a disposable native client through the actual managed Desktop edge."""
-import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -99,13 +98,15 @@ def exercise(owner, state, role="local"):
             runtime = root / "root-only-runtime"
             runtime.mkdir(mode=0o700)
             display = ["XDG_RUNTIME_DIR=" + str(runtime), "xvfb-run", "-a"]
-        fixture = root / "Hermes-Light.AppImage"
+        bundle = root / "frontend"
+        (bundle / "resources/agent-payload").mkdir(parents=True)
+        fixture = bundle / "AppRun"
         fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))).replace("USE_WSLG", repr(wslg)))
         fixture.chmod(0o755)
-        digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
         launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(ROOT / "hermes-config-manager")))
         args = ["runuser", "-u", owner.pw_name, "--", "env", "-u", "DISPLAY", "-u", "XAUTHORITY",
-                "WAYLAND_DISPLAY=wayland-0", f"XDG_STATE_HOME={state.parent}",
-                *display, str(launcher), "--desktop", role,
-                "--desktop-app", str(fixture), "--desktop-sha256", digest]
-        subprocess.run(args, check=True, timeout=90, cwd=launcher.parent)
+                "WAYLAND_DISPLAY=wayland-0", *display, "/usr/bin/python3", "-c",
+                "import sys; from pathlib import Path; from hcm.desktop_client import launch_confined; "
+                "raise SystemExit(launch_confined(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])))",
+                str(state), role, str(bundle), str(root)]
+        subprocess.run(args, check=True, timeout=130, cwd=launcher.parent)
