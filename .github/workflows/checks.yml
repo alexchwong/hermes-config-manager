@@ -45,7 +45,13 @@ jobs:
       - name: Check whether the Windows 11 runner can boot WSL2 Ubuntu
         if: ${{ !cancelled() }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          wsl.exe --version
+          $installed = $LASTEXITCODE -eq 0
           $PSNativeCommandUseErrorActionPreference = $true
+          if (!$installed) {
+            wsl.exe --install --no-distribution --web-download
+          }
           wsl.exe --version
           wsl.exe --set-default-version 2
           wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch

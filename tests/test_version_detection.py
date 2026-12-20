@@ -127,6 +127,17 @@ class ConfigureTest(unittest.TestCase):
         listener.side_effect = [1, 2]
         self.assertFalse(models.detect(self.home)["models"])
 
+    @patch("hcm.models.cli_inventory")
+    @patch("hcm.models.cli", return_value="/verified/lms")
+    @patch("hcm.models.listener_identity", return_value=(1, "fixture", 10))
+    @patch("hcm.models.request", side_effect=models.ModelAuthenticationRequired)
+    def test_protected_detection_uses_the_local_cli_without_a_token(self, request, listener, cli, inventory):
+        model = {"modelKey": "foo", "format": "gguf", "type": "llm", "maxContextLength": 32768}
+        inventory.side_effect = [[model], [{**model, "contextLength": 4096, "parallel": 1}]]
+        found, = models.detect(self.home)["models"]
+        self.assertEqual((found["loaded"], found["maximum"], found["parallel"]), (4096, 32768, 1))
+        request.assert_called_once_with("/api/v1/models")
+
     @patch("hcm.models.query", return_value="inactive")
     @patch("hcm.models.listener_identity", return_value=(1, "fixture", 10))
     @patch("hcm.models.maximum_context")

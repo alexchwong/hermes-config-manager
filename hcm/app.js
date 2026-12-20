@@ -938,7 +938,7 @@
     if (id === "studio" || id === "llm" || id === "winllm")
       note += msg(
         "Choose one server for local inference. Cloud providers need neither." +
-          (!data.wsl ? " Use LM Studio to tune models loaded there. HCM manages local inference through llmster." : ""),
+          (!data.wsl ? " Tune models loaded in LM Studio there. Configure the managed llmster service in Inference." : ""),
       );
     if (id === "docker" || id === "image") {
       note +=

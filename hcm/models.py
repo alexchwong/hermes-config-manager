@@ -170,13 +170,41 @@ def generation_supported(home):
     return True
 
 
+def cli_inventory(binary, *args):
+    raw = query([binary, *args, "--json"])
+    rows = json.loads(raw or "null")
+    if not isinstance(rows, list):
+        raise ValueError("The llmster CLI did not return a model list.")
+    return [row for row in rows if isinstance(row, dict) and row.get("deviceIdentifier") is None]
+
+
+def private_cli_models(home):
+    binary = cli(home)
+    downloaded = cli_inventory(binary, "ls", "--llm")
+    try:
+        loaded = cli_inventory(binary, "ps")
+    except (ValueError, RecursionError):
+        loaded = None
+    return [{
+        "key": row.get("modelKey"), "type": row.get("type"), "format": row.get("format"),
+        "quantization": row.get("quantization"), "max_context_length": row.get("maxContextLength"),
+        "loaded_instances": None if loaded is None else [
+            {"config": {"context_length": instance.get("contextLength"), "parallel": instance.get("parallel")}}
+            for instance in loaded if instance.get("modelKey") == row.get("modelKey")
+        ],
+    } for row in downloaded]
+
+
 def detect(home):
     controls = {"parallel": parallel_supported(home), "generation": generation_supported(home)}
     owner = listener_identity(home)
     if not owner:
         return {"models": [], "controls": controls, "message": "No verified local llmster listener. Enter a model key manually."}
     try:
-        rows = native_model_list(strict=True)
+        try:
+            rows = native_model_list(strict=True)
+        except ModelAuthenticationRequired:
+            rows = private_cli_models(home)
     except (ValueError, RecursionError):
         return {"models": [], "controls": controls, "message": "Model list unavailable. Enter a model key manually."}
     if listener_identity(home) != owner:
@@ -212,6 +240,13 @@ def verified_maximum(home, name):
     if owner is None:
         return None
     limit = maximum_context(name)
+    if limit is None:
+        try:
+            matches = [tokens(row["max_context_length"]) for row in private_cli_models(home)
+                       if row["type"] == "llm" and row["key"] == name]
+            limit = matches[0] if len(matches) == 1 else None
+        except (ValueError, RecursionError):
+            pass
     return limit if listener_identity(home) == owner else None
 
 
@@ -820,11 +855,12 @@ def owned_model(home, state, model):
     if (not listener or not owned or owned != marker
             or (listener[0], listener[2]) != (str(owned["pid"]), owned["startTime"])):
         raise ValueError("The managed llmster listener could not be verified. Check the running service in Inference.")
-    rows = json.loads(query([binary, "ps", "--json"]) or "null")
-    context = loaded_context(model)
-    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
-            or rows[0].get("identifier") != model or listener_identity(home) != listener):
+    rows = cli_inventory(binary, "ps")
+    if len(rows) != 1 or rows[0].get("type") != "llm" or rows[0].get("identifier") != model:
         raise ValueError("The selected model must be the only model loaded in the verified llmster process.")
+    context = tokens(rows[0].get("contextLength")) or loaded_context(model)
+    if listener_identity(home) != listener:
+        raise ValueError("The listener changed during verification. Refresh Inference and review it again.")
     return {"process": owned, "executable": str(listener[1]), "context": context}
 
 

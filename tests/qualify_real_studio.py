@@ -243,6 +243,8 @@ def check_managed_reload(home, state, token):
         apply("apply-reload", **{**selection, "context": 4096})
         after = models.owned_model(home, state, MODEL_KEY)["process"]
         assert before != after
+        assert any(row["loaded"] == 4096 for row in models.detect(home)["models"]), (
+            "HCM did not detect the authenticated model's loaded context through the local CLI.")
         status, listing = api("/api/v1/models", token)
         assert status == 200 and any(item.get("id") == MODEL_KEY and item.get("config", {}).get("context_length") == 4096
             for model in listing["models"] for item in model.get("loaded_instances", [])), "The authenticated vendor did not report a 4,096-token context."
