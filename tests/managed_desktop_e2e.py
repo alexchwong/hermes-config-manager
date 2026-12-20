@@ -1,4 +1,5 @@
 """Launch a disposable native client through the actual managed Desktop edge."""
+import base64
 import os
 from pathlib import Path
 import shutil
@@ -205,6 +206,7 @@ def exercise_chat(state, received, screenshot):
         subprocess.run(["import", "-window", "root", str(screenshot)], env=environment, check=True, timeout=15)
         screenshot.chmod(0o644)
 
+    passed = False
     try:
         window = xdo("search", "--sync", "--onlyvisible", "--name", "[Hh]ermes", timeout=30).splitlines()[-1]
         xdo("windowfocus", "--sync", window)
@@ -219,6 +221,7 @@ def exercise_chat(state, received, screenshot):
                 viewed = subprocess.run(["tesseract", str(screenshot), "stdout"], capture_output=True, text=True, timeout=15)
                 if "cedar answer ready" in " ".join(viewed.stdout.lower().split()):
                     print("PASS official Desktop displayed the protected Local model response", flush=True)
+                    passed = True
                     return
             time.sleep(2)
         raise AssertionError("The official Desktop chat did not display the approved model response.")
@@ -230,3 +233,9 @@ def exercise_chat(state, received, screenshot):
                                      "connected", "disconnected", "no provider", "select a model", "ask anything", "message hermes")
                  if label in content]
         print("Desktop screenshot landmarks:", ", ".join(clues) or "none", flush=True)
+        if not passed:
+            # This display contains only the disposable profile and synthetic prompt.
+            preview = subprocess.run(["convert", str(screenshot), "-resize", "760x560>", "-quality", "52", "jpeg:-"],
+                                     check=True, capture_output=True, timeout=15).stdout
+            if len(preview) < 30_000:
+                print("DESKTOP_TEST_PREVIEW " + base64.b64encode(preview).decode("ascii"), flush=True)

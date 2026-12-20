@@ -1449,8 +1449,6 @@ class RunningModel:
             if self.desktop is None or not self.desktop.ready:
                 raise PermissionError("Start Desktop for the selected environment first.")
             if role == "cloud":
-                if row["paused"]:
-                    row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
                 try:
                     self.verify_cloud_provider()
                 except (OSError, ValueError, RuntimeError) as error:
@@ -1630,8 +1628,8 @@ def serve():
                 row["modelSource"] = binding["source"]
                 row["model"] = binding["evidence"]["model"]
                 row["generation"] = binding.get("generation", {})
-                if row["paused"]:
-                    row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
+            if row["paused"]:
+                row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
             if role == "cloud" and binding and binding["role"] == "cloud" and binding["enabled"]:
                 row["modelConfigured"] = True
                 row["reason"] = "Cloud startup is blocked by a former LM Studio or llmster binding. Review model stop to revoke it."

@@ -26,6 +26,7 @@ state.mkdir(mode=0o700)
 run_installer(home, state)
 '
 vendor --version
+vendor server start --help
 vendor daemon up
 model_directory="$home/.lmstudio/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF"
 model_file="$model_directory/qwen2.5-1.5b-instruct-q4_k_m.gguf"
