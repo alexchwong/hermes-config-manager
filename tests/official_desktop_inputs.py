@@ -12,7 +12,8 @@ import urllib.request
 from urllib.parse import urlsplit
 
 ASSETS = "hermes-assets.nousresearch.com"
-API = "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest"
+PROJECT = "https://api.github.com/repos/NousResearch/hermes-agent/"
+API = PROJECT + "releases/latest"
 
 
 class OfficialRedirect(urllib.request.HTTPRedirectHandler):
@@ -25,7 +26,7 @@ class OfficialRedirect(urllib.request.HTTPRedirectHandler):
 def request(url, method="GET"):
     opener = urllib.request.build_opener(OfficialRedirect())
     headers = {"User-Agent": "hcm-qualification"}
-    if url == API and (token := os.environ.get("HCM_RELEASE_API_TOKEN")):
+    if url.startswith(PROJECT) and (token := os.environ.get("HCM_RELEASE_API_TOKEN")):
         headers["Authorization"] = f"Bearer {token}"
     return opener.open(urllib.request.Request(url, method=method, headers=headers), timeout=45)
 
@@ -47,9 +48,50 @@ def verify_linux(package, output):
     print(f"Verified official Linux package ({size} bytes) against the matched release entry.")
 
 
+def verify_windows(release, arch):
+    """Verify the signed-package bytes through the upstream final release receipt."""
+    tag = release["tag_name"]
+    assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Expected a stable release tag."
+    with request(PROJECT + "git/ref/tags/" + tag) as response:
+        ref = json.load(response)["object"]
+    assert ref["type"] == "tag" and re.fullmatch(r"[a-f0-9]{40}", ref["sha"])
+    with request(PROJECT + "git/tags/" + ref["sha"]) as response:
+        annotation = json.load(response)
+    assert annotation["tag"] == tag and annotation["object"]["type"] == "commit"
+    receipt = json.loads(annotation["message"])
+    assert receipt["schema"] == 1 and receipt["releaseId"] == release["id"]
+    assert receipt["version"] == tag.removeprefix("v") and receipt["commit"] == annotation["object"]["sha"]
+    archive = receipt["archive"]
+    assert archive == f"releases/tag/{receipt['claimTag']}/" and re.fullmatch(r"releases/tag/[A-Za-z0-9.-]+/", archive)
+    origin = "https://" + ASSETS + "/" + archive
+    with request(origin + "release-candidates.json") as response:
+        data = response.read((1 << 20) + 1)
+    assert len(data) <= 1 << 20 and hashlib.sha256(data).hexdigest() == receipt["candidateManifestSha256"]
+    manifest = json.loads(data)
+    assert (manifest["schema"], manifest["tag"], manifest["commit"], manifest["archive"]) == (
+        2, tag, receipt["commit"], receipt["claimTag"],
+    )
+    rows = [item for item in manifest["packages"] if item["platform"] == "windows" and item["arch"] == arch]
+    assert len(rows) == 1
+    package = rows[0]["artifact"]
+    assert re.fullmatch(re.escape(origin) + r"[A-Za-z0-9.-]+\.msixbundle", package["url"])
+    digest = hashlib.sha256()
+    size = 0
+    with request(package["url"]) as response:
+        while chunk := response.read(1 << 20):
+            size += len(chunk)
+            if size > 4 * 1024**3:
+                raise ValueError("The Windows package exceeds the test's download limit.")
+            digest.update(chunk)
+    if size == 0 or digest.hexdigest() != package["sha256"]:
+        raise ValueError("Windows package bytes differ from the official release receipt.")
+    print(f"Verified the official Windows {arch} package ({size} bytes) against the release receipt.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-linux", type=Path, metavar="APPIMAGE")
+    parser.add_argument("--verify-windows", action="store_true")
     args = parser.parse_args()
     if args.verify_linux and args.verify_linux.exists():
         parser.error("Choose a fresh output path.")
@@ -77,8 +119,13 @@ def main():
         feed_url = f"https://{ASSETS}/releases/linux/stable/{feed}"
         with request(feed_url) as response:
             metadata = response.read(1 << 20).decode()
-        verified = linux_desktop_package(release, release["tag_name"].removeprefix("v"),
-                                        "arm64" if arm else "x86_64", feed_url, metadata)
+        try:
+            verified = linux_desktop_package(release, release["tag_name"].removeprefix("v"),
+                                            "arm64" if arm else "x86_64", feed_url, metadata)
+        except ValueError:
+            print("Public feed field layout:", [repr(line.partition(":")[0]) for line in metadata.splitlines()
+                                                if re.match(r"^ *(- )?[A-Za-z][A-Za-z0-9]*:", line)][:20])
+            raise
         print("Official Linux release metadata available", flush=True)
         if args.verify_linux:
             try:
@@ -86,6 +133,8 @@ def main():
             except Exception:
                 args.verify_linux.unlink(missing_ok=True)
                 raise
+    if system == "Windows" and args.verify_windows:
+        verify_windows(release, "arm64" if arm else "x64")
     with request(package, method="HEAD") as response:
         print(f"Official package available at {response.url}, bytes {response.headers.get('Content-Length')}")
 

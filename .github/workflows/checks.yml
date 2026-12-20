@@ -42,11 +42,11 @@ jobs:
               fi
             done
           '
-      - name: Check official Windows release and package availability
+      - name: Check the official Windows package against the release receipt
         if: runner.os == 'Windows' && !cancelled()
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
-        run: python tests/official_desktop_inputs.py
+        run: python tests/official_desktop_inputs.py --verify-windows
       - name: Verify the Linux package against the official stable feed
         if: runner.os == 'Linux' && !cancelled()
         env:

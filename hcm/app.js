@@ -2061,7 +2061,10 @@
         packed = json;
         batch.push(row);
       }
-      if (!batch.length) break;
+      if (!batch.length) {
+        op.message = "The next move exceeds the request limit. Select a shorter path or move a smaller selection.";
+        break;
+      }
       for (const row of batch) snapshots.add(fileParent(row.path));
       try {
         const reply = await fileApi("move", op.store, op.destination, { body: packed });
@@ -2095,7 +2098,7 @@
       }
     }
     op.stage = "done";
-    state.expanded.add(op.destination);
+    for (let folder = op.destination; folder; folder = fileParent(folder)) state.expanded.add(folder);
     await Promise.all([...snapshots].map(path => loadFolder(op.store, path)));
     renderFileBrowser();
   }

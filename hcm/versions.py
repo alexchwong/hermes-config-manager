@@ -104,15 +104,24 @@ def linux_desktop_package(release, version, arch, feed_url, metadata):
     if len(links) != 1:
         raise ValueError(failure)
     package = links.pop()
-    versions = re.findall(r"(?m)^version: ([0-9.]+)$", metadata)
-    paths = re.findall(r"(?m)^path: (\S+)$", metadata)
-    files = re.findall(r"(?m)^- url: (\S+)\n {2}sha512: ([A-Za-z0-9+/=]+)\n {2}size: ([0-9]{1,10})$", metadata)
-    digests = re.findall(r"(?m)^sha512: ([A-Za-z0-9+/=]+)$", metadata)
-    if len(files) != 1 or versions != [version] or len(re.findall(r"(?m)^- ", metadata)) != 1:
+    metadata = metadata.replace("\r\n", "\n")
+    files = re.findall(r"(?ms)^files:[ \t]*\n(.*?)(?=^[A-Za-z][A-Za-z0-9]*:|\Z)", metadata)
+    if len(files) != 1 or len(re.findall(r"(?m)^[ ]*- ", files[0])) != 1:
         raise ValueError(failure)
-    url, digest, size = files[0]
-    if (paths != [url] or digests != [digest] or urljoin(feed_url, url) != package
-            or len(base64.b64decode(digest, validate=True)) != 64 or not 0 < int(size) <= 2 * 1024**3):
+
+    def field(text, prefix, name):
+        matches = re.findall(rf"(?m)^{prefix}{name}:[ ]+([^\n]+)$", text)
+        if len(matches) != 1:
+            raise ValueError(failure)
+        return matches[0].strip().strip("'\"")
+
+    url = field(files[0], r" *(?:- )?", "url")
+    digest = field(files[0], r" *(?:- )?", "sha512")
+    size = field(files[0], r" *(?:- )?", "size")
+    if (field(metadata, "", "version") != version or field(metadata, "", "path") != url
+            or field(metadata, "", "sha512") != digest or urljoin(feed_url, url) != package
+            or len(base64.b64decode(digest, validate=True)) != 64
+            or not re.fullmatch(r"[0-9]{1,10}", size) or not 0 < int(size) <= 2 * 1024**3):
         raise ValueError(failure)
     return {"version": version, "architecture": arch, "url": package, "sha512": digest, "size": int(size)}
 
