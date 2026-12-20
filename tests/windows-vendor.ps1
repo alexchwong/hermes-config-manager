@@ -13,7 +13,7 @@ if ($Vendor -eq 'studio') {
     }
     $installer = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
     if ($installer.ExitCode) { throw 'LM Studio installation failed.' }
-    Start-Process -FilePath "$env:LOCALAPPDATA\Programs\LM Studio\LM Studio.exe" -ArgumentList "--disable-gpu" -PassThru | Out-Null
+    Start-Process -FilePath "$env:LOCALAPPDATA\Programs\LM Studio\LM Studio.exe" -ArgumentList "--disable-gpu","--remote-debugging-port=19337" -PassThru | Out-Null
 } else {
     Invoke-WebRequest https://lmstudio.ai/install.ps1 -OutFile "$env:RUNNER_TEMP\install-llmster.ps1"
     & "$env:RUNNER_TEMP\install-llmster.ps1"
@@ -41,3 +41,10 @@ $body = @{ model='hcm-qwen'; messages=@(@{role='user'; content='What is two plus
 $result = Invoke-RestMethod http://127.0.0.1:1234/v1/chat/completions -Method Post -ContentType application/json -Body $body -TimeoutSec 120
 if (!$result.choices[0].message.content -or $result.model -ne 'hcm-qwen') { throw 'Unexpected vendor result.' }
 Write-Output "PASS $Vendor Windows CPU generation at the vendor endpoint"
+
+if ($Vendor -eq 'studio') {
+    $env:PYTHONPATH = '.'
+    python -m pip install --quiet playwright==1.57.0
+    python tests/windows_vendor_auth.py
+    if ($LASTEXITCODE) { throw 'Authenticated model route failed.' }
+}

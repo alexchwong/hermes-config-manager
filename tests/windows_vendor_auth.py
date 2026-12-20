@@ -1,0 +1,55 @@
+"""Exercise authenticated real Windows vendor connections on disposable CI."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+from playwright.sync_api import sync_playwright
+from hcm.vendor_model import WindowsVendorModel
+from qualify_real_studio import api, create_token
+
+
+def verify(source, token):
+    assert api("/api/v1/models")[0] in (401, 403)
+    assert api("/api/v1/models", token)[0] == 200
+    digest = subprocess.check_output(["pwsh", "-NoProfile", "-Command",
+        "$id = (Get-NetTCPConnection -LocalPort 1234 -State Listen).OwningProcess; "
+        "(Get-FileHash -LiteralPath (Get-Process -Id $id).Path).Hash"], text=True).strip().lower()
+    with subprocess.Popen(["pwsh", "-NoProfile", "-File", "hermes-config-manager-windows.ps1",
+                           "-ManagedModel", "-ModelSource", source, "-ModelDigest", digest, "-RelayPort", "12431"],
+                          text=True, stdout=subprocess.PIPE) as helper:
+        try:
+            assert "bound to" in helper.stdout.readline()
+            pairing = helper.stdout.readline().removeprefix("Pairing code: ").strip()
+            target = WindowsVendorModel(source, 12431, "hcm-qwen", token, pairing)
+            assert target.identity["sha256"] == digest
+            with target.connection() as client:
+                client.request("POST", "/v1/chat/completions", json.dumps({
+                    "model": "hcm-qwen", "max_tokens": 24,
+                    "messages": [{"role": "user", "content": "What is two plus two?"}]}),
+                    {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                with client.getresponse() as reply:
+                    assert reply.status == 200 and json.load(reply)["choices"][0]["message"]["content"]
+            print("PASS", source, "refused anonymous requests and generated through the authenticated HCM relay", flush=True)
+        finally:
+            helper.terminate()
+
+
+if __name__ == "__main__":
+    assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:19337")
+        token = create_token(browser.contexts[0].pages[0])
+        subprocess.run(["pwsh", "-NoProfile", "-Command", "Set-Clipboard -Value ''"], check=True)
+        verify("windows-lmstudio", token)
+        browser.close()
+    cli = Path.home() / ".lmstudio/bin/lms.exe"
+    subprocess.run([cli, "server", "stop"], check=True)
+    subprocess.run(["taskkill", "/IM", "LM Studio.exe", "/T", "/F"], check=True)
+    time.sleep(2)
+    for args in (["daemon", "up"], ["load", "qwen2.5-1.5b-instruct", "--identifier", "hcm-qwen",
+                  "--context-length", "2048", "--gpu", "off", "--yes"],
+                 ["server", "start", "--bind", "127.0.0.1", "--port", "1234"]):
+        subprocess.run([cli, *args], check=True, timeout=180)
+    verify("windows-llmster", token)

@@ -10,7 +10,7 @@ import platform
 import re
 import tempfile
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -103,11 +103,13 @@ def inspect_windows_bundle(staged, arch, stage=None):
                 exe = Path(apps[0].attrib["Executable"])
                 stage.mkdir()
                 for entry in application.infolist():
-                    path = Path(entry.filename)
-                    if path.anchor or ".." in path.parts or ":" in entry.filename:
+                    # MSIX uses URI-escaped OPC part names (e.g. Hermes%20Agent.exe).
+                    path = Path(unquote(entry.filename, errors="strict"))
+                    if path.anchor or ".." in path.parts or ":" in str(path):
                         raise ValueError("Invalid Windows package path.")
                     if ("agent-payload" not in path.as_posix().lower().split("/")
                             and path.is_relative_to(exe.parent)):
+                        entry.filename = path.as_posix()
                         application.extract(entry, stage)
                 if not exe.parts or exe.anchor or ".." in exe.parts or not (stage / exe).is_file():
                     raise ValueError("Missing Windows client executable.")

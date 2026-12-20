@@ -17,10 +17,11 @@ from urllib.request import urlopen
 
 from playwright.sync_api import Error, expect, sync_playwright
 
-from hcm import models
 from hcm.vendor_model import valid_vendor_token
-from official_studio_input import verify_package
-from vendor_inference_live import exercise as exercise_protected_channel
+if os.name != "nt":
+    from hcm import models
+    from official_studio_input import verify_package
+    from vendor_inference_live import exercise as exercise_protected_channel
 
 
 MODEL = "hcm-studio-qwen"
@@ -89,6 +90,59 @@ def verify_hcm_route(token, source="lmstudio", model=MODEL):
             PINNED_FAILURES.append(source)
 
 
+def create_token(page):
+    try:
+        control(page, r"^(?:Model Server|Developer(?: Mode)?)$").click(timeout=30_000)
+        control(page, r"^(?:Local )?Server Settings$").click(timeout=15_000)
+        label = page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first
+        label.wait_for(timeout=15_000)
+        row = label.locator("xpath=ancestor::*[descendant::*[@role='switch']][1]")
+        auth = row.get_by_role("switch").first
+        if auth.get_attribute("aria-checked", timeout=5000) != "true":
+            auth.click(timeout=10_000)
+        expect(auth).to_have_attribute("aria-checked", "true")
+    except Error as error:
+        # No API tokens exist at this point. Record only labels from the disposable window.
+        labels = page.locator("button, [role=button]").evaluate_all(
+            "buttons => buttons.slice(0, 70).map(b => (b.getAttribute('aria-label') || b.title || b.innerText).trim()).filter(Boolean)")
+        print("LM Studio visible control labels:", labels, flush=True)
+        raise AssertionError("The documented LM Studio authentication panel could not be reached.") from error
+    control(page, r"^Manage (?:API )?Tokens$").click(timeout=10_000)
+    token_action = r"^(?:Create|Generate|Add|New) (?:an? |new )?(?:API )?Token(?:…|\.\.\.)?$"
+    try:
+        dialogs = page.get_by_role("dialog")
+        control(dialogs.last if dialogs.count() else page, token_action).click(timeout=10_000)
+        form = dialogs.last if dialogs.count() else page
+        form.get_by_role("textbox").last.fill("HCM qualification", timeout=10_000)
+    except Error as error:
+        labels = page.locator("button, [role=button]").evaluate_all(
+            "buttons => buttons.slice(-40).map(b => (b.getAttribute('aria-label') || b.title || b.innerText).trim()).filter(Boolean)")
+        print("LM Studio token setup controls:", labels, flush=True)
+        raise AssertionError("The token creation prompt could not be reached.") from error
+    control(form, r"^(?:Create|Generate)(?: (?:API )?Token)?$").click(timeout=10_000)
+    created = dialogs.last if dialogs.count() else page
+    control(created, r"^Copy(?: (?:API )?Token)?$").click(timeout=10_000)
+    fields = created.locator("input[readonly], textarea[readonly], code, pre").evaluate_all(
+        "fields => fields.map(field => field.value || field.innerText || '')")
+    token = ""
+    for _ in range(12):
+        clipboard = ["pwsh", "-NoProfile", "-Command", "Get-Clipboard"] if os.name == "nt" else ["xclip", "-selection", "clipboard", "-o"]
+        read = subprocess.run(clipboard, text=True, capture_output=True, timeout=5)
+        token = read.stdout.strip()
+        match = next((value.strip().strip('`"') for value in [token, *fields]
+                      if valid_vendor_token(value.strip().strip('`"'))), None)
+        if match:
+            token = match
+            break
+        time.sleep(.25)
+    else:
+        raise AssertionError(f"The token dialog did not expose a bearer token ({len(token)} clipboard characters, "
+                             f"{sum(not char.isascii() for char in token)} non-ASCII, {len(fields)} visible code fields).")
+    print("PASS created a dedicated API token through the real LM Studio interface", flush=True)
+
+    return token
+
+
 def exercise(package, home):
     model = home / ".lmstudio/models" / REPO / FILE
     model.parent.mkdir(parents=True)
@@ -127,54 +181,7 @@ def exercise(package, home):
             run("runtime", "get", "llama.cpp", "--yes")
             run(*load)
         run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
-        try:
-            control(page, r"^(?:Model Server|Developer(?: Mode)?)$").click(timeout=30_000)
-            control(page, r"^(?:Local )?Server Settings$").click(timeout=15_000)
-            label = page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first
-            label.wait_for(timeout=15_000)
-            row = label.locator("xpath=ancestor::*[descendant::*[@role='switch']][1]")
-            auth = row.get_by_role("switch").first
-            if auth.get_attribute("aria-checked", timeout=5000) != "true":
-                auth.click(timeout=10_000)
-            expect(auth).to_have_attribute("aria-checked", "true")
-        except Error as error:
-            # No API tokens exist at this point. Record only labels from the disposable window.
-            labels = page.locator("button, [role=button]").evaluate_all(
-                "buttons => buttons.slice(0, 70).map(b => (b.getAttribute('aria-label') || b.title || b.innerText).trim()).filter(Boolean)")
-            print("LM Studio visible control labels:", labels, flush=True)
-            raise AssertionError("The documented LM Studio authentication panel could not be reached.") from error
-        control(page, r"^Manage (?:API )?Tokens$").click(timeout=10_000)
-        token_action = r"^(?:Create|Generate|Add|New) (?:an? |new )?(?:API )?Token(?:…|\.\.\.)?$"
-        try:
-            dialogs = page.get_by_role("dialog")
-            control(dialogs.last if dialogs.count() else page, token_action).click(timeout=10_000)
-            form = dialogs.last if dialogs.count() else page
-            form.get_by_role("textbox").last.fill("HCM qualification", timeout=10_000)
-        except Error as error:
-            labels = page.locator("button, [role=button]").evaluate_all(
-                "buttons => buttons.slice(-40).map(b => (b.getAttribute('aria-label') || b.title || b.innerText).trim()).filter(Boolean)")
-            print("LM Studio token setup controls:", labels, flush=True)
-            raise AssertionError("The token creation prompt could not be reached.") from error
-        control(form, r"^(?:Create|Generate)(?: (?:API )?Token)?$").click(timeout=10_000)
-        created = dialogs.last if dialogs.count() else page
-        control(created, r"^Copy(?: (?:API )?Token)?$").click(timeout=10_000)
-        fields = created.locator("input[readonly], textarea[readonly], code, pre").evaluate_all(
-            "fields => fields.map(field => field.value || field.innerText || '')")
-        token = ""
-        for _ in range(12):
-            read = subprocess.run(["xclip", "-selection", "clipboard", "-o"], text=True, capture_output=True, timeout=5)
-            token = read.stdout.strip()
-            match = next((value.strip().strip('`"') for value in [token, *fields]
-                          if valid_vendor_token(value.strip().strip('`"'))), None)
-            if match:
-                token = match
-                break
-            time.sleep(.25)
-        else:
-            raise AssertionError(f"The token dialog did not expose a bearer token ({len(token)} clipboard characters, "
-                                 f"{sum(not char.isascii() for char in token)} non-ASCII, {len(fields)} visible code fields).")
-        print("PASS created a dedicated API token through the real LM Studio interface", flush=True)
-
+        token = create_token(page)
         try:
             for path in ("/api/v1/models", "/v1/models"):
                 anonymous = api(path)[0]
