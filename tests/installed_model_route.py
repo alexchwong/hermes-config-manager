@@ -536,6 +536,26 @@ def real_linux_route(source, pid, model):
             result = subprocess.run([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "logs", "--tail", "24", identity],
                                     timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             print(result.stdout.replace(token, "[redacted]")[-4096:], flush=True)
+            # Diagnose the stream inside the same protected runtime without rerunning the Agent prompt.
+            activate_role(owner, "local")
+            code = '''
+from http.client import HTTPConnection
+import json, sys
+
+request = {"model": sys.argv[1], "messages": [{"role": "user", "content": "Say hello."}],
+           "temperature": 0, "max_tokens": 12, "stream": True}
+connection = HTTPConnection("127.0.0.1", 1123, timeout=45)
+try:
+    connection.request("POST", "/v1/chat/completions", json.dumps(request), {"Content-Type": "application/json"})
+    with connection.getresponse() as response:
+        assert response.status == 200, response.status
+        chunks = [json.loads(line[6:]) for line in response if line.startswith(b"data: ") and line.strip() != b"data: [DONE]"]
+        assert any(choice.get("delta", {}).get("content") for chunk in chunks for choice in chunk["choices"])
+finally:
+    connection.close()
+'''
+            managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", code, model, timeout=65)
+            print(f"PASS the installed protected Local runtime streamed real {source} inference directly", flush=True)
             raise
     finally:
         subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
