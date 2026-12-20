@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -142,6 +143,23 @@ class ModelTuningTest(unittest.TestCase):
             self.assertIn("listener did not stay available", result.read_text())
             run.assert_called_once_with([*models.USER_SYSTEMCTL, "disable", "--now", models.TIMER, models.SERVICE],
                                         timeout=40, capture_output=True)
+
+    def test_stopping_the_managed_daemon_waits_for_the_original_process(self):
+        with tempfile.TemporaryDirectory() as directory, subprocess.Popen(["/usr/bin/sleep", "15"]) as process:
+            state = Path(directory)
+            marker = state / "model-daemon.json"
+            owner = {"pid": process.pid, "startTime": "fixture"}
+            models.write_record(marker, owner)
+            try:
+                with (patch.object(models, "daemon_identity", side_effect=[owner, None]),
+                      patch.object(models, "call", side_effect=lambda _: process.terminate()) as stop):
+                    models.stop_owned_daemon("/verified/lms", state)
+                stop.assert_called_once_with(["/verified/lms", "daemon", "down"])
+                self.assertEqual(process.wait(timeout=.1), -15)
+                self.assertFalse(marker.exists())
+            finally:
+                if process.poll() is None:
+                    process.terminate()
 
     def test_reviewed_configure_repairs_only_the_known_previous_unit_format(self):
         with tempfile.TemporaryDirectory() as directory:

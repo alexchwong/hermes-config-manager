@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import stat
 import subprocess
@@ -965,7 +966,10 @@ def stop_owned_daemon(binary, state):
     if live is not None:
         if live != owner:
             raise ValueError("The running daemon differs from the one started by the app. Identify the current llmster instance and stop it through its own controls before rescanning.")
-        call([binary, "daemon", "down"])
+        with os.fdopen(os.pidfd_open(live["pid"]), "rb") as process:
+            call([binary, "daemon", "down"])
+            if not select.select([process], [], [], 15)[0] or daemon_identity(binary) is not None:
+                raise ValueError("The managed llmster process did not finish stopping. Refresh its status before starting another process.")
     marker.unlink()
 
 

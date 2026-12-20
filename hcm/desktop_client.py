@@ -22,7 +22,7 @@ import time
 from urllib.parse import urlsplit
 
 from hcm.confinement import private_text
-from hcm.managed_desktop import SOCKET, line, reply, transfer
+from hcm.managed_desktop import LOCAL_TEST_TIMEOUT, SOCKET, line, reply, transfer
 from hcm.managed_files import owner_token, peer
 from hcm.privilege import write_record
 from hcm.services import managed_desktop_environment
@@ -129,7 +129,8 @@ def install_package(state, plan, record):
 def open_gateway(role, operation, key, *, confined=False, action=None):
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        connection.settimeout(175 if operation in {"open", "restart", "test-local"} else 30)
+        timeouts = {"open": 175, "restart": 175, "test-local": LOCAL_TEST_TIMEOUT + 120}
+        connection.settimeout(timeouts.get(operation, 30))
         connection.connect(str(SOCKET))
         # The host verifies root before mounting the service's socket. Inside
         # the single-user sandbox, the kernel reports unmapped root as overflowuid.

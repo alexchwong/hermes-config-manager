@@ -19,6 +19,7 @@ from hcm.managed_runtime import GATEWAY_PORT, inspect, run_engine
 SOCKET = Path("/run/hermes-config-manager/desktop.sock")
 PORT = GATEWAY_PORT
 INSIDE = "/tmp/hcm-desktop.sock"
+LOCAL_TEST_TIMEOUT = 180
 
 # The protected service starts this inside the exact reviewed container.
 RELAY = '''

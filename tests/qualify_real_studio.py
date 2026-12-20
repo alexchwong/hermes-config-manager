@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import socket
 import subprocess
@@ -205,8 +206,11 @@ def check_headless(home, token):
     def run(*args):
         subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, check=True, timeout=180)
 
+    daemon = None
     try:
         run("daemon", "up")
+        daemon = models.daemon_identity(str(cli))
+        assert daemon is not None
         run("load", MODEL_KEY, "--identifier", MODEL, "--context-length", AGENT_CONTEXT, "--gpu", "off", "--yes")
         run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
         listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
@@ -224,7 +228,10 @@ def check_headless(home, token):
     finally:
         with suppress(OSError, subprocess.SubprocessError):
             run("server", "stop")
-            run("daemon", "down")
+        if daemon:
+            with os.fdopen(os.pidfd_open(daemon["pid"]), "rb") as process:
+                run("daemon", "down")
+                assert select.select([process], [], [], 30)[0], "The disposable headless daemon did not exit."
     check_managed_reload(home, state, token)
 
 

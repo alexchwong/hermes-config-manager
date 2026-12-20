@@ -1514,7 +1514,8 @@ class RunningModel:
                 profiles = self.guard.runtime.profiles(managed_runtime.verify_daemon(self.guard.runtime.owner), "local")
                 local_generation_probe(self.guard.runtime, profiles, model, record.get("generation", {}))
                 result = managed_runtime.run_engine("exec", self.approval[0], managed_runtime.GATEWAY,
-                                                    "--oneshot", "Respond with exactly OK.", timeout=60)
+                                                    "--oneshot", "Respond with exactly OK.",
+                                                    timeout=managed_desktop.LOCAL_TEST_TIMEOUT)
                 if result.decode("utf-8", errors="replace").strip() != "OK":
                     raise ValueError("The Local default agent did not return the test response. Check the loaded model and settings.")
             finally:

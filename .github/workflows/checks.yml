@@ -158,7 +158,11 @@ jobs:
   real-lm-studio:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && (contains(github.event.head_commit.message, '[qualify real studio]') || contains(github.event.head_commit.message, '[qualify real headless]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        route: ${{ fromJSON(contains(github.event.head_commit.message, '[qualify pinned vendor]') && '["native", "installed"]' || '["native"]') }}
+    timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
       - name: Verify and open the official Linux LM Studio AppImage
@@ -169,7 +173,7 @@ jobs:
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          if [ '${{ contains(github.event.head_commit.message, '[qualify pinned vendor]') }}' = true ]; then
+          if [ '${{ matrix.route }}' = installed ]; then
             sudo systemctl is-active --quiet docker
             sudo chmod 0600 /run/docker.sock
             if /usr/bin/docker --host unix:///run/docker.sock info >/dev/null 2>&1; then

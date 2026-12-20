@@ -18,6 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hcm import managed_guard, managed_runtime
+from hcm.managed_desktop import LOCAL_TEST_TIMEOUT
 from hcm.managed_service import (
     CODE, MODEL_ROUTE, SERVICE, STATE, installed_files, model_reference, owner_configuration, paused_writer_reference,
     replace_private,
@@ -125,7 +126,8 @@ assert operation not in {"test", "restart"} or result == {"status": "verified"},
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     operation = "refuse" if rejected else "switch" if switch else "test" if test else "restart" if restart else "open"
     result = subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", code,
-                             str(state), role, operation], check=not rejected, timeout=145, cwd=candidate_source())
+                             str(state), role, operation], check=not rejected,
+                            timeout=LOCAL_TEST_TIMEOUT + 130 if test else 145, cwd=candidate_source())
     if rejected:
         assert result.returncode == 9, "The reviewed target did not refuse the unconfirmed switch."
 
@@ -530,17 +532,10 @@ def real_linux_route(source, pid, model):
         try:
             activate_role(owner, "local", test=True)
         except subprocess.CalledProcessError:
-            # Capture the synthetic test's actual Agent response without printing bearer tokens.
-            activate_role(owner, "local")
             identity = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
-            result = subprocess.run([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "exec", identity,
-                                     managed_runtime.GATEWAY, "--oneshot", "Respond with exactly OK."],
-                                    timeout=65, capture_output=True, text=True)
-            output = result.stdout.replace(token, "[redacted]")[:1024]
-            print(f"Pinned Agent diagnostic for {source}, exit {result.returncode}, output {output!r}", flush=True)
-            if result.returncode and result.stderr:
-                diagnostic = result.stderr.replace(token, "[redacted]")[:1024]
-                print(f"Pinned Agent failure diagnostic: {diagnostic!r}", flush=True)
+            result = subprocess.run([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "logs", "--tail", "24", identity],
+                                    timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            print(result.stdout.replace(token, "[redacted]")[-4096:], flush=True)
             raise
     finally:
         subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
