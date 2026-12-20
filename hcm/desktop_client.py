@@ -214,7 +214,7 @@ def relay(role, application):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            return subprocess.run([application, "--no-sandbox"],
+            return subprocess.run([application, "--no-sandbox", "--disable-gpu"],
                                   check=False, stdin=subprocess.DEVNULL).returncode
         finally:
             server.shutdown()

@@ -2788,9 +2788,9 @@
         )
       : "";
     if (tab === 1 && !opened && !review && !stopReview) {
-      view.innerHTML = header + notice + '<main class="hc-agents-home">' +
+      view.innerHTML = header + notice + '<section class="hc-agents-home" aria-label="Agents overview">' +
         agentsHome(detailCache[sectionRoute()] || {}) + '<div class="hc-error" role="alert"></div>' +
-        '<div class="hc-progress" role="status"></div></main>';
+        '<div class="hc-progress" role="status"></div></section>';
       return;
     }
     const name = tab === 2 ? "Model source" : tabs[tab];

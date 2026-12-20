@@ -198,15 +198,15 @@ def exercise_chat(state, received, screenshot):
     assert display.isdecimal()
     environment = {**os.environ, "DISPLAY": ":" + display, "XAUTHORITY": str(authority)}
 
-    def xdo(*args):
-        return subprocess.run(["xdotool", *args], env=environment, check=True, capture_output=True, text=True, timeout=10).stdout
+    def xdo(*args, timeout=10):
+        return subprocess.run(["xdotool", *args], env=environment, check=True, capture_output=True, text=True, timeout=timeout).stdout
 
     def capture():
         subprocess.run(["import", "-window", "root", str(screenshot)], env=environment, check=True, timeout=15)
         screenshot.chmod(0o644)
 
     try:
-        window = xdo("search", "--onlyvisible", "--name", "Hermes").splitlines()[-1]
+        window = xdo("search", "--sync", "--onlyvisible", "--name", "[Hh]ermes", timeout=30).splitlines()[-1]
         xdo("windowfocus", "--sync", window)
         xdo("key", "--clearmodifiers", "ctrl+n")
         time.sleep(2)

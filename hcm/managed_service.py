@@ -26,7 +26,7 @@ import warnings
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard, managed_desktop, protected_engine
-from hcm.publication import descriptor, exchange
+from hcm.publication import descriptor, exchange, mount_identity
 from hcm.store_files import DIRECTORY
 
 
@@ -354,17 +354,29 @@ def no_volume_writers():
 
 
 def snapshot_installation(guard, roots):
-    # The stopped Agent can leave its host-control socket behind after a
-    # forced stop. This exact runtime endpoint has no persistent contents.
+    # The stopped Agent can leave these two runtime socket types after a
+    # forced stop. They carry no persistent data and cannot be restored.
+    def discard_socket(directory, name):
+        try:
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISSOCK(info.st_mode) and info.st_uid == managed_runtime.AGENT[0] and info.st_nlink == 1:
+            os.unlink(name, dir_fd=directory)
+            os.fsync(directory)
+
     for role in managed_runtime.ROLES:
         with descriptor(roots[role + "-home"], DIRECTORY) as home:
+            discard_socket(home, "gateway.sock")
             try:
-                info = os.stat("gateway.sock", dir_fd=home, follow_symlinks=False)
+                with descriptor("state", DIRECTORY, home) as status:
+                    if mount_identity(status) != mount_identity(home):
+                        raise PermissionError("The gateway state directory crosses a protected mount.")
+                    for name in os.listdir(status):
+                        if re.fullmatch(r"gateway\.loop-tick\.[1-9][0-9]{0,9}\.sock", name):
+                            discard_socket(status, name)
             except FileNotFoundError:
-                continue
-            if stat.S_ISSOCK(info.st_mode) and info.st_uid == managed_runtime.AGENT[0] and info.st_nlink == 1:
-                os.unlink("gateway.sock", dir_fd=home)
-                os.fsync(home)
+                pass
     with tempfile.TemporaryDirectory(dir=STATE) as directory:
         metadata = Path(directory)
         for path in [*installed_files(), STATE / "boundary.json", STATE / "profile-folders.json"]:
