@@ -1,0 +1,136 @@
+"""Exercise the documented LM Studio token controls on a disposable runner."""
+from contextlib import contextmanager, suppress
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from playwright.sync_api import Error, sync_playwright
+
+from official_studio_input import verify_package
+
+
+MODEL = "hcm-studio-qwen"
+REPO = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
+FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+PORT = 1234
+
+
+@contextmanager
+def studio(package, home):
+    with socket.socket() as endpoint:
+        endpoint.bind(("127.0.0.1", 0))
+        port = endpoint.getsockname()[1]
+    env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+           "XDG_DATA_HOME": str(home / ".local/share"), "XDG_CACHE_HOME": str(home / ".cache"),
+           "APPIMAGE_EXTRACT_AND_RUN": "1"}
+    # Electron's namespace sandbox is unavailable for this AppImage on the disposable Ubuntu runner.
+    with subprocess.Popen([str(package), "--disable-gpu", "--no-sandbox", f"--remote-debugging-port={port}"],
+                          env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as app:
+        try:
+            yield app, port, env
+        finally:
+            if app.poll() is None:
+                os.killpg(app.pid, signal.SIGTERM)
+                try:
+                    app.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    os.killpg(app.pid, signal.SIGKILL)
+
+
+def control(page, names):
+    name = re.compile(names, re.I)
+    return page.get_by_role("button", name=name).or_(page.get_by_title(name)).or_(page.get_by_text(name)).first
+
+
+def api(path, token=None, body=None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if body:
+        headers["Content-Type"] = "application/json"
+    connection = HTTPConnection("127.0.0.1", PORT, timeout=55)
+    try:
+        connection.request("POST" if body else "GET", path, json.dumps(body) if body else None, headers)
+        with connection.getresponse() as response:
+            return response.status, json.load(response)
+    finally:
+        connection.close()
+
+
+def exercise(package, home):
+    model = home / ".lmstudio/models" / REPO / FILE
+    model.parent.mkdir(parents=True)
+    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
+                    "--max-time", "300", "--max-filesize", "2147483648", "-o", str(model),
+                    f"https://huggingface.co/{REPO}/resolve/main/{FILE}"], check=True, timeout=310)
+    with model.open("rb") as loaded:
+        assert loaded.read(4) == b"GGUF" and model.stat().st_size > 100_000_000
+    with studio(package, home) as (app, port, env), sync_playwright() as playwright:
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline and app.poll() is None:
+            try:
+                browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=2000)
+                break
+            except Error:
+                time.sleep(1)
+        else:
+            raise AssertionError("The verified official LM Studio process did not expose its disposable renderer.")
+        page = browser.contexts[0].pages[0]
+        print("PASS the official LM Studio AppImage opened its native renderer", flush=True)
+        cli = home / ".lmstudio/bin/lms"
+        try:
+            control(page, r"^Developer(?: Mode)?$").click(timeout=30_000)
+            control(page, r"^Server Settings$").click(timeout=15_000)
+            page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first.wait_for(timeout=15_000)
+        except Error as error:
+            # No API tokens exist at this point. Record only labels from the disposable window.
+            labels = page.locator("button, [role=button]").evaluate_all(
+                "buttons => buttons.slice(0, 70).map(b => (b.getAttribute('aria-label') || b.title || b.innerText).trim()).filter(Boolean)")
+            print("LM Studio visible control labels:", labels, flush=True)
+            raise AssertionError("The documented LM Studio authentication panel could not be reached.") from error
+        auth = page.get_by_role("switch", name=re.compile("authentication", re.I))
+        if auth.count() == 0:
+            auth = page.get_by_text(re.compile(r"^Require Authentication", re.I)).first
+        auth.click(timeout=10_000)
+        control(page, r"^Manage Tokens$").click(timeout=10_000)
+        control(page, r"^Create Token$").click(timeout=10_000)
+        page.get_by_role("textbox").last.fill("HCM qualification", timeout=10_000)
+        control(page, r"^Create(?: Token)?$").click(timeout=10_000)
+        control(page, r"^Copy(?: Token)?$").click(timeout=10_000)
+        token = subprocess.check_output(["xclip", "-selection", "clipboard", "-o"], text=True, timeout=10).strip()
+        assert re.fullmatch(r"[A-Za-z0-9_.~-]{20,250}", token), "The official app did not create an API token."
+
+        def run(*args):
+            subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           check=True, timeout=200)
+
+        try:
+            run("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+            run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
+            for path in ("/api/v1/models", "/v1/models"):
+                assert api(path)[0] == 401, "The real vendor server accepted an anonymous model request."
+                status, payload = api(path, token)
+                assert status == 200 and MODEL in json.dumps(payload), "The dedicated token did not identify the selected loaded model."
+            status, response = api("/v1/chat/completions", token, {
+                "model": MODEL, "messages": [{"role": "user", "content": "What is two plus two?"}],
+                "temperature": 0, "max_tokens": 24,
+            })
+            assert status == 200 and response["choices"][0]["message"]["content"].strip()
+            print("PASS real LM Studio required a dedicated token and generated with the selected Qwen GGUF on CPU", flush=True)
+        finally:
+            if cli.is_file():
+                with suppress(OSError, subprocess.SubprocessError):
+                    run("server", "stop")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=sys.argv[1]) as staged:
+        directory = Path(staged)
+        package = verify_package(directory)
+        exercise(package, directory / "home")
