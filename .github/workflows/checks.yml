@@ -51,6 +51,18 @@ jobs:
           python -m venv "$RUNNER_TEMP/hcm-release-probe"
           "$RUNNER_TEMP/hcm-release-probe/bin/pip" install 'PyYAML==6.0.3'
           "$RUNNER_TEMP/hcm-release-probe/bin/python" tests/official_desktop_inputs.py --verify-linux
+      - name: Exercise the pinned gateway's own HTTP listener
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
+          export HERMES_DASHBOARD_SESSION_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+          gateway=$(docker run --detach --rm --network none --user 10000:10000 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp --tmpfs /run --tmpfs /opt/data:uid=10000,gid=10000,mode=0700 \
+            --env HOME=/opt/data --env HERMES_DASHBOARD_SESSION_TOKEN \
+            --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --listen 127.0.0.1:19120)
+          trap 'docker stop "$gateway" >/dev/null || true' EXIT
+          docker exec -i "$gateway" /opt/hermes/.venv/bin/python - < tests/pinned_gateway_probe.py
   loopback:
     runs-on: ubuntu-24.04
     env:

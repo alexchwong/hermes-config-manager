@@ -1,11 +1,31 @@
 from copy import deepcopy
+from io import BytesIO
+import tarfile
 import unittest
 from unittest.mock import patch
 
-from hcm.managed_runtime import GATEWAY, POLICY, LABEL, RuntimeRefused, ManagedDocker, ROLES, VOLUMES, platform_image
+from hcm.managed_runtime import (
+    GATEWAY, POLICY, LABEL, RuntimeRefused, ManagedDocker, ROLES, VOLUMES,
+    installed_agent_version, platform_image,
+)
 
 
 class RuntimeInspectionTest(unittest.TestCase):
+    def test_installed_version_falls_back_to_reviewed_container_metadata(self):
+        container = {"Image": "fixture-image", "Id": "fixture-container"}
+        archive = BytesIO()
+        metadata = b'{"baseVersion":"10.2.5","commit":"' + b"a" * 40 + b'"}'
+        with tarfile.open(fileobj=archive, mode="w") as output:
+            entry = tarfile.TarInfo("install-stamp.json")
+            entry.size = len(metadata)
+            output.addfile(entry, BytesIO(metadata))
+        with patch("hcm.managed_runtime.inspect", return_value={"Config": {}}), \
+             patch("hcm.managed_runtime.run_engine", return_value=archive.getvalue()) as engine:
+            self.assertEqual(installed_agent_version(container), "10.2.5")
+            engine.assert_called_once_with("cp", "fixture-container:/opt/hermes/install-stamp.json", "-")
+            engine.return_value = b"not a metadata archive"
+            self.assertIsNone(installed_agent_version(container))
+
     def test_role_creation_keeps_safe_and_docker_socket_out_of_cloud(self):
         controller = ManagedDocker(1000, "a" * 32)
         for role, network, volumes in (

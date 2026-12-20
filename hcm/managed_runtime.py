@@ -1,6 +1,7 @@
 """Provision and verify the fixed Cloud and Local Docker resources."""
 from contextlib import contextmanager, ExitStack
 from http.client import HTTPException
+from io import BytesIO
 from urllib.parse import quote
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import tarfile
 import time
 
 from hcm import protected_engine
@@ -62,6 +64,7 @@ ROLES = {
     },
 }
 HASH = re.compile(r"sha256:[0-9a-f]{64}\Z")
+VERSION = r"([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})"
 CLOUD_GUIDE = b"""# Cloud Library
 
 Publish material that another agent can use as a reference. Organise it as
@@ -162,12 +165,48 @@ def directory_identity(fd):
         raise RuntimeRefused("A managed directory identity could not be verified. Have your administrator check the original Linux storage before moving data.") from error
 
 
+def bundled_agent_version(bundle):
+    """Read static metadata from the reviewed read-only runtime."""
+    try:
+        with tarfile.open(fileobj=BytesIO(bundle), mode="r:") as archive:
+            member = archive.next()
+            if (member is None or member.name != "install-stamp.json" or not member.isreg()
+                    or not 0 < member.size <= 65536 or archive.next() is not None):
+                return None
+            with archive.extractfile(member) as source:
+                metadata = json.loads(source.read().decode("utf-8-sig"))
+    except (OSError, ValueError, tarfile.TarError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    commit, version = metadata.get("commit"), metadata.get("baseVersion")
+    if (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit) and set(commit) != {"0"}
+            and isinstance(version, str) and re.fullmatch(VERSION, version) and version != "0.0.0"):
+        return version
+    return None
+
+
+def installed_agent_version(container):
+    labels = inspect("image", container["Image"]).get("Config", {}).get("Labels") or {}
+    label = labels.get("org.opencontainers.image.version")
+    if isinstance(label, str):
+        found = re.fullmatch(rf"v?{VERSION}", label)
+        if found and found[1] != "0.0.0":
+            return found[1]
+    try:
+        bundle = run_engine("cp", container["Id"] + ":/opt/hermes/install-stamp.json", "-")
+    except RuntimeRefused:
+        return None
+    return bundled_agent_version(bundle)
+
+
 class ManagedDocker:
     def __init__(self, owner, installation):
         if type(owner) is not int or owner <= 0 or not re.fullmatch(r"[0-9a-f]{32}", installation):
             raise ValueError("Invalid managed installation identity. Refresh Agents and select the original protected installation.")
         self.owner = owner
         self.installation = installation
+        self.agent_versions = {}
 
     def label(self):
         return f"{LABEL}={self.installation}"
@@ -404,17 +443,17 @@ class ManagedDocker:
         root = verify_daemon(self.owner)
         image = self.image()
         records = []
-        versions = {}
+        versions = set()
         for role in ROLES:
             found = self.role(role, image)
             profiles = self.profiles(root, role)
             state = found["State"]
             runtime_image = found["Image"]
-            if runtime_image not in versions:
-                labels = inspect("image", runtime_image).get("Config", {}).get("Labels") or {}
-                version = labels.get("org.opencontainers.image.version", "")
-                match = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)", version) if isinstance(version, str) else None
-                versions[runtime_image] = match[1] if match else None
+            if runtime_image not in self.agent_versions:
+                version = installed_agent_version(found)
+                if version is not None:
+                    self.agent_versions[runtime_image] = version
+            versions.add(self.agent_versions.get(runtime_image))
             records.append({"environment": role, "profiles": sorted(profiles),
                             "running": bool(state.get("Running")), "paused": bool(state.get("Paused")),
                             "ready": False, "reason": "Model and client execution have not been qualified. Complete environment setup in Agents and verify the connection in Models before launching clients."})
@@ -432,9 +471,8 @@ class ManagedDocker:
                         publication = {"status": state, "lastVerified": observed}
         except (RuntimeRefused, ValueError):
             pass
-        installed = set(versions.values())
         return {"environments": records, "publication": publication, "image": image,
-                "agentVersion": installed.pop() if len(installed) == 1 else None}
+                "agentVersion": versions.pop() if len(versions) == 1 else None}
 
     def profiles(self, root, role):
         home = self.volume(root, role + "-home")

@@ -2321,7 +2321,7 @@
         renderFileBrowser();
       }
       if (kind === "original") void revealOriginal(action.dataset.original);
-      if (kind === "recovery") void move(1);
+      if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {
         const op = fileOperation;
         void Promise.all((op.type === "upload" ? [""] : [...op.refreshPaths]).map(path => loadFolder(op.store, path)));
