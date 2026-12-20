@@ -4,6 +4,7 @@ import stat
 import unittest
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
 from hcm.services import managed_desktop_environment
 
@@ -41,6 +42,16 @@ class DesktopEnvironmentTest(unittest.TestCase):
             ):
                 with self.subTest(role=role, port=port), self.assertRaises(ValueError):
                     managed_desktop_environment(directory, role, port, token, {})
+
+    def test_open_uses_the_reviewed_gateway_envelope_without_a_launch_reference(self):
+        from hcm import desktop_client
+
+        with (patch.object(desktop_client.socket, "socket"), patch.object(desktop_client, "peer", return_value=0),
+              patch.object(desktop_client, "reply") as reply, patch.object(desktop_client, "line", return_value={"error": "old service"})):
+            with self.assertRaises(PermissionError):
+                desktop_client.open_gateway("cloud", "open", "synthetic-owner-token")
+            self.assertEqual(reply.call_args.args[1], {"role": "cloud", "operation": "open",
+                                                     "key": "synthetic-owner-token", "actionReference": None})
 
 class LocalModelAuthorityTest(unittest.TestCase):
     def test_cloud_provider_policy_checks_primary_fallback_and_aliases(self):

@@ -2671,15 +2671,17 @@
         (fileOperation ? " disabled" : ""))).join("");
     const selected = fileRows(state).filter(row => state.selected.has(row.path));
     const file = selected.length === 1 && !selected[0].directory ? selected[0] : null;
+    const limited = root?.entries && !root.capabilities?.includes("move-v1");
     explorer.querySelector(".hc-explorer-actions").innerHTML =
       fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && selected.length && !fileOperation ? "" : "disabled") +
       fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
       (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload">' + icon("up") +
         'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' :
-        fileButton("Upload to root", "upload-disabled", "up", "disabled", "hc-primary"));
+        fileButton("Upload to root", "upload-disabled", "up", "disabled", "hc-primary")) +
+      (limited && !fileOperation ? fileButton("Review service update", "service-update", "shield") : "");
     explorer.querySelector(".hc-explorer-info").textContent = fileNotice || root?.error ||
-      (root?.loading ? "Loading files…" : root?.entries && !root.capabilities?.includes("move-v1")
-        ? "Limited file features. Review the protected service update in Agents."
+      (root?.loading ? "Loading files…" : limited
+        ? "This service supports browsing, Markdown and one reviewed upload at a time. Moving files and text previews require a service update."
         : root?.entries?.length === 0 ? "This folder is empty." : "");
     const activeFolder = state.folders.get(state.active);
     const text = filePreview?.text;
@@ -2748,6 +2750,11 @@
       }
       if (kind === "reveal") void revealTransferFile(action.dataset.file);
       if (kind === "publication") void move(1, 0, "cloud");
+      if (kind === "service-update") void task(async () => {
+        await move(1, 0, "cloud");
+        const reference = detailCache[managedStatusRoute]?.reference;
+        if (reference) await preview("Review service update", "managed", { operation: "update", reference });
+      });
       if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {
         const op = fileOperation;

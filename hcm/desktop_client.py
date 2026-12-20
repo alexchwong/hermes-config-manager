@@ -136,7 +136,11 @@ def open_gateway(role, operation, key, *, confined=False, action=None):
         overflow = int(Path("/proc/sys/kernel/overflowuid").read_text()) if confined else 0
         if peer(connection) not in (0, overflow):
             raise PermissionError("The managed Desktop service is outside the protected installation. Close Desktop and verify the protected service in Agents before reconnecting.")
-        reply(connection, {"role": role, "operation": operation, "key": key, **(action or {})})
+        request = {"role": role, "operation": operation, "key": key, **(action or {})}
+        if operation == "open":
+            # A dashboard-only service rejects the reviewed gateway envelope before it can start a sidecar.
+            request.setdefault("actionReference", None)
+        reply(connection, request)
         result = line(connection)
         if "error" in result:
             raise PermissionError("The selected contained Desktop gateway is unavailable. Verify the selected environment and gateway in Agents before relaunching Desktop.")
