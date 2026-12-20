@@ -217,12 +217,25 @@ def exercise_chat(state, received, screenshot):
         subprocess.run(["import", "-window", "root", str(screenshot)], env=environment, check=True, timeout=15)
         screenshot.chmod(0o644)
 
+    def viewed_text():
+        capture()
+        viewed = subprocess.run(["tesseract", str(screenshot), "stdout"], capture_output=True, text=True, timeout=15)
+        return " ".join(viewed.stdout.lower().split())
+
     passed = False
     try:
         window = xdo("search", "--sync", "--onlyvisible", "--name", "[Hh]ermes", timeout=30).splitlines()[-1]
         xdo("windowfocus", "--sync", window)
-        # The official first-use welcome panel makes the chat composer inert.
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            if " connected " in " " + viewed_text() + " ":
+                break
+            time.sleep(1)
+        # Chats is the first navigation item in the disposable 1152x768 display.
+        # Clicking it closes the official first-use welcome after it has rendered.
+        xdo("mousemove", "--window", window, "65", "118", "click", "1")
         xdo("key", "--clearmodifiers", "Escape")
+        time.sleep(1)
         xdo("key", "--clearmodifiers", "ctrl+n")
         time.sleep(2)
         xdo("type", "--clearmodifiers", "Official Desktop synthetic marker")
@@ -230,18 +243,14 @@ def exercise_chat(state, received, screenshot):
         deadline = time.monotonic() + 50
         while time.monotonic() < deadline:
             if Path(received).is_file():
-                capture()
-                viewed = subprocess.run(["tesseract", str(screenshot), "stdout"], capture_output=True, text=True, timeout=15)
-                if "cedar answer ready" in " ".join(viewed.stdout.lower().split()):
+                if "cedar answer ready" in viewed_text():
                     print("PASS official Desktop displayed the protected Local model response", flush=True)
                     passed = True
                     return
             time.sleep(2)
         raise AssertionError("The official Desktop chat did not display the approved model response.")
     finally:
-        capture()
-        viewed = subprocess.run(["tesseract", str(screenshot), "stdout"], capture_output=True, text=True, timeout=15)
-        content = " ".join(viewed.stdout.lower().split())
+        content = viewed_text()
         clues = [label for label in ("welcome to hermes", "new chat", "new session", "official desktop synthetic marker", "cedar answer ready",
                                      "connected", "disconnected", "no provider", "select a model", "ask anything", "message hermes")
                  if label in content]
