@@ -1,4 +1,5 @@
 """Exercise the documented LM Studio token controls on a disposable runner."""
+import argparse
 from contextlib import contextmanager, suppress
 import hashlib
 from http.client import HTTPConnection
@@ -9,13 +10,13 @@ import re
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.request import urlopen
 
 from playwright.sync_api import Error, expect, sync_playwright
 
+from hcm.models import run_installer
 from hcm.vendor_model import valid_vendor_token
 from official_studio_input import verify_package
 from vendor_inference_live import exercise as exercise_protected_channel
@@ -174,10 +175,49 @@ def exercise(package, home):
             if cli.is_file():
                 with suppress(OSError, subprocess.SubprocessError):
                     run("server", "stop")
+    return token
+
+
+def check_headless(home, token):
+    state = home / ".hcm-qualification"
+    state.mkdir(mode=0o700)
+    run_installer(home, state)
+    cli = home / ".lmstudio/bin/lms"
+    env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+           "XDG_DATA_HOME": str(home / ".local/share"), "XDG_CACHE_HOME": str(home / ".cache")}
+
+    def run(*args):
+        subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, check=True, timeout=180)
+
+    try:
+        run("daemon", "up")
+        run("load", "qwen2.5-1.5b-instruct", "--identifier", MODEL, "--context-length", "2048", "--gpu", "off", "--yes")
+        run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
+        listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
+        processes = set(re.findall(r"pid=(\d+),", listener))
+        assert len(processes) == 1 and Path(f"/proc/{processes.pop()}/exe").resolve().name == "llmster"
+        for path in ("/api/v1/models", "/v1/models"):
+            anonymous, authorized = api(path)[0], api(path, token)[0]
+            assert anonymous in {401, 403} and authorized == 200, (
+                f"The separate llmster process answered {path} with HTTP {anonymous} without a token and {authorized} with it.")
+        status, answer = api("/v1/chat/completions", token, {"model": MODEL,
+            "messages": [{"role": "user", "content": "What is two plus two?"}], "max_tokens": 24})
+        assert status == 200 and answer["choices"][0]["message"]["content"].strip()
+        print("PASS separate official llmster process required the token configured in the same disposable vendor home", flush=True)
+    finally:
+        with suppress(OSError, subprocess.SubprocessError):
+            run("server", "stop")
+            run("daemon", "down")
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=sys.argv[1], ignore_cleanup_errors=True) as staged:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runner_temp", type=Path)
+    parser.add_argument("--headless", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=args.runner_temp, ignore_cleanup_errors=True) as staged:
         directory = Path(staged)
         package = verify_package(directory)
-        exercise(package, directory / "home")
+        token = exercise(package, directory / "home")
+        if args.headless:
+            check_headless(directory / "home", token)
