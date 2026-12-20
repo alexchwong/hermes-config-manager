@@ -155,7 +155,7 @@ jobs:
       - name: Install Chromium test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apparmor bubblewrap xvfb xauth
+          sudo apt-get install -y -qq apparmor bubblewrap xvfb xauth xserver-xephyr
           python3 -m venv "$RUNNER_TEMP/hcm-browser"
           "$RUNNER_TEMP/hcm-browser/bin/pip" install 'playwright==1.57.0'
           sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium
@@ -210,10 +210,22 @@ jobs:
             tar -xf "$1" -C "$src"
           '@
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
+      - name: Stage the official Linux package under WSL2
+        if: contains(github.event.head_commit.message, '[qualify production desktop]')
+        env:
+          HCM_RELEASE_API_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:WSLENV = (@($env:WSLENV, 'HCM_RELEASE_API_TOKEN/u') | Where-Object { $_ }) -join ':'
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
       - name: Test the packaged File Browser and Desktop inside WSL2 Ubuntu
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python bash tests/run-installed-browser.sh --disposable
+          $desktop = @()
+          if ('${{ contains(github.event.head_commit.message, '[qualify production desktop]') }}' -eq 'true') {
+            $desktop = @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
+          }
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
       - name: Stop the WSL2 distro and shut down its VM
         timeout-minutes: 2
         run: |

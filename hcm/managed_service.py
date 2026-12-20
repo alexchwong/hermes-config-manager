@@ -1120,6 +1120,8 @@ class RunningModel:
 
     def close(self):
         try:
+            if self.desktop is not None:
+                self.desktop.close()
             self.work.close()
         finally:
             self.desktop = None

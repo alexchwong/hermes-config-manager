@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 import stat
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 
 from hcm.confinement import private_text
@@ -29,6 +31,7 @@ from hcm.workspace import private_directory
 
 PORT = 19119
 BWRAP = "/usr/bin/bwrap"
+XEPHYR = "/usr/bin/Xephyr"
 
 
 def package_name(release):
@@ -237,8 +240,54 @@ def display_socket(path):
         return False
 
 
+def wayland_socket(env):
+    display, runtime = env.get("WAYLAND_DISPLAY", ""), env.get("XDG_RUNTIME_DIR", "")
+    if re.fullmatch(r"wayland-[0-9]+", display) and runtime:
+        path = Path(runtime) / display
+        if display_socket(path):
+            return path
+    return None
+
+
+@contextmanager
+def private_display(directory):
+    env = dict(os.environ)
+    if wayland_socket(env):
+        yield env
+        return
+    if not env.get("DISPLAY") or not os.access(XEPHYR, os.X_OK):
+        raise ValueError("Use a Wayland session or install xserver-xephyr for a private X11 display.")
+    host_display = env["DISPLAY"]
+    display = str(100 + secrets.randbelow(900))
+    path = Path("/tmp/.X11-unix") / ("X" + display)
+    auth = directory / "nested-authority"
+    auth.touch(mode=0o600, exist_ok=False)
+    subprocess.run(["/usr/bin/xauth", "-q", "-f", str(auth), "add", ":" + display,
+                    "MIT-MAGIC-COOKIE-1", secrets.token_hex(16)], check=True, timeout=10)
+    if os.path.lexists(path):
+        raise ValueError("Could not allocate a private X11 display. Start Desktop again.")
+    with subprocess.Popen([XEPHYR, ":" + display, "-screen", "1152x768", "-nolisten", "tcp", "-auth", str(auth)],
+                          env=env, stdin=subprocess.DEVNULL) as nested:
+        try:
+            for _ in range(100):
+                if nested.poll() is not None:
+                    break
+                if display_socket(path) and path.stat().st_uid == os.getuid():
+                    yield {**env, "DISPLAY": ":" + display, "XAUTHORITY": str(auth)}
+                    return
+                time.sleep(0.05)
+            raise ValueError(f"The private X11 display could not open on {host_display}. Check Xephyr and your desktop session.")
+        finally:
+            if nested.poll() is None:
+                nested.terminate()
+
+
 def display_mounts(env, session):
     mounts = []
+    path = wayland_socket(env)
+    if path:
+        env.pop("DISPLAY", None)
+        env.pop("XAUTHORITY", None)
     match = re.fullmatch(r":([0-9]+)(?:\.[0-9]+)?", env.get("DISPLAY", ""))
     if match:
         path = Path("/tmp/.X11-unix") / ("X" + match[1])
@@ -297,16 +346,15 @@ def unpack(executable, directory):
     return bundle
 
 
-def launch_confined(state, role, bundle, directory, action=None):
+def launch_confined(state, role, bundle, directory, action=None, *, environment=None):
     session = directory / "session"
     session.mkdir(mode=0o700)
     # Check the display before obtaining any authority or starting a runtime.
     display_state = directory / "display"
     display_state.mkdir(mode=0o700)
-    display_env = dict(os.environ)
+    display_env = dict(os.environ if environment is None else environment)
     display = display_mounts(display_env, display_state)
     connection, ticket = open_gateway(role, "open", owner_token(state), action=action)
-    connection.close()
     env = managed_desktop_environment(session, role, PORT, ticket["token"], display_env)
     if env.get("WAYLAND_DISPLAY"):
         env["XDG_SESSION_TYPE"] = "wayland"
@@ -327,7 +375,27 @@ def launch_confined(state, role, bundle, directory, action=None):
         "import sys; sys.path.insert(0, '/hcm-launch'); from hcm.desktop_client import relay; "
         "raise SystemExit(relay(sys.argv[1], '/client/AppRun'))", role,
     ]
-    return subprocess.run(command, env=env, check=False).returncode
+    with connection, subprocess.Popen(command, env=env) as child:
+        connection.settimeout(None)
+
+        def wait_for_revocation():
+            try:
+                connection.recv(1)
+            except OSError:
+                pass
+            if child.poll() is None:
+                child.terminate()
+
+        watchdog = threading.Thread(target=wait_for_revocation, daemon=True)
+        watchdog.start()
+        try:
+            return child.wait()
+        finally:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            watchdog.join()
 
 
 def launch(state, role, application, release=None, action=None):
@@ -348,7 +416,9 @@ def launch(state, role, application, release=None, action=None):
             stage_application(Path(application), executable, release)
             extracted = directory / "unpack"
             extracted.mkdir(mode=0o700)
-            return launch_confined(state, role, unpack(executable, extracted), directory, action)
+            bundle = unpack(executable, extracted)
+            with private_display(directory) as display:
+                return launch_confined(state, role, bundle, directory, action, environment=display)
 
 
 def entry():

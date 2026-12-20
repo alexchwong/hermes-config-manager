@@ -236,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
             from hcm.confinement import private_text
-            from hcm.desktop_client import BWRAP, installed_version
+            from hcm.desktop_client import BWRAP, XEPHYR, installed_version, wayland_socket
             from hcm.managed_service import UNIT_PATH
             state = self.server.workspace.state
             desktop_version = installed_version(state)
@@ -252,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
                 "clientIsolation": os.access(BWRAP, os.X_OK),
+                "x11IsolationRequired": bool(os.environ.get("DISPLAY") and wayland_socket(os.environ) is None
+                                             and not os.access(XEPHYR, os.X_OK)),
                 "managedServiceInstalled": UNIT_PATH.is_file(),
                 "managedRetained": retained,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},

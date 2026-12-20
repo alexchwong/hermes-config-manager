@@ -105,6 +105,9 @@ def exercise(owner, state, role="local"):
             display = ["XDG_RUNTIME_DIR=" + str(runtime), "xvfb-run", "-a"]
         bundle = root / "frontend"
         (bundle / "resources/agent-payload").mkdir(parents=True)
+        for path in (bundle, bundle / "resources", bundle / "resources/agent-payload"):
+            os.chown(path, owner.pw_uid, owner.pw_gid)
+            path.chmod(0o700)
         fixture = bundle / "AppRun"
         fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))).replace("USE_WSLG", repr(wslg)))
         fixture.chmod(0o755)
@@ -136,8 +139,12 @@ def exercise_official(owner, state, root, launcher, role):
     receipt.write_text(json.dumps(release))
     receipt.chmod(0o600)
     os.chown(receipt, owner.pw_uid, owner.pw_gid)
-    args = ["runuser", "-u", owner.pw_name, "--", "env", "-u", "WAYLAND_DISPLAY", "-u", "XDG_RUNTIME_DIR",
-            f"XDG_STATE_HOME={state.parent}", "xvfb-run", "-a", str(launcher), "--desktop", role]
+    display = (["-u", "DISPLAY", "-u", "XAUTHORITY", "WAYLAND_DISPLAY=wayland-0",
+                "XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir"] if os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1"
+               else ["-u", "WAYLAND_DISPLAY", "-u", "XDG_RUNTIME_DIR"])
+    command_prefix = [] if os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1" else ["xvfb-run", "-a"]
+    args = ["runuser", "-u", owner.pw_name, "--", "env", *display,
+            f"XDG_STATE_HOME={state.parent}", *command_prefix, str(launcher), "--desktop", role]
     command = """
 import sys
 from pathlib import Path
@@ -158,6 +165,10 @@ print(result["status"])
                     print("PASS installed HCM launched the verified official Desktop through the managed gateway", flush=True)
                     return
                 time.sleep(1)
+            log.flush()
+            for entry in (root / "official-launch.log").read_text(errors="replace").splitlines():
+                if entry.startswith(("bwrap:", "The private X11", "Use a Wayland", "A local X11")):
+                    print(entry, flush=True)
             raise AssertionError("The official HCM Desktop launch did not establish a verified gateway session.")
         finally:
             if process.poll() is None:

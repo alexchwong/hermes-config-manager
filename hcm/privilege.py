@@ -134,7 +134,7 @@ def prerequisite_plan(kind):
             raise ValueError("The package solver did not find an isolated removal of the selected prerequisite. Review dependencies in Ubuntu’s package manager before considering a manual change.")
         return {**with_sudo([[APT, *args]], f"Remove only the selected {package} package."),
                 "kind": kind, "target": package}
-    names = {"libatomic": "libatomic1", "compiler": "build-essential", "bubblewrap": "bubblewrap"}
+    names = {"libatomic": "libatomic1", "compiler": "build-essential", "bubblewrap": "bubblewrap", "xephyr": "xserver-xephyr"}
     if kind in names:
         name = names[kind]
         result = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
@@ -311,7 +311,7 @@ def current_plan(state, plan):
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"), plan.get("port", ssh_setup.PORT))
     if plan.get("kind") in PACKAGE_REFRESH or plan.get("kind") in {
-        "linger", "libatomic", "compiler", "bubblewrap", "remove-linger",
+        "linger", "libatomic", "compiler", "bubblewrap", "xephyr", "remove-linger",
         "remove-libatomic", "remove-compiler",
     }:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}

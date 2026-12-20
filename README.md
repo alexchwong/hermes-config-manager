@@ -86,7 +86,7 @@ The advanced inference fields save per-model presets. After choosing a verified 
 
 ### Managed Hermes Desktop on Linux
 
-Use **Review Desktop installation** to inspect the official build. HCM checks the upstream release and updater feed before installing the AppImage. You can select a local copy that matches the same release evidence. The launcher needs `bubblewrap` and a local Wayland or X11 session.
+Use **Review Desktop installation** to inspect the official build. HCM checks the upstream release and updater feed before installing the AppImage. You can select a local copy that matches the same release evidence. The launcher needs `bubblewrap`. Use a Wayland session or install `xserver-xephyr` to open Desktop on a private X11 display.
 
 ```sh
 ./hermes-config-manager --desktop-app /absolute/path/to/official.AppImage

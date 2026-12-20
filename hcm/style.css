@@ -275,11 +275,14 @@ body {
 #hcm-studio .hc-setup-steps {
   grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr);
 }
-#hcm-studio :is(.hc-role-card, .hc-setup-review) {
+#hcm-studio :is(.hc-role-card, .hc-setup-review, .hc-switch-review) {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: clamp(14px, 2vw, 22px);
+}
+#hcm-studio .hc-switch-review {
+  max-width: 610px;
 }
 #hcm-studio .hc-role-card .hc-stat {
   border-radius: 999px;

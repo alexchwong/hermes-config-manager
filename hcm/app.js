@@ -1169,10 +1169,27 @@
     }
   }
 
+  function switchConfirmation() {
+    const { role, evidence } = switchReview;
+    const destination = role === "local" ? "Local" : "Cloud";
+    const source = evidence.switchFrom === "local" ? "Local" : "Cloud";
+    return `<section class="hc-card hc-switch-review" aria-label="Review environment switch">` +
+      heading("Switch to " + destination + " Hermes", "Save any work in " + source + " Hermes before switching.") +
+      info(["Stop", source + " Hermes"], ["Local model server", "Keep running"]) +
+      msg("Active Hermes requests and workers in " + source + " will stop.", "note") +
+      actions(primary("Confirm switch", () => openManagedDesktop(role, evidence, true), "check"),
+        btn("Cancel", () => {
+          switchReview = null;
+          render();
+          view.querySelector(`.hc-role-${role} .hc-role-launch`)?.focus();
+        })) + "</section>";
+  }
+
   function agentsHome(evidence) {
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
     const manage = btn("Manage", () => choose("cloud"), "sliders", "hc-link");
-    if (!evidence.environments?.length || !data.managedDesktop && !evidence.incident) {
+    if (switchReview) return split("<h1>Agents</h1>", manage, "hc-head") + switchConfirmation();
+    if (!evidence.incident && (!evidence.environments?.length || !data.managedDesktop || data.x11IsolationRequired)) {
       const verified = !!evidence.reference;
       const setup = data.managedServiceInstalled ? "Check installation" : "Review installation";
       const docker = data.parts.docker;
@@ -1187,6 +1204,8 @@
           ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield")
           : !data.clientIsolation
         ? reviewBtn("Review bubblewrap installation", "prerequisite", { kind: "bubblewrap" }, "shield")
+        : data.x11IsolationRequired
+          ? reviewBtn("Review private X11 display installation", "prerequisite", { kind: "xephyr" }, "shield")
         : verified
           ? reviewBtn("Review Desktop installation", "desktop", {}, "download")
           : docker?.status === "Not installed"
@@ -1200,7 +1219,7 @@
         info(["Docker Engine", esc(docker?.compatibility || docker?.status || "Unknown")],
           ["Managed Hermes", verified ? "Verified" : data.managedServiceInstalled ? "Check required" : "Missing"],
           ["Hermes Desktop", esc(data.desktopVersion || "Official package required")],
-          ["Client isolation", data.clientIsolation ? "Ready" : "Install bubblewrap"]) +
+          ["Client isolation", !data.clientIsolation ? "Install bubblewrap" : data.x11IsolationRequired ? "Install Xephyr" : "Ready"]) +
         msg("Existing independent software will stay in place.") + actions(next) + "</section></div>" +
         actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "folder", "hc-link"),
           btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
@@ -1259,10 +1278,7 @@
           operation: "cloud-provider", environment: "cloud", reference: observed.providerReference,
         }, "wrench")) : ""));
     });
-    const switching = switchReview ? section(heading("Switch to " + names[switchReview.role],
-      names[switchReview.evidence.switchFrom] + " will stop. Its Desktop and active work will disconnect.") +
-      actions(primary("Confirm switch", () => openManagedDesktop(switchReview.role, switchReview.evidence, true), "check"),
-        btn("Cancel", () => { switchReview = null; render(); }))) : "";
+    const switching = switchReview ? switchConfirmation() : "";
     const reviewAction = stopReview?.restart ? "Restart" : "Stop";
     const stopping = stopReview ? section(heading(reviewAction + " " + names[stopReview.role],
       "Active Hermes work will stop and Desktop will disconnect. Files and model settings are kept.") +
@@ -2759,7 +2775,7 @@
           "hc-banner" + (failed ? " hc-danger" : ""),
         )
       : "";
-    if (tab === 1 && !opened && !review && !switchReview && !stopReview) {
+    if (tab === 1 && !opened && !review && !stopReview) {
       view.innerHTML = header + notice + '<main class="hc-agents-home">' +
         agentsHome(detailCache[sectionRoute()] || {}) + '<div class="hc-error" role="alert"></div>' +
         '<div class="hc-progress" role="status"></div></main>';

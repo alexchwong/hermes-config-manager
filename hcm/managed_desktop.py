@@ -93,6 +93,7 @@ class Gateway:
         self.approval = approval
         self.token = token
         self.ticket = None
+        self.lease = None
         self.sessions = Counter()
         self.lock = threading.Lock()
         self.ready = False
@@ -135,10 +136,28 @@ class Gateway:
             time.sleep(0.25)
         raise OSError("The contained gateway did not verify Desktop authentication. Close Desktop, verify the gateway in Agents and authorize a new launch from HCM.")
 
-    def authorize(self):
+    def end_lease(self):
+        if self.lease is not None:
+            try:
+                self.lease.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.lease = None
+
+    def authorize(self, client):
         with self.lock:
+            if not self.ready:
+                raise PermissionError("The gateway ended before Desktop could connect.")
+            self.end_lease()
             self.ticket = secrets.token_urlsafe(32)
+            self.lease = client
             return {"token": self.token, "ticket": self.ticket}
+
+    def close(self):
+        with self.lock:
+            self.ready = False
+            self.ticket = None
+            self.end_lease()
 
     def client_status(self):
         with self.lock:
@@ -231,7 +250,9 @@ class Handler(BaseRequestHandler):
             if request["operation"] == "open" and token_matches(request["key"], self.server.key):
                 gateway = self.server.gateway(role, start=True, reference=request.get("actionReference"),
                                               switch=request.get("switchReference"))
-                reply(self.request, gateway.authorize())
+                reply(self.request, gateway.authorize(self.request))
+                self.request.settimeout(None)
+                self.request.recv(1)
                 return
             if request["operation"] == "stop" and token_matches(request["key"], self.server.key):
                 self.server.stop(role, request.get("actionReference"))
