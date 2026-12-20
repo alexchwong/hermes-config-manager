@@ -1354,10 +1354,10 @@
       const recover = record.paused && record.pausedWriterReference;
       const incident = !!evidence.incident;
       const label = starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
-        providerRepair ? "Configure provider" : record.desktopConnected ? "Show session" :
+        record.paused ? "Recovery required" : providerRepair ? "Configure provider" : record.desktopConnected ? "Show session" :
           disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
-      const state = evidence.incident ? "Incident" : starting ? "Starting" : record.desktopConnected ? "Already open" :
-        record.paused ? "Paused" : disconnected ? "Disconnected" : record.providerState === "blocked" ? "Provider blocked" :
+      const state = evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
+        record.desktopConnected ? "Already open" : disconnected ? "Disconnected" : record.providerState === "blocked" ? "Provider blocked" :
         record.providerState === "invalid" ? "Settings unreadable" :
         record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
       const configure = () => preview("Configure provider", "managed", providerInput);
@@ -1369,6 +1369,7 @@
       }) : providerRepair ? configure : () => record.desktopConnected
         ? toast(name + " is already open. Switch to its Desktop window.")
         : needsApproval ? reviewLocalLaunch(evidence) : openManagedDesktop(role, record);
+      const enabled = incident || recover || (!record.paused && (providerRepair || ready || record.desktopConnected || needsApproval));
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
           status(state, ready ? local ? "good" : "blue" : "warn")) +
@@ -1378,7 +1379,7 @@
           ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
             ? desc("Provider configured. Connectivity unverified.") : "") +
         actions(btn(label, activate, incident || recover ? "shield" : providerRepair ? "terminal" : "play",
-          "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && (incident || recover || providerRepair || ready || record.desktopConnected || needsApproval) ? "" : "disabled")) +
+          "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && enabled ? "" : "disabled")) +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
           local ? btn("Model settings", go(2), "sliders", "hc-link") : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
@@ -1388,6 +1389,7 @@
         }, "shield", "hc-link") : "") + "</section>";
     });
     const notice = evidence.incident ? "Both environments require a security review in Manage."
+      : active?.paused ? `${names[active.environment]} is paused. Review recovery before continuing.`
       : active?.desktopConnected ? `${names[active.environment]} is running. Desktop is already open. Switch to its window to continue.`
       : active?.running ? `${names[active.environment]} is running.${active.environment === "local" && active.model
         ? " Verified model: " + active.model + "." : ""} Open it to reconnect Desktop.`
