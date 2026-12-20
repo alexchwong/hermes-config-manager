@@ -1,5 +1,6 @@
 """Exercise the documented LM Studio token controls on a disposable runner."""
 from contextlib import contextmanager, suppress
+import hashlib
 from http.client import HTTPConnection
 import json
 import os
@@ -15,6 +16,7 @@ from urllib.request import urlopen
 
 from playwright.sync_api import Error, expect, sync_playwright
 
+from hcm.managed_inference import LinuxVendorModel
 from official_studio_input import verify_package
 
 
@@ -62,6 +64,29 @@ def api(path, token=None, body=None):
             return response.status, json.load(response)
     finally:
         connection.close()
+
+
+def verify_hcm_route(token):
+    listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
+    processes = set(re.findall(r"pid=(\d+),", listener))
+    assert len(processes) == 1, "The real model server did not identify exactly one Linux listener."
+    pid = int(processes.pop())
+    binary = Path(f"/proc/{pid}/exe").resolve(strict=True)
+    with binary.open("rb") as process:
+        digest = hashlib.file_digest(process, "sha256").hexdigest()
+    route = LinuxVendorModel("lmstudio", os.getuid(), pid, binary, PORT, MODEL, token, desktop_digest=digest)
+    try:
+        assert route.approval()["model"] == MODEL
+        with route.connection() as connection:
+            connection.request("POST", "/v1/chat/completions", json.dumps({
+                "model": MODEL, "messages": [{"role": "user", "content": "What is two plus two?"}],
+                "temperature": 0, "max_tokens": 24,
+            }), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                assert response.status == 200 and json.load(response)["choices"][0]["message"]["content"].strip()
+        print("PASS HCM's production native vendor verifier accepted the real LM Studio listener and loaded model", flush=True)
+    finally:
+        route.close()
 
 
 def exercise(package, home):
@@ -156,6 +181,7 @@ def exercise(package, home):
             })
             assert status == 200 and response["choices"][0]["message"]["content"].strip()
             print("PASS real LM Studio required a dedicated token and generated with the selected Qwen GGUF on CPU", flush=True)
+            verify_hcm_route(token)
         finally:
             if cli.is_file():
                 with suppress(OSError, subprocess.SubprocessError):
