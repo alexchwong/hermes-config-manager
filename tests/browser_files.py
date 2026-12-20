@@ -115,6 +115,27 @@ def exercise(browser, fixture, width):
         expect(page.get_by_text("note.md · Moved", exact=True)).to_be_visible()
         assert (fixture.directory / "safe/Archive/2026/note.md").read_bytes() == b"# In the Safe\n"
         assert not (fixture.directory / "safe/note.md").exists()
+
+        page.get_by_role("button", name="Close", exact=True).click()
+        if width < 650:
+            page.get_by_role("button", name="Back to explorer").click()
+        oversized = fixture.directory / "safe" / "Oversized"
+        oversized.mkdir()
+        for index in range(5_001):
+            (oversized / f"Entry {index:04d}.txt").touch()
+        refresh = page.get_by_role("button", name="Refresh", exact=True)
+        refresh.click()
+        folder = page.get_by_role("treeitem", name="Oversized", exact=True)
+        folder.click()
+        expect(page.get_by_role("status").filter(has_text="at most 5,000 entries")).to_be_visible()
+        expect(page.get_by_role("button", name="Backups", exact=True)).to_be_visible()
+        leaf = page.get_by_role("treeitem", name="Entry 0000.txt", exact=True)
+        expect(leaf).to_have_count(0)
+        (oversized / "Entry 5000.txt").unlink()
+        refresh.click()
+        expect(leaf).to_be_visible()
+        expect(folder).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_role("button", name="Backups", exact=True)).to_have_count(0)
     finally:
         release.set()
         fixture.broker.preflight = previous
@@ -132,4 +153,4 @@ if __name__ == "__main__":
                 finally:
                     fixture.close()
         browser.close()
-    print("PASS: separate stores, inert Markdown, streaming transfers and keyboard tab switching")
+    print("PASS: separate stores, inert Markdown, transfers, keyboard navigation and oversized-folder recovery")

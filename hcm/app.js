@@ -373,21 +373,23 @@
     const draft = Array.from(view.querySelectorAll(".hc-detail [name]"), (el) => [el.name, el.value, el.checked]);
     const plan = await api(route + "/plan", body);
     result = null;
-    opened = true;
     review = {
       label,
       route,
       plan,
       draft,
+      opened,
       afterVerified,
       confirmation: confirmText(route, plan),
     };
+    opened = true;
     render();
     if (plan.action === "apply-reload") view.querySelector("[data-cancel-reload]")?.focus();
   }
   function cancelReview() {
     const reload = review.plan.action === "apply-reload";
     const draft = review.draft;
+    opened = review.opened;
     review = null;
     render();
     for (const [name, value, on] of draft) {
@@ -2658,6 +2660,7 @@
   function renderFileBrowser() {
     if (!explorer?.isConnected || tab !== filesTab) return;
     const state = fileStores.get(currentStore), root = state.folders.get("");
+    const folderError = root?.error || state.folders.get(state.active)?.error;
     const tree = explorer.querySelector(".hc-explorer-tree");
     const previousFocus = document.activeElement?.dataset.path;
     const storeChanged = explorer.dataset.store !== currentStore;
@@ -2678,12 +2681,12 @@
       (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload">' + icon("up") +
         'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' :
         fileButton("Upload to root", "upload-disabled", "up", "disabled", "hc-primary")) +
+      (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
       (limited && !fileOperation ? fileButton("Review service update", "service-update", "shield") : "");
-    explorer.querySelector(".hc-explorer-info").textContent = fileNotice || root?.error ||
+    explorer.querySelector(".hc-explorer-info").textContent = folderError || fileNotice ||
       (root?.loading ? "Loading files…" : limited
         ? "This service supports browsing, Markdown and one reviewed upload at a time. Moving files and text previews require a service update."
         : root?.entries?.length === 0 ? "This folder is empty." : "");
-    const activeFolder = state.folders.get(state.active);
     const text = filePreview?.text;
     const pane = explorer.querySelector(".hc-file-preview");
     pane.hidden = !!fileOperation;
@@ -2692,7 +2695,7 @@
       (filePreview?.format ? '<small>' + (filePreview.format === "plain" ? "Plain text" : "Markdown") + '</small>' : '') +
       '</div>' + '<div class="hc-preview-body">' +
       (filePreview && text !== undefined ? filePreview.format === "plain" ? '<pre class="hc-plain-text">' + esc(text) + '</pre>' : markdown(text)
-        : desc(filePreview?.error || activeFolder?.error || (selected.length > 1 ? selected.length + " items selected." : "Select a file to preview it."))) + '</div>';
+        : desc(filePreview?.error || (selected.length > 1 ? selected.length + " items selected." : "Select a file to preview it."))) + '</div>';
     renderFileOperation();
     if (storeChanged) {
       explorer.classList.remove("hc-preview-open");
@@ -2726,10 +2729,12 @@
         if (row) void saveFile(row);
       }
       if (kind === "refresh") {
-        state.folders.clear();
+        const path = state.folders.get("")?.entries && state.folders.get(state.active)?.error ? state.active : "";
+        if (!path) state.folders.clear();
         previewJob?.abort();
         filePreview = null;
-        void loadFolder(currentStore, "");
+        fileNotice = "";
+        void loadFolder(currentStore, path);
       }
       if (kind === "back") {
         explorer.classList.remove("hc-preview-open");
@@ -2750,6 +2755,10 @@
       }
       if (kind === "reveal") void revealTransferFile(action.dataset.file);
       if (kind === "publication") void move(1, 0, "cloud");
+      if (kind === "backups") void task(async () => {
+        await move(1, 0, currentStore === "safe" ? "local" : "cloud");
+        view.querySelector('[data-restore-points] button')?.focus();
+      });
       if (kind === "service-update") void task(async () => {
         await move(1, 0, "cloud");
         const reference = detailCache[managedStatusRoute]?.reference;
