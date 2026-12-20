@@ -99,10 +99,10 @@ def exercise(browser, home, platform):
             expect(page.get_by_role("button", name="Agents", exact=True)).to_have_attribute("aria-current", "page")
             expect(page.get_by_role("button", name="Open Local Safe", exact=True)).to_be_visible()
             click("Components")
-            expect(detail).to_contain_text("Hermes Agent")
+            expect(detail).to_contain_text("One protected installation for Local and Cloud")
             assert not page.evaluate("location.hash")
             expect(page.locator(".hc-nav button")).to_have_text(["Components", "Agents", "Inference", "Checks", "File Browser"])
-            expect(page.locator(".hc-list button")).to_have_count(3)
+            expect(page.locator(".hc-list button")).to_have_count(4)
             select("LM Studio & llmster")
             if native:
                 studio_upgrade_reason = "Applications is writable by a shared or unverified group."
@@ -169,7 +169,7 @@ def exercise(browser, home, platform):
             expect(detail).to_contain_text("Only the shared lms command was found.")
             expect(detail).to_contain_text(str(shared_cli))
             expect(detail).to_contain_text("Unknown")
-            select("Hermes")
+            select("Managed Hermes")
             if "WSL2" in platform:
                 click("Windows Desktop")
                 click("Check Windows")
@@ -178,21 +178,8 @@ def exercise(browser, home, platform):
                 select("LM Studio & llmster")
                 expect(detail).not_to_contain_text("LM Studio process")
                 expect(detail).not_to_contain_text("Newest installed")
-                select("Hermes")
+                select("Independent Hermes")
             else:
-                click("Check for updates")
-                expect(detail.get_by_role("link", name="Official Hermes upgrade instructions")).to_be_visible()
-                assert_upgrade_layout("Upgrade Hermes Agent", "Official Hermes upgrade instructions")
-                def hermes_upgrade_preview(route):
-                    assert route.request.post_data_json == {"targetVersion": "1.0.6"}
-                    route.fulfill(json={"code": "fixture", "effect": "Run hermes update using the configured channel"})
-
-                page.route("**/api/hermes-upgrade/plan", hermes_upgrade_preview)
-                click("Upgrade Hermes Agent")
-                expect(detail).to_contain_text("Run hermes update using the configured channel")
-                click("Cancel")
-                click("Gateway")
-                expect(detail).to_contain_text("Update available through Hermes Agent")
                 def desktop_release(route):
                     assert route.request.post_data_json == {"app": "desktop-linux"}
                     route.fulfill(json={"latest": "1.2.4", "architecture": "x86_64", "status": "Package identified"})
@@ -204,7 +191,8 @@ def exercise(browser, home, platform):
                 expect(detail).to_contain_text("Package identified")
                 expect(detail).to_contain_text("1.2.4")
                 page.unroute("**/api/versions/check", desktop_release)
-                click("Agent")
+                select("Independent Hermes")
+                expect(button("Upgrade Hermes Agent")).to_have_count(0)
             click("Manage")
             expect(detail.get_by_text("Reinstall", exact=True)).to_have_count(0)
             expect(detail.get_by_text("Update", exact=True)).to_have_count(0)
@@ -352,12 +340,12 @@ def exercise(browser, home, platform):
                 expect(detail.get_by_text("Update", exact=True)).to_have_count(0)
                 detail.get_by_role("button", name="Components", exact=True).click()
                 click("Core")
-            page.locator(".hc-list button").filter(has_text="Agent, Gateway & Desktop").press("Enter")
+            page.locator(".hc-list button").filter(has_text="Independent Hermes").press("Enter")
             expect(detail).to_be_visible()
             detail.get_by_role("button", name="Gateway", exact=True).press("Enter")
             expect(detail.get_by_role("button", name="Gateway", exact=True)).to_be_focused()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            detail.get_by_role("button", name="Rescan", exact=True).click()
+            page.get_by_role("button", name="Rescan", exact=True).click()
             expect(detail).to_contain_text("Hermes Gateway")
             detail.get_by_role("button", name="Components", exact=True).click()
             expect(detail).not_to_be_visible()

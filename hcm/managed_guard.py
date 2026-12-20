@@ -60,12 +60,12 @@ def retained_inventory(runtime, files):
         with descriptor(path, DIRECTORY) as fd:
             stores[key] = engine.directory_identity(fd)
     return {"schema": 1, "installation": runtime.installation, "owner": runtime.owner,
-            "image": image, "network": runtime.network(), "volumes": stores,
-            "files": fingerprint(files)}
+            "image": image, "volumes": stores, "files": fingerprint(files)}
 
 
 def inventory(runtime, files):
     retained = retained_inventory(runtime, files)
+    retained["network"] = runtime.network()
     retained["roles"] = {name: runtime.role(name, retained["image"])["Id"] for name in engine.ROLES}
     return retained
 

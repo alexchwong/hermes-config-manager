@@ -545,6 +545,11 @@
     instance = 0;
     if (route === "agents/delete" && response.status === "verified") focus = "";
     if (route === "agents/sandbox-prepare" && response.status === "verified") mode = "sandbox";
+    if (tab === 1 && response.status === "verified" && (route === "desktop" ||
+        route === "managed" && [undefined, "install", "reinstall", "remove-managed", "resume-removal"].includes(plan.operation))) {
+      opened = false;
+      focus = "";
+    }
     progress().textContent = "Refreshing local inventory…";
     try {
       await readInventory();
@@ -556,6 +561,7 @@
   }
 
   const catalog = {
+    managed: ["Managed Hermes", "shield", "accent", "Protected gateways, client and service"],
     hermes: ["Hermes Agent", "hermes", "accent", "Runtime & command line"],
     gateway: ["Hermes Gateway", "gateway", "blue", "Optional messaging service"],
     desktop: ["Hermes Desktop", "monitor", "purple", "Optional Linux graphical interface"],
@@ -579,12 +585,12 @@
     helper: ["Windows helper", "monitor", "blue", "Startup shortcut"],
   };
   const core = [
-    ["Hermes", "Agent, Gateway & Desktop", "hermes", "accent", ["hermes", "gateway", "windesktop", "desktop"]],
+    ["Managed Hermes", "Protected gateways and service", "shield", "accent", ["managed", "desktop", "windesktop"]],
+    ["Independent Hermes", "Existing installations", "hermes", "accent", ["hermes", "gateway"]],
     ["LM Studio & llmster", "Local inference", "wave", "purple", ["studio", "llm", "winllm", "units"]],
     ["Docker & sandbox", "Agent isolation", "docker", "blue", ["docker", "image", "group"]],
   ];
   const isWindows = (id) => data.wsl && ["studio", "windesktop", "winllm", "helper"].includes(id);
-  const enginePlan = ["service", { kind: "engine" }];
   function partLabel(id) {
     const names = {
       hermes: "Agent",
@@ -605,7 +611,7 @@
         icon,
         tone,
         ids.filter(
-          (id) => id === "group" || (data.parts[id] && (id !== "desktop" || !data.wsl || data.parts[id].paths.length)),
+          (id) => id === "group" || id === "managed" || (data.parts[id] && (id !== "windesktop" || data.wsl)),
         ),
       ]);
       const selected = groups.find((entry) => entry[4].includes(focus)) || groups[0];
@@ -656,7 +662,7 @@
     ];
   }
   function installEligibility(id) {
-    if (id === "desktop" || id === "windesktop") return "none";
+    if (["desktop", "windesktop", "hermes", "gateway", "image"].includes(id)) return "none";
     const presence = data.parts[id].status;
     if (presence === "Unknown") return "rescan";
     if (!["Not detected", "Not installed"].includes(presence)) return "none";
@@ -666,12 +672,9 @@
   function install(id) {
     if (installEligibility(id) !== "install") return;
     const path = {
-      hermes: ["managed", {}],
-      gateway: ["service", { kind: "gateway-install" }],
       llm: ["models", { action: "install", source: modelSource() }],
       winllm: ["models", { action: "install", source: "windows-llmster" }],
       docker: ["docker", {}],
-      image: enginePlan,
       libatomic: ["prerequisite", { kind: id }],
       compiler: ["prerequisite", { kind: id }],
     }[id];
@@ -717,12 +720,10 @@
     return details;
   }
   function releaseAction(id) {
-    if (data.wsl || !["studio", "llm", "hermes"].includes(id)) return "";
+    if (data.wsl || !["studio", "llm"].includes(id)) return "";
     const part = data.parts[id], release = part.release;
     if (part.status !== "Installed" || release?.status !== "Newer version available" || !release.latest || release.upgradeReason) return "";
     const targetVersion = release.latest;
-    if (id === "hermes")
-      return reviewBtn("Upgrade Hermes Agent", "hermes-upgrade", { targetVersion }, "update");
     if (id === "studio")
       return reviewBtn("Upgrade to " + targetVersion, "studio-upgrade", { targetVersion }, "update");
     return reviewBtn("Upgrade to " + targetVersion, "models", { action: "update", source: "native", targetVersion }, "update");
@@ -731,7 +732,6 @@
   function releaseGuide(id) {
     if (data.wsl || data.parts[id].release?.status !== "Newer version available") return "";
     const guides = {
-      hermes: ["Official Hermes upgrade instructions", "https://hermesagent.com/docs/getting-started/updating"],
       studio: ["Official LM Studio download", "https://lmstudio.ai/download"],
       llm: ["Official llmster upgrade instructions", "https://lmstudio.ai/docs/cli/daemon/daemon-update"],
     };
@@ -739,6 +739,14 @@
   }
 
   function componentDetail(id) {
+    if (id === "managed") {
+      return title("shield", "accent", "Managed Hermes", "One protected installation for Local and Cloud.") +
+        info(["HCM", esc(data.appVersion || "Unknown")],
+          ["Protected service", data.managedServiceInstalled ? "Installed" : "Missing"],
+          ["Official Linux Desktop", esc(data.desktopVersion || "Not verified")]) +
+        actions(btn("Open Agents", go(1), "people"), btn("Manage installation", go(1, 0, "cloud"), "sliders"),
+          btn("Checks", go(3), "shield"));
+    }
     if (["group", "linger", "legacy", "wsl", "connection", "keys", "helper"].includes(id)) return systemDetail(id);
     const p = data.parts[id],
       [name, i, t, sub] = catalog[id],
@@ -758,21 +766,8 @@
     let main = eligibility === "install" ? primary("Install", () => install(id), "download") : "";
     if (eligibility === "rescan") main = isWindows(id)
       ? primary("Check Windows", go(0, 1, "helper"), "scan") : primary("Rescan", scan, "scan");
-    else if (id === "gateway" && data.assets.userGateways.includes(defaultGateway)) {
-      const stop = p.runtime === "active" || p.startup === "enabled";
-      main = reviewBtn(
-        stop ? "Stop and disable" : "Start and enable",
-        "service",
-        { kind: stop ? "gateway-stop" : "gateway-start" },
-        stop ? "stop" : "play",
-      );
-    } else if (id === "gateway" && data.assets.gateways.length)
+    else if (id === "gateway" && data.assets.gateways.length)
       main = primary("Review system service", go(0, 1, "legacy"), "wrench");
-    else if (id === "gateway" && eligibility === "install") main = primary("Set up gateway service", () => install(id), "gateway");
-    else if (id === "image" && installed)
-      main = reviewBtn("Refresh images", "maintenance", { action: "image" }, "update");
-    else if (id === "image" && eligibility === "install")
-      main = primary("Verify & pull image", () => install(id), "shield");
     else if (id === "desktop")
       main = primary(p.officialRelease ? "Check Linux release again" : "Check official Linux release", async () => {
         p.officialRelease = await api("versions/check", { app: "desktop-linux" });
@@ -833,11 +828,10 @@
     }
     if (p.version) rows.push(["Version", esc(p.version)]);
     rows.push(...packageRows(p));
-    const canCheck = installed && !data.wsl && ["studio", "llm", "hermes"].includes(id);
+    const canCheck = installed && !data.wsl && ["studio", "llm"].includes(id);
     if (canCheck) {
-      const version = id === "hermes" ? p.version : p.newestInstalledVersion;
-      if (id !== "hermes" || !version)
-        rows.push([id === "hermes" ? "Version" : "Newest installed version", esc(version || "Unknown")]);
+      const version = p.newestInstalledVersion;
+      rows.push(["Newest installed version", esc(version || "Unknown")]);
       if (p.release) rows.push(["Latest stable", esc(p.release.latest || "Unavailable")]);
       rows.push(["Update availability", esc(p.release?.status || "Not checked")]);
       if (p.release?.status === "Check unavailable")
@@ -859,17 +853,6 @@
       rows.push(["Official Windows release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
       rows.push(["Managed client", "Native Windows confinement verification required."]);
     }
-    if (!data.wsl && id === "gateway") {
-      const agent = data.parts.hermes;
-      const release = agent.release;
-      const inherited = agent.status !== "Installed" ? "Hermes Agent installation not verified" :
-        release?.status === "Newer version available" ? "Update available through Hermes Agent" :
-        release?.status === "Up to date" ? "Hermes Agent source is up to date" : release?.status || "Managed through Hermes Agent";
-      rows.push(["Hermes Agent version", esc(agent.version || "Unknown")]);
-      if (release?.latest) rows.push(["Latest stable (Agent)", esc(release.latest)]);
-      rows.push(["Source update status", esc(inherited)]);
-      main += btn("Hermes Agent details", go(0, 0, "hermes"), "hermes");
-    }
     if (id === "docker") {
       if (!p.version) rows.push(["Engine version", "Unknown"]);
       rows.push(["Engine connection", p.version ? "Available" : "Unavailable"],
@@ -888,8 +871,6 @@
         "Prepare the protected Cloud and Local runtimes from Agents. Independent host installations appear here for reviewed removal.",
       );
     if (p.release?.upgradeReason) note += msg(p.release.upgradeReason, "note");
-    else if (id === "hermes" && p.release?.status === "Newer version available")
-      note += msg("The official updater uses your configured channel. The stable version shown is for comparison.");
     if (id === "llm" && p.installations?.length > 1)
       note += msg("Multiple llmster runtimes were detected. HCM does not assume it owns those copies or remove them automatically.", "note");
     if (id === "studio" && p.installations?.some((copy) => copy.trashEligible) && p.runtime !== "stopped")
@@ -988,8 +969,6 @@
     } else if (id === "docker") {
       menu.push(uninstall(), option("Group membership", go(0, 0, "group"), "people"));
     } else if (id === "image") {
-      if (data.parts.image.status === "Installed")
-        menu.push(maintenance("Refresh images", "image", {}, "update", "Refresh sandbox images, not Docker Engine"));
       menu.push(guide());
     } else if (["libatomic", "compiler"].includes(id)) {
       menu.push(
@@ -2787,7 +2766,6 @@
       return;
     }
     const name = tab === 2 ? "Model source" : tabs[tab];
-    const total = Object.values(data.parts).filter((p) => p.status === "Installed").length;
     view.innerHTML =
       header +
       notice +
@@ -2796,7 +2774,7 @@
   <section class="hc-card hc-detail" aria-label="Selection details">${!review && !mode ? `<div class="hc-mobile">${back(name, () => choose(focus, false))}</div>` : ""}${review ? previewPanel() : right}<div class="hc-error" role="alert"></div><div class="hc-progress" role="status"></div></section>
  </div>` +
       split(
-        `<div class="hc-row"><span class="hc-indicator"></span>${data.agents.length} agents · ${total} components installed</div>`,
+        `<div class="hc-row"><span class="hc-indicator"></span>${data.managedServiceInstalled ? "Protected service installed" : "Managed setup required"}</div>`,
         btn("Rescan", scan, "scan", "hc-link"),
         "hc-footer",
       );

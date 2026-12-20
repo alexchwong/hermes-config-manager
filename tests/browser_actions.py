@@ -139,6 +139,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
 
         try:
             click("Components")
+            select("Independent Hermes")
             p.get_by_text("Hermes Agent", exact=True).wait_for()
             no_replacement()
             click("Manage")
@@ -163,7 +164,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             )
             click("Back")
             click("Gateway")
-            test("Stop and disable", "service", kind="gateway-stop")
+            expect(p.get_by_role("button", name="Stop and disable", exact=True)).to_have_count(0)
             click("Manage")
             no_replacement()
             expect(p.get_by_role("button", name="Repair missing gateway")).to_have_count(0)
@@ -171,6 +172,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Review removal", "maintenance", action="gateway-remove", unit="hermes-gateway.service")
             click("Back")
             count = len(actions)
+            select("Managed Hermes")
             click("Linux Desktop")
             assert "/home/dev/legacy-linux/Hermes" in p.locator(".hc-detail").inner_text()
             click("Windows Desktop")
@@ -206,7 +208,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Back")
             click("Hermes sandbox")
             no_replacement()
-            test("Refresh images", "maintenance", action="image")
+            expect(p.get_by_role("button", name="Refresh images", exact=True)).to_have_count(0)
             click("Support")
             manage("libatomic1")
             no_replacement()

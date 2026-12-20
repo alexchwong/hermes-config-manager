@@ -249,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             self.reply(200, {
                 "platform": self.server.platform,
+                "appVersion": (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip(),
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
                 "clientIsolation": os.access(BWRAP, os.X_OK),

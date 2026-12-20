@@ -485,8 +485,6 @@ class ManagedDocker:
                         raise RuntimeRefused("The publication directory changed its owner or permissions. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         networks = set(run_engine("network", "ls", "--format", "{{.Name}}").decode().splitlines())
         if CLOUD_NETWORK not in networks:
-            if retained:
-                raise RuntimeRefused("The retained Cloud network is missing. Review the original installation before reinstalling.")
             run_engine("network", "create", "--driver", "bridge", "--label", self.label(), CLOUD_NETWORK)
         self.network()
         containers = set(run_engine("container", "ls", "--all", "--format", "{{.Names}}").decode().splitlines())

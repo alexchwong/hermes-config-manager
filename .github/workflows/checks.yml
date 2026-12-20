@@ -85,6 +85,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
       - run: node --check hcm/app.js
+  real-llmster:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qualify/wsl-') && contains(github.event.head_commit.message, '[qualify real vendor]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/qualify-real-llmster.sh
   ubuntu-popup:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04

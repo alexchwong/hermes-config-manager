@@ -165,12 +165,17 @@ def install(owner_state, *, reinstall=False):
             if not reinstall or not sys.stdin.isatty() or not retained["removed"]:
                 raise PermissionError("Review the retained installation before reinstalling the protected service.")
             verify_retained(runtime, retained)
+            network = managed_networks()
+            old_network = retained["before"]["network"]
+            if old_network in network.values() or managed_runtime.CLOUD_NETWORK in network and not retained.get("reinstalling"):
+                raise PermissionError("A Cloud network is already present. Review its ownership before reconnecting the retained data.")
             verify_removal_backup(retained)
             print(f"Restore the protected service using the same two homes, three stores and private backup {retained['backup']}.")
             if input("Type REINSTALL to confirm: ").strip() != "REINSTALL":
                 raise PermissionError("Reinstallation cancelled.")
             verify_retained(runtime, retained)
             no_volume_writers()
+            managed_guard.durable_record(RETAINED, {**retained, "reinstalling": True})
         elif reinstall:
             raise PermissionError("A completed managed removal could not be verified. Rescan the existing installation.")
         elif boundary.exists():
@@ -384,7 +389,7 @@ def snapshot_installation(guard, roots):
 def verify_retained(runtime, record):
     paths = [CONFIG, *policy_paths().values()]
     before = record["before"]
-    retained = {name: value for name, value in before.items() if name != "roles"}
+    retained = {name: value for name, value in before.items() if name not in {"roles", "network"}}
     retained["files"] = {str(path): before["files"][str(path)] for path in paths}
     if managed_guard.retained_inventory(runtime, paths) != retained:
         raise PermissionError("The retained data or ownership changed. Preserve the original installation and backup for review.")
@@ -398,6 +403,11 @@ def verify_removal_backup(record):
     for key, expected in saved["digests"].items():
         if managed_backup.tree_digest(STATE / "backups" / name / key) != expected:
             raise PermissionError("The retained backup changed. Preserve it for review.")
+
+
+def managed_networks():
+    return dict(line.split(" ", 1) for line in managed_runtime.run_engine(
+        "network", "ls", "--no-trunc", "--format", "{{.Name}} {{.ID}}").decode().splitlines())
 
 
 def remove_managed(reviewed=None):
@@ -458,6 +468,13 @@ def remove_managed(reviewed=None):
                     or container["Config"]["Labels"].get(managed_runtime.LABEL) != runtime.installation):
                 raise PermissionError("The selected container is not the reviewed stopped managed container.")
             managed_runtime.run_engine("container", "rm", identity)
+        networks = managed_networks()
+        network = networks.get(managed_runtime.CLOUD_NETWORK)
+        previous_network = record["before"]["network"]
+        if network or previous_network in networks.values():
+            if network != previous_network or runtime.network() != previous_network:
+                raise PermissionError("The reviewed Cloud network changed. Preserve it for administrator review.")
+            managed_runtime.run_engine("network", "rm", previous_network)
         for role in managed_runtime.ROLES:
             (policy_paths()[role].with_name(managed_runtime.GATEWAY_TOKEN_FILE)).unlink(missing_ok=True)
         if MODEL_ROUTE.exists():

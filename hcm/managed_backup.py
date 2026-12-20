@@ -111,7 +111,9 @@ def backup_record(state, name):
 def compatible(snapshot_boundary, current):
     """Read v1 storage across service updates in the same installation."""
     def storage_identity(boundary):
-        identity = {name: boundary[name] for name in ("schema", "installation", "owner", "image", "network")}
+        # Restoring data never replaces the network. A reviewed reinstall can
+        # have recreated the bridge without changing the saved storage format.
+        identity = {name: boundary[name] for name in ("schema", "installation", "owner", "image")}
         identity["files"] = {name: digest for name, digest in boundary["files"].items()
                              if Path(name).name in {"owner.json", "hermes-config-manager.service"}}
         return identity
