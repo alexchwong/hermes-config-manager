@@ -68,7 +68,7 @@ def api(path, token=None, body=None):
         connection.close()
 
 
-def verify_hcm_route(token):
+def verify_hcm_route(token, source="lmstudio"):
     listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
     processes = set(re.findall(r"pid=(\d+),", listener))
     assert len(processes) == 1, "The real model server did not identify exactly one Linux listener."
@@ -76,7 +76,7 @@ def verify_hcm_route(token):
     binary = Path(f"/proc/{pid}/exe").resolve(strict=True)
     with binary.open("rb") as process:
         digest = hashlib.file_digest(process, "sha256").hexdigest()
-    exercise_protected_channel("lmstudio", pid, PORT, MODEL, token, digest)
+    exercise_protected_channel(source, pid, PORT, MODEL, token, digest if source == "lmstudio" else None)
 
 
 def exercise(package, home):
@@ -204,6 +204,7 @@ def check_headless(home, token):
             "messages": [{"role": "user", "content": "What is two plus two?"}], "max_tokens": 24})
         assert status == 200 and answer["choices"][0]["message"]["content"].strip()
         print("PASS separate official llmster process required the token configured in the same disposable vendor home", flush=True)
+        verify_hcm_route(token, "llmster")
     finally:
         with suppress(OSError, subprocess.SubprocessError):
             run("server", "stop")
@@ -215,9 +216,12 @@ if __name__ == "__main__":
     parser.add_argument("runner_temp", type=Path)
     parser.add_argument("--headless", action="store_true")
     args = parser.parse_args()
+    home = Path.home()
+    if args.headless and (home.name != "hcm-live-vendor" or (home / ".lmstudio").exists()):
+        parser.error("Use the fresh disposable hcm-live-vendor account for the headless test.")
     with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=args.runner_temp, ignore_cleanup_errors=True) as staged:
         directory = Path(staged)
         package = verify_package(directory)
-        token = exercise(package, directory / "home")
+        token = exercise(package, home if args.headless else directory / "home")
         if args.headless:
-            check_headless(directory / "home", token)
+            check_headless(home, token)

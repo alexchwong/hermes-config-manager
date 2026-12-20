@@ -1794,7 +1794,8 @@
           ...(local && !data.parts.units.scopes ? [["Service", status(runtime(data.parts.units))]] : []),
         ),
       );
-    if (local) right += inferenceObservations();
+    if (local) right += inferenceObservations() + fold("API authentication", desc(
+      "In LM Studio under the same Linux login, enable API authentication in Model Server settings and create a dedicated token. Quit LM Studio before starting llmster. Review Local access in Agents to verify the running server and loaded model."));
     if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (managedLocal?.modelConfigured) {
       right += section(heading("Managed Local default agent", "Generation settings apply to this agent. Model presets are saved separately.") +

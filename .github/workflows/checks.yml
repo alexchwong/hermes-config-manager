@@ -102,9 +102,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xauth xclip libatomic1 libfuse2t64 libgtk-3-0t64
-          python3 -m venv "$RUNNER_TEMP/hcm-studio-browser"
-          "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
-          PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" ${{ contains(github.event.head_commit.message, '[qualify real headless]') && '--headless' || '' }}
+          owner=hcm-live-vendor
+          sudo useradd --create-home --shell /bin/bash "$owner"
+          vendor_home="$(getent passwd "$owner" | cut -d: -f6)"
+          source="$vendor_home/qualification-code"
+          sudo mkdir -p "$source/tests"
+          sudo cp -R hcm "$source/"
+          sudo cp tests/{qualify_real_studio,official_studio_input,vendor_inference_live}.py "$source/tests/"
+          sudo chown -R "$owner:$owner" "$source"
+          sudo -u "$owner" -H python3 -m venv "$vendor_home/qualification-python"
+          sudo -u "$owner" -H "$vendor_home/qualification-python/bin/pip" install 'playwright==1.57.0'
+          sudo -u "$owner" -H env PYTHONPATH="$source" xvfb-run -a "$vendor_home/qualification-python/bin/python" "$source/tests/qualify_real_studio.py" "$vendor_home" ${{ contains(github.event.head_commit.message, '[qualify real headless]') && '--headless' || '' }}
   ubuntu-popup:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
     runs-on: ubuntu-24.04
