@@ -1198,9 +1198,16 @@
   let switchReview = null;
   let stopReview = null;
 
+  function reconnectVendor(record) {
+    // Preserve the vendor choice only. The terminal must establish fresh process and model evidence.
+    return ["lmstudio", "windows-lmstudio", "windows-llmster"].includes(record?.modelSource)
+      ? record.modelSource : undefined;
+  }
+
   function reviewLocalLaunch(evidence, reconnect = false) {
     const label = reconnect ? "Reconnect and launch Local Hermes" : "Approve model and launch Local Hermes";
     return preview(label, "managed", {
+      modelVendor: reconnect ? reconnectVendor(evidence.environments.find(row => row.environment === "local")) : undefined,
       operation: reconnect ? "model-reconnect" : "model-bind", environment: "local", reference: evidence.modelReference,
     }, async () => {
       const local = detailCache[sectionRoute()]?.environments?.find(record => record.environment === "local");
@@ -1584,7 +1591,7 @@
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
         (selected[0] === "local" && record?.modelConfigured && !record.modelReady && !record.paused
           ? actions(reviewBtn("Review Local reconnect", "managed", {
-            operation: "model-reconnect", reference: evidence.modelReference, environment: "local",
+            operation: "model-reconnect", reference: evidence.modelReference, environment: "local", modelVendor: reconnectVendor(record),
           }, "shield")) : "") +
         (evidence.modelReference && record?.modelConfigured && !record.paused && evidence.modelEnvironment === selected[0] ?
           actions(reviewBtn("Review model stop", "managed", {

@@ -9,7 +9,10 @@ on:
 concurrency:
   group: >-
     foundation-${{ github.ref }}-${{
-      (contains(github.event.head_commit.message, '[qualify wsl browser]') ||
+      (contains(github.event.head_commit.message, '[qualify native boundary]') ||
+       contains(github.event.head_commit.message, '[qualify Windows studio]') ||
+       contains(github.event.head_commit.message, '[qualify Windows vendors]') ||
+       contains(github.event.head_commit.message, '[qualify wsl browser]') ||
        contains(github.event.head_commit.message, '[qualify ubuntu browser]') ||
        contains(github.event.head_commit.message, '[qualify installed browser]') ||
        contains(github.event.head_commit.message, '[qualify gateway]') ||
@@ -360,7 +363,7 @@ jobs:
           if ('${{ contains(github.event.head_commit.message, '[qualify production desktop]') }}' -eq 'true') {
             $desktop += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
           }
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
       - name: Stop the WSL2 distro and shut down its VM
         timeout-minutes: 2
         run: |

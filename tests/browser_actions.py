@@ -370,7 +370,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 expect(p.get_by_role("button", name=" · dddddddd", exact=False)).to_be_focused()
                 expect(p.get_by_role("button", name=" · bbbbbbbb", exact=False)).to_have_count(0)
             local = {"environment": "local", "profiles": [], "running": False, "modelConfigured": True,
-                     "reconnectRequired": True, "actionReference": "b" * 64}
+                     "reconnectRequired": True, "modelSource": "lmstudio", "actionReference": "b" * 64}
             cloud = {"environment": "cloud", "profiles": [], "running": False, "providerState": "configured",
                      "actionReference": "a" * 64}
             p.route("**/api/files/status?*", lambda route: route.fulfill(json={
@@ -381,7 +381,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 cloud["running"] = False
                 p.reload()
                 test("Reconnect Local Hermes", "managed", operation="model-reconnect",
-                     environment="local", reference="d" * 64)
+                     environment="local", reference="d" * 64, modelVendor="lmstudio")
                 cloud["running"] = True
                 p.reload()
                 click("Check Cloud endpoint")
