@@ -194,7 +194,7 @@ from pathlib import Path
 import json, sys
 root = Path('/safe/files')
 if sys.argv[1] == 'prepare':
-    for group, count in (('single', 100), ('split', 105)):
+    for group, count in (('single', 100), ('split', 105), ('queue', 205)):
         source = root / f'hcm-pause-{group}-source'
         source.mkdir()
         (root / f'hcm-pause-{group}-dest').mkdir()
@@ -206,7 +206,7 @@ else:
     for group in json.loads(sys.stdin.read()):
         name, outcomes = group['name'], group['outcomes']
         source, dest = (root / f'hcm-pause-{name}-{suffix}' for suffix in ('source', 'dest'))
-        assert len(outcomes) == {'single': 100, 'split': 105}[name]
+        assert len(outcomes) == {'single': 100, 'split': 105, 'queue': 205}[name]
         for index in range(len(outcomes)):
             filename = f'measure-{index:03}.txt'
             expected, other = (dest, source) if outcomes[filename] == 'moved' else (source, dest)
@@ -224,20 +224,39 @@ else:
     # Allow each socket its existing 30 seconds. Keep the per-pause limit independent.
     report = subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", script, str(state)],
                                       timeout=7 * 30, cwd=candidate_source(), text=True).strip()
+    # Launch the installed UI only for the single-selection exercise. The
+    # dashboard must remain closed during the independent publication checks.
+    fixture_dir = Path("/var/tmp/hcm-installed-browser")
+    with subprocess.Popen(["runuser", "-u", owner.pw_name, "--", "env", "DISPLAY=:99",
+                           str(candidate_source() / "hermes-config-manager"), "--no-open"],
+                          stdout=subprocess.PIPE, text=True) as launcher:
+        try:
+            address = next(line.strip() for line in launcher.stdout if line.startswith("http://127.0.0.1:"))
+            session_file = fixture_dir / "session"
+            session_file.write_text(address)
+            queued = json.loads(subprocess.check_output(
+                [os.environ["HCM_BROWSER_PYTHON"], "tests/browser_files_installed.py",
+                 "--session-file", str(session_file), "--queue"], timeout=990, text=True))
+        finally:
+            launcher.terminate()
     end = time.time_ns()
     events = managed_runtime.run_engine("events", "--since", str(start // 10**9 - 1), "--until", str(end // 10**9 + 1),
         "--filter", f"container={identity}", "--filter", "event=pause", "--filter", "event=unpause", "--format", "{{json .}}")
     decoded = [json.loads(line) for line in events.splitlines()]
     actual = [event for event in decoded if start <= event["timeNano"] <= end]
-    assert [event["Action"] for event in actual] == ["pause", "unpause"] * 3, actual
+    batches = 3 + queued["batches"]
+    assert [event["Action"] for event in actual] == ["pause", "unpause"] * batches, actual
     longest = max((end["timeNano"] - start["timeNano"]) / 10**9 for start, end in zip(actual[::2], actual[1::2]))
     assert longest <= 10, longest
-    managed_runtime.run_engine("exec", "-i", *command[1:], "verify", payload=report.encode())
-    for group in json.loads(report):
+    results = json.loads(report)
+    results.append({"name": "queue", "seconds": queued["seconds"],
+                    "outcomes": {f"measure-{i:03}.txt": "moved" for i in range(205)}})
+    managed_runtime.run_engine("exec", "-i", *command[1:], "verify", payload=json.dumps(results).encode())
+    for group in results:
         outcomes = list(group["outcomes"].values())
         print(f"PASS installed {group['name']} Local Safe move ({len(outcomes)} files, {outcomes.count('moved')} moved) "
               f"preserved bytes and modes in {group['seconds']:.3f}s.", flush=True)
-    print(f"PASS installed moves used one pause per batch, three pauses in total, longest {longest:.3f}s.", flush=True)
+    print(f"PASS installed moves used one pause per batch, {batches} pauses in total, longest {longest:.3f}s.", flush=True)
 
 
 def wait_until_stopped(identity):

@@ -6,6 +6,7 @@ import re
 import socket
 import secrets
 import shutil
+import time
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -172,11 +173,36 @@ def exercise(page, address, stored_name=None):
     return name
 
 
+def move_selection(page, address):
+    """QT3. One shift selection, one confirmation, all subsequent batches driven by HCM."""
+    page.goto(address)
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    item = lambda name: page.get_by_role("treeitem", name=name, exact=True)
+    button("File Browser").click()
+    button("Local Safe").click()
+    item("hcm-pause-queue-source").click()
+    item("measure-000.txt").click()
+    tree = page.get_by_role("tree")
+    tree.evaluate("el => el.scrollTop = el.scrollHeight")
+    item("measure-204.txt").click(modifiers=["Shift"])
+    button("Move to…").click()
+    button("hcm-pause-queue-dest").click()
+    requests = []
+    page.on("request", lambda request: requests.append(request.url) if "/api/files/move?" in request.url else None)
+    started = time.monotonic()
+    button("Move here").click()
+    expect(page.get_by_role("heading", name="Transfer results", exact=True)).to_be_visible(timeout=900000)
+    expect(page.locator(".hc-transfer-list li")).to_have_count(205)
+    assert all(line.endswith(" · Moved") for line in page.locator(".hc-transfer-list li").all_text_contents())
+    return {"seconds": time.monotonic() - started, "batches": len(requests)}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session-file", required=True, type=Path,
                         help="File containing the disposable launcher's loopback session URL")
     data = parser.add_mutually_exclusive_group()
+    data.add_argument("--queue", action="store_true")
     data.add_argument("--record", type=Path, help="Write the generated fixture filename")
     data.add_argument("--verify", type=Path, help="Verify the existing fixture rather than creating another")
     data.add_argument("--expect-unavailable", action="store_true",
@@ -194,6 +220,9 @@ if __name__ == "__main__":
             with browser.new_context(accept_downloads=True) as context:
                 page = context.new_page()
                 page.set_default_timeout(30000)
+                if args.queue:
+                    print(json.dumps(move_selection(page, address)))
+                    raise SystemExit(0)
                 if args.compatibility:
                     exercise_compatibility(page, address, older_service=args.compatibility == "older-service")
                     raise SystemExit(0)

@@ -24,6 +24,10 @@ class FileRequestError(ValueError):
     """Public File Browser guidance. Never include paths, credentials or exception text."""
 
 
+class MoveDeadline(FileRequestError):
+    """The work budget expired before any rename of this item."""
+
+
 class FileConflict(FileRequestError):
     """A destination is already occupied."""
 
@@ -261,7 +265,7 @@ class StoreFiles:
             for entry in entries:
                 count += 1
                 if deadline is not None and time.monotonic() >= deadline:
-                    raise FileRequestError("The move reached its work limit. Try moving a smaller selection.")
+                    raise MoveDeadline("The move reached its work limit. Try moving a smaller selection.")
                 if count > MAX_LISTING and not replacing:
                     raise FileRequestError("The destination folder is at its limit. Choose another folder.")
                 if library and entry.name.casefold() == name.casefold() and entry.name != name:
@@ -326,7 +330,7 @@ class StoreFiles:
                 self.check_capacity(folder, parts[-1], library, deadline=deadline)
                 before_rename()
                 if time.monotonic() >= deadline:
-                    raise FileRequestError("The move reached its work limit. Try moving a smaller selection.")
+                    raise MoveDeadline("The move reached its work limit. Try moving a smaller selection.")
                 try:
                     atomic_rename(parts[-1], parts[-1], source, folder, 1)
                 except OSError as error:

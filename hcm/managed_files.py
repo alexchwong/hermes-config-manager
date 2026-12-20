@@ -16,7 +16,8 @@ import threading
 import time
 from urllib.parse import parse_qs, quote, urlsplit
 
-from hcm.store_files import MAX_UPLOAD, FileCommitUncertain, FileConflict, FileRequestError, UploadReviewRequired, components
+from hcm.publication import signature
+from hcm.store_files import MoveDeadline, MAX_UPLOAD, FileCommitUncertain, FileConflict, FileRequestError, UploadReviewRequired, components
 
 
 CONTROL_SOCKET = Path("/run/hermes-config-manager/files.sock")
@@ -350,6 +351,8 @@ class FileHandler(BaseHTTPRequestHandler):
                     if size > MAX_UPLOAD:
                         raise FileRequestError(f"This file exceeds the download limit. Split the source into files of at most {MAX_UPLOAD // 1024**2} MiB using an approved method.")
                     self.finish_headers(200, size, "application/octet-stream")
+                    identity = self.reference(session, store)("source", relative, signature(os.fstat(source.fileno())))
+                    self.send_header("X-HCM-Source", identity)
                     self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""))
                     self.end_headers()
                     try:
@@ -461,6 +464,9 @@ class FileHandler(BaseHTTPRequestHandler):
                                                operation["folderRef"], reference, store == "library", reserved,
                                                deadline, lambda: self.verify_write(store))
                             row["outcome"] = "moved" if moved else "skipped"
+                        except MoveDeadline:
+                            # This item and the remaining suffix never reached rename.
+                            break
                         except FileCommitUncertain as error:
                             row.update(outcome="uncertain", reason=str(error))
                             break

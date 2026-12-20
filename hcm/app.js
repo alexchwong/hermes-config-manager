@@ -2437,10 +2437,17 @@
       response = await fetch("/api/files/" + action + "?" + target, {
         method: options.body === undefined ? "GET" : "POST", headers, body: options.body, signal: options.signal,
       });
-      if (response.ok && action === "download") return await response.blob();
+      if (response.ok && action === "download") {
+        const source = response.headers.get("X-HCM-Source");
+        if (source && options.source && source !== options.source) {
+          await response.body.cancel();
+          throw Object.assign(Error("The selected file changed. Refresh and choose it again."), { changed: true });
+        }
+        return await response.blob();
+      }
       body = await response.json();
     } catch (error) {
-      if (options.signal?.aborted) throw error;
+      if (options.signal?.aborted || error.changed) throw error;
       const uncertain = ["upload", "move"].includes(action);
       throw Object.assign(Error(uncertain
         ? "The write result is unknown. Check both locations before trying again."
@@ -2487,12 +2494,12 @@
   }
 
   async function openEnvironmentFiles(store) {
-    currentStore = fileOperation?.store || store;
+    currentStore = fileOperation?.store || transfers[0]?.store || store;
     await move(filesTab);
   }
 
   async function openFiles(store, path = "", focusStore = false) {
-    if (fileOperation) return;
+    if (fileOperation || (transfers.length && store !== currentStore)) return;
     previewJob?.abort();
     currentStore = store;
     filePreview = null;
@@ -2532,19 +2539,117 @@
     renderFileBrowser();
   }
 
-  async function saveFile(row) {
-    const store = currentStore;
+  // The panel can show a draft or be closed while the FIFO keeps running.
+  const transfers = [];
+  let releaseTransfers, acquiring = false;
+  const transferRows = op => op.files || op.items;
+  const transferName = op => ({ upload: "Import", download: "Export", move: "Move" })[op.type];
+
+  function enqueue(op) {
+    if (!op || acquiring || op.stage !== "review" || (op.type === "move" && !op.folderRef)) return;
+    if (transfers.length && !fileStores.get(op.store).folders.get("")?.capabilities?.includes("write-results-v1")) {
+      showFileNotice("Wait for this older service to finish the current transfer.");
+      return;
+    }
+    const append = () => {
+      op.stage = "waiting";
+      transfers.push(op);
+      if (op.type !== "download") fileOperation = transfers[0];
+      renderFileBrowser();
+      if (transfers.length === 1) void processTransfers();
+    };
+    if (releaseTransfers) return append();
+    acquiring = true;
+    navigator.locks.request("hcm-file-transfers", { ifAvailable: true }, lock => {
+      acquiring = false;
+      if (!lock) {
+        if (fileOperation === op) fileOperation = null;
+        showFileNotice("Transfers are active in another HCM tab. Finish them there first.");
+        return;
+      }
+      return new Promise(resolve => {
+        releaseTransfers = resolve;
+        append();
+      });
+    });
+  }
+
+  async function saveFile(op) {
+    const row = op.items[0];
     try {
-      const contents = await fileApi("download", store, row.path);
-      if (store !== currentStore || tab !== filesTab) return;
+      const contents = await fileApi("download", op.store, row.path, { source: row.sourceRef });
       const address = URL.createObjectURL(contents), link = document.createElement("a");
       link.href = address;
       link.download = row.name;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(address), 0);
+      setTimeout(() => URL.revokeObjectURL(address), 10000);
+      op.results.push([row.path, "Sent to browser"]);
     } catch (error) {
-      if (store === currentStore) showFileNotice(error.message);
+      op.results.push([row.path, "Refused", error.message]);
+      op.message = error.message;
     }
+    op.index++;
+    op.stage = "done";
+  }
+
+  async function processTransfers(choice) {
+    const op = transfers[0];
+    if (!op || op.stage === "working") return;
+    const first = op.results.length;
+    op.checked = false;
+    op.stage = "working";
+    renderFileBrowser();
+    if (op.type === "upload") await runUpload(op, choice);
+    else if (op.type === "move") await runMove(op);
+    else await saveFile(op);
+    if (op.stage !== "done") {
+      if (fileOperation?.stage !== "review") fileOperation = op;
+      renderFileBrowser();
+      if (fileOperation === op) explorer?.querySelector('[data-fs="skip"],[data-fs="review-upload-again"]')?.focus();
+      return;
+    }
+    const interrupted = op.recovery || op.message || op.results.slice(first).some(([, result]) => result === "Uncertain");
+    if (!op.stop && interrupted && (transfers.length > 1 || op.index < transferRows(op).length)) {
+      op.paused = true;
+      if (fileOperation?.stage !== "review") fileOperation = op;
+      renderFileBrowser();
+      return;
+    }
+    advanceTransfers(op);
+  }
+
+  function advanceTransfers(op) {
+    transfers.shift();
+    if (op.stop) {
+      for (const job of transfers) {
+        for (const row of transferRows(job)) op.results.push([row.path || row.name, "Unstarted"]);
+      }
+      transfers.length = 0;
+    }
+    const next = transfers[0];
+    if (next) {
+      next.previous = [...(op.previous || []), ...op.results.map(([name, outcome, reason]) =>
+        [transferName(op) + " · " + name, outcome, reason])];
+      if (fileOperation === op) fileOperation = next;
+      void processTransfers();
+    } else {
+      releaseTransfers();
+      releaseTransfers = null;
+      if (op.type === "download" && !fileOperation && !op.previous) {
+        fileNotice = op.message || op.items[0].name + " · Sent to browser";
+      } else if (fileOperation?.stage !== "review") fileOperation = op;
+      renderFileBrowser();
+    }
+  }
+
+  function stopTransfers() {
+    const op = transfers[0];
+    if (!op) return;
+    op.stop = true;
+    if (op.stage === "working") return;
+    op.stage = "done";
+    op.paused = false;
+    advanceTransfers(op);
   }
 
   function selectFile(row, event = {}, toggleFolder = false) {
@@ -2578,7 +2683,7 @@
 
   function beginUpload(files) {
     const store = currentStore, state = fileStores.get(store);
-    if (fileOperation || !state.folders.get("")?.entries || !files.length) return;
+    if (acquiring || fileOperation || !state.folders.get("")?.entries || !files.length) return;
     if (files.length > 1 && !state.folders.get("").capabilities?.includes("write-results-v1")) {
       showFileNotice("This older service supports one reviewed upload at a time. Review the service update in Agents.");
       return;
@@ -2601,19 +2706,12 @@
     explorer?.querySelector('[data-fs="start-upload"]')?.focus();
   }
 
-  async function runUpload(choice) {
-    const op = fileOperation;
+  async function runUpload(op, choice) {
     if (!op || op.type !== "upload") return;
-    if (choice === "skip" && op.stage === "conflict") {
+    if (choice === "skip") {
       op.results.push([op.files[op.index++].name, "Skipped"]);
       op.ticket = null;
     }
-    if (choice === "stop") {
-      op.stop = true;
-      if (op.stage === "working") return;
-    }
-    op.stage = "working";
-    renderFileBrowser();
     while (op.index < op.files.length && !op.stop) {
       const file = op.files[op.index];
       try {
@@ -2654,20 +2752,19 @@
         break;
       }
     }
-    op.stage = "done";
     const saved = op.results.findLast(([, outcome]) => outcome === "Saved");
     const state = fileStores.get(op.store);
-    if (saved) {
+    if (saved && fileOperation === op) {
       state.active = saved[0];
       state.selected = new Set([saved[0]]);
     }
     await loadFolder(op.store, "");
-    renderFileBrowser();
+    op.stage = "done";
   }
 
   async function beginMove(destination) {
     const store = currentStore, state = fileStores.get(store);
-    if (fileOperation || !state.folders.get("")?.capabilities?.includes("move-v1")) return;
+    if (acquiring || fileOperation || !state.folders.get("")?.capabilities?.includes("move-v1")) return;
     const selected = state.selected;
     const items = fileRows(state).filter(row => selected.has(row.path) && row.sourceRef
       && !row.path.split("/").slice(0, -1).some((_, i) => selected.has(row.path.split("/").slice(0, i + 1).join("/"))));
@@ -2679,7 +2776,7 @@
     renderFileBrowser();
     if (destination !== undefined) {
       const target = await selectDestination(destination);
-      if (target && fileOperation?.destination === destination) await runMove();
+      if (target && fileOperation?.destination === destination) enqueue(fileOperation);
     } else {
       explorer?.querySelector('[data-fs="destination"]')?.focus();
     }
@@ -2706,13 +2803,8 @@
     return true;
   }
 
-  async function runMove() {
-    const op = fileOperation;
-    if (!op || op.type !== "move" || op.stage !== "review" || op.destination === undefined) return;
+  async function runMove(op) {
     const state = fileStores.get(op.store), folderRef = op.folderRef;
-    if (!folderRef) return;
-    op.stage = "working";
-    renderFileBrowser();
     const snapshots = new Set([op.destination]);
     op.refreshPaths = snapshots;
     const encoder = new TextEncoder();
@@ -2734,28 +2826,32 @@
       for (const row of batch) snapshots.add(fileParent(row.path));
       try {
         const reply = await fileApi("move", op.store, op.destination, { body: packed });
-        if (!Array.isArray(reply.results) || reply.results.length !== batch.length ||
-            reply.results.some((row, i) => row.index !== i || !["moved", "skipped", "refused", "unstarted", "uncertain"].includes(row.outcome)))
+        const tail = reply.results?.findIndex?.(row => row?.outcome === "unstarted") ?? -1;
+        if (!["unchanged", "recovery-required"].includes(reply.environment) ||
+            !Array.isArray(reply.results) || reply.results.length !== batch.length ||
+            reply.results.some((row, i) => !row || row.index !== i || (tail >= 0 && i >= tail && row.outcome !== "unstarted") || !["moved", "skipped", "refused", "unstarted", "uncertain"].includes(row.outcome)))
           throw Object.assign(Error("The move result is unknown. Check both locations."), { uncertain: true });
         for (const result of reply.results) {
+          if (result.outcome === "unstarted") break;
           const row = batch[result.index];
           op.results.push([row.path, result.outcome[0].toUpperCase() + result.outcome.slice(1), result.reason]);
-          if (result.reason) op.message = result.reason;
-          if (result.outcome === "moved") {
+          if (result.outcome === "refused") op.message = result.reason || "The move was refused.";
+          if (result.outcome === "moved" && fileOperation === op) {
             state.selected.delete(row.path);
             const destination = fileJoin(op.destination, row.name);
             state.selected.add(destination);
             if (state.active === row.path) state.active = destination;
           }
         }
-        op.index += batch.length;
+        op.index += tail < 0 ? batch.length : tail;
         renderFileBrowser();
         if (reply.environment === "recovery-required") {
           op.recovery = true;
           op.message = "Review the affected writer in Agents. Completed moves have been kept.";
           break;
         }
-        if (reply.results.some(row => ["unstarted", "uncertain"].includes(row.outcome))) break;
+        if (tail === 0) op.message = "No progress in this batch. Check the writer and review a smaller selection.";
+        if (op.message || reply.results.some(row => row.outcome === "uncertain")) break;
       } catch (error) {
         for (const row of batch) op.results.push([row.path, error.uncertain ? "Uncertain" : "Refused"]);
         op.index += batch.length;
@@ -2763,10 +2859,9 @@
         break;
       }
     }
-    op.stage = "done";
     for (let folder = op.destination; folder; folder = fileParent(folder)) state.expanded.add(folder);
     await Promise.all([...snapshots].map(path => loadFolder(op.store, path)));
-    renderFileBrowser();
+    op.stage = "done";
   }
 
   async function revealTransferFile(path) {
@@ -2835,6 +2930,8 @@
     const isUpload = op.type === "upload";
     const pending = (isUpload ? op.files : op.items).slice(op.index);
     const label = stores[op.store] + " / " + (isUpload ? "" : op.destination ?? "");
+    const prior = op.previous || [];
+    const waiting = transfers.slice(1);
     let title, content, buttons;
     if (op.stage === "review-again") {
       title = "Review " + label + op.files[op.index].name + " again";
@@ -2858,28 +2955,44 @@
         op.files.length + ' uploaded · Waiting for your decision</p>';
       buttons = fileButton("Replace", "replace", "check") + fileButton("Skip", "skip", "", "", "hc-primary") + stop;
     } else {
-      title = op.stage === "done" ? "Transfer results" : isUpload ? "Uploading to " + label : "Moving to " + label;
+      title = op.paused ? "Transfers stopped" : op.stage === "done" ? "Transfer results" :
+        op.type === "download" ? "Exporting from " + label : isUpload ? "Uploading to " + label : "Moving to " + label;
       content = op.stage === "done" ? desc("Destination · " + label) : "";
       buttons = op.stage === "done" ? fileButton("Close", "cancel") : stop;
     }
     if (op.stage !== "review") {
-      content += '<ul class="hc-transfer-list">' + op.results.map(([name, outcome, reason]) =>
+      const count = prior.length + op.index;
+      const total = count + pending.length + waiting.reduce((n, job) => n + transferRows(job).length, 0);
+      content += '<p class="hc-transfer-info" role="status">Transfers · ' + esc(stores[op.store]) +
+        ' · ' + count + ' of ' + total + ' finished</p>';
+      content += '<ul class="hc-transfer-list">' + prior.concat(op.results).map(([name, outcome, reason]) =>
         '<li><span>' + esc(name) + ' · ' + esc(outcome) + (reason ? '<small>' + esc(reason) + '</small>' : '') +
-        '</span>' + (op.stage === "done" && (isUpload ? outcome === "Saved" : outcome === "Skipped")
+        '</span>' + (op.stage === "done" && !op.paused && !prior.some(row => row[0] === name) && (isUpload ? outcome === "Saved" : outcome === "Skipped")
           ? fileButton(isUpload ? "Reveal file" : "Show original", "reveal", "folder",
             'data-file="' + esc(name) + '" aria-label="' + esc((isUpload ? "Reveal " : "Show original ") + name) + '"')
           : '') + '</li>').join("") +
         pending.map((row, index) => {
           const conflict = op.stage === "conflict" && index === 0;
           return '<li' + (conflict ? ' class="hc-transfer-conflict"' : '') + '><span>' + esc(row.name) + '</span><strong>' +
-            (conflict ? 'Already exists' : op.stage === "done" ? 'Unstarted' : 'Waiting') + '</strong></li>';
-        }).join("") + '</ul>';
+            (conflict ? 'Already exists' : op.stage === "done" ? 'Unstarted' :
+              index === 0 && op.stage === "working" ? transferName(op) + " in progress" : 'Waiting') + '</strong></li>';
+        }).join("") + waiting.map(job => transferRows(job).map(row =>
+          '<li><span>' + transferName(job) + ' · ' + esc(row.path || row.name) +
+          '</span><strong>Waiting</strong></li>').join("")).join("") + '</ul>';
+      if (op.stage === "working") {
+        content += desc("Keep HCM open. Stop remaining lets the current request finish.");
+        buttons = fileButton("Back to files", "hide-transfers", "back") + stop;
+      }
+      if (op.paused) {
+        content += desc("Resolve the issue before continuing. Only untouched items will run.");
+        buttons = fileButton("Continue remaining", "continue", "right", op.checked ? "" : "disabled") + stop;
+      }
       if (op.stage === "conflict") content += '<h3>Replace ' + esc(label + op.files[op.index].name) +
         '?</h3><p>Replace overwrites this file. Skip keeps the existing copy.</p>';
       if (op.stage === "done" && op.stop && pending.length)
         content += '<p>Stopped after ' + op.index + ' of ' + (isUpload ? op.files.length : op.items.length) +
           '. Completed files have been kept.</p>';
-      if (op.stage === "done" && !isUpload) {
+      if (op.stage === "done" && op.type === "move") {
         const remaining = pending.length + op.results.filter(([, outcome]) => outcome === "Unstarted").length;
         if (remaining) content += msg(remaining + " unstarted. Review the source folders and select a smaller group to continue.", "note");
         if (op.results.some(([, outcome]) => outcome === "Uncertain"))
@@ -2893,7 +3006,7 @@
     }
     if (op.message) content += '<p role="alert">' + esc(op.message) + '</p>';
     if (op.recovery) buttons = fileButton("Review recovery in Agents", "recovery") + buttons;
-    if (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain")) {
+    if (op.paused || (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain"))) {
       buttons = fileButton(isUpload ? "Refresh destination" : "Refresh both folders", "refresh-transfer") + buttons;
     }
     const html = '<h2 id="hc-transfer-heading">' + esc(title) + '</h2>' + content +
@@ -2959,11 +3072,12 @@
     explorer.querySelector(".hc-file-tabs").innerHTML = ["safe", "library"].map(key =>
       fileButton(stores[key], "store", key === "safe" ? "lock" : "cloud",
         'data-store="' + key + '" aria-label="' + stores[key] + '" aria-pressed="' + (key === currentStore) + '"' +
-        (fileOperation ? " disabled" : ""))).join("");
+        (fileOperation || transfers.length || acquiring ? " disabled" : ""))).join("");
     const selected = fileRows(state).filter(row => state.selected.has(row.path));
     const file = selected.length === 1 && !selected[0].directory ? selected[0] : null;
     const limited = root?.entries && !root.capabilities?.includes("move-v1");
     explorer.querySelector(".hc-explorer-actions").innerHTML =
+      (transfers.length && !fileOperation ? fileButton("Transfers (" + transfers.length + ")", "transfers", "clock") : "") +
       fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && selected.length && !fileOperation ? "" : "disabled") +
       fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
       (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload">' + icon("up") +
@@ -3019,7 +3133,7 @@
       if (kind === "move") void beginMove();
       if (kind === "download") {
         const row = rows.find(row => state.selected.has(row.path));
-        if (row) void saveFile(row);
+        if (row) enqueue({ store: currentStore, type: "download", items: [row], index: 0, results: [], stage: "review" });
       }
       if (kind === "refresh") {
         const path = state.folders.get("")?.entries && state.folders.get(state.active)?.error ? state.active : "";
@@ -3033,7 +3147,7 @@
         explorer.classList.remove("hc-preview-open");
         drawFileRows(state.active);
       }
-      if (kind === "cancel" && fileOperation?.stage !== "working") {
+      if (kind === "cancel" && !acquiring && fileOperation?.stage !== "working") {
         closeFileOperation();
       }
       if (kind === "destination") void selectDestination(action.dataset.folder);
@@ -3060,17 +3174,31 @@
       if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {
         const op = fileOperation;
-        void Promise.all((op.type === "upload" ? [""] : [...op.refreshPaths]).map(path => loadFolder(op.store, path)));
+        const paths = op.type === "move" ? [...op.refreshPaths] : [""];
+        void Promise.all(paths.map(path => loadFolder(op.store, path))).then(listings => {
+          op.checked = listings.every(list => list?.entries);
+          renderFileBrowser();
+        });
       }
-      if (["start-upload", "replace", "skip", "review-upload-again"].includes(kind)) {
-        if (kind === "review-upload-again") fileOperation.message = "";
-        void runUpload(kind);
+      if (kind === "transfers") {
+        fileOperation = transfers[0];
+        renderFileBrowser();
       }
-      if (kind === "stop") {
-        if (fileOperation?.type === "upload") void runUpload(kind);
-        else if (fileOperation) fileOperation.stop = true;
+      if (kind === "hide-transfers") closeFileOperation(true);
+      if (kind === "start-upload" || kind === "start-move") enqueue(fileOperation);
+      if (["replace", "skip", "review-upload-again"].includes(kind)) {
+        fileOperation.message = "";
+        void processTransfers(kind);
       }
-      if (kind === "start-move") void runMove();
+      if (kind === "stop") stopTransfers();
+      if (kind === "continue") {
+        const op = transfers[0];
+        op.paused = false;
+        op.message = "";
+        op.recovery = false;
+        if (op.index === transferRows(op).length) advanceTransfers(op);
+        else void processTransfers();
+      }
     });
     explorer.addEventListener("change", event => {
       if (event.target.name === "hcmFile") beginUpload([...event.target.files]);
@@ -3175,7 +3303,7 @@
     });
     explorer.addEventListener("keydown", event => {
       if (event.key !== "Escape") return;
-      if (fileOperation?.stage === "review") closeFileOperation();
+      if (!acquiring && fileOperation?.stage === "review") closeFileOperation();
       else if (fileDrag) endDrag();
     });
     const divider = explorer.querySelector(".hc-explorer-divider");

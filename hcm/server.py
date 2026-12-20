@@ -122,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
                 mime = "application/octet-stream" if transfer else "application/json"
                 self.reply_headers(response.status, size, mime)
                 if transfer:
+                    if headers.get("X-HCM-Source"):
+                        self.send_header("X-HCM-Source", headers["X-HCM-Source"])
                     self.send_header("Content-Disposition", headers.get("Content-Disposition", "attachment"))
                 self.end_headers()
                 try:

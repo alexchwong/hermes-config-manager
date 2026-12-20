@@ -306,7 +306,7 @@ jobs:
   installed-browser-wsl:
     if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]') || contains(github.event.head_commit.message, '[qualify real WSL vendors]'))
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 50
     defaults:
       run:
         shell: pwsh
