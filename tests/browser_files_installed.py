@@ -116,10 +116,13 @@ def exercise(page, address, stored_name=None):
         # Switching stores can also preview its previously selected, moved file.
         expected = url._replace(path="/api/files/preview", fragment="",
                                 query=urlencode({"store": store, "path": name})).geturl()
-        with page.expect_response(expected) as result:
+        # A click aborts any in-flight automatic preview, even of the same URL.
+        # Wait for a completed body, not just headers of the superseded request.
+        with page.expect_event("requestfinished", predicate=lambda req: req.url == expected) as result:
             preview.click()
-        assert result.value.status == 200, result.value.status
-        assert result.value.json()["markdown"] == f"# {heading}\n"
+        response = result.value.response()
+        assert response.status == 200, response.status
+        assert response.json()["markdown"] == f"# {heading}\n"
         expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
         with page.expect_download() as result:
             download.click()

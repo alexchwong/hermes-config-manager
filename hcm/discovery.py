@@ -93,12 +93,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OPERATION_RECORD = re.compile(
-    r"(privilege|vendor|service|agent-operation|model-operation)-([a-f0-9]{64})\.json"
+    r"(privilege|vendor|service|agent-operation|model-operation|desktop)-([a-f0-9]{64})\.json"
 )
 OPERATION_LABEL = {
     "privilege": "Privileged operation", "vendor": "Hermes installation",
     "service": "User service operation", "agent-operation": "Agent operation",
-    "model-operation": "Model operation",
+    "model-operation": "Model operation", "desktop": "Desktop installation",
 }
 MANAGED_OPERATION_LABEL = {
     "install": "Install managed Hermes", "update": "Update protected service",
@@ -142,7 +142,7 @@ def pending_operations(state):
 
 def diagnostic_report(state, platform):
     statuses = {"pending", "failed", "verified", "restored", "interrupted", "restart required",
-                "installed with findings", "running", "launched", "login pending"}
+                "installed with findings", "running", "launched", "login pending", "waiting"}
     operations = []
     for kind, code, entry, modified in operation_records(state):
         status = entry.get("status")

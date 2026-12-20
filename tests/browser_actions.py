@@ -373,6 +373,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Confirm")
                 expect(p.get_by_text("Downloading Desktop", exact=False)).to_contain_text("42 MB of 100 MB (42%)")
                 expect(p.get_by_role("progressbar")).to_be_in_viewport()
+                expect(p.locator(".hc-progress")).to_have_count(1)
                 expect(p.get_by_role("button", name="Confirm", exact=True)).to_have_count(0)
                 expect(p.get_by_role("button", name="Retry Desktop")).to_be_visible()
                 click("Retry Desktop")

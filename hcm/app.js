@@ -574,8 +574,9 @@
       prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
       "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
       (route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
-       route === "models" && plan.windowsCommand ? "Windows llmster setup" :
+       route === "models" && plan.windowsCommand ? "Windows model setup" :
        route === "models" && ["install", "update"].includes(plan.action) ? "Setting up llmster" : "Applying changes");
+    view.querySelector(".hc-progress")?.remove();
     panel.setAttribute("aria-label", title);
     panel.innerHTML = `<h2 tabindex="-1">${title}</h2>
       <div class="hc-progress" role="status"></div>

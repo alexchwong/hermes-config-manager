@@ -32,12 +32,18 @@ class InstalledProgress(unittest.TestCase):
             process.start()
             deadline = time.monotonic() + 450
             previous = None
+            reported = 0
             while process.is_alive():
                 if time.monotonic() > deadline:
                     process.kill()
                     process.join()
                     self.fail("Desktop exceeded test deadline")
                 step = json.loads(record.read_text()) if record.exists() else {}
+                done = step.get("bytesDone", 0)
+                if done and done < release["size"] and not reported:
+                    self.assertEqual(step["bytesTotal"], release["size"])
+                    reported = done
+                    print("Desktop download progress (bytes)", done, "of", step["bytesTotal"], flush=True)
                 if step.get("message") != previous:
                     previous = step["message"]
                     print(previous, flush=True)
