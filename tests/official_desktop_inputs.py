@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
+from pathlib import Path
 import platform
 import re
 import urllib.request
@@ -28,7 +29,7 @@ def request(url, method="GET"):
     }), timeout=45)
 
 
-def verify_linux(package, version, feed_url, metadata):
+def verify_linux(package, version, feed_url, metadata, output):
     import yaml
 
     document = yaml.safe_load(metadata)
@@ -42,12 +43,13 @@ def verify_linux(package, version, feed_url, metadata):
     assert len(expected_digest) == 64 and type(expected_size) is int and 0 < expected_size <= 2 * 1024**3
     digest = hashlib.sha512()
     size = 0
-    with request(package) as response:
+    with output.open("xb") as staged, request(package) as response:
         while chunk := response.read(1 << 20):
             size += len(chunk)
             if size > expected_size:
                 raise ValueError("The package exceeds the stable feed's reviewed size.")
             digest.update(chunk)
+            staged.write(chunk)
     if size != expected_size or digest.digest() != expected_digest:
         raise ValueError("Package bytes differ from the official stable feed.")
     print(f"Verified official Linux package ({size} bytes) against the matched release entry.")
@@ -55,8 +57,10 @@ def verify_linux(package, version, feed_url, metadata):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-linux", action="store_true")
+    parser.add_argument("--verify-linux", type=Path, metavar="APPIMAGE")
     args = parser.parse_args()
+    if args.verify_linux and args.verify_linux.exists():
+        parser.error("Choose a fresh output path.")
     with request(API) as response:
         release = json.load(response)
     system = platform.system()
@@ -84,7 +88,11 @@ def main():
             raise ValueError("The official stable feed did not include the package name and SHA-512 metadata.")
         print("Official Linux release metadata available", flush=True)
         if args.verify_linux:
-            verify_linux(package, release["tag_name"], feed_url, metadata)
+            try:
+                verify_linux(package, release["tag_name"], feed_url, metadata, args.verify_linux)
+            except Exception:
+                args.verify_linux.unlink(missing_ok=True)
+                raise
     with request(package, method="HEAD") as response:
         print(f"Official package available at {response.url}, bytes {response.headers.get('Content-Length')}")
 

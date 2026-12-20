@@ -50,7 +50,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/hcm-release-probe"
           "$RUNNER_TEMP/hcm-release-probe/bin/pip" install 'PyYAML==6.0.3'
-          "$RUNNER_TEMP/hcm-release-probe/bin/python" tests/official_desktop_inputs.py --verify-linux
+          "$RUNNER_TEMP/hcm-release-probe/bin/python" tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/Hermes.AppImage"
       - name: Exercise the pinned gateway's own HTTP listener
         if: runner.os == 'Linux' && !cancelled()
         run: |
@@ -63,6 +63,15 @@ jobs:
             --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --listen 127.0.0.1:19120)
           trap 'docker stop "$gateway" >/dev/null || true' EXIT
           docker exec -i "$gateway" /opt/hermes/.venv/bin/python - < tests/pinned_gateway_probe.py
+          if test -f "$RUNNER_TEMP/Hermes.AppImage"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq apparmor bubblewrap xvfb xauth libgtk-3-0t64 libnss3
+            sudo apparmor_parser --replace tests/apparmor/bwrap
+            docker exec -i "$gateway" /opt/hermes/.venv/bin/python - --observe-desktop \
+              < tests/pinned_gateway_probe.py > "$RUNNER_TEMP/hcm-desktop-observer.log" &
+            target=$(docker inspect --format '{{.State.Pid}}' "$gateway")
+            timeout 120s xvfb-run -a bash tests/official_desktop_linux.sh "$RUNNER_TEMP" "$target"
+          fi
   loopback:
     runs-on: ubuntu-24.04
     env:

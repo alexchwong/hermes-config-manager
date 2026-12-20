@@ -2,6 +2,7 @@
 import argparse
 import http.client
 import json
+import re
 import socket
 import secrets
 import shutil
@@ -57,6 +58,11 @@ def exercise(page, address, stored_name=None):
     api = url._replace(path="/api/files/list", query="store=library&path=", fragment="").geturl()
     assert page.request.get(api).status == 403
     assert page.request.get(api, headers=headers).status == 200
+    status_api = url._replace(path="/api/files/status", query="store=library&path=", fragment="").geturl()
+    evidence = page.request.get(status_api, headers=headers).json()
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", evidence.get("agentVersion") or ""), (
+        "The reviewed packaged Agent did not expose its version."
+    )
 
     page.goto(address)
     page.get_by_role("button", name="File Browser", exact=True).click()

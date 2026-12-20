@@ -6,6 +6,9 @@ import json
 import os
 import secrets
 import socket
+from socketserver import BaseRequestHandler, ThreadingTCPServer
+import sys
+from threading import Thread
 import time
 from urllib.parse import urlencode
 
@@ -61,5 +64,50 @@ def main():
     print("PASS pinned gateway accepted the authorised WebSocket upgrade.")
 
 
+def observe_desktop():
+    """Forward the client's own authenticated request and report its upgrade outcome."""
+    class Relay(BaseRequestHandler):
+        def handle(self):
+            with socket.create_connection(("127.0.0.1", 19120), timeout=5) as gateway:
+                self.request.settimeout(100)
+                gateway.settimeout(100)
+                with self.request.makefile("rb", buffering=0) as client:
+                    line = client.readline(8192)
+                if not line:
+                    return
+                websocket = line.startswith((b"GET /api/ws?", b"GET /api/ws "))
+                gateway.sendall(line)
+                sender = Thread(target=forward, args=(self.request, gateway), daemon=True)
+                sender.start()
+                with gateway.makefile("rb", buffering=0) as upstream:
+                    status = upstream.readline(8192)
+                if websocket and b" 101 " in status:
+                    print("PASS packaged Desktop opened its authenticated session on the pinned gateway.", flush=True)
+                self.request.sendall(status)
+                forward(gateway, self.request)
+                sender.join(timeout=1)
+
+    with ThreadingTCPServer(("127.0.0.1", 19121), Relay) as server:
+        server.daemon_threads = True
+        print("Desktop observer listening", flush=True)
+        server.serve_forever()
+
+
+def forward(source, destination):
+    try:
+        while data := source.recv(65536):
+            destination.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            destination.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--observe-desktop"]:
+        observe_desktop()
+    else:
+        main()

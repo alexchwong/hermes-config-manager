@@ -2239,7 +2239,9 @@
       const label = (row.directory && row.path ? icon(state.expanded.has(row.path) ? "down" : "right") : "") +
         icon(row.directory ? row.path ? "folder" : currentStore === "safe" ? "lock" : "cloud" : "copy") + esc(row.name);
       if (button.innerHTML !== label) button.innerHTML = label;
-      if (row.path === fileDrag?.target) button.classList.add("hc-drop-target");
+      if (row.path === fileDrag?.target || (!row.path && fileOperation?.type === "upload")) {
+        button.classList.add("hc-drop-target");
+      }
       if (button.parentElement !== paper) paper.append(button);
     }
     for (const [path, button] of existing) if (path !== fileDrag?.source) button.remove();
@@ -2266,7 +2268,8 @@
       fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && selected.length && !fileOperation ? "" : "disabled") +
       fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
       (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload">' + icon("up") +
-        'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' : "");
+        'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' :
+        fileButton("Upload to root", "upload-disabled", "up", "disabled", "hc-primary"));
     explorer.querySelector(".hc-explorer-info").textContent = fileNotice || root?.error ||
       (root?.loading ? "Loading files…" : root?.entries && !root.capabilities?.includes("move-v1")
         ? "Limited file features. Review the protected service update in Agents."
