@@ -15,6 +15,7 @@
 #include <iterator>
 #include <aclapi.h>
 #pragma comment(lib, "userenv.lib")
+#pragma comment(lib, "user32.lib")
 #pragma comment(lib, "advapi32.lib")
 
 void check(bool ok, const char* operation) {
@@ -86,8 +87,8 @@ bool connects(IN_ADDR address, int port) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"session") {
-        if (!CreateDirectoryW(L"C:\\hcm-session\\desktop", nullptr)) return GetLastError();
-        HANDLE state = CreateFileW(L"C:\\hcm-session\\desktop\\write-test", GENERIC_WRITE | DELETE,
+        if (!CreateDirectoryW(L"S:\\desktop", nullptr)) return GetLastError();
+        HANDLE state = CreateFileW(L"S:\\desktop\\write-test", GENERIC_WRITE | DELETE,
                                    0, nullptr, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
         check(state != INVALID_HANDLE_VALUE, "confined session write");
         CloseHandle(state);
@@ -167,7 +168,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!job) command += L" descendant";
     auto run = [&](const wchar_t* exe, std::wstring line, wchar_t* environment, bool desktop, bool startup = false) {
         PROCESS_INFORMATION child{};
-        check(CreateProcessW(exe, line.data(), nullptr, nullptr, desktop, flags | CREATE_UNICODE_ENVIRONMENT, environment, L"C:\\Windows",
+        check(CreateProcessW(exe, line.data(), nullptr, nullptr, desktop, flags | CREATE_UNICODE_ENVIRONMENT, environment, desktop ? L"S:\\" : L"C:\\Windows",
                              &start.StartupInfo, &child), "create suspended");
         if (job) check(AssignProcessToJobObject(job, child.hProcess), "assign job");
         HANDLE token;
@@ -176,11 +177,21 @@ int wmain(int argc, wchar_t** argv) {
         check(GetTokenInformation(token, TokenIsAppContainer, &lowbox, sizeof(lowbox), &length) && lowbox, "lowbox");
         BOOL member = FALSE;
         check(IsProcessInJob(child.hProcess, job, &member) && member, "job membership");
-        if (startup) std::ofstream(L"C:\\hcm-probe\\startup-pid") << child.dwProcessId;
+        if (desktop) std::ofstream(L"C:\\hcm-probe\\startup-pid") << child.dwProcessId;
         check(ResumeThread(child.hThread) != DWORD(-1), "resume");
         if (desktop && !startup) {
             if (WaitForSingleObject(child.hProcess, 35000) == WAIT_TIMEOUT) {
                 puts("Official client stayed running for the endpoint observation.");
+                EnumWindows([](HWND window, LPARAM pid) -> BOOL {
+                    DWORD owner;
+                    GetWindowThreadProcessId(window, &owner);
+                    if (owner == pid && IsWindowVisible(window)) {
+                        wchar_t title[128]{};
+                        GetWindowTextW(window, title, 128);
+                        printf("Visible client window: %ls\n", title);
+                    }
+                    return TRUE;
+                }, child.dwProcessId);
                 return DWORD(0);
             }
             DWORD status;
@@ -212,18 +223,26 @@ int wmain(int argc, wchar_t** argv) {
             std::wstring test = std::wstring(L"\"") + argv[0] + L"\" session";
             check(!run(argv[0], test, nullptr, false), "confined session creation");
             puts("PASS restricted token can write the private session");
+            // Match the Linux launcher's fresh connection registry. The environment
+            // alone does not select the remote for every profile lookup.
+            std::wstring addressText(argv[2]);
+            std::ofstream registry(L"S:\\desktop\\connection.json");
+            registry << R"({"mode":"remote","profiles":{},"remote":{"url":"http://)"
+                     << std::string(addressText.begin(), addressText.end()) << R"(:38121","authMode":"token","token":"disposable_synthetic_test_token"}})";
+            registry.close();
+            check(registry.good(), "write disposable connection registry");
             std::wstring env;
             auto add = [&](std::wstring value) { env += value; env += L'\0'; };
-            add(L"APPDATA=C:\\hcm-session");
+            add(L"APPDATA=S:\\");
             add(L"HERMES_DESKTOP_REMOTE_TOKEN=disposable_synthetic_test_token");
             add(std::wstring(L"HERMES_DESKTOP_REMOTE_URL=http://") + argv[2] + L":38121");
-            add(L"HERMES_DESKTOP_USER_DATA_DIR=C:\\hcm-session\\desktop");
-            add(L"LOCALAPPDATA=C:\\hcm-session");
+            add(L"HERMES_DESKTOP_USER_DATA_DIR=S:\\desktop");
+            add(L"LOCALAPPDATA=S:\\");
             add(L"PATH=C:\\Windows\\System32;C:\\Windows");
             add(L"SystemRoot=C:\\Windows");
-            add(L"TEMP=C:\\hcm-session");
-            add(L"TMP=C:\\hcm-session");
-            add(L"USERPROFILE=C:\\hcm-session");
+            add(L"TEMP=S:\\");
+            add(L"TMP=S:\\");
+            add(L"USERPROFILE=S:\\");
             // Electron cannot open NUL here. Pass only empty input and a disposable output file.
             SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
             HANDLE streams[] = {
@@ -239,7 +258,7 @@ int wmain(int argc, wchar_t** argv) {
             // The official entry.ts exits zero here before importing main, acquiring the
             // instance lock or starting any backend. Keep the same restricted token and job.
             std::wstring launch = L"\"" + exe + L"\" --disable-gpu --no-sandbox --no-stdio-init "
-                                  L"--user-data-dir=C:\\hcm-session\\desktop --disable-crash-reporter "
+                                  L"--user-data-dir=S:\\desktop --disable-crash-reporter "
                                   L"--enable-logging=stderr";
             result = run(exe.c_str(), launch + L" --hermes-sandbox-probe", env.data(), true, true);
             if (result) {

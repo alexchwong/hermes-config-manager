@@ -412,6 +412,8 @@ jobs:
           icacls C:\hcm-client /grant '*S-1-15-2-1:(OI)(CI)RX'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Expose only the staged tree as a drive root. Never change host drive permissions.
+          subst S: C:\hcm-session
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           subst R: C:\hcm-client
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $exe = Get-Content C:\hcm-client\entry.txt -Raw
