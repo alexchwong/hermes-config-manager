@@ -295,7 +295,7 @@
       : tab === 2
         ? "models"
         : tab === 3
-          ? ["", "maintenance", "report"][group]
+          ? [data.managedServiceInstalled ? managedStatusRoute : "", "maintenance", "report"][group]
           : "";
   }
   async function loadSection() {
@@ -1291,7 +1291,7 @@
   function agentsHome(evidence) {
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
     const manage = btn("Manage", () => choose("cloud"), "sliders", "hc-link");
-    if (evidence.error && data.managedServiceInstalled) {
+    if (evidence.error && data.managedServiceInstalled && !data.managedRetained) {
       return split("<h1>Agents</h1>", manage, "hc-head") + section(
         heading("Protected service status is unavailable", "Rescan before launching or review the existing installation in Manage.") +
         msg(evidence.error, "note") + actions(btn("Rescan", scan, "scan")));
@@ -1306,12 +1306,11 @@
         item("inference", "On-device model", "Required for Local only", "cpu", "accent", "", "", go(2)) +
         item("open", "Launch Hermes", "Check the installation first", "play", "accent", "", "", () => choose("cloud"))
       );
-      const next = data.managedRetained === "removing"
+      const next = wslDisplayMissing ? btn("Check Ubuntu display", go(0, 1, "wsl"), "monitor")
+        : data.managedRetained === "removing"
         ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield")
         : data.managedRetained === "retained"
           ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield")
-          : wslDisplayMissing
-            ? btn("Check Ubuntu display", go(0, 1, "wsl"), "monitor")
           : !data.clientIsolation
         ? reviewBtn("Review bubblewrap installation", "prerequisite", { kind: "bubblewrap" }, "shield")
         : data.x11IsolationRequired
@@ -1443,8 +1442,20 @@
       }, "stop"), btn("Cancel", () => { stopReview = null; render(); }))) : "";
     return [
       list(rows.join("")) + actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "lock"),
-        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")),
-      switching + stopping + title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")) +
+        section(heading("Components and recovery", "Review changes through the existing component controls.") +
+          actions(btn("Managed components", go(0, 0, "managed"), "shield"),
+            btn("Independent Hermes", go(0, 0, "hermes"), "box"),
+            btn("Docker and sandbox", go(0, 0, "docker"), "box"),
+            btn("Model settings", go(2), "sliders"), btn("Support tools", go(0, 1), "wrench"),
+            btn("Checks and recovery", go(3), "shield"))),
+      switching + stopping + back("Agents", () => choose("", false)) +
+        title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+        (record ? section(info(
+          ["Gateway", record.paused ? "Paused" : record.gatewayReady ? "Verified" : record.running === false ? "Stopped" : "Unverified"],
+          ["Desktop", record.desktopConnected ? "Connected" : "No verified connection"],
+          ["Kanban dispatch", record.dispatch?.length ? record.dispatch.length + " selected" :
+            Array.isArray(record.dispatch) ? "Off" : "Unverified"])) : "") +
         (!data.managedDesktop ? actions(reviewBtn("Review Desktop installation", "desktop", {}, "download")) : "") +
         section(msg(record?.paused
           ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
@@ -1851,23 +1862,21 @@
             render();
           }, "bolt")] : [])));
     }
-    if (savedSource && !nativeStudio) {
+    if (savedSource && local) {
       right += options(
-        local
-          ? run(
+          run(
               running ? "Stop source" : "Start source",
               "models",
               { action: running ? "stop" : "start" },
               running ? "stop" : "play",
-            )
-          : "",
+            ),
         run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt to the model endpoint"),
       );
-      if (local && !running && !["active", "inactive"].includes(data.parts.units.runtime))
+      if (!running && !["active", "inactive"].includes(data.parts.units.runtime))
         right += actions(
           btn("Stop managed services", () => preview("Stop source", "models", { action: "stop" }), "stop"),
         );
-    } else if (!nativeStudio) right += desc("Save this source to enable its generation test.");
+    } else if (local) right += desc("Save this source to enable its generation test.");
     return [left, right];
   }
 
@@ -2055,15 +2064,39 @@
       return [left, right];
     }
     const entries = [
+      ["protected", "Health and privacy", "Managed gateways and stores", "shield", "accent", ""],
       ["discover", "System health", "Components, services & models", "sliders", "blue", ""],
       ["confine", "Agent confinement", "Declared & observed access", "shield", "accent", ""],
-      ["privacy", "Privacy", "Access & credentials", "key", "purple", ""],
       ["pending", "Unfinished changes", "Private operation records", "clock", "warn", String(data.pending.length)],
     ];
     const [id, name, sub, i, t] = entries.find((a) => a[0] === focus) || entries[0];
     focus = id;
     let right = title(i, t, name, sub);
-    if (id === "privacy") right += actions(primary("View privacy checks", go(1, 2, "@privacy"), "shield"));
+    if (id === "protected") {
+      const evidence = detailCache[managedStatusRoute] || {};
+      const verified = !!evidence.checkedAt && !evidence.incident;
+      const state = (role) => {
+        const row = evidence.environments?.find(record => record.environment === role);
+        return row?.paused ? "Paused" : row?.gatewayReady ? "Verified" :
+          row?.running === false ? "Stopped" : "Unverified";
+      };
+      const paused = evidence.environments?.find(row => row.paused && row.pausedWriterReference);
+      if (evidence.incident) {
+        right += msg("Protection stopped managed Hermes. Review the recorded boundary before starting either environment.", "note") +
+          actions(reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield"));
+      } else if (paused) {
+        right += msg("A writer is paused. Review recovery before changing files in the affected store.", "note") +
+          actions(reviewBtn("Review paused writer", "managed", { operation: "recover-writer",
+            environment: paused.environment, reference: paused.pausedWriterReference }, "shield"));
+      } else if (!verified && data.managedServiceInstalled) {
+        right += msg("The protected service could not be verified. Review its status before starting Hermes.", "note") +
+          actions(btn("Review service in Agents", go(1, 0, "cloud"), "shield"));
+      }
+      right += section(info(["Cloud gateway", state("cloud")], ["Local gateway", state("local")],
+        ["Local Safe", verified ? "Cloud mount denied" : "Unverified"],
+        ["Library publication", esc(verified ? evidence.publication?.status || "Unverified" : "Unverified")])) +
+        actions(primary("Check now", scan, "scan"), btn("View activity", go(3, 2), "clock"));
+    }
     else if (id === "pending")
       right += data.pending.map((v) => msg(v, "note")).join("") || msg("No unfinished operations found.");
     else
@@ -2944,7 +2977,7 @@
       return;
     }
     const views = [components, agents, inference, checks, () => ["", ""]];
-    const error = tab === 1 ? "" : detailCache[sectionRoute()]?.error;
+    const error = tab === 1 || (tab === 3 && group === 0) ? "" : detailCache[sectionRoute()]?.error;
     let [left, right] = error ? [msg(error, "note") + actions(btn("Retry", scan, "scan")), ""] : views[tab]();
     if (error) opened = false;
     const groups = groupNames[tab];

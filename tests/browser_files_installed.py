@@ -50,6 +50,34 @@ def check_unavailable(address, status=503):
     print(f"PASS browser server refused both store listings (HTTP {status})")
 
 
+def exercise_compatibility(page, address, *, older_service):
+    page.goto(address)
+    page.get_by_role("button", name="File Browser", exact=True).click()
+    for label, store in (("Cloud Library", "library"), ("Local Safe", "safe")):
+        page.get_by_role("button", name=label, exact=True).click()
+        original = f"hcm-mixed-{store}.md"
+        content = f"# Original {label} bytes\n"
+        name = original if older_service else f"hcm-mixed-legacy-ui-{store}.md"
+        upload = page.locator('input[name="hcmFile"]')
+        upload.set_input_files({"name": name, "mimeType": "text/markdown", "buffer": content.encode()})
+        with page.expect_response(lambda response: "/api/files/upload?" in response.url) as result:
+            page.get_by_role("button", name="Confirm upload", exact=True).click()
+        assert result.value.ok, result.value.status
+        if older_service:
+            page.get_by_role("button", name="Close", exact=True).click()
+            page.get_by_role("treeitem", name=original, exact=True).click()
+            expect(page.get_by_role("button", name="Move to…", exact=True)).to_be_disabled()
+            expect(page.get_by_role("button", name="Review service update", exact=True)).to_be_visible()
+        else:
+            page.get_by_role("button", name=f"Preview {original}", exact=True).click()
+        expect(page.get_by_role("heading", name=f"Original {label} bytes", exact=True)).to_be_visible()
+        with page.expect_download() as result:
+            page.get_by_role("button", name=f"Download {original}", exact=True).click()
+        assert Path(result.value.path()).read_bytes() == content.encode()
+    print("PASS unchanged preview, reviewed upload and download in both stores with " +
+          ("older protected service" if older_service else "older HCM UI"))
+
+
 def exercise(page, address, stored_name=None):
     url = urlsplit(address)
     assert url.hostname == "127.0.0.1" and url.fragment
@@ -152,6 +180,7 @@ if __name__ == "__main__":
                       help="Require the running browser server to refuse listings in both stores")
     data.add_argument("--expect-incident", action="store_true",
                       help="Require the installed broker to refuse listings during an incident")
+    data.add_argument("--compatibility", choices=("older-service", "older-ui"))
     args = parser.parse_args()
     address = args.session_file.read_text().strip()
     if args.expect_unavailable or args.expect_incident:
@@ -162,6 +191,9 @@ if __name__ == "__main__":
             with browser.new_context(accept_downloads=True) as context:
                 page = context.new_page()
                 page.set_default_timeout(30000)
+                if args.compatibility:
+                    exercise_compatibility(page, address, older_service=args.compatibility == "older-service")
+                    raise SystemExit(0)
                 name = exercise(page, address,
                                 args.verify.read_text().strip() if args.verify else None)
                 if args.record:

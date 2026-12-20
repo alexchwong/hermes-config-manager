@@ -325,7 +325,9 @@ def status(state):
     record = source_record(state)
     entry = {key: value for key, value in record.items() if key != "presets"}
     message = "Not configured."
-    if entry["source"] != "unconfigured":
+    if entry["source"] in WINDOWS:
+        message = "Use the paired Windows helper to verify this model through Local Hermes."
+    elif entry["source"] != "unconfigured":
         try:
             listed = observed_models()
             message = "Responding. Selected model listed." if entry["model"] in listed else "Responding. Selected model absent."
@@ -750,6 +752,8 @@ def preview(home, state, platform, data):
     if action == "verify":
         if active["source"] == "unconfigured":
             raise ValueError("Select a model source first.")
+        if active["source"] in WINDOWS:
+            raise ValueError("Review Windows model pairing, then test the approved model through Local Hermes.")
         return {"action": action, "entry": active, "effect": "Send the fixed OK prompt to the model endpoint and check the loaded context."}
     if action == "verify-profile":
         if active["source"] == "unconfigured":

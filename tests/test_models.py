@@ -35,6 +35,15 @@ class ModelsTest(unittest.TestCase):
 
 
 class ModelTuningTest(unittest.TestCase):
+    def test_windows_model_never_uses_ubuntu_loopback_probe(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            models.write_record(state / "model-source.json", {"source": "windows-llmster", "model": "fixture"})
+            with patch.object(models, "observed_models", side_effect=AssertionError("unpaired API request")):
+                self.assertIn("paired Windows helper", models.status(state)["message"])
+                with self.assertRaisesRegex(ValueError, "through Local Hermes"):
+                    models.preview(state, state, "WSL2 Ubuntu", {"action": "verify"})
+
     def test_generation_validation_and_load_command(self):
         params = {"temperature": 0, "top_k": 40, "seed": 0}
         self.assertEqual(models.generation_settings(params), params)

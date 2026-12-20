@@ -191,7 +191,7 @@ jobs:
           "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
           PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" ${{ contains(github.event.head_commit.message, '[qualify real headless]') && '--headless' || '' }}
   ubuntu-popup:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -231,10 +231,11 @@ jobs:
   sudo-policy:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/sudo-policies-ubuntu.sh
+      - run: ./tests/sudo-policies-ubuntu.sh 26.04
   agent-confinement:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]')))
     runs-on: ubuntu-24.04
@@ -275,8 +276,16 @@ jobs:
           PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/official.AppImage" --metadata "$RUNNER_TEMP/official-desktop.json"
           echo "HCM_TEST_OFFICIAL_DESKTOP=$RUNNER_TEMP/official.AppImage" >> "$GITHUB_ENV"
           echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
+      - name: Stage the approved compatibility baseline
+        if: contains(github.event.head_commit.message, '[qualify mixed versions]')
+        run: |
+          baseline=a149b653ca734f23740b86af090bfa6c9d1b3308
+          git fetch --depth=1 origin "$baseline"
+          mkdir "$RUNNER_TEMP/hcm-baseline"
+          git archive "$baseline" | tar -x -C "$RUNNER_TEMP/hcm-baseline"
+          echo "HCM_TEST_COMPAT_SOURCE=$RUNNER_TEMP/hcm-baseline" >> "$GITHUB_ENV"
       - name: Test the packaged File Browser with the pinned managed image
-        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
+        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ contains(github.event.head_commit.message, '[qualify writer timing]') && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
       - name: Retain the disposable Desktop chat image
         if: contains(github.event.head_commit.message, '[qualify production desktop]') && !cancelled()
         uses: actions/upload-artifact@v4

@@ -14,6 +14,7 @@ esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
 fixture=/var/tmp/hcm-installed-browser
+baseline_source=${HCM_TEST_COMPAT_SOURCE:-}
 boot_id=/proc/sys/kernel/random/boot_id
 app_pid=
 stop_browser() {
@@ -58,7 +59,14 @@ else
     python3 tools/build-zip.py "$fixture/candidate.zip"
     python3 -m zipfile -e "$fixture/candidate.zip" "$fixture/candidate"
     chmod 0755 "$fixture/candidate/hermes-config-manager"
-    SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" install "$state"
+    installer="$fixture/candidate"
+    if [ -n "$baseline_source" ]; then
+        python3 "$baseline_source/tools/build-zip.py" "$fixture/baseline.zip"
+        python3 -m zipfile -e "$fixture/baseline.zip" "$fixture/baseline"
+        chmod 0755 "$fixture/baseline/hermes-config-manager"
+        installer="$fixture/baseline"
+    fi
+    SUDO_UID=$(id -u "$owner") python3 -I "$installer/hcm/managed_service.py" install "$state"
     echo "Installed service from the packaged payload."
     systemctl is-active --quiet "$unit"
     for volume in hcm-local-safe hcm-cloud-library; do
@@ -72,7 +80,7 @@ if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
 fi
 umask 077
 start_browser() {
-    runuser -u "$owner" -- env DISPLAY=:99 "$fixture/candidate/hermes-config-manager" --no-open >"$fixture/launcher-output" &
+    runuser -u "$owner" -- env DISPLAY=:99 "${1:-$fixture/candidate/hermes-config-manager}" --no-open >"$fixture/launcher-output" &
     app_pid=$!
     attempt=0
     until grep -Em 1 '^http://127[.]0[.]0[.]1:[0-9]+/#[A-Za-z0-9_-]{43}$' "$fixture/launcher-output" >"$fixture/session"; do
@@ -92,6 +100,23 @@ browser_test() {
 if "$after_reboot"; then
     browser_test --verify "$fixture/created"
     echo "PASS protected service and both stores survived a new kernel boot"
+    exit 0
+fi
+
+if [ -n "$baseline_source" ]; then
+    browser_test --compatibility older-service
+    stop_browser
+    read -r boundary package <<EOF
+$(python3 - <<'PYTEST'
+from hcm.managed_service import STATE, digests, payload
+from hcm.managed_guard import private_record, reference
+print(reference(private_record(STATE / "boundary.json")), reference(digests(payload())))
+PYTEST
+)
+EOF
+    SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" update "$boundary" --digest "$package"
+    start_browser "$fixture/baseline/hermes-config-manager"
+    browser_test --compatibility older-ui
     exit 0
 fi
 
