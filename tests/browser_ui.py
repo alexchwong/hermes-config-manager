@@ -193,18 +193,17 @@ def exercise(browser, home, platform):
                 click("Cancel")
                 click("Gateway")
                 expect(detail).to_contain_text("Update available through Hermes Agent")
-                def desktop_preview(route):
-                    assert route.request.post_data_json == {"kind": "desktop"}
-                    route.fulfill(json={"kind": "desktop", "code": "fixture", "effect": "Desktop preview"})
+                def desktop_release(route):
+                    assert route.request.post_data_json == {"app": "desktop-linux"}
+                    route.fulfill(json={"latest": "1.2.4", "architecture": "x86_64", "status": "Package identified"})
 
-                page.route("**/api/service/plan", desktop_preview)
-                click("Desktop")
-                expect(detail).to_contain_text("Update available through Hermes Agent")
-                expect(detail).to_contain_text("1.0.6")
-                click("Build and launch")
-                expect(detail).to_contain_text("Desktop preview")
-                click("Cancel")
-                page.unroute("**/api/service/plan", desktop_preview)
+                with page.expect_response(lambda response: response.url.endswith("/api/versions/check")):
+                    page.route("**/api/versions/check", desktop_release)
+                    click("Desktop")
+                    click("Check official Linux release")
+                expect(detail).to_contain_text("Package identified")
+                expect(detail).to_contain_text("1.2.4")
+                page.unroute("**/api/versions/check", desktop_release)
                 click("Agent")
             click("Manage")
             expect(detail.get_by_text("Reinstall", exact=True)).to_have_count(0)

@@ -270,10 +270,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.pop("prerequisite", None)
                 self.reply(410, {"error": "HCM does not change Docker group membership. Existing access is preserved."})
             elif self.path in ("/api/versions/check", "/api/models/detect"):
-                managed_agent = self.path == "/api/versions/check" and request.get("app") == "managed-agent"
-                if "WSL2" in self.server.platform and not managed_agent:
+                app = request.get("app") if self.path == "/api/versions/check" else None
+                if "WSL2" in self.server.platform and app not in ("managed-agent", "desktop-linux"):
                     raise ValueError("Available on native Ubuntu only. Use the Windows companion for Windows changes.")
-                if managed_agent:
+                if app == "desktop-linux":
+                    if set(request) != {"app"}:
+                        raise ValueError("Choose the current Linux Desktop architecture.")
+                    try:
+                        package = versions.linux_desktop_release()
+                    except (OSError, ValueError, HTTPException):
+                        self.reply(200, {"latest": None, "status": "Official Linux release metadata unavailable."})
+                    else:
+                        self.reply(200, {"latest": package["version"], "architecture": package["architecture"],
+                                         "status": "Official Linux package identified. Verify package bytes before installation."})
+                elif app == "managed-agent":
                     if set(request) != {"app"}:
                         raise ValueError("Review the current managed runtime before checking available releases.")
                     with self.server.file_client.request("GET", "/status?store=library&path=", self.server.token) as response:

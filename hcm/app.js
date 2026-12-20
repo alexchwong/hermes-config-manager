@@ -653,10 +653,11 @@
     ];
   }
   function installEligibility(id) {
+    if (id === "desktop" || id === "windesktop") return "none";
     const presence = data.parts[id].status;
     if (presence === "Unknown") return "rescan";
     if (!["Not detected", "Not installed"].includes(presence)) return "none";
-    if (id === "units" || (id === "desktop" && data.wsl)) return "none";
+    if (id === "units") return "none";
     return "install";
   }
   function install(id) {
@@ -664,7 +665,6 @@
     const path = {
       hermes: ["managed", {}],
       gateway: ["service", { kind: "gateway-install" }],
-      desktop: ["service", { kind: "desktop" }],
       llm: ["models", { action: "install", source: modelSource() }],
       winllm: ["models", { action: "install", source: "windows-llmster" }],
       docker: ["docker", {}],
@@ -764,11 +764,12 @@
     else if (id === "image" && eligibility === "install")
       main = primary("Verify & pull image", () => install(id), "shield");
     else if (id === "desktop")
-      main = data.wsl
-        ? primary("Use Windows Desktop", go(0, 0, "windesktop"), "monitor")
-        : installed ? reviewBtn("Launch Desktop", "service", { kind: "desktop" }, "play")
-          : primary("Build and launch", () => install(id), "play");
-    else if (id === "windesktop" && eligibility === "install") main = primary("Windows setup", () => install(id), "monitor");
+      main = primary(p.officialRelease ? "Check Linux release again" : "Check official Linux release", async () => {
+        p.officialRelease = await api("versions/check", { app: "desktop-linux" });
+        render();
+      }, "scan");
+    else if (id === "windesktop")
+      main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Review managed setup", go(1), "shield");
     else if (id === "docker" && installed)
       main = primary("View sandbox image", go(0, 0, "image"), "box");
     else if (id === "units") {
@@ -834,7 +835,14 @@
         render();
       }, "scan");
     }
-    if (!data.wsl && ["desktop", "gateway"].includes(id)) {
+    if (id === "desktop") {
+      rows.push(["Official Linux release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
+      if (p.officialRelease?.architecture) rows.push(["Architecture", esc(p.officialRelease.architecture)]);
+      rows.push(["Managed client", esc(p.officialRelease?.status || "Package verification required.")]);
+    } else if (id === "windesktop") {
+      rows.push(["Managed client", "Native Windows confinement verification required."]);
+    }
+    if (!data.wsl && id === "gateway") {
       const agent = data.parts.hermes;
       const release = agent.release;
       const inherited = agent.status !== "Installed" ? "Hermes Agent installation not verified" :
@@ -1121,12 +1129,15 @@
         section(msg(record?.paused
           ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
           : record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
-        (data.managedDesktop && record?.modelReady ? actions(btn("Open Hermes Desktop", async () => {
+        (record?.pausedWriterReference ? actions(reviewBtn("Review paused writer recovery", "managed", {
+          operation: "recover-writer", reference: record.pausedWriterReference, environment: selected[0],
+        }, "shield")) : "") +
+        (data.managedDesktop && record?.modelReady && !record.paused ? actions(btn("Open Hermes Desktop", async () => {
           await api("managed/desktop", { environment: selected[0] });
           toast("Hermes Desktop is launching. Check the HCM terminal if its window does not open.");
         }, "desktop")) : "") +
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
-        (evidence.modelReference && record && (selected[0] === "local" || record.modelConfigured) &&
+        (evidence.modelReference && record && !record.paused && (selected[0] === "local" || record.modelConfigured) &&
           (!evidence.modelEnvironment || evidence.modelEnvironment === selected[0]) ?
           actions(reviewBtn(record.modelConfigured ? "Review model stop" : "Connect model server", "managed", {
             operation: record.modelConfigured ? "model-stop" : "model-bind", reference: evidence.modelReference, environment: selected[0],
@@ -2089,7 +2100,7 @@
     renderFileBrowser();
   }
 
-  async function revealOriginal(path) {
+  async function revealTransferFile(path) {
     const op = fileOperation, store = op.store, state = fileStores.get(store);
     const parents = path.split("/").slice(0, -1);
     for (let depth = 0; depth <= parents.length; depth++) {
@@ -2100,7 +2111,7 @@
     }
     const index = fileRows(state).findIndex(row => row.path === path);
     if (index === -1) {
-      op.message = "The original is no longer visible. Check the source folder before making another change.";
+      op.message = "The selected file is no longer visible. Refresh its folder before making another change.";
       renderFileBrowser();
       return;
     }
@@ -2185,8 +2196,10 @@
     if (op.stage !== "review") {
       content += '<ul class="hc-transfer-list">' + op.results.map(([name, outcome, reason]) =>
         '<li><span>' + esc(name) + ' · ' + esc(outcome) + (reason ? '<small>' + esc(reason) + '</small>' : '') +
-        '</span>' + (!isUpload && outcome === "Skipped" && op.stage === "done"
-          ? fileButton("Show original", "original", "folder", 'data-original="' + esc(name) + '"') : '') + '</li>').join("") +
+        '</span>' + (op.stage === "done" && (isUpload ? outcome === "Saved" : outcome === "Skipped")
+          ? fileButton(isUpload ? "Reveal file" : "Show original", "reveal", "folder",
+            'data-file="' + esc(name) + '" aria-label="' + esc((isUpload ? "Reveal " : "Show original ") + name) + '"')
+          : '') + '</li>').join("") +
         pending.map((row, index) => {
           const conflict = op.stage === "conflict" && index === 0;
           return '<li' + (conflict ? ' class="hc-transfer-conflict"' : '') + '><span>' + esc(row.name) + '</span><strong>' +
@@ -2194,6 +2207,14 @@
         }).join("") + '</ul>';
       if (op.stage === "conflict") content += '<h3>Replace ' + esc(label + op.files[op.index].name) +
         '?</h3><p>Replace overwrites this file. Skip keeps the existing copy.</p>';
+      if (op.stage === "done" && op.stop && pending.length)
+        content += '<p>Stopped after ' + op.index + ' of ' + (isUpload ? op.files.length : op.items.length) +
+          '. Completed files have been kept.</p>';
+      if (op.stage === "done" && op.store === "library" &&
+          op.results.some(([, outcome]) => outcome === "Saved" || outcome === "Moved")) {
+        content += '<p class="hc-transfer-info">Local read-only copy · Publication awaiting verification</p>';
+        buttons = fileButton("Check publication in Agents", "publication") + buttons;
+      }
     }
     if (op.message) content += '<p role="alert">' + esc(op.message) + '</p>';
     if (op.recovery) buttons = fileButton("Review recovery in Agents", "recovery") + buttons;
@@ -2209,7 +2230,7 @@
     panel.scrollTop = scroll;
     if (focused) [...panel.querySelectorAll("[data-fs]")].find(button =>
       button.dataset.fs === focused.fs && button.dataset.folder === focused.folder &&
-      button.dataset.original === focused.original)?.focus({ preventScroll: true });
+      button.dataset.file === focused.file)?.focus({ preventScroll: true });
   }
 
   function drawFileRows(focusPath) {
@@ -2339,7 +2360,8 @@
         }
         renderFileBrowser();
       }
-      if (kind === "original") void revealOriginal(action.dataset.original);
+      if (kind === "reveal") void revealTransferFile(action.dataset.file);
+      if (kind === "publication") void move(1, 0, "cloud");
       if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {
         const op = fileOperation;

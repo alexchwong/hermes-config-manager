@@ -1,3 +1,4 @@
+import base64
 import errno
 import json
 import os
@@ -11,6 +12,25 @@ from hcm import inventory, models, vendor, versions
 
 
 class VersionTest(unittest.TestCase):
+    @patch("hcm.versions.platform.machine", return_value="x86_64")
+    @patch("hcm.versions.fetch")
+    def test_linux_desktop_discovery_requires_release_and_feed_to_agree(self, fetch, machine):
+        path = "/releases/tag/rc.2-v3.7.1/HermesBundled-3.7.1-linux-x86_64.AppImage"
+        digest = base64.b64encode(bytes(64)).decode("ascii")
+        release = json.dumps({"tag_name": "v3.7.1", "draft": False, "prerelease": False,
+                              "body": f"[Download](https://{versions.HERMES_ASSETS}{path})"})
+        feed = f"version: 3.7.1\nfiles:\n- url: {path}\n  sha512: {digest}\n  size: 40\npath: {path}\nsha512: {digest}\n"
+        fetch.side_effect = [release, feed]
+        self.assertEqual(versions.linux_desktop_release(), {
+            "version": "3.7.1", "architecture": "x86_64", "size": 40, "sha512": digest,
+            "url": f"https://{versions.HERMES_ASSETS}{path}",
+        })
+        for different in (feed.replace("rc.2", "rc.3"), feed.replace("version: 3.7.1", "version: 3.7.0"),
+                          feed.replace("size: 40", "size: 0")):
+            fetch.side_effect = [release, different]
+            with self.assertRaises(ValueError):
+                versions.linux_desktop_release()
+
     def test_stamp_and_legacy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -43,6 +43,22 @@ class DesktopEnvironmentTest(unittest.TestCase):
                     managed_desktop_environment(directory, role, port, token, {})
 
 class LocalModelAuthorityTest(unittest.TestCase):
+    def test_paused_writer_review_is_bound_to_the_observed_process(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from hcm.managed_service import paused_writer_reference
+
+        writer = {"Id": "reviewed", "State": {"Running": True, "Paused": True, "Pid": 100, "StartedAt": "first"}}
+        guard = SimpleNamespace(expected={"roles": {"local": "reviewed"}, "image": "pinned"},
+                                runtime=SimpleNamespace(role=Mock(return_value=writer)))
+        binding = {"role": "local", "enabled": True}
+        reference = paused_writer_reference(guard, binding, "local")
+        self.assertTrue(reference)
+        writer["State"]["StartedAt"] = "next"
+        self.assertNotEqual(paused_writer_reference(guard, binding, "local"), reference)
+        writer["State"]["Paused"] = False
+        self.assertIsNone(paused_writer_reference(guard, binding, "local"))
+
     def test_managed_cloud_binding_refused_before_runtime_access(self):
         from hcm.managed_service import select_model
         from hcm.privilege import managed_plan

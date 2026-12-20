@@ -1,4 +1,5 @@
 """Explicit release checks and verified, side-by-side AppImage downloads."""
+import base64
 import errno
 import grp
 import hashlib
@@ -13,6 +14,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from urllib.parse import urljoin
 
 from hcm.confinement import private_text
 
@@ -20,6 +22,8 @@ from hcm.confinement import private_text
 RELEASE = r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}"
 BUILD = RELEASE + r"(?:-[0-9]{1,9})?"
 STUDIO_HOST = "installers.lmstudio.ai"
+HERMES_ASSETS = "hermes-assets.nousresearch.com"
+HERMES_RELEASE_PATH = "/repos/NousResearch/hermes-agent/releases/latest"
 
 
 def hermes_version(checkout):
@@ -78,16 +82,60 @@ def llmster_release(text):
     return None
 
 
+def official_hermes_release():
+    data = json.loads(fetch("api.github.com", HERMES_RELEASE_PATH))
+    if isinstance(data, dict) and data.get("prerelease") is False and data.get("draft") is False:
+        match = re.fullmatch(rf"v?({RELEASE})", str(data.get("tag_name")))
+        if match:
+            return data, match[1]
+    return None, None
+
+
+def linux_desktop_package(release, version, arch, feed_url, metadata):
+    """Read the bounded, single-artifact subset of the official Linux feed."""
+    failure = "The official Linux feed does not identify one matching Desktop package."
+    filename = f"HermesBundled-{version}-linux-{arch}.AppImage"
+    if not isinstance(release.get("body"), str):
+        raise ValueError(failure)
+    links = set(re.findall(
+        rf"https://{re.escape(HERMES_ASSETS)}/releases/tag/[A-Za-z0-9_.-]+/{re.escape(filename)}(?=\))",
+        release["body"],
+    ))
+    if len(links) != 1:
+        raise ValueError(failure)
+    package = links.pop()
+    versions = re.findall(r"(?m)^version: ([0-9.]+)$", metadata)
+    paths = re.findall(r"(?m)^path: (\S+)$", metadata)
+    files = re.findall(r"(?m)^- url: (\S+)\n {2}sha512: ([A-Za-z0-9+/=]+)\n {2}size: ([0-9]{1,10})$", metadata)
+    digests = re.findall(r"(?m)^sha512: ([A-Za-z0-9+/=]+)$", metadata)
+    if len(files) != 1 or versions != [version] or len(re.findall(r"(?m)^- ", metadata)) != 1:
+        raise ValueError(failure)
+    url, digest, size = files[0]
+    if (paths != [url] or digests != [digest] or urljoin(feed_url, url) != package
+            or len(base64.b64decode(digest, validate=True)) != 64 or not 0 < int(size) <= 2 * 1024**3):
+        raise ValueError(failure)
+    return {"version": version, "architecture": arch, "url": package, "sha512": digest, "size": int(size)}
+
+
+def linux_desktop_release():
+    arch = {"x86_64": "x86_64", "aarch64": "arm64"}.get(platform.machine())
+    if not arch:
+        raise ValueError("The upstream Linux Desktop is unavailable for this architecture.")
+    release, version = official_hermes_release()
+    if release is None:
+        raise ValueError("The official stable Hermes release is unavailable.")
+    feed_path = "/releases/linux/stable/stable-linux" + ("-arm64" if arch == "arm64" else "") + ".yml"
+    return linux_desktop_package(release, version, arch, "https://" + HERMES_ASSETS + feed_path,
+                                 fetch(HERMES_ASSETS, feed_path).replace("\r\n", "\n"))
+
+
 def latest(app):
     if app == "studio":
         return studio_release()[0]
     elif app == "llm":
         return llmster_release(fetch("lmstudio.ai", "/install.sh"))
     elif app == "hermes":
-        data = json.loads(fetch("api.github.com", "/repos/NousResearch/hermes-agent/releases/latest"))
-        if isinstance(data, dict) and data.get("prerelease") is False and data.get("draft") is False:
-            match = re.fullmatch(rf"v?({RELEASE})", str(data.get("tag_name")))
-            return match[1] if match else None
+        return official_hermes_release()[1]
     return None
 
 

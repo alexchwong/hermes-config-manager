@@ -104,7 +104,12 @@ def exercise(page, address, stored_name=None):
             page.get_by_role("button", name="Move to…", exact=True).click()
             picker = page.get_by_role("group", name="Destination folders")
             picker.get_by_role("button", name="Archive", exact=True).press("Enter")
-            page.get_by_role("button", name="Move here", exact=True).press("Enter")
+            commit = page.get_by_role("button", name="Move here", exact=True)
+            expect(commit).to_be_enabled(timeout=30000)
+            with page.expect_response(lambda response: "/api/files/move?" in response.url) as result:
+                commit.press("Enter")
+            assert result.value.ok, result.value.json()
+            assert result.value.json()["results"][0]["outcome"] == "moved", result.value.json()
             expect(page.get_by_text(moved_name + " · Moved", exact=True)).to_be_visible()
             page.get_by_role("button", name="Close", exact=True).click()
         missing = url._replace(path="/api/files/preview",

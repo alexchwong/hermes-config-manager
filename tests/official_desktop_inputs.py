@@ -9,8 +9,7 @@ from pathlib import Path
 import platform
 import re
 import urllib.request
-from urllib.parse import urljoin, urlsplit
-
+from urllib.parse import urlsplit
 
 ASSETS = "hermes-assets.nousresearch.com"
 API = "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest"
@@ -31,21 +30,12 @@ def request(url, method="GET"):
     return opener.open(urllib.request.Request(url, method=method, headers=headers), timeout=45)
 
 
-def verify_linux(package, version, feed_url, metadata, output):
-    import yaml
-
-    document = yaml.safe_load(metadata)
-    assert document["version"] == version.removeprefix("v"), "The stable feed and release versions differ."
-    filename = urlsplit(package).path.rsplit("/", 1)[1]
-    files = [entry for entry in document["files"]
-             if entry["url"] == filename or urljoin(feed_url, entry["url"]) == package]
-    assert len(files) == 1, "The stable feed did not identify one official package."
-    expected_digest = base64.b64decode(files[0]["sha512"], validate=True)
-    expected_size = files[0]["size"]
-    assert len(expected_digest) == 64 and type(expected_size) is int and 0 < expected_size <= 2 * 1024**3
+def verify_linux(package, output):
+    expected_digest = base64.b64decode(package["sha512"], validate=True)
+    expected_size = package["size"]
     digest = hashlib.sha512()
     size = 0
-    with output.open("xb") as staged, request(package) as response:
+    with output.open("xb") as staged, request(package["url"]) as response:
         while chunk := response.read(1 << 20):
             size += len(chunk)
             if size > expected_size:
@@ -81,17 +71,18 @@ def main():
     package = candidates.pop()
     print(f"Official release {release['tag_name']} on {system} {platform.machine()}", flush=True)
     if system == "Linux":
+        from hcm.versions import linux_desktop_package
+
         feed = "stable-linux-arm64.yml" if arm else "stable-linux.yml"
         feed_url = f"https://{ASSETS}/releases/linux/stable/{feed}"
         with request(feed_url) as response:
             metadata = response.read(1 << 20).decode()
-        filename = urlsplit(package).path.rsplit("/", 1)[1]
-        if filename not in metadata or not re.search(r"(?m)^\s*sha512:\s*\S+\s*$", metadata):
-            raise ValueError("The official stable feed did not include the package name and SHA-512 metadata.")
+        verified = linux_desktop_package(release, release["tag_name"].removeprefix("v"),
+                                        "arm64" if arm else "x86_64", feed_url, metadata)
         print("Official Linux release metadata available", flush=True)
         if args.verify_linux:
             try:
-                verify_linux(package, release["tag_name"], feed_url, metadata, args.verify_linux)
+                verify_linux(verified, args.verify_linux)
             except Exception:
                 args.verify_linux.unlink(missing_ok=True)
                 raise

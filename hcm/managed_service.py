@@ -644,7 +644,17 @@ def model_reference(boundary, binding):
     return managed_guard.reference([boundary, selection])
 
 
-def select_model(reference, role=None, source=None, pid=None, port=None, digest=None):
+def paused_writer_reference(guard, binding, role):
+    writer = guard.runtime.role(role, guard.expected["image"])
+    state = writer["State"]
+    if (writer["Id"] == guard.expected["roles"][role] and state["Running"] and state["Paused"]
+            and type(state["Pid"]) is int and state["Pid"] > 1 and state["StartedAt"]):
+        return managed_guard.reference([model_reference(guard.expected, binding),
+                                        role, writer["Id"], state["Pid"], state["StartedAt"]])
+    return None
+
+
+def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *, recover_writer=False):
     if source is not None and role != "local":
         raise PermissionError("LM Studio and llmster are reserved for Local Hermes. Remove any former Cloud binding in Agents.")
     config = owner_configuration()
@@ -656,13 +666,17 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
-        if guard.blocked or pending_maintenance() or model_reference(guard.expected, prior) != reference:
+        if guard.blocked or pending_maintenance():
             raise PermissionError("Review the current installation before changing the route.")
         if managed_guard.inventory(runtime, installed_files()) != guard.expected:
             guard.trip()
             raise PermissionError("The managed installation changed. Refresh Agents, check the current selection and approve a new plan.")
         if source is None and (not prior or not prior["enabled"] or prior["role"] != role):
             raise ValueError("There is no configured model route to stop. Refresh Models or stop an independent server through its own controls.")
+        expected = (paused_writer_reference(guard, prior, role) if recover_writer
+                    else model_reference(guard.expected, prior))
+        if expected is None or expected != reference:
+            raise PermissionError("The reviewed route or paused process changed. Refresh Agents and review the current affected environment.")
         pairing = None
         if source is not None:
             if prior and prior["enabled"] and prior["role"] != role:
@@ -701,6 +715,11 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
 
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         guard.check()
+        if recover_writer:
+            stopped = runtime.role(role, guard.expected["image"])
+            if (stopped["Id"] != guard.expected["roles"][role]
+                    or stopped["State"]["Running"] or stopped["State"]["Paused"]):
+                raise PermissionError("The original writer could not be verified stopped. Preserve the files and seek administrator recovery in Agents.")
         path = policy_paths()[role]
         original_policy = path.read_bytes()
         profiles = runtime.profiles(managed_runtime.verify_daemon(config["owner"]), role)
@@ -925,12 +944,14 @@ def serve():
             profiles, reference = dispatch_target(runtime, root, role, guard.expected)
             if sorted(profiles) != row["profiles"]:
                 raise PermissionError("Profiles changed during the scan. Refresh Agents, check the current selection and approve a new plan.")
-            if role == model.role:
+            if role == model.role and binding and binding["enabled"]:
                 row["reason"] = model.reason
-                row["modelReady"] = model.approval is not None
+                row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
                 row["modelConfigured"] = True
                 row["modelSource"] = binding["source"]
                 row["model"] = binding["evidence"]["model"]
+                if row["paused"]:
+                    row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
             if role == "cloud" and binding and binding["role"] == "cloud" and binding["enabled"]:
                 row["modelConfigured"] = True
                 row["reason"] = "Cloud startup is blocked by a former LM Studio or llmster binding. Review model stop to revoke it."
@@ -1022,7 +1043,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "rollback",
-                                              "model-bind", "model-stop"))
+                                              "model-bind", "model-stop", "recover-writer"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
     parser.add_argument("--profiles")
@@ -1082,8 +1103,8 @@ def main():
             if source == "lmstudio" and not digest:
                 digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()
             select_model(str(args.owner_state), args.environment, source, pid, port, digest)
-        elif args.operation == "model-stop" and args.owner_state and args.environment:
-            select_model(str(args.owner_state), args.environment)
+        elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:
+            select_model(str(args.owner_state), args.environment, recover_writer=args.operation == "recover-writer")
         elif args.operation == "serve" and args.owner_state is None:
             serve()
         else:

@@ -172,8 +172,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Linux Desktop")
             assert "/home/dev/legacy-linux/Hermes" in p.locator(".hc-detail").inner_text()
             click("Windows Desktop")
-            click("Windows setup")
-            p.get_by_text("Download and run the Windows Desktop installer on the Windows host.", exact=True).wait_for()
+            expect(p.get_by_role("button", name="Windows setup", exact=True)).to_have_count(0)
+            expect(p.get_by_role("button", name="Review managed setup", exact=True)).to_be_visible()
             assert len(actions) == count
             select("LM Studio & llmster")
             click("llmster (WSL)")

@@ -333,7 +333,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
 
-    if operation in {"model-bind", "model-stop"}:
+    if operation in {"model-bind", "model-stop", "recover-writer"}:
         if operation == "model-bind" and environment != "local":
             raise ValueError("LM Studio and llmster are reserved for Local Hermes.")
         if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
@@ -342,6 +342,13 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
         connect = operation == "model-bind"
+        if operation == "recover-writer":
+            effect = f"Stop the reviewed paused writer for {environment.title()} Hermes and clear its model approval."
+            return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                    "nonce": nonce, "reference": reference, "environment": environment,
+                    "target": environment.title() + " Hermes",
+                    "settings": ["Keep the files and completed transfers. Review model access again before starting Hermes."],
+                    "warnings": ["Active sessions in the affected environment will end."]}
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
         settings = ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else []
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,

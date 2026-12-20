@@ -15,7 +15,9 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hcm import managed_guard, managed_runtime
-from hcm.managed_service import CODE, MODEL_ROUTE, SERVICE, STATE, model_reference
+from hcm.managed_service import (
+    CODE, MODEL_ROUTE, SERVICE, STATE, installed_files, model_reference, owner_configuration, paused_writer_reference,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vendor_api_fixture import MODEL, TOKEN, VENDOR
@@ -109,6 +111,26 @@ socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2)
     assert result.returncode
 
 
+def review_paused_writer(owner, identity):
+    installed = owner_configuration()
+    guard = managed_guard.Guard(managed_runtime.ManagedDocker(owner.pw_uid, installed["installation"]),
+                                STATE, installed_files())
+    record = managed_guard.private_record(MODEL_ROUTE)
+    managed_runtime.run_engine("pause", identity)
+    reviewed = paused_writer_reference(guard, record, "local")
+    assert reviewed
+    stale = subprocess.run(command(owner, "recover-writer", "0" * 64, "--environment", "local"),
+                           timeout=30, capture_output=True)
+    assert stale.returncode and managed_runtime.inspect("container", identity)["State"]["Paused"]
+    subprocess.run(command(owner, "recover-writer", reviewed, "--environment", "local"),
+                   timeout=220, check=True)
+    state = managed_runtime.inspect("container", identity)["State"]
+    assert not state["Running"] and not state["Paused"]
+    assert managed_guard.private_record(MODEL_ROUTE)["enabled"] is False
+    subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True)
+    print("PASS approved Local writer recovery refused stale review and stopped the exact paused process")
+
+
 def exercise(owner, identity, source, desktop=False):
     home = Path(owner.pw_dir)
     target = home / (".lmstudio/bin/llmster" if source == "llmster" else "lm-studio")
@@ -145,6 +167,10 @@ def exercise(owner, identity, source, desktop=False):
                 subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
                                check=True, timeout=220)
             print(f"PASS installed service protected {source} generation and stopped on model drift", flush=True)
+            if source == "lmstudio":
+                settings.write_text("2048")
+                binding(owner, source, port, pid, target)
+                review_paused_writer(owner, identity)
         finally:
             process.terminate()
 

@@ -42,8 +42,8 @@ jobs:
               fi
             done
           '
-      - name: Check official release and package availability
-        if: always()
+      - name: Check official Windows release and package availability
+        if: runner.os == 'Windows' && !cancelled()
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: python tests/official_desktop_inputs.py
@@ -51,10 +51,7 @@ jobs:
         if: runner.os == 'Linux' && !cancelled()
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
-        run: |
-          python -m venv "$RUNNER_TEMP/hcm-release-probe"
-          "$RUNNER_TEMP/hcm-release-probe/bin/pip" install 'PyYAML==6.0.3'
-          "$RUNNER_TEMP/hcm-release-probe/bin/python" tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/Hermes.AppImage"
+        run: PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/Hermes.AppImage"
       - name: Exercise the pinned gateway's own HTTP listener
         if: runner.os == 'Linux' && !cancelled()
         run: |
