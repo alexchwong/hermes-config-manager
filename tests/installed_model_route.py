@@ -217,8 +217,10 @@ else:
     command = ("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", fixture)
     managed_runtime.run_engine(*command, "prepare")
     start = time.time_ns()
+    # Four listings and three move requests share this outer process timeout.
+    # Allow each socket its existing 30 seconds. Keep the per-pause limit independent.
     report = subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", script, str(state)],
-                                      timeout=60, cwd=candidate_source(), text=True).strip()
+                                      timeout=7 * 30, cwd=candidate_source(), text=True).strip()
     end = time.time_ns()
     events = managed_runtime.run_engine("events", "--since", str(start // 10**9 - 1), "--until", str(end // 10**9 + 1),
         "--filter", f"container={identity}", "--filter", "event=pause", "--filter", "event=unpause", "--format", "{{json .}}")

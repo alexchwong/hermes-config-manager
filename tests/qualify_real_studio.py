@@ -93,7 +93,11 @@ def verify_hcm_route(token, source="lmstudio", model=MODEL):
 def create_token(page):
     try:
         control(page, r"^(?:Model Server|Developer(?: Mode)?)$").click(timeout=30_000)
-        control(page, r"^(?:Local )?Server Settings$").click(timeout=15_000)
+        settings = control(page, r"^(?:Local )?Server Settings$")
+        # The Windows first-run tip covers Server Settings after opening Model Server.
+        if os.name == "nt":
+            page.keyboard.press("Escape")
+        settings.click(timeout=15_000)
         label = page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first
         label.wait_for(timeout=15_000)
         row = label.locator("xpath=ancestor::*[descendant::*[@role='switch']][1]")
