@@ -410,6 +410,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           mkdir C:\hcm-session
           icacls C:\hcm-client /grant '*S-1-15-2-1:(OI)(CI)RX'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Expose only the staged tree as a drive root. Never change host drive permissions.
+          subst R: C:\hcm-client
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = Get-Content C:\hcm-client\entry.txt -Raw
+          $mapped = $exe.Replace('C:\hcm-client\', 'R:\')
+          if ($mapped -eq $exe -or !(Test-Path -LiteralPath $mapped)) { throw 'Invalid staged executable' }
+          [IO.File]::WriteAllText('C:\hcm-client\entry.txt', $mapped)
       - name: Prepare a disposable WSL2 network
         run: |
           wsl.exe --set-default-version 2

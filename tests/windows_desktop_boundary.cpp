@@ -107,6 +107,16 @@ int wmain(int argc, wchar_t** argv) {
         std::wifstream manifest(L"C:\\hcm-client\\entry.txt");
         std::wstring executable;
         if (std::getline(manifest, executable)) {
+            // Node realpathSync walks from the drive root, even for readable files.
+            for (const auto* root : {L"C:\\", L"R:\\"}) {
+                HANDLE directory = CreateFileW(root, FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                DWORD error = directory == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+                printf("Restricted drive metadata %lc: %lu\n", root[0], error);
+                if (!error) CloseHandle(directory);
+                if (*root == L'R') check(!error, "read isolated application root");
+            }
             auto archive = executable.substr(0, executable.find_last_of(L"\\")) + L"\\resources\\app.asar";
             HANDLE app = CreateFileW(archive.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
             check(app != INVALID_HANDLE_VALUE, "confined package archive read");
