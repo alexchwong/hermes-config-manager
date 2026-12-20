@@ -794,7 +794,7 @@
           ["Protected service", esc(data.managedInstallation || (data.managedServiceInstalled ? "Installed" : "Missing"))],
           ["Hermes Agent", esc(observed.agentVersion || "Unknown")], ["HCM", esc(data.appVersion || "Unknown")]) +
         (data.hcmRestartRequired ? msg("Relaunch HCM to finish the package update.") : "") +
-        actions(primary("Versions and updates", go(1, 0, "cloud"), "sliders"),
+        actions(primary("Versions and updates", go(1, 2, "cloud"), "sliders"),
           !data.hcmRestartRequired ? btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update") : "",
           btn("Checks", go(3), "shield"));
     }
@@ -1292,7 +1292,7 @@
 
   function agentsHome(evidence) {
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
-    const manage = btn("Manage", () => choose("cloud"), "sliders", "hc-link");
+    const manage = btn("Manage", go(1, 0, "cloud"), "sliders", "hc-link");
     if (evidence.error && data.managedServiceInstalled && !data.managedRetained) {
       return split("<h1>Agents</h1>", manage, "hc-head") + section(
         heading("Protected service status is unavailable", "Rescan before launching or review the existing installation in Manage.") +
@@ -1383,8 +1383,8 @@
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
           local ? btn("Model settings", go(2), "sliders", "hc-link") : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
-        (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", () => {
-          choose("cloud");
+        (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", async () => {
+          await move(1, 3, "cloud");
           view.querySelector('[data-restore-points] button')?.focus();
         }, "shield", "hc-link") : "") + "</section>";
     });
@@ -1444,29 +1444,16 @@
         delete detailCache[sectionRoute()];
         await move(1, 0, role);
       }, "stop"), btn("Cancel", () => { stopReview = null; render(); }))) : "";
-    return [
-      list(rows.join("")) + actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "lock"),
-        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")) +
-        section(heading("Components and recovery", "Review changes through the existing component controls.") +
-          actions(btn("Managed components", go(0, 0, "managed"), "shield"),
-            btn("Independent Hermes", go(0, 0, "hermes"), "box"),
-            btn("Docker and sandbox", go(0, 0, "docker"), "box"),
-            btn("Model settings", go(2), "sliders"), btn("Support tools", go(0, 1), "wrench"),
-            btn("Checks and recovery", go(3), "shield"))),
-      switching + stopping + back("Agents", () => choose("", false)) +
-        title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
-        '<div class="hc-mobile">' +
-        actions(btn(selected[0] === "cloud" ? "Manage Local Hermes" : "Manage Cloud Hermes",
-          () => choose(selected[0] === "cloud" ? "local" : "cloud"), "sliders")) + "</div>" +
+    const sessionPanel =
         (record ? section(info(
           ["Gateway", record.paused ? "Paused" : record.gatewayReady ? "Verified" : record.running === false ? "Stopped" : "Unverified"],
           ["Desktop", record.desktopConnected ? "Connected" : "No verified connection"],
           ["Kanban dispatch", record.dispatch?.length ? record.dispatch.length + " selected" :
             Array.isArray(record.dispatch) ? "Off" : "Unverified"])) : "") +
         (!data.managedDesktop ? actions(reviewBtn("Review Desktop installation", "desktop", {}, "download")) : "") +
-        section(msg(record?.paused
+        (record?.paused || record?.reason || !record ? section(msg(record?.paused
           ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
-          : record?.reason || "The protected system service is unavailable. Check setup and interrupted maintenance in Agents.")) +
+          : record?.reason || "The protected service is unavailable. Open Backup and recovery to review this installation.")) : "") +
         (record?.stopReference && !record.paused ? actions(...[false, true].map(restart => btn(
           (restart ? "Restart " : "Stop ") + selected[1], () => {
           stopReview = { role: selected[0], reference: record.stopReference, restart };
@@ -1490,6 +1477,12 @@
           (!evidence.modelEnvironment || evidence.modelEnvironment === "local") && !evidence.incident && data.managedDesktop &&
           !evidence.environments.some(item => item.environment === "cloud" && item.running)
           ? actions(primary("Review Local launch", () => reviewLocalLaunch(evidence), "shield")) : "") +
+        (selected[0] === "cloud" && record?.providerReference
+          ? actions(reviewBtn("Open Cloud provider CLI", "managed", {
+            operation: "cloud-provider", environment: "cloud", reference: record.providerReference,
+          }, "terminal")) : "");
+    const accessPanel =
+        heading("Profiles and access", "Choose an authorised profile in the selected environment.") +
         section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +
         section(desc("Owner credentials and administrator access can override ordinary access controls. Windows owners retain control of WSL. Local can act on misleading material published to the Library.")) +
         (evidence.folderIssue ? msg("A profile folder requires review. Its original files were preserved.", "note") : "") +
@@ -1512,7 +1505,9 @@
           actions(reviewBtn("Review " + selected[1] + " dispatch", "managed", () => ({
             operation: "dispatch", reference: record.dispatchReference, environment: selected[0],
             profiles: record.profiles.filter((_, index) => checked("dispatch" + index)),
-          }), "shield"))) : "") +
+          }), "shield"))) : "");
+    const versionsPanel =
+        heading("Versions and updates", "Review each installed component separately.") +
         (evidence.image ? section(
           heading("Hermes Agent", "Version information only. The managed image remains at its approved identity.") +
           info(["Installed", esc(managedAgentRelease?.installed || evidence.agentVersion || "Unknown")],
@@ -1522,6 +1517,15 @@
             managedAgentRelease = await api("versions/check", { app: "managed-agent" });
             render();
           }, "scan"))) : "") +
+        actions(
+          evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "") +
+        actions(evidence.reference && evidence.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: evidence.reference }, "shield") : "") +
+        actions(evidence.reference ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "") +
+        actions(btn("Review Desktop versions", go(0, 0, "desktop"), "monitor"),
+          btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update"),
+          btn("Model updates", go(0, 0, "llm"), "sliders"));
+    const recoveryPanel =
+        heading("Backup and recovery", "Review protected storage and interrupted work.") +
         (evidence.backups?.length ? `<div class="hc-section" data-restore-points>` + (
           heading("Restore a private backup", "Review the backup before replacing both environments.") +
           evidence.backups.map(entry => actions(reviewBtn(
@@ -1533,13 +1537,30 @@
           !evidence.reference && data.managedServiceInstalled ? reviewBtn("Review compatible service repair", "managed", { operation: "repair-service" }, "shield") : "",
           data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") : "",
           data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") : "",
-          evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "",
-          evidence.reference && evidence.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: evidence.reference }, "shield") : "",
-          evidence.reference ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "",
           evidence.incident ? reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield") : "",
           evidence.reference ? reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "shield") : "",
           evidence.reference ? reviewBtn("Review removal", "managed", { operation: "remove-managed", reference: evidence.reference }, "remove") : "",
-          btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan")),
+          btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan"));
+
+    const manageTabs = ["Gateway and CLI", "Profiles and access", "Versions and updates", "Backup and recovery"];
+    const manageNav = '<div class="hc-segment" role="group" aria-label="Managed Hermes sections">' +
+      manageTabs.map((label, index) => btn(label, go(1, index, selected[0]), "", "",
+        `aria-pressed="${group === index}"`)).join("") + '</div>';
+    return [
+      list(rows.join("")) + actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "lock"),
+        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")) +
+        section(heading("Components and recovery", "Review changes through the existing component controls.") +
+          actions(btn("Managed components", go(0, 0, "managed"), "shield"),
+            btn("Independent Hermes", go(0, 0, "hermes"), "box"),
+            btn("Docker and sandbox", go(0, 0, "docker"), "box"),
+            btn("Model settings", go(2), "sliders"), btn("Support tools", go(0, 1), "wrench"),
+            btn("Checks and recovery", go(3), "shield"))),
+      switching + stopping + back("Agents", () => choose("", false)) +
+        title(selected[0] === "cloud" ? "cloud" : "lock", "accent", selected[1], selected[2]) +
+        '<div class="hc-mobile">' +
+        actions(btn(selected[0] === "cloud" ? "Manage Local Hermes" : "Manage Cloud Hermes",
+          () => choose(selected[0] === "cloud" ? "local" : "cloud"), "sliders")) + "</div>" +
+        manageNav + [sessionPanel, accessPanel, versionsPanel, recoveryPanel][group],
     ];
   }
   const findings = (entries) =>
@@ -1847,7 +1868,8 @@
             reference: modelReference,
           }, "shield") : btn("Open Agents", go(1), "people"), btn("Check again", scan, "scan")) +
           fold("Setup instructions", authInstructions))
-        : fold("API authentication", authInstructions)) + inferenceObservations();
+        : fold("API authentication", authInstructions)) +
+        fold("Processes and service units", inferenceObservations());
     }
     if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (windowsModel) {
@@ -2107,7 +2129,7 @@
             environment: paused.environment, reference: paused.pausedWriterReference }, "shield"));
       } else if (!verified && data.managedServiceInstalled) {
         right += msg("The protected service could not be verified. Review its status before starting Hermes.", "note") +
-          actions(btn("Review service in Agents", go(1, 0, "cloud"), "shield"));
+          actions(btn("Review service in Agents", go(1, 3, "cloud"), "shield"));
       }
       right += section(info(["Cloud gateway", state("cloud")], ["Local gateway", state("local")],
         ["Local Safe", verified ? "Cloud mount denied" : "Unverified"],
@@ -2133,6 +2155,8 @@
     const left = list(
       item("backups", "Private backups", "Review before removing", "archive", "blue", String(backups.length)) +
         item("copies", "Hermes recovery", "Restore an installation", "folder", "accent", String(copies.length)),
+    ) + actions(
+      btn("Protected backup and recovery", go(1, 3, "cloud"), "shield"),
     );
     if (focus === "copies")
       return [
