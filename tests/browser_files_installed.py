@@ -108,11 +108,14 @@ def exercise(page, address, stored_name=None):
         assert result.value.status == 200, result.value.status
         page.get_by_role("button", name="Close", exact=True).click()
 
-    def check(heading):
+    def check(store, heading):
         back = page.get_by_role("button", name="Back to explorer", exact=True)
         if back.is_visible():
             back.click()
-        with page.expect_response(lambda response: "/api/files/preview?" in response.url) as result:
+        # Switching stores can also preview its previously selected, moved file.
+        expected = url._replace(path="/api/files/preview", fragment="",
+                                query=urlencode({"store": store, "path": name})).geturl()
+        with page.expect_response(expected) as result:
             preview.click()
         assert result.value.status == 200, result.value.status
         assert result.value.json()["markdown"] == f"# {heading}\n"
@@ -152,16 +155,16 @@ def exercise(page, address, stored_name=None):
         page.get_by_role("button", name=label, exact=True).click()
         if stored_name is None:
             put(f"{label} original", "Confirm upload")
-            check(f"{label} original")
+            check(store, f"{label} original")
             interrupt_upload(url, store, name)
-            check(f"{label} original")
+            check(store, f"{label} original")
             put(f"{label} replacement", "Replace")
-        check(f"{label} replacement")
+        check(store, f"{label} replacement")
         exercise_move(label)
         print(f"PASS {label} bytes through installed service", flush=True)
 
     page.get_by_role("button", name="Cloud Library", exact=True).click()
-    check("Cloud Library replacement")
+    check("library", "Cloud Library replacement")
     if stored_name:
         print("PASS installed File Browser: stored bytes in both stores survived maintenance")
     else:

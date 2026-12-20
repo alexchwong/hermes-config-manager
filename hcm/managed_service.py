@@ -135,6 +135,7 @@ def install(owner_state, *, reinstall=False):
     if any(part in {"..", "."} for part in relative) or owner_state.resolve(strict=True) != owner_state:
         raise PermissionError("The owner state directory is not canonical. Verify the private HCM directory is owned by the original user, mode 700 and inside their Linux home without links.")
     managed_runtime.verify_daemon(account.pw_uid)
+    print("Docker Engine verified. Checking protected installation records.", flush=True)
     if not UNIT_PATH.parent.is_dir() or STATE.parent.resolve(strict=True) != STATE.parent:
         raise PermissionError("The system service paths could not be verified. Have your administrator review existing systemd files and permissions before replacing the service.")
 
@@ -210,7 +211,9 @@ def install(owner_state, *, reinstall=False):
             policy_dir = stack.enter_context(descriptor(path, DIRECTORY))
             if not boundary.exists():
                 publish_file(policy_dir, "config.yaml", json.dumps(policy, sort_keys=True).encode(), 0o644)
+        print("Preparing the managed network, two homes and three stores.", flush=True)
         runtime.prepare(retained=bool(retained))
+        print("Managed resources prepared. Installing and verifying the protected service.", flush=True)
         package = stack.enter_context(descriptor(CODE / "hcm", DIRECTORY))
         for module in MODULES:
             source = Path(__file__).with_name(module + ".py")
@@ -233,6 +236,7 @@ def install(owner_state, *, reinstall=False):
         else:
             managed_guard.durable_record(boundary, snapshot)
     enable_protected_service()
+    print("Protected service active. Return to Agents to check Desktop and finish setup.", flush=True)
 
 
 def enable_protected_service():
@@ -1012,6 +1016,7 @@ def configure_cloud(reviewed):
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         guard.check()
         home = runtime.cloud_home()
+        print("Cloud home verified. Opening hermes model for setup only. Network access is off.", flush=True)
         terminal = os.environ.get("TERM", "dumb")
         if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", terminal):
             terminal = "dumb"
@@ -1212,8 +1217,10 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             model = proposed_model or input("Exact loaded model ID: ").strip()
             if not managed_inference.MODEL.fullmatch(model) or ".." in model:
                 raise ValueError("Enter the exact supported loaded model ID.")
-            location = "paired Windows helper" if windows else f"PID {pid}, {executable}"
-            print(f"Review {role} → {source}, {location}, 127.0.0.1:{port}, model {model}")
+            print("Reconnect Local Hermes" if reconnect else "Approve Local model access")
+            location = "Windows helper via WSL2 · pairing pending" if windows else f"PID {pid}, {executable}"
+            print(f"Server: {source} · 127.0.0.1:{port}\nProcess: {location}\nModel: {model}")
+            print("Only Local Hermes will receive access after verification. Cloud access stays blocked.")
             if input("Type the environment name to approve: ").strip() != role:
                 raise PermissionError("Model approval was cancelled. Review the server and model in Models and restart approval when ready.")
             with warnings.catch_warnings():

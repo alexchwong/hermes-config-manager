@@ -301,7 +301,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installed-desktop-chat
-          path: ${{ runner.temp }}/hcm-official-desktop.png
+          path: ${{ runner.temp }}/hcm-official-*.png
           if-no-files-found: ignore
   installed-browser-wsl:
     if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]') || contains(github.event.head_commit.message, '[qualify real WSL vendors]'))

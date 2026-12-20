@@ -186,8 +186,12 @@ print(result["status"])
                 result = subprocess.run(probe, cwd=launcher.parent, capture_output=True, timeout=20)
                 if result.returncode == 0 and result.stdout.strip() == b"connected":
                     print(f"PASS installed HCM launched the verified official Desktop through the managed {role} gateway", flush=True)
-                    if capture_path and session_display.is_file() and received is not None:
-                        exercise_chat(state, str(received) + "-desktop", Path(capture_path))
+                    if capture_path and session_display.is_file():
+                        screenshot = Path(capture_path)
+                        if role == "cloud":
+                            exercise_chat(state, None, screenshot.with_name("hcm-official-cloud.png"))
+                        elif received is not None:
+                            exercise_chat(state, str(received) + "-desktop", screenshot)
                     return
                 time.sleep(1)
             log.flush()
@@ -238,6 +242,10 @@ def exercise_chat(state, received, screenshot):
         time.sleep(1)
         xdo("key", "--clearmodifiers", "ctrl+n")
         time.sleep(2)
+        if received is None:
+            # Providerless Cloud must open, but must never receive a test prompt.
+            passed = True
+            return
         xdo("type", "--clearmodifiers", "Official Desktop synthetic marker")
         xdo("key", "--clearmodifiers", "Return")
         deadline = time.monotonic() + 50
