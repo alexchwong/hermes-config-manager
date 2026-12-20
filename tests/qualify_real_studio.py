@@ -224,8 +224,9 @@ if __name__ == "__main__":
     parser.add_argument("--headless", action="store_true")
     args = parser.parse_args()
     home = Path.home()
-    if args.headless and (home.name != "hcm-live-vendor" or (home / ".lmstudio").exists()):
-        parser.error("Use the fresh disposable hcm-live-vendor account for the headless test.")
+    if args.headless and (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+                          or os.path.lexists(home / ".lmstudio") or os.path.lexists(home / ".lmstudio-home-pointer")):
+        parser.error("Use a disposable hosted runner with a fresh vendor home for the headless test.")
     with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=args.runner_temp, ignore_cleanup_errors=True) as staged:
         directory = Path(staged)
         package = verify_package(directory)
