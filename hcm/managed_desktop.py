@@ -203,11 +203,12 @@ class Gateway:
 class Broker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, owner, key, gateway, stop, test_local, *, restart):
+    def __init__(self, path, owner, key, gateway, stop, test_local, *, restart, status):
         self.path, self.owner, self.key, self.gateway = path, owner, key, gateway
         self.stop = stop
         self.test_local = test_local
         self.restart = restart
+        self.status = status
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(str(path), Handler)
         path.chmod(0o666)
@@ -267,12 +268,7 @@ class Handler(BaseRequestHandler):
                 reply(self.request, {"status": "verified"})
                 return
             if request["operation"] == "status" and token_matches(request["key"], self.server.key):
-                try:
-                    gateway = self.server.gateway(role, start=False)
-                except PermissionError:
-                    reply(self.request, {"status": "waiting"})
-                else:
-                    reply(self.request, {"status": gateway.client_status()})
+                reply(self.request, {"status": self.server.status(role)})
                 return
             if request["operation"] != "connect":
                 raise PermissionError("Desktop authorisation is required. Start Desktop from HCM and approve the new connection.")

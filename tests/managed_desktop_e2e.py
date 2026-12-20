@@ -1,8 +1,6 @@
 """Launch a disposable native client through the actual managed Desktop edge."""
 import os
 from pathlib import Path
-import base64
-import json
 import shutil
 import signal
 import subprocess
@@ -127,18 +125,26 @@ def exercise_official(owner, state, root, launcher, role, received):
     # feed on the runner. Exercise the actual packaged launch CLI and its second
     # verification. The deterministic control above remains useful on WSLg.
     package = Path(os.environ["HCM_TEST_OFFICIAL_DESKTOP"])
-    release = json.loads(Path(os.environ["HCM_TEST_OFFICIAL_METADATA"]).read_text())
-    cache = state / "desktop-packages"
-    cache.mkdir(mode=0o700)
-    os.chown(cache, owner.pw_uid, owner.pw_gid)
-    path = cache / (base64.b64decode(release["sha512"], validate=True).hex() + ".AppImage")
-    shutil.copyfile(package, path)
-    path.chmod(0o500)
-    os.chown(path, owner.pw_uid, owner.pw_gid)
-    receipt = cache / "current.json"
-    receipt.write_text(json.dumps(release))
-    receipt.chmod(0o600)
-    os.chown(receipt, owner.pw_uid, owner.pw_gid)
+    local_copy = root / "official.AppImage"
+    release = root / "verified-release.json"
+    shutil.copyfile(package, local_copy)
+    shutil.copyfile(os.environ["HCM_TEST_OFFICIAL_METADATA"], release)
+    for path in (local_copy, release):
+        path.chmod(0o400)
+        os.chown(path, owner.pw_uid, owner.pw_gid)
+    install = '''
+import json, sys
+from pathlib import Path
+from hcm.desktop_client import install_package
+state, package, release = map(Path, sys.argv[1:])
+record = release.with_name('installation-result.json')
+install_package(state, {'source': str(package), 'release': json.loads(release.read_text())}, record)
+outcome = json.loads(record.read_text())
+assert outcome['status'] == 'verified', outcome.get('message')
+'''
+    subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", install,
+                    str(state), str(local_copy), str(release)], cwd=launcher.parent, check=True, timeout=160)
+    print("PASS ordinary owner installed the matching official package through the production installer", flush=True)
     display = (["-u", "DISPLAY", "-u", "XAUTHORITY", "WAYLAND_DISPLAY=wayland-0",
                 "XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir"] if os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1"
                else ["-u", "WAYLAND_DISPLAY", "-u", "XDG_RUNTIME_DIR"])
@@ -169,7 +175,7 @@ print(result["status"])
                 if result.returncode == 0 and result.stdout.strip() == b"connected":
                     print("PASS installed HCM launched the verified official Desktop through the managed gateway", flush=True)
                     if capture_path and session_display.is_file() and received is not None:
-                        exercise_chat(session_display, str(received) + "-desktop", Path(capture_path))
+                        exercise_chat(state, str(received) + "-desktop", Path(capture_path))
                     return
                 time.sleep(1)
             log.flush()
@@ -183,9 +189,14 @@ print(result["status"])
             process.wait(timeout=20)
 
 
-def exercise_chat(session_display, received, screenshot):
-    display, authority = session_display.read_text().splitlines()
-    environment = {**os.environ, "DISPLAY": display, "XAUTHORITY": authority}
+def exercise_chat(state, received, screenshot):
+    # The disposable test owns this display and holds the exact Xauthority
+    # location. Drive the renderer from inside Xephyr instead of its host frame.
+    authority, = state.glob("desktop-*/nested-authority")
+    display = subprocess.run(["xauth", "-f", str(authority), "list"], check=True, capture_output=True,
+                             text=True, timeout=10).stdout.split()[0].rsplit(":", 1)[1]
+    assert display.isdecimal()
+    environment = {**os.environ, "DISPLAY": ":" + display, "XAUTHORITY": str(authority)}
 
     def xdo(*args):
         return subprocess.run(["xdotool", *args], env=environment, check=True, capture_output=True, text=True, timeout=10).stdout
@@ -195,7 +206,7 @@ def exercise_chat(session_display, received, screenshot):
         screenshot.chmod(0o644)
 
     try:
-        window = xdo("search", "--onlyvisible", "--class", "Xephyr").splitlines()[-1]
+        window = xdo("search", "--onlyvisible", "--name", "Hermes").splitlines()[-1]
         xdo("windowfocus", "--sync", window)
         xdo("key", "--clearmodifiers", "ctrl+n")
         time.sleep(2)
@@ -213,3 +224,9 @@ def exercise_chat(session_display, received, screenshot):
         raise AssertionError("The official Desktop chat did not display the approved model response.")
     finally:
         capture()
+        viewed = subprocess.run(["tesseract", str(screenshot), "stdout"], capture_output=True, text=True, timeout=15)
+        content = " ".join(viewed.stdout.lower().split())
+        clues = [label for label in ("new chat", "new session", "official desktop synthetic marker", "cedar answer ready",
+                                     "connected", "disconnected", "no provider", "select a model", "ask anything", "message hermes")
+                 if label in content]
+        print("Desktop screenshot landmarks:", ", ".join(clues) or "none", flush=True)

@@ -1106,6 +1106,7 @@
 
   let managedAgentRelease;
   const desktopLaunches = new Set();
+  let desktopProblem = null;
   let switchReview = null;
   let stopReview = null;
 
@@ -1117,7 +1118,9 @@
       return;
     }
     switchReview = null;
+    desktopProblem = null;
     desktopLaunches.add(role);
+    render();
     try {
       const started = await api("managed/desktop", {
         environment: role,
@@ -1134,22 +1137,25 @@
         const { status } = await api("managed/desktop/" + role);
         if (status === "connected") {
           toast("Hermes Desktop connected to " + (role === "local" ? "Local" : "Cloud") + " Hermes.");
-          if (tab === 1) {
-            delete detailCache[sectionRoute()];
-            await loadSection();
-            render();
-          }
           return;
         }
+        if (status === "gateway-ready") setBusy("Gateway verified. Waiting for the official Desktop session…");
         if (["failed", "closed"].includes(status)) {
-          toast("Hermes Desktop closed before connecting. Check the package, display and gateway in Agents.");
-          return;
+          throw Error("Hermes Desktop closed before connecting. Check the official package and display.");
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
-      toast("The Desktop connection is still unverified. Rescan Agents before reopening it.");
+      throw Error("The Desktop connection timed out. Review the observed gateway before retrying.");
+    } catch (error) {
+      desktopProblem = { role, prior: switched ? evidence.switchFrom : null, message: error.message };
+      if (opened) toast(error.message);
     } finally {
       desktopLaunches.delete(role);
+      if (tab === 1) {
+        delete detailCache[sectionRoute()];
+        await loadSection();
+        render();
+      }
     }
   }
 
@@ -1213,8 +1219,11 @@
       const record = evidence.environments.find(item => item.environment === role) || {};
       const local = role === "local";
       const ready = !evidence.incident && !!record.actionReference;
-      const label = record.desktopConnected ? "Show session" : (record.running ? "Open " : "Launch ") + name;
-      const state = evidence.incident ? "Incident" : record.desktopConnected ? "Already open" : record.paused ? "Paused" :
+      const starting = desktopLaunches.has(role);
+      const disconnected = desktopProblem?.role === role && record.running && !record.desktopConnected;
+      const label = starting ? "Starting…" : record.desktopConnected ? "Show session" : disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
+      const state = evidence.incident ? "Incident" : starting ? "Starting" : record.desktopConnected ? "Already open" :
+        record.paused ? "Paused" : disconnected ? "Disconnected" :
         record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
       const provider = record.providerReference && !evidence.incident
         ? btn("Configure provider", () => preview("Configure provider", "managed", {
@@ -1227,7 +1236,7 @@
         (record.launchReason ? desc(record.launchReason) : "") +
         actions(btn(label, () => record.desktopConnected
           ? toast(name + " is already open. Switch to its Desktop window.") : openManagedDesktop(role, record),
-        "play", "hc-btn hc-primary hc-role-launch", ready || record.desktopConnected ? "" : "disabled")) +
+        "play", "hc-btn hc-primary hc-role-launch", !starting && (ready || record.desktopConnected) ? "" : "disabled")) +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
           local ? btn("Model settings", go(2), "sliders", "hc-link") : provider) + "</section>";
     });
@@ -1235,8 +1244,13 @@
       : active?.desktopConnected ? `${names[active.environment]} is running. Desktop is already open. Switch to its window to continue.`
       : active?.running ? `${names[active.environment]} is running. Open it to reconnect Desktop.`
       : "Choose one environment. Confirm a switch before HCM stops the current session.";
+    const prior = evidence.environments.find(record => record.environment === desktopProblem?.prior);
+    const recovery = desktopProblem ? section(heading(names[desktopProblem.role] + " Desktop could not connect", desktopProblem.message) +
+      actions(prior?.actionReference && !prior.switchReference && !evidence.incident
+        ? primary("Open " + names[prior.environment], () => openManagedDesktop(prior.environment, prior), "play") : "",
+      btn("View Checks", go(3), "shield"), btn("Dismiss", () => { desktopProblem = null; render(); }))) : "";
     return split("<h1>Agents</h1>", manage, "hc-head") +
-      `<div class="hc-role-cards">${cards.join("")}</div>` + msg(notice);
+      `<div class="hc-role-cards">${cards.join("")}</div>` + msg(notice) + recovery;
   }
 
   function agents() {

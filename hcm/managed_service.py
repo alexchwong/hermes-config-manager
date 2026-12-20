@@ -1361,6 +1361,16 @@ class RunningModel:
                 return managed_guard.reference(["stop", self.guard.expected, role, self.approval, item["State"]["Paused"]])
         return None
 
+    def desktop_status(self, role):
+        if not self.guard.lock.acquire(blocking=False):
+            return "waiting"
+        try:
+            if self.guard.blocked or self.role != role or self.desktop is None or not self.desktop.ready:
+                return "waiting"
+            return "connected" if self.desktop.client_status() == "connected" else "gateway-ready"
+        finally:
+            self.guard.lock.release()
+
     def stop(self, role, reference):
         with self.guard.lock:
             self.guard.check()
@@ -1570,7 +1580,7 @@ def serve():
 
         desktop = session.enter_context(managed_desktop.Broker(
             managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop,
-            model.test_local, restart=model.restart))
+            model.test_local, restart=model.restart, status=model.desktop_status))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
         desktop_thread.start()
         session.callback(desktop_thread.join)

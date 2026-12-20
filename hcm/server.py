@@ -227,8 +227,8 @@ class Handler(BaseHTTPRequestHandler):
                     status = "launching"
                     connection, state = open_gateway(role, "status", managed_files.owner_token(self.server.workspace.state))
                     connection.close()
-                    if state.get("status") == "connected":
-                        status = "connected"
+                    if state.get("status") in {"connected", "gateway-ready"}:
+                        status = state["status"]
             except (OSError, ValueError):
                 pass
             self.reply(200, {"status": status})

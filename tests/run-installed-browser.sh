@@ -16,12 +16,16 @@ unit=hermes-config-manager.service
 fixture=/var/tmp/hcm-installed-browser
 boot_id=/proc/sys/kernel/random/boot_id
 app_pid=
-finish() {
-    local result=$?
+stop_browser() {
     if [ -n "$app_pid" ]; then
         kill "$app_pid" 2>/dev/null || true
         wait "$app_pid" 2>/dev/null || true
+        app_pid=
     fi
+}
+finish() {
+    local result=$?
+    stop_browser
     if [ "$result" != 0 ]; then
         journalctl --unit "$unit" --lines 40 --no-pager >&2 || true
     fi
@@ -67,17 +71,20 @@ if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
     exit 1
 fi
 umask 077
-runuser -u "$owner" -- env DISPLAY=:99 "$fixture/candidate/hermes-config-manager" --no-open >"$fixture/launcher-output" &
-app_pid=$!
-attempt=0
-until grep -Em 1 '^http://127[.]0[.]0[.]1:[0-9]+/#[A-Za-z0-9_-]{43}$' "$fixture/launcher-output" >"$fixture/session"; do
-    attempt=$((attempt + 1))
-    if [ "$attempt" -ge 150 ] || ! kill -0 "$app_pid"; then
-        echo "The packaged launcher did not publish a loopback session URL." >&2
-        exit 1
-    fi
-    sleep .2
-done
+start_browser() {
+    runuser -u "$owner" -- env DISPLAY=:99 "$fixture/candidate/hermes-config-manager" --no-open >"$fixture/launcher-output" &
+    app_pid=$!
+    attempt=0
+    until grep -Em 1 '^http://127[.]0[.]0[.]1:[0-9]+/#[A-Za-z0-9_-]{43}$' "$fixture/launcher-output" >"$fixture/session"; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 150 ] || ! kill -0 "$app_pid"; then
+            echo "The packaged launcher did not publish a loopback session URL." >&2
+            exit 1
+        fi
+        sleep .2
+    done
+}
+start_browser
 browser_python=${HCM_BROWSER_PYTHON:-python3}
 browser_test() {
     "$browser_python" tests/browser_files_installed.py --session-file "$fixture/session" "$@"
@@ -152,8 +159,10 @@ browser_test --verify "$fixture/created"
 echo "PASS service identity drift revoked both stores until reviewed recovery"
 
 python3 tests/installed_maintenance.py --disposable
+stop_browser
 model_status=0
 HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop || model_status=$?
+start_browser
 browser_test --verify "$fixture/created"
 
 # Remove only the verified managed software, then reconnect to the same volumes.
@@ -176,6 +185,7 @@ fi
 test ! -e "/etc/systemd/system/$unit"
 test ! -e "$service_dir/hcm/managed_service.py"
 test -z "$(docker ps -aq --filter name='^/hcm-local-hermes$' --filter name='^/hcm-cloud-hermes$')"
+test -z "$(docker network ls --quiet --filter name='^hcm-cloud$')"
 browser_test --expect-unavailable
 owner_state="$(getent passwd "$owner" | cut -d: -f6)/.local/state/hermes-config-manager"
 printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$PWD/hcm/managed_service.py' reinstall '$owner_state'" /dev/null

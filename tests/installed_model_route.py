@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hcm import managed_guard, managed_runtime
 from hcm.managed_service import (
     CODE, MODEL_ROUTE, SERVICE, STATE, installed_files, model_reference, owner_configuration, paused_writer_reference,
+    replace_private,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -81,7 +82,7 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None):
     activate_role(owner, "local")
 
 
-def activate_role(owner, role, *, switch=False, rejected=False, test=False):
+def activate_role(owner, role, *, switch=False, rejected=False, test=False, restart=False):
     # The ordinary owner uses the same protected observation and authorization
     # used by the production Desktop launcher.
     code = """
@@ -95,7 +96,7 @@ with FileClient(state).request("GET", "/status?store=library&path=", secrets.tok
     assert response.status == 200, response.status
     info = json.load(response)
 entry = next(row for row in info["environments"] if row["environment"] == role)
-reference = entry.get("actionReference")
+reference = entry.get("stopReference" if operation == "restart" else "actionReference")
 assert reference, entry.get("launchReason")
 action = {"actionReference": reference}
 if switch:
@@ -103,18 +104,19 @@ if switch:
                                       item.get("reason")) for item in info["environments"]]
     action["switchReference"] = entry["switchReference"]
 try:
-    connection, result = open_gateway(role, "test-local" if operation == "test" else "open", owner_token(state), action=action)
+    action_type = {"test": "test-local", "restart": "restart"}.get(operation, "open")
+    connection, result = open_gateway(role, action_type, owner_token(state), action=action)
 except PermissionError:
     if operation == "refuse" and entry["switchReference"]:
         sys.exit(9)
     raise
 connection.close()
-assert operation != "test" or result == {"status": "verified"}, result
+assert operation not in {"test", "restart"} or result == {"status": "verified"}, result
 """
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     candidate = Path("/var/tmp/hcm-installed-browser/candidate")
     source = candidate if candidate.is_dir() else Path(__file__).resolve().parents[1]
-    operation = "refuse" if rejected else "switch" if switch else "test" if test else "open"
+    operation = "refuse" if rejected else "switch" if switch else "test" if test else "restart" if restart else "open"
     result = subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", code,
                              str(state), role, operation], check=not rejected, timeout=145, cwd=source)
     if rejected:
@@ -140,7 +142,34 @@ def wait_until_stopped(identity):
         if not managed_runtime.inspect("container", identity)["State"]["Running"]:
             return
         time.sleep(1)
-    raise AssertionError("A changed model instance did not stop the approved environment.")
+    raise AssertionError("The changed source or provider did not stop the approved environment.")
+
+
+def verify_cloud_drift(owner, cloud, local):
+    config = owner_configuration()
+    runtime = managed_runtime.ManagedDocker(owner.pw_uid, config["installation"])
+    activate_role(owner, "cloud", switch=True)
+    path = runtime.cloud_home() / "config.yaml"
+    previous = path.read_bytes() if path.is_file() else None
+    try:
+        program = '''
+from pathlib import Path
+assert all(not Path(value).exists() for value in ('/safe', '/copy', '/etc/hermes/model.sock', '/run/docker.sock'))
+from hermes_constants import get_hermes_home
+(get_hermes_home() / 'config.yaml').write_text('{"model":{"provider":"lmstudio"}}')
+'''
+        managed_runtime.run_engine("exec", cloud, "/opt/hermes/.venv/bin/python", "-I", "-c",
+                                   "import sys; sys.path.insert(0,'/opt/hermes');\n" + program)
+        wait_until_stopped(cloud)
+        assert not managed_runtime.inspect("container", local)["State"]["Running"]
+        assert runtime.cloud_provider()[1] == "blocked"
+    finally:
+        if previous is not None:
+            replace_private(path, previous, 0o600, managed_runtime.AGENT)
+        else:
+            path.unlink(missing_ok=True)
+    activate_role(owner, "local")
+    print("PASS Cloud had no Local mounts and stopped after a native edit selected LM Studio", flush=True)
 
 
 def confirm_generation(identity, port, marker):
@@ -200,6 +229,7 @@ def exercise(owner, identity, source, desktop=False):
     for path in (target, settings):
         os.chown(path, owner.pw_uid, owner.pw_gid)
     args = ["runuser", "-u", owner.pw_name, "--", str(target), "-c", VENDOR, "127.0.0.1", str(settings), str(received)]
+    desktop_error = None
     with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as process:
         try:
             assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
@@ -214,7 +244,11 @@ def exercise(owner, identity, source, desktop=False):
                 assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
                 if desktop:
                     from managed_desktop_e2e import exercise as verify_desktop
-                    verify_desktop(owner, home / ".local/state/hermes-config-manager", received=received)
+                    try:
+                        verify_desktop(owner, home / ".local/state/hermes-config-manager", received=received)
+                    except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
+                        desktop_error = error
+                        print("Desktop qualification failed. Continuing with the separate gateway switch and inference checks.", flush=True)
                     cloud = managed_guard.private_record(STATE / "boundary.json")["roles"]["cloud"]
                     activate_role(owner, "cloud", rejected=True)
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
@@ -227,6 +261,12 @@ def exercise(owner, identity, source, desktop=False):
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
                     print("PASS confirmed switch Local → providerless Cloud → Local with only one running gateway", flush=True)
                     verify_local_defaults(owner, identity, received)
+                    before = managed_runtime.inspect("container", identity)["State"]["StartedAt"]
+                    activate_role(owner, "local", restart=True)
+                    after = managed_runtime.inspect("container", identity)["State"]
+                    assert after["Running"] and before != after["StartedAt"]
+                    print("PASS reviewed restart verified a new Local gateway process", flush=True)
+                    verify_cloud_drift(owner, cloud, identity)
                 settings.write_text("4096")
                 wait_until_stopped(identity)
                 assert received.read_text() == marker + "\n"
@@ -241,6 +281,7 @@ def exercise(owner, identity, source, desktop=False):
                 review_paused_writer(owner, identity)
         finally:
             process.terminate()
+    return desktop_error
 
 
 def main():
@@ -249,9 +290,13 @@ def main():
         raise SystemExit("Use --disposable OWNER [--desktop] on the disposable installed-service test host.")
     owner = pwd.getpwnam(sys.argv[2])
     boundary = managed_guard.private_record(STATE / "boundary.json")
+    desktop_error = None
     for source in ("llmster", "lmstudio"):
-        exercise(owner, boundary["roles"]["local"], source, desktop=len(sys.argv) == 4 and source == "llmster")
+        desktop_error = exercise(owner, boundary["roles"]["local"], source,
+                                 desktop=len(sys.argv) == 4 and source == "llmster") or desktop_error
     assert not (STATE / "incident.json").exists()
+    if desktop_error is not None:
+        raise desktop_error
 
 
 def windows_route(owner, source, port):
