@@ -94,9 +94,12 @@ def create_token(page):
     try:
         control(page, r"^(?:Model Server|Developer(?: Mode)?)$").click(timeout=30_000)
         settings = control(page, r"^(?:Local )?Server Settings$")
-        # The Windows first-run tip covers Server Settings after opening Model Server.
         if os.name == "nt":
-            page.keyboard.press("Escape")
+            # The Windows renderer opens a bottom sheet. Escape only closes the logs.
+            settings.wait_for(state="visible", timeout=15_000)
+            backdrop = page.locator("div.fixed.bottom-0.pointer-events-auto > div.absolute.inset-0").last
+            if backdrop.is_visible():
+                backdrop.click(position={"x": 8, "y": 8}, timeout=5000)
         settings.click(timeout=15_000)
         label = page.get_by_text(re.compile(r"^Require Authentication(?: for (?:each|all) requests)?$", re.I)).first
         label.wait_for(timeout=15_000)

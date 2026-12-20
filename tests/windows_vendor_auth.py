@@ -42,6 +42,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:19337")
         page = browser.contexts[0].pages[0]
+        page.set_viewport_size({"width": 1440, "height": 960})
         # Fresh Windows installs open the welcome flow before Developer settings.
         for step in range(8):
             if control(page, r"^(?:Model Server|Developer(?: Mode)?)$").is_visible():
