@@ -47,7 +47,7 @@ if __name__ == "__main__":
             if control(page, r"^(?:Model Server|Developer(?: Mode)?)$").is_visible():
                 break
             action = page.get_by_role("button", name=re.compile(
-                r"^(Get Started|Skip(?: for now)?|Not now|Continue|Next|Done|Go to the app|Start using LM Studio)$", re.I))
+                r"^(Get Started|Skip(?: for now)?|Not now|Continue(?: to LM Studio)?|Next|Done|Go to the app|Start using LM Studio)$", re.I))
             if not action.count():
                 break
             action.first.click(timeout=5000)

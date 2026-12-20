@@ -190,7 +190,7 @@ int wmain(int argc, wchar_t** argv) {
             add(L"TMP=C:\\hcm-session");
             add(L"USERPROFILE=C:\\hcm-session");
             // Electron cannot open the Windows NUL device in this AppContainer. Do not grant device access.
-            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --no-stdio-init "
+            result = run(exe.c_str(), L"\"" + exe + L"\" --disable-gpu --no-sandbox --no-stdio-init "
                          L"--user-data-dir=C:\\hcm-session\\desktop --disable-crash-reporter "
                          L"--enable-logging --log-file=C:\\hcm-session\\client.log", env.data(), true);
             {
