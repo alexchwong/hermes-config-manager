@@ -53,14 +53,25 @@ class VendorRouteTest(unittest.TestCase):
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
     def test_linux_vendors_attest_and_send_only_the_selected_private_model_request(self):
-        for source in ("lmstudio", "llmster"):
+        for source, anonymous in (("lmstudio", False), ("llmster", False), ("llmster", True)):
             with self.subTest(source=source), self.vendor(source) as fixture, ExitStack() as stack:
                 digest = self.desktop_digest(fixture) if source == "lmstudio" else None
-                route = LinuxVendorModel(*fixture.authority, desktop_digest=digest)
+                flag = Path(str(fixture.received) + "-anonymous")
+                with closing(LinuxVendorModel(*fixture.authority, desktop_digest=digest)) as initial:
+                    original = initial.approval()
+                secret = None if anonymous else TOKEN
+                if anonymous:
+                    flag.touch()
+                    with self.assertRaises(ModelRefused):
+                        LinuxVendorModel.resume(os.getuid(), original, TOKEN)
+                route = LinuxVendorModel(*fixture.authority[:-1], secret, desktop_digest=digest,
+                                         expected_start=original["start"], local_only=anonymous)
+                with closing(LinuxVendorModel.resume(os.getuid(), route.approval(), secret)) as resumed:
+                    self.assertEqual(resumed.approval(), route.approval())
                 stack.callback(route.close)
                 namespace = Path("/proc/self/ns/pid").stat().st_ino
                 path = fixture.home / "model.sock"
-                channel = stack.enter_context(Channel(path, route, MODEL, TOKEN, namespace, uid=os.getuid()))
+                channel = stack.enter_context(Channel(path, route, MODEL, secret, namespace, uid=os.getuid()))
                 worker = threading.Thread(target=channel.serve_forever)
                 worker.start()
                 stack.callback(worker.join)
@@ -86,9 +97,25 @@ class VendorRouteTest(unittest.TestCase):
                 status, reply = ask(MODEL)
                 self.assertEqual(status, 200)
                 self.assertEqual(reply["choices"][0]["message"]["content"], "PINE")
+                if anonymous:
+                    flag.unlink()
+                    self.assertEqual(ask(MODEL)[0], 403)
+                    with self.assertRaises(ModelRefused):
+                        LinuxVendorModel.resume(os.getuid(), route.approval(), None)
+                    flag.touch()
                 fixture.settings.write_text("4096")
                 self.assertEqual(ask(MODEL)[0], 403)
                 self.assertEqual(fixture.received.read_text(), "private marker\n")
+
+    def test_local_only_requires_explicit_review_and_linux_llmster(self):
+        for source in ("lmstudio", "llmster"):
+            with self.vendor(source) as fixture:
+                with self.assertRaises(ModelRefused):
+                    LinuxVendorModel(*fixture.authority[:-1], None)
+                with self.assertRaises(ModelRefused):
+                    LinuxVendorModel(*fixture.authority[:-1], None, local_only=True)
+                with self.assertRaises(ModelRefused):
+                    LinuxVendorModel(*fixture.authority, local_only=True, expected_start="1")
 
     def test_stale_process_rejected_before_authenticated_probe(self):
         with self.vendor("llmster") as fixture, closing(LinuxVendorModel(*fixture.authority)) as route:

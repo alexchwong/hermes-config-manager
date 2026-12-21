@@ -68,7 +68,7 @@ class LocalLaunch(unittest.TestCase):
     def test_partial_auth_multiple_instances_and_process_change(self):
         self.request.side_effect = [models.ModelAuthenticationRequired, {}]
         self.inventory.return_value *= 2
-        self.assertEqual(self.observe(), {"state": "independent", "authentication": "disabled", "loadedCount": 2})
+        self.assertEqual(self.observe(), {"state": "independent", "authentication": "unknown", "loadedCount": 2})
         self.request.side_effect = ValueError
         self.listener.side_effect = [self.identity, ("123", self.identity[1], "11")]
         self.assertEqual(self.observe(), {"state": "unknown"})
@@ -99,7 +99,7 @@ class LocalLaunch(unittest.TestCase):
                     helper.write_text(contents)
                 plan = privilege.managed_plan(self.home, "nonce", "model-bind", "a" * 64, "local",
                                               model_vendor="llmster", model="sample")
-                self.assertEqual(plan["approval"], {"vendor": "llmster", "service": status})
+                self.assertEqual(plan["approval"], {"vendor": "llmster", "service": status, "authentication": "required", "listener": "independent"})
                 self.assertNotIn("--reviewed-start", plan["actions"][0])
 
     def test_only_complete_reviews_on_a_current_helper_pin_the_listener(self):
@@ -107,14 +107,35 @@ class LocalLaunch(unittest.TestCase):
             for operation in ("model-bind", "model-reconnect"):
                 args = (self.home, "nonce", operation, "a" * 64, "local")
                 plan = privilege.managed_plan(*args, model_vendor="llmster", model="sample")
-                self.assertEqual(plan["approval"], {"vendor": "llmster", "service": "current"})
+                self.assertEqual(plan["approval"], {"vendor": "llmster", "service": "current", "authentication": "required", "listener": "independent"})
                 action = plan["actions"][0]
                 self.assertEqual(action[action.index("--reviewed-start") + 1], "10")
                 self.assertEqual(privilege.current_plan(self.home, plan), plan)
-                for vendor in ("llmster", "lmstudio", "windows-llmster"):
+                for vendor in ("lmstudio", "windows-llmster"):
                     incomplete = privilege.managed_plan(*args, model_vendor=vendor)
                     self.assertIsNone(incomplete["approval"]["service"])
                     self.assertNotIn("--reviewed-start", incomplete["actions"][0])
+
+    def test_local_only_plan_requires_consistent_model_and_authentication(self):
+        args = (self.home, "nonce", "model-bind", "a" * 64, "local")
+        inventory = {"models": [{"type": "llm", "key": "sample", "loaded_instances": [{"id": "sample", "config": {}}]}]}
+        self.request.side_effect = lambda path: inventory if path.startswith("/api") else {"data": [{"id": "sample"}]}
+        with patch.object(managed_service, "CODE", Path(managed_service.__file__).parent.parent):
+            plan = privilege.managed_plan(*args, model_vendor="llmster")
+            self.assertEqual(plan["approval"]["authentication"], "disabled")
+            self.assertIn("--local-only", plan["actions"][0])
+            self.assertEqual(privilege.current_plan(self.home, plan), plan)
+            with self.assertRaises(ValueError):
+                privilege.managed_plan(*args, model_vendor="llmster", model="wrong")
+            inventory["models"][0]["loaded_instances"][0]["config"]["context_length"] = 4096
+            self.assertNotEqual(privilege.current_plan(self.home, plan), plan)
+            self.request.side_effect = models.ModelAuthenticationRequired
+            changed = privilege.current_plan(self.home, plan)
+            self.assertNotIn("--local-only", changed["actions"][0])
+            self.assertNotEqual(changed, plan)
+            self.request.side_effect = [models.ModelAuthenticationRequired, inventory]
+            with self.assertRaisesRegex(ValueError, "both llmster APIs"):
+                privilege.current_plan(self.home, plan)
 
     def test_complete_approval_skips_typing_and_rejects_stale_process(self):
         pid = os.getpid()
@@ -146,6 +167,12 @@ class LocalLaunch(unittest.TestCase):
             args.extend(["--model", "sample"])
             managed_service.main()
             self.assertEqual(select.call_args.kwargs["reviewed_start"], "10")
+            args.extend(["--local-only", "b" * 64])
+            managed_service.main()
+            self.assertEqual(select.call_args.kwargs["local_only_instance"], "b" * 64)
+            args[args.index("llmster")] = "lmstudio"
+            with self.assertRaises(SystemExit):
+                managed_service.main()
 
     def test_generation_inherits_server_defaults(self):
         self.request.side_effect = [{"data": [{"id": "sample"}]}, {"choices": [{"message": {"content": "OK"}}]},

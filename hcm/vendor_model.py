@@ -28,7 +28,9 @@ def valid_vendor_token(secret):
 
 
 class VendorModel:
-    """A fixed, authenticated vendor API with one approved loaded instance."""
+    """A fixed vendor API with one approved authentication mode and loaded instance."""
+
+    local_only = False
 
     def listing(self, path, authorized):
         with self.transport() as client:
@@ -38,38 +40,45 @@ class VendorModel:
             client.sock.settimeout(6)
             client.request("GET", path, headers=headers)
             with client.getresponse() as response:
-                if not authorized:
+                if not authorized and not self.local_only:
                     if response.status not in {401, 403}:
-                        raise ModelRefused("The native API permits requests without the dedicated token. Enable token authentication on the server before pairing.")
+                        raise ModelRefused("API authentication could not be verified. Check both model APIs and review access again.")
                     return None
+                if self.local_only and response.status in {401, 403}:
+                    raise ModelRefused("API authentication changed. Reconnect the model and review access again.")
                 if response.status in {401, 403}:
                     raise ModelTokenRefused("The authenticated native model API rejected the token.")
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
-                    raise ModelRefused("The authenticated native model inventory was refused. Check the local API server and dedicated token, then test the connection again.")
+                    raise ModelRefused("The native model inventory was refused. Check the model server and review access again.")
                 data = response.read(DISCOVERY_LIMIT + 1)
                 if len(data) > DISCOVERY_LIMIT:
                     raise ModelRefused("The model inventory exceeds the inspection limit. Load only the selected model and refresh the server inventory.")
                 record = json.loads(data)
                 if not isinstance(record, dict):
-                    raise ModelRefused("The authenticated model inventory is invalid. Check the local API server and dedicated token, then test the connection again.")
+                    raise ModelRefused("The model inventory is invalid. Check the model server and review access again.")
                 return record
 
     def probe(self):
         try:
             return self.inventory()
         except HTTPException as error:
-            raise ModelRefused("The native model server returned an invalid HTTP response. Check the local API server and dedicated token, then test the connection again.") from error
+            raise ModelRefused("The native model server returned an invalid HTTP response. Check the model server and review access again.") from error
 
     def inventory(self):
-        # Independently verify both model APIs enforce authentication.
-        for path in ("/api/v1/models", "/v1/models"):
-            self.listing(path, authorized=False)
-        native = self.listing("/api/v1/models", authorized=True).get("models")
-        exposed = self.listing("/v1/models", authorized=True).get("data")
+        paths = ("/api/v1/models", "/v1/models")
+        if not self.local_only:
+            for path in paths:
+                self.listing(path, authorized=False)
+        native, exposed = (self.listing(path, authorized=not self.local_only) for path in paths)
+        model, instance = self.loaded_instance(native.get("models"), exposed.get("data"))
+        if model != self.model:
+            raise ModelRefused("The loaded model changed. Review model access again.")
+        return instance
+
+    @staticmethod
+    def loaded_instance(native, exposed):
         if not isinstance(native, list) or not isinstance(exposed, list):
-            raise ModelRefused("The authenticated model inventories are invalid. Check the local API server and dedicated token, then test the connection again.")
-        if sum(isinstance(row, dict) and row.get("id") == self.model for row in exposed) != 1:
-            raise ModelRefused("The server must publish the exact selected model instance. Load only the selected model and refresh the server inventory.")
+            raise ModelRefused("The model inventories are invalid. Check the model server and review access again.")
         # Some vendor releases list downloaded models too. The channel exposes
         # only the approved loaded model and rejects all other requested IDs.
         loaded = []
@@ -81,10 +90,13 @@ class VendorModel:
             raise ModelRefused("The native server must have exactly one loaded model instance. Load only the selected model and refresh the server inventory.")
         row, instance = loaded[0]
         if (row.get("type") != "llm" or not isinstance(row.get("key"), str)
-                or not isinstance(instance, dict) or instance.get("id") != self.model
+                or not isinstance(instance, dict) or not isinstance(instance.get("id"), str)
                 or not isinstance(instance.get("config"), dict)):
             raise ModelRefused("Native inventory did not identify the selected loaded model. Load only the selected model and refresh the server inventory.")
-        return json.dumps([row["key"], instance], sort_keys=True, allow_nan=False)
+        model = instance["id"]
+        if sum(isinstance(row, dict) and row.get("id") == model for row in exposed) != 1:
+            raise ModelRefused("The server must publish the exact selected model instance. Load only the selected model and refresh the server inventory.")
+        return model, json.dumps([row["key"], instance], sort_keys=True, allow_nan=False)
 
     @contextmanager
     def connection(self):

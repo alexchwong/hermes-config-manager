@@ -786,6 +786,9 @@ class Handler(BaseHTTPRequestHandler):
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Review this plan before confirming.")
                 code, plan = approved
+                if kind == "managed" and plan.get("approval", {}).get("authentication") == "disabled":
+                    if plan["approval"]["service"] != "current" or request.get("confirmation") != "local-only":
+                        raise ValueError("Use the current protected service and explicitly approve local-only access.")
                 if kind == "managed" and plan.get("operation") == "recheck" and request.get("confirmation") != "REVIEWED":
                     raise ValueError("Confirm that exposed authorisations have been reviewed.")
                 if kind == "managed" and plan.get("operation") == "remove-profile" and request.get("confirmation") != plan["profile"]:

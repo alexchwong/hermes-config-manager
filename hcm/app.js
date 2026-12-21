@@ -514,6 +514,18 @@
     if (plan.windowsCommand) lines.push(grid(helper(), labelPath("Run in Windows PowerShell", plan.windowsCommand)));
     return lines.join("");
   }
+  function llmsterAuthentication(disabled) {
+    const guide = "If you need a new token, stop llmster using its own controls. Open LM Studio under the same Linux login. " +
+      "Go to Developer → Server Settings → Require Authentication → Manage Tokens → Create Token. " +
+      "Name it HCM Local Hermes, allow model listing and inference, and copy the token. " +
+      "Quit LM Studio, restart llmster, load one model and review access again. " +
+      "Enter the token only in the private terminal. " +
+      '<a href="https://lmstudio.ai/docs/developer/core/authentication" target="_blank" rel="noopener noreferrer">LM Studio authentication guide</a>';
+    return disabled ? msg("API authentication is disabled. No token is needed. Other applications on this computer may also access llmster. Cloud Hermes remains isolated.", "note") +
+      fold("Set up API authentication (optional)", guide) :
+      '<section class="hc-terminal-steps"><strong>API authentication required</strong><p>' + guide + '</p></section>';
+  }
+
   function approvalSteps(plan) {
     const {vendor, service} = plan.approval;
     const windows = vendor?.startsWith("windows-");
@@ -525,12 +537,13 @@
     if (service !== "current") steps.push(
       'When asked for the environment, type <span><code>local</code>' +
       '<button type="button" class="hc-btn" data-copy-local aria-label="Copy local">Copy</button></span> in lowercase and press Enter.');
-    steps.push("Enter your dedicated <strong>model API token</strong>.");
+    if (plan.approval.authentication !== "disabled") steps.push("Enter your dedicated <strong>model API token</strong>.");
     if (windows || !vendor) steps.push((windows ? "Enter" : "For a Windows server, enter") + " the Windows pairing code.");
     return '<section class="hc-terminal-steps" aria-label="Terminal instructions">' +
       '<strong>What to enter in the private terminal</strong><ol>' +
       steps.map(step => "<li>" + step + "</li>").join("") + "</ol>" +
-      "Passwords and tokens stay hidden as you type. Keep the terminal open until it finishes.</section>";
+      (plan.approval.authentication === "disabled" ? "Your password stays hidden as you type. " : "Passwords and tokens stay hidden as you type. ") +
+      "Keep the terminal open until it finishes.</section>";
   }
 
   async function reviewApprovalUpdate() {
@@ -588,10 +601,18 @@
     }
     const modelAccess = ["model-bind", "model-reconnect"].includes(plan.operation);
     if (modelAccess && plan.approval) {
-      const notice = approvalNotice(plan.approval.service);
+      const {service, vendor, authentication} = plan.approval;
+      const localOnly = vendor === "llmster" && authentication === "disabled";
+      const notice = approvalNotice(service);
+      const guide = vendor === "llmster" ? llmsterAuthentication(localOnly) : "";
+      if (localOnly && service !== "current")
+        return back("Back", cancelReview) + heading(label, "Update the protected service to approve local-only access.") +
+          guide + actions(primary("Review service update", reviewApprovalUpdate, "shield"), btn("Cancel", cancelReview));
       return back("Back", cancelReview) + heading(label, "Only Local Hermes receives model access.") +
-        notice + '<div class="hc-review">' + planDetails(plan) + "</div>" + approvalSteps(plan) +
-        actions(primary(notice ? "Approve with existing service" : "Approve model access", apply, "shield"),
+        (plan.approval.listener ? info(["Linux llmster", plan.approval.listener === "managed" ? "Managed by HCM" : "Running independently"],
+          ["Address", "127.0.0.1:1234"], ["Model", esc(plan.model || "Verify in terminal")]) : "") +
+        guide + notice + '<div class="hc-review">' + planDetails(plan) + "</div>" + approvalSteps(plan) +
+        actions(primary(localOnly ? "Approve local-only access" : notice ? "Approve with existing service" : "Approve model access", apply, "shield"),
           btn("Cancel", cancelReview));
     }
     const guidance = modelAccess
@@ -704,7 +725,7 @@
       response = await api(route + "/apply", {
         code: plan.code,
         id: plan.id,
-        confirmation: typed,
+        confirmation: plan.approval?.authentication === "disabled" ? "local-only" : typed,
       });
       while (response.status === "pending") {
         await new Promise((resolve) => setTimeout(resolve, 750));
@@ -1353,7 +1374,7 @@
 
   function reconnectVendor(record) {
     // Preserve the vendor choice only. The terminal must establish fresh process and model evidence.
-    return ["lmstudio", "windows-lmstudio", "windows-llmster"].includes(record?.modelSource)
+    return ["llmster", "lmstudio", "windows-lmstudio", "windows-llmster"].includes(record?.modelSource)
       ? record.modelSource : undefined;
   }
 
@@ -1364,6 +1385,8 @@
       input.modelVendor = data.source;
     } else if (data.parts.units.llmsterListening) {
       const {listener} = await api("models");
+      if (!["disabled", "required"].includes(listener?.authentication) || listener.loadedCount !== undefined)
+        return reviewSource({modelSource: "llmster"});
       input.modelVendor = "llmster";
       input.model = listener?.model;
     }
@@ -2076,7 +2099,7 @@
     const protectedApi = listener?.authentication === "required";
     const disabled = listener?.authentication === "disabled";
     const configured = local?.modelConfigured;
-    const approved = !disabled && configured && local.modelSource === "llmster" && !local.reconnectRequired &&
+    const approved = (disabled || protectedApi) && configured && !!local.modelLocalOnly === disabled && local.modelSource === "llmster" && !local.reconnectRequired &&
       local.actionReference && (!listener?.model || listener.model === local.model);
     const access = () => preview(configured ? "Reconnect model" : "Review model access", "managed", {
       operation: configured ? "model-reconnect" : "model-bind", environment: "local",
@@ -2092,10 +2115,10 @@
     } else if (!running) {
       note = state === "conflict" ? "Port 1234 is not restricted to the expected IPv4 loopback listener. Review the server binding." :
         "Unable to verify llmster. Check the listener on 127.0.0.1:1234 under this login, then check again.";
-    } else if (disabled) {
-      note = "Set up authentication. The server allows anonymous access to a model API.";
     } else if (listener.loadedCount !== undefined) {
       note = "Found " + listener.loadedCount + " loaded instances. Load exactly one language model in llmster, then check again.";
+    } else if (!protectedApi && !disabled) {
+      note = "Cannot verify both model APIs. Load one language model, check authentication and try again.";
     } else if (!modelReference || !local) {
       note = "Protected access is unavailable. Check the installation and service in Agents.";
       next = primary("Review setup", backToLaunch, "shield");
@@ -2108,8 +2131,6 @@
           if (data.managedDesktop && !installationPending(detailCache[managedStatusRoute]) && fresh?.actionReference && !fresh.reconnectRequired && fresh.model === local.model &&
               fresh.modelSource === "llmster" && !fresh.desktopConnected) finishSetupLaunch("local", fresh);
         }, "play");
-    } else if (activeCloud && !protectedApi) {
-      note = "Check API authentication before stopping Cloud. Confirm that both model APIs require a dedicated token.";
     } else if (activeCloud) {
       note = "Cloud must stop before Local model approval. Review the impact before confirming.";
       next = primary("Review stopping Cloud", () => reviewCloudStop(() => reviewSource({modelSource: "llmster"})), "shield");
@@ -2121,10 +2142,10 @@
       (running ? info(["Server", state === "managed" ? "Managed by HCM" : "Running independently"],
         ["Address", "127.0.0.1:1234"], ["Loaded model", esc(listener.model || "Unverified")],
         ["Loaded context", listener.context ? tokenCount(listener.context) : "Unknown"],
-        ["API authentication", disabled ? "Setup required" : protectedApi ? "Dedicated token required" : "Unverified"]) : "") +
+        ["API authentication", disabled ? "Disabled · local-only access" : protectedApi ? "Dedicated token required" : "Unverified"]) : "") +
       (listener?.model && settings.source === modelSource() && settings.model !== listener.model ?
         msg("The loaded model differs from the preset. Approval uses the loaded model. To use the preset, load it first and check again.") : "") +
-      (!protectedApi && running ? desc("If authentication is off, stop llmster using its own controls. In LM Studio under the same login, enable API authentication in Model Server settings and create a dedicated token. Quit LM Studio, restart llmster and load one model. Enter the token only in the private terminal.") : "") +
+      (running && !approved && (disabled || protectedApi) ? llmsterAuthentication(disabled) : "") +
       actions(next, btn("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))) + "</div>";
   }
 

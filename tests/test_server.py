@@ -136,6 +136,20 @@ class LocalSessionTest(unittest.TestCase):
             self.assertEqual(status, 409)
             self.assertIn("sudo apt install xterm", error["error"])
 
+    def test_local_only_requires_explicit_current_review_before_terminal(self):
+        code = "a" * 64
+        plan = {"operation": "model-bind", "approval": {"authentication": "disabled", "service": "legacy"}}
+        self.server.plans["managed"] = (code, plan)
+        with (patch("hcm.server.subprocess.Popen") as terminal, patch("hcm.server.sudo_terminal", return_value="/usr/bin/xterm"),
+              patch("hcm.server.current_plan", return_value=plan)):
+            approve = {"code": code, "confirmation": "local-only"}
+            self.assertEqual(self.request("/api/managed/apply", "POST", approve, **self.auth())[0], 409)
+            plan["approval"]["service"] = "current"
+            self.assertEqual(self.request("/api/managed/apply", "POST", {"code": code}, **self.auth())[0], 409)
+            terminal.assert_not_called()
+            self.assertEqual(self.request("/api/managed/apply", "POST", approve, **self.auth())[0], 202)
+            terminal.assert_called_once()
+
     def test_managed_restore_requires_exact_confirmation_and_consumes_review(self):
         request = {"operation": "restore", "backup": "a" * 32, "reference": "b" * 64}
         with patch("hcm.server.subprocess.Popen") as terminal, patch("hcm.server.shutil.which", return_value="/usr/bin/xterm"):

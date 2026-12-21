@@ -13,7 +13,8 @@ class SimulatedVendor(BaseHTTPRequestHandler):
         status = 200
         mime = "application/json"
         raw = None
-        if self.headers.get("Authorization") != "Bearer __FIXTURE_TOKEN__":
+        anonymous = pathlib.Path(sys.argv[3] + "-anonymous").exists()
+        if self.headers.get("Authorization") != (None if anonymous else "Bearer __FIXTURE_TOKEN__"):
             data = {}
             status = 401
         elif self.path == "/api/v1/models":

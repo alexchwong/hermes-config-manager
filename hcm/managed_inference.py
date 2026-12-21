@@ -165,8 +165,11 @@ def review_linux_vendor(source, owner, executable, *, desktop_digest=None):
 class LinuxVendorModel(VendorModel):
     """Attest Linux LM Studio or llmster before sending private model requests."""
 
-    def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None, expected_start=None):
-        if not MODEL.fullmatch(model) or not valid_vendor_token(secret):
+    def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None, expected_start=None, local_only=False):
+        self.local_only = local_only
+        if local_only and (source != "llmster" or secret is not None or not expected_start):
+            raise ModelRefused("Review the running Linux llmster process for local-only access.")
+        if not MODEL.fullmatch(model) or (not local_only and not valid_vendor_token(secret)):
             raise ModelRefused("An approved model and a dedicated API token are required. Create a dedicated token in the model server and approve the selected model in HCM.")
         approved = review_linux_vendor(source, owner, executable, desktop_digest=desktop_digest)
         self.bind(owner, pid, executable, port, model, secret, approved, expected_start=expected_start)
@@ -187,7 +190,8 @@ class LinuxVendorModel(VendorModel):
 
     def approval(self):
         loopback = self.loopback
-        return {"boot": BOOT_ID, "pid": int(loopback.process.name), "executable": str(loopback.executable),
+        return {**({"localOnly": True} if self.local_only else {}),
+                "boot": BOOT_ID, "pid": int(loopback.process.name), "executable": str(loopback.executable),
                 "port": loopback.port, "binary": list(loopback.binary), "start": loopback.start,
                 "model": self.model, "instance": self.instance}
 
@@ -195,7 +199,13 @@ class LinuxVendorModel(VendorModel):
     def resume(cls, owner, evidence, secret):
         if evidence.get("boot") != BOOT_ID or not evidence.get("start"):
             raise ModelRefused("The original model process cannot be verified. Reconnect Local Hermes.")
+        if evidence.get("localOnly") is True:
+            if secret is not None or list(review_linux_vendor("llmster", owner, evidence["executable"])) != evidence["binary"]:
+                raise ModelRefused("The local-only listener changed. Review model access again.")
+        elif not valid_vendor_token(secret):
+            raise ModelRefused("Reconnect the model using its dedicated API token.")
         route = cls.__new__(cls)
+        route.local_only = evidence.get("localOnly") is True
         route.bind(owner, evidence["pid"], evidence["executable"], evidence["port"],
                    evidence["model"], secret, tuple(evidence["binary"]), evidence["start"])
         if route.approval() != evidence:
@@ -217,13 +227,16 @@ class Channel(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, path, target, model, secret, namespace, uid=10000):
-        if not MODEL.fullmatch(model) or not secret or not namespace:
+        local_only = isinstance(target, LinuxVendorModel) and target.local_only is True
+        if not MODEL.fullmatch(model) or not namespace or (secret is not None if local_only else not secret):
             raise ModelRefused("A verified process, model and runtime identity are required. Select the environment in Agents and approve the current server and model again in Models.")
         self.target = target
         self.namespace = namespace
         self.uid = uid
         self.model = model
-        self.model_headers = {"Content-Type": "application/json", "Authorization": "Bearer " + secret, "Connection": "close"}
+        self.model_headers = {"Content-Type": "application/json", "Connection": "close"}
+        if not local_only:
+            self.model_headers["Authorization"] = "Bearer " + secret
         self.slots = threading.BoundedSemaphore(4)
         self.connections = threading.BoundedSemaphore(16)
         self.path = path

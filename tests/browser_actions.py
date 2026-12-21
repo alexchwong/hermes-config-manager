@@ -457,8 +457,12 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.reload()
             click("Review source")
             expect(p.locator(".hc-detail")).to_contain_text("Running independently")
-            expect(p.locator(".hc-detail")).to_contain_text("Set up authentication")
+            expect(p.locator(".hc-detail")).to_contain_text("No token is needed")
             expect(p.get_by_text("Start source", exact=True)).to_have_count(0)
+            expect(p.get_by_text("Review stopping Cloud", exact=True)).to_be_visible()
+            listener["authentication"] = "unknown"
+            click("Check again")
+            expect(p.locator(".hc-detail")).to_contain_text("Cannot verify both model APIs")
             expect(p.get_by_text("Review stopping Cloud", exact=True)).to_have_count(0)
             listener["authentication"] = "required"
             click("Check again")
@@ -510,11 +514,14 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 actions.append(("managed", body))
                 plan = {**body, "code": body["operation"], "effect": "Review this operation"}
                 if body["operation"] == "model-bind":
-                    plan["approval"] = {"service": flow["service"], "vendor": "llmster"}
+                    plan["approval"] = {"service": flow["service"], "vendor": "llmster",
+                                        "authentication": listener["authentication"], "listener": listener["state"]}
                 route.fulfill(json=plan)
 
             def apply_choice(route):
                 code = route.request.post_data_json["code"]
+                if listener["authentication"] == "disabled":
+                    assert route.request.post_data_json["confirmation"] == "local-only"
                 events.append(code)
                 if code == "update":
                     flow.update(service="current", reference="8" * 64)
@@ -532,6 +539,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async v => window.copied = v}})")
             click("Review model access")
             steps = p.get_by_role("region", name="Terminal instructions")
+            expect(p.get_by_text("LM Studio authentication guide")).to_be_visible()
+            expect(p.locator(".hc-detail")).to_contain_text("Manage Tokens")
             expect(steps.locator("li")).to_have_count(3)
             expect(steps.locator("code")).to_have_text("local")
             expect(p.locator(".hc-approval-notice")).to_contain_text("older confirmation")
@@ -558,6 +567,20 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             assert actions[-1][1]["reference"] == "8" * 64
             click("Cancel")
             expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
+            assert not errors, errors
+            listener["authentication"] = "disabled"
+            flow["service"] = "legacy"
+            click("Review model access")
+            expect(p.get_by_role("button", name="Review service update")).to_be_visible()
+            expect(p.get_by_role("button", name="Approve local-only access")).to_have_count(0)
+            click("Cancel")
+            flow["service"] = "current"
+            click("Review model access")
+            expect(steps.locator("li")).to_have_count(1)
+            expect(p.locator(".hc-detail")).to_contain_text("Other applications")
+            click("Approve local-only access")
+            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
+            assert events == ["model-bind", "update", "model-bind"]
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:

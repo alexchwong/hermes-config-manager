@@ -340,18 +340,17 @@ def listener_status(home, state):
                 result["state"] = "managed"
         except (OSError, ValueError, RecursionError):
             pass
-        # Both APIs must refuse anonymous access. Never send a token from here.
+        # Never infer anonymous access from a single endpoint.
+        from hcm.vendor_model import VendorModel
+        inventories = {}
         challenges = 0
         for path in ("/v1/models", "/api/v1/models"):
             try:
-                request(path)
+                inventories[path] = request(path)
             except ModelAuthenticationRequired:
                 challenges += 1
             except (ValueError, RecursionError):
                 continue
-            else:
-                result["authentication"] = "disabled"
-                break
         if challenges == 2:
             result["authentication"] = "required"
         try:
@@ -366,6 +365,18 @@ def listener_status(home, state):
                     result.update(model=model, context=tokens(row.get("contextLength")))
         except (OSError, ValueError, RecursionError):
             pass
+        if len(inventories) == 2 and all(isinstance(item, dict) for item in inventories.values()):
+            native = inventories["/api/v1/models"].get("models")
+            exposed = inventories["/v1/models"].get("data")
+            if "loadedCount" not in result:
+                try:
+                    model, instance = VendorModel.loaded_instance(native, exposed)
+                except (ValueError, RecursionError):
+                    pass
+                else:
+                    if NATIVE_MODEL_KEY.fullmatch(model) and ".." not in model and result.get("model", model) == model:
+                        result.update(authentication="disabled", model=model,
+                                      instanceHash=hashlib.sha256(instance.encode()).hexdigest())
         return result if listener_identity(home) == identity else unknown
     except (OSError, ValueError):
         return unknown

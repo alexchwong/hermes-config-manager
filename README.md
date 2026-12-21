@@ -108,6 +108,8 @@ To use an already running Linux llmster, choose **Agents → Local Hermes → Re
 
 **Test generation** and **Test Local default agent** are optional. The standalone test uses server generation defaults. For authenticated inference, use the Local default agent test through the approved route. Private X11 windows show **HCM Local** or **HCM Cloud** in the outer title. On Wayland and WSLg, check the connected environment in Agents.
 
+If Linux llmster accepts requests without authentication on `127.0.0.1:1234`, choose **Review model access → Approve local-only access**. Update the protected service first if prompted. Ubuntu still asks for your password to save the route. Other applications on this computer can also access an unauthenticated listener. Cloud Hermes stays isolated. A change in authentication mode requires fresh approval.
+
 For authenticated llmster on Linux, enable API authentication and create a dedicated token from LM Studio’s Model Server settings under the same Linux login. Quit LM Studio before starting llmster. Enter the token in HCM’s private Local launch terminal so it can verify the server and loaded model.
 
 Cloud can open without a provider. **Configure provider** opens Hermes’s model picker in the private Cloud home. The setup terminal has no network access. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.

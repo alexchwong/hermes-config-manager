@@ -1187,7 +1187,11 @@ def confirm_local_model(reviewed_start, pid):
 
 
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
-                 recover_writer=False, reconnect=False, proposed_model=None, reviewed_start=None):
+                 recover_writer=False, reconnect=False, proposed_model=None, reviewed_start=None, local_only_instance=None):
+    local_only = local_only_instance is not None
+    if local_only and not (source == "llmster" and role == "local" and port == 1234
+                           and reviewed_start and proposed_model and pid):
+        raise PermissionError("Review the running Linux llmster model for local-only access.")
     if source is not None and role != "local":
         raise PermissionError("LM Studio and llmster are reserved for Local Hermes. Remove any former Cloud binding in Agents.")
     config = owner_configuration()
@@ -1246,16 +1250,19 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             confirm_local_model(reviewed_start, pid)
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
-                secret = getpass("Dedicated vendor API token: ")
+                secret = None if local_only else getpass("Dedicated vendor API token: ")
                 if windows:
                     pairing = getpass("Windows model pairing code: ")
             if windows:
                 target = managed_inference.WindowsVendorModel(source, port, model, secret, pairing)
             else:
                 target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
-                                                            secret, desktop_digest=digest, expected_start=reviewed_start)
+                                                            secret, desktop_digest=digest, expected_start=reviewed_start,
+                                                            local_only=local_only)
             try:
                 evidence = target.approval()
+                if local_only and hashlib.sha256(evidence["instance"].encode()).hexdigest() != local_only_instance:
+                    raise ValueError("The reviewed llmster instance changed. Review model access again.")
             finally:
                 target.close()
         else:
@@ -1468,6 +1475,8 @@ class RunningModel:
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
             return managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
                                                         record["secret"], record["pairing"], expected=evidence)
+        if evidence.get("localOnly") and (record["source"] != "llmster" or evidence["port"] != 1234):
+            raise PermissionError("Review the approved local-only llmster listener again.")
         return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"])
 
     def open(self, record):
@@ -1749,6 +1758,7 @@ def serve():
                 row["reconnectRequired"] = model.reconnect_required
                 row["modelConfigured"] = True
                 row["modelSource"] = binding["source"]
+                row["modelLocalOnly"] = binding["evidence"].get("localOnly") is True
                 row["model"] = binding["evidence"]["model"]
                 row["generation"] = binding.get("generation", {})
             if row["paused"]:
@@ -1867,6 +1877,7 @@ def main():
     parser.add_argument("--port", type=int)
     parser.add_argument("--model")
     parser.add_argument("--reviewed-start")
+    parser.add_argument("--local-only", metavar="INSTANCE_SHA256")
     parser.add_argument("--generation")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -1926,6 +1937,8 @@ def main():
                 raise PermissionError("LM Studio and llmster are reserved for Local Hermes.")
             if not sys.stdin.isatty():
                 raise PermissionError("Use the reviewed password-required terminal to connect the model.")
+            if args.local_only is not None and not (args.reviewed_start and re.fullmatch("[0-9a-f]{64}", args.local_only)):
+                raise ValueError("Review the loaded llmster instance for local-only access.")
             if args.reviewed_start is not None and not (
                     args.source == "llmster" and args.pid and args.pid > 1 and args.port == 1234
                     and args.model and args.reviewed_start.isdecimal()):
@@ -1944,7 +1957,7 @@ def main():
                 digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()
             select_model(str(args.owner_state), args.environment, source, pid, port, digest,
                          reconnect=args.operation == "model-reconnect", proposed_model=args.model,
-                         reviewed_start=args.reviewed_start)
+                         reviewed_start=args.reviewed_start, local_only_instance=args.local_only)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:
             select_model(str(args.owner_state), args.environment, recover_writer=args.operation == "recover-writer")
         elif args.operation == "serve" and args.owner_state is None:

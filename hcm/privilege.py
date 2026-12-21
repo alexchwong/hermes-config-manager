@@ -429,6 +429,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                   "--environment", environment]
         observed = []
         service = None
+        authentication = None
         if model_vendor and model_vendor != "llmster":
             action.extend(("--source", model_vendor))
         elif connect:
@@ -441,8 +442,15 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 raise ValueError("The llmster listener changed. Choose Review source and check the server again.")
             if listener:
                 pid, executable, started = listener
-                if model is None and selected:
-                    model = selected.get("model")
+                status = models.listener_status(home, state)
+                authentication = status.get("authentication")
+                if authentication not in {"required", "disabled"} or models.listener_identity(home) != listener:
+                    raise ValueError("Cannot verify both llmster APIs. Choose Review source, load one model and check again.")
+                if "loadedCount" in status or (model and status.get("model", model) != model):
+                    raise ValueError("Load exactly the reviewed model in llmster and check again.")
+                model = model or status.get("model") or (selected or {}).get("model")
+                if authentication == "disabled" and not status.get("model"):
+                    raise ValueError("Choose Review source and verify the loaded llmster model again.")
                 action.extend(("--source", "llmster", "--pid", pid, "--port", "1234"))
                 observed.extend([f"llmster on 127.0.0.1:1234, PID {pid}, process start {started}.",
                                  f"Executable: {executable}",
@@ -462,6 +470,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                         service = "unverified"
                     if service == "current":
                         action.extend(("--reviewed-start", started))
+                    if authentication == "disabled":
+                        action.extend(("--local-only", status["instanceHash"]))
         if connect and model is not None:
             from hcm.managed_inference import MODEL
             if not isinstance(model, str) or not MODEL.fullmatch(model) or ".." in model:
@@ -479,6 +489,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
         settings = [*observed, "Enter the dedicated API token only in the private terminal."] if observed else (
             ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else [])
+        if authentication == "disabled":
+            settings = [*observed, "API authentication disabled. Other applications on this computer can access llmster."]
         if model_vendor == "lmstudio":
             settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]
         elif model_vendor in WindowsVendorModel.SOURCES:
@@ -488,7 +500,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
                 "modelVendor": model_vendor,
-                **({"approval": {"service": service, "vendor": "llmster" if observed else model_vendor}}
+                **({"approval": {"service": service, "vendor": "llmster" if observed else model_vendor,
+                                 "authentication": authentication, **({"listener": status["state"]} if observed else {})}}
                    if connect else {}),
                 "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}
     if operation in DATA_OPERATIONS:
