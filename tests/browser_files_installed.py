@@ -162,7 +162,10 @@ def exercise(page, address, stored_name=None):
         drop("", "rootdrop-" + name)
         confirm()
         saved("rootdrop-" + name, b"dropped")
-        page.get_by_role("treeitem", name="Uploads").click()
+        # A drop can leave its folder open, so open it only when closed.
+        folder = page.get_by_role("treeitem", name="Uploads")
+        if folder.get_attribute("aria-expanded") != "true":
+            folder.click()
         page.get_by_role("treeitem", name="Nested").click()
         expect(page.get_by_label(f"Upload to {label} / Uploads/Nested", exact=True)).to_have_count(1)
         upload.set_input_files({"name": deep_pick, "mimeType": "text/plain", "buffer": b"picked"})
