@@ -1,9 +1,11 @@
 """Exercise the packaged installers in an isolated, disposable hosted account."""
+import http.client
 import json
 import multiprocessing
 import os
 from pathlib import Path
 import signal
+import sys
 import time
 import unittest
 
@@ -11,6 +13,21 @@ from hcm import desktop_client, models
 
 home = Path.home()
 state = home / "progress-test"
+
+
+class ObservedResponse(http.client.HTTPResponse):
+    """Log only numeric status, bounded metadata length and quota, never response text."""
+    def begin(self):
+        super().begin()
+        remaining = self.getheader("X-RateLimit-Remaining", "")
+        print("Desktop HTTP", self.status, "quota remaining",
+              remaining if remaining.isdecimal() else "unknown", flush=True)
+
+    def read(self, amt=None):
+        body = super().read(amt)
+        if amt == 262145:
+            print("Desktop metadata bytes read", len(body), flush=True)
+        return body
 
 
 def download(plan, record):
@@ -22,6 +39,9 @@ def download(plan, record):
 
 class InstalledProgress(unittest.TestCase):
     def test_desktop(self):
+        sys.addaudithook(lambda event, args: print("Desktop HTTPS host", args[1], flush=True)
+                         if event == "http.client.connect" else None)
+        http.client.HTTPSConnection.response_class = ObservedResponse
         print("Checking public Desktop release and stable feed", flush=True)
         release = desktop_client.linux_desktop_release()
         plan = {"release": release}
