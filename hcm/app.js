@@ -3859,7 +3859,7 @@
     const uploadLabel = "Upload to " + stores[currentStore] + (uploadFolder ? " / " + uploadFolder : " root");
     const limited = root?.entries && !root.capabilities?.includes("move-v1");
     const waitForDownload = transfers.length && file && (!file.sourceRef || !root?.capabilities?.includes("download-source-v1"));
-    explorer.querySelector(".hc-explorer-actions").innerHTML =
+    const toolbar =
       (transfers.length && !fileOperation ? fileButton("Transfers (" + transfers.length + ")", "transfers", "clock") : "") +
       fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && selected.length && !fileOperation ? "" : "disabled") +
       fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation && !waitForDownload ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
@@ -3868,6 +3868,12 @@
         fileButton("Upload here", "upload-disabled", "up", "disabled", "hc-primary")) +
       (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
       ((limited || waitForDownload) && !fileOperation && !incompatibleService() ? fileButton("Review service update", "service-update", "shield") : "");
+    // Keep the file input while its chooser is open. A replaced input loses the selection.
+    const toolbarElement = explorer.querySelector(".hc-explorer-actions");
+    if (toolbarElement.dataset.content !== toolbar) {
+      toolbarElement.innerHTML = toolbar;
+      toolbarElement.dataset.content = toolbar;
+    }
     const role = currentStore === "library" ? "cloud" : "local";
     const evidence = detailCache[managedStatusRoute];
     const profile = (selected[0]?.path || state.active || "").split("/")[0];
@@ -3999,7 +4005,10 @@
       }
     });
     explorer.addEventListener("change", event => {
-      if (event.target.name === "hcmFile") void beginUpload([...event.target.files], event.target.dataset.destination);
+      if (event.target.name !== "hcmFile") return;
+      const files = [...event.target.files], { destination } = event.target.dataset;
+      event.target.value = "";
+      void beginUpload(files, destination);
     });
     tree.addEventListener("keydown", event => {
       if (fileOperation) return;

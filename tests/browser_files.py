@@ -301,7 +301,13 @@ def direct_upload(browser, fixture, width):
         page.get_by_role("treeitem", name="2026").click()
         nested = page.get_by_label(f"Upload to {label} / Reports/2026", exact=True)
         expect(nested).to_have_count(1)
-        pick("nested.txt")
+        # A folder can finish loading while the owner is still choosing a file.
+        with page.expect_file_chooser() as chooser:
+            nested.click()
+        page.get_by_role("treeitem", name="2026").click()
+        page.get_by_role("treeitem", name="2026").click()
+        page.wait_for_timeout(200)
+        chooser.value.set_files({"name": "nested.txt", "mimeType": "text/plain", "buffer": b"picked"})
         expect(panel).to_contain_text("Reports/2026/nested.txt")
         expect(panel).to_contain_text(f"Files go to {label} / Reports/2026.")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -377,6 +383,7 @@ def direct_upload(browser, fixture, width):
         click("Confirm upload")
         expect(panel).to_contain_text("older.txt · Saved")
         assert (root / "older.txt").exists()
+        page.unroute_all(behavior="ignoreErrors")
         page.close()
 
 
