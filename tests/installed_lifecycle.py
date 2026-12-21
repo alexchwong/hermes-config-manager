@@ -501,7 +501,8 @@ class Lifecycle:
                     self.removed()
                     self.reinstall("fresh" if mode == "delete" else found["archives"][0]["id"])
                     continue
-                subprocess.run(["systemctl", "stop", SERVICE], check=True)
+                # The unit file can already be gone, which systemctl reports as an error.
+                subprocess.run(["systemctl", "stop", SERVICE], check=False)
                 other = "backup" if mode == "delete" else "delete"
                 self.call("resume-removal", found["reference"], "--mode", other, failure="recovery-changed")
                 if found["state"] == "unstarted":
