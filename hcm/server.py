@@ -193,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
             if finished and result["status"] == "pending":
                 result = {"status": "interrupted", "message": "Operation ended without verification. Rescan before trying again."}
             self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running."),
-                             **{key: result[key] for key in ("bytesDone", "bytesTotal") if key in result}})
+                             **{key: result[key] for key in ("bytesDone", "bytesTotal", "instanceHash") if key in result}})
         elif self.path == "/api/report":
             self.reply(200, diagnostic_report(self.server.workspace.state, self.server.platform))
         elif self.path == "/api/discovery":

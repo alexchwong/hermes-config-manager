@@ -391,6 +391,8 @@ def listener_status(home, state):
             native = inventories["/api/v1/models"].get("models")
             exposed = inventories["/v1/models"].get("data")
             result.update(public_inventory_status(native, exposed))
+            if result.get("loadedCount") == 0:
+                result["listenerHash"] = hashlib.sha256(str(identity).encode()).hexdigest()
         return result if listener_identity(home) == identity else unknown
     except (OSError, ValueError):
         return unknown
@@ -566,6 +568,57 @@ def load_command(binary, entry):
     options = ["--parallel", str(entry["parallel"])] if "parallel" in entry else []
     return [binary, "load", entry["model"], "--identifier", entry["model"], "--context-length",
             str(entry["context"]), "--gpu", str(entry["gpu"]), *options, "--yes"]
+
+
+def saved_load_plan(home, state, platform, entry):
+    source = "wsl" if "WSL2" in platform else "native"
+    model, context, gpu = (entry.get(key) for key in ("model", "context", "gpu"))
+    parallel = entry.get("parallel", 1)
+    if (entry.get("source") != source or not isinstance(model, str) or ".." in model
+            or not (NATIVE_MODEL_KEY if source == "native" else MODEL_KEY).fullmatch(model)
+            or type(context) is not int or not 1 <= context <= CONTEXT_LIMIT
+            or not (gpu in ("off", "max") or source == "native" and type(gpu) in (int, float) and 0 <= gpu <= 1)
+            or type(parallel) is not int or not 1 <= parallel <= 8):
+        raise ValueError("Review the saved Linux model, context and GPU settings before loading.")
+    binary = cli(home)
+    info = Path(binary).stat()
+    identity = listener_identity(home)
+    if not identity or daemon_identity(binary) != {"pid": int(identity[0]), "startTime": identity[2]}:
+        raise ValueError("lms and port 1234 do not identify the same llmster. Check the source under this login.")
+    status = listener_status(home, state)
+    if (status.get("authentication") != "disabled" or status.get("loadedCount") != 0
+            or listener_identity(home) != identity):
+        raise ValueError("Cannot verify an empty local-only llmster. Check the running model before loading.")
+    return {"action": "load-saved", "entry": entry, "listenerHash": status["listenerHash"],
+            "cliIdentity": f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}"}
+
+
+def load_saved(home, state, platform, plan, record):
+    entry = plan["entry"]
+    identity = listener_identity(home)
+    if not identity or saved_load_plan(home, state, platform, current(state)) != plan or listener_identity(home) != identity:
+        raise ValueError("The server or preset changed. Review the source again before loading.")
+    progress(record, f"Loading {entry['model']} into the running llmster…")
+    try:
+        process = subprocess.run(load_command(cli(home), entry), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
+    except subprocess.TimeoutExpired:
+        raise ValueError("Loading timed out. Check whether llmster finished loading before retrying.") from None
+    if process.returncode:
+        raise ValueError(f"lms load exited with status {process.returncode}. Check that {entry['model']} is installed and review context and GPU settings.")
+    progress(record, "Checking the loaded model and context…")
+    deadline = time.monotonic() + 30
+    while True:
+        status = listener_status(home, state)
+        if listener_identity(home) != identity or status.get("authentication") != "disabled":
+            raise ValueError("The llmster connection changed during loading. Check the source again.")
+        if status.get("loadedCount") != 0 or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
+    if (status.get("model") != entry["model"] or status.get("context") != entry["context"]
+            or not status.get("instanceHash") or current(state) != entry):
+        raise ValueError("Could not verify one loaded model matching the saved identifier and context. Review the source.")
+    return status["instanceHash"]
 
 
 def windows_distro():
@@ -840,6 +893,8 @@ def preview(home, state, platform, data):
     if action in ("install", "update"):
         return installer_plan(home, state, platform, action, data.get("source"), data.get("targetVersion"))
     active = current(state)
+    if action == "load-saved":
+        return saved_load_plan(home, state, platform, active)
     if action == "configure-profile":
         if active["source"] == "unconfigured":
             raise ValueError("Select a local model source before changing the default profile.")
@@ -1100,6 +1155,9 @@ def apply(home, state, platform, plan, record):
             if "windowsCommand" in plan:
                 result.update(status="waiting", message=message)
                 return
+        elif plan["action"] == "load-saved":
+            result["instanceHash"] = load_saved(home, state, platform, plan, record)
+            message = "Saved model and context verified."
         elif plan["action"] in {"configure", "save-preset", "apply-reload"}:
             original = plan["entry"]
             action = plan["action"]

@@ -128,13 +128,13 @@
     clearTimeout(toastId);
     toastId = setTimeout(() => (feedback.textContent = ""), 2600);
   }
-  async function copy(el, v) {
+  async function copy(el, v, source = el.previousElementSibling) {
     try {
       await navigator.clipboard.writeText(v);
       toast("Copied");
     } catch {
       const range = document.createRange();
-      range.selectNodeContents(el.previousElementSibling);
+      range.selectNodeContents(source);
       const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
@@ -298,6 +298,11 @@
   }
   async function loadSection() {
     const route = sectionRoute();
+    if (tab === 1 && !opened && !detailCache.models && (data.source === modelSource() || data.parts.units.llmsterListening)) {
+      try {
+        detailCache.models = await api("models");
+      } catch { /* Keep Cloud controls and explicit source review available. */ }
+    }
     if (route && !detailCache[route]) {
       try {
         detailCache[route] = await api(route);
@@ -568,14 +573,63 @@
     });
   }
 
-  async function reviewModelChanges() {
+  function canLoadSaved(source) {
+    return source?.settings?.source === modelSource() && source.loadCommand && source.listener?.listenerHash &&
+      source.listener.authentication === "disabled" && source.listener.loadedCount === 0;
+  }
+
+  function loadSummary({settings, listener}) {
+    return desc((listener.state === "independent" ? "Running independently" : "Running") +
+      " on 127.0.0.1:1234 with no model loaded. Load without restarting llmster.") +
+      info(["Saved model", esc(settings.model)], ["Saved context", tokenCount(settings.context)],
+        ["GPU offload", esc(settings.gpu === "max" ? "Maximum" : String(settings.gpu))],
+        ...(settings.parallel ? [["Parallel predictions", esc(settings.parallel)]] : []));
+  }
+
+  async function editLoadSettings() {
+    await reviewSource({modelSource: "llmster"});
+    if (focus === "native") await detectModels();
+    else show("configure");
+  }
+
+  function loadErrorActions() {
+    const source = detailCache.models;
+    return actions(canLoadSaved(source) ? primary("Retry loading", () => loadSavedModel(source), "play") :
+      primary("Review source", () => reviewSource({modelSource: "llmster"}), "scan"),
+      btn("Edit settings", editLoadSettings, "sliders"),
+      btn("Copy error details", el => copy(el, result.message, view.querySelector("[data-result-message]")), "copy"));
+  }
+
+  async function loadSavedModel(source) {
+    let plan;
+    try {
+      plan = await api("models/plan", {action: "load-saved"});
+      if (plan.listenerHash !== source.listener.listenerHash ||
+          ["source", "model", "context", "gpu", "parallel"].some(key => plan.entry[key] !== source.settings[key]))
+        throw Error("The server or saved preset changed. Review the current settings before loading.");
+    } catch (error) {
+      await reviewSource({modelSource: "llmster"});
+      result = {status: "failed", message: error.message, loadFailure: true};
+      render();
+      return;
+    }
+    result = null;
+    const panel = operationPanel("models", plan, false);
+    try {
+      await execute(panel, {route: "models", plan, afterVerified: reviewModelChanges}, "");
+    } finally {
+      panel.stop();
+    }
+  }
+
+  async function reviewModelChanges(loaded) {
     await backToLaunch();
     const current = detailCache[managedStatusRoute];
     const local = current?.environments?.find(row => row.environment === "local");
     if (!local || current.incident || local.paused || !current.modelReference ||
         current.environments.some(row => row.running) || installationPending(current)) return;
     const {listener} = await api("models");
-    if (!canReviewLlmster(listener))
+    if (!canReviewLlmster(listener) || (loaded && (!loaded.instanceHash || listener.instanceHash !== loaded.instanceHash)))
       return reviewSource({modelSource: "llmster"});
     await preview(local.modelConfigured ? "Reconnect model" : "Review model access", "managed", {
       operation: local.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
@@ -726,8 +780,9 @@
       }, "archive"), btn("Cancel", cancelReview, "", "hc-btn", "data-cancel-reload")) + "</section>";
   }
   function operationPanel(route, plan, setup) {
-    const panel = view.querySelector(setup ? ".hc-setup-review" : ".hc-detail");
-    const title = providerPlan(plan) ? "Configuring Cloud provider" : plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
+    const panel = view.querySelector(setup ? ".hc-setup-review" : plan.action === "load-saved" && tab === 1 ?
+      ".hc-role-local" : ".hc-detail");
+    const title = plan.action === "load-saved" ? "Loading saved model" : providerPlan(plan) ? "Configuring Cloud provider" : plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
       prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
       "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
       (route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
@@ -805,7 +860,7 @@
           panel.show(response);
       }
     } catch (e) {
-      result = { status: "failed", message: e.message, retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
+      result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
       render();
       return;
     }
@@ -816,6 +871,7 @@
         : "Workspace saved at " + response.path + ".");
     result = {
       status: response.status,
+      loadFailure: plan.action === "load-saved" && response.status !== "verified",
       retryProvider: providerPlan(plan) && response.status !== "verified",
       reviewModel: plan.approval?.vendor === "llmster" && ["failed", "interrupted"].includes(response.status),
       message,
@@ -857,7 +913,7 @@
       result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
     }
     render();
-    if (response.status === "verified" && afterVerified) await afterVerified();
+    if (response.status === "verified" && afterVerified) await afterVerified(response);
   }
 
   const catalog = {
@@ -1736,11 +1792,17 @@
       const approve = firstApproval && !active && !!evidence.modelReference;
       const stopCloud = firstApproval && active?.environment === "cloud" && !active.paused &&
         !!active.stopReference && !!evidence.modelReference;
-      const label = approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
+      const source = detailCache.models;
+      const prepare = local && !incident && !record.running && !record.paused && !starting &&
+        !record.launchReason?.includes("migration") && (!record.modelSource || record.modelSource === "llmster") &&
+        source?.settings?.source === modelSource();
+      const load = prepare && canLoadSaved(source);
+      const start = prepare && source.listener?.state === "stopped";
+      const label = load ? "Load saved model" : start ? "Start source" : approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
         sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
-        record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? "Reconnect Local Hermes" : record.desktopConnected ? "Show session" :
+        record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? (record.modelSource === "llmster" ? "Reconnect model" : "Reconnect Local Hermes") : record.desktopConnected ? "Show session" :
           disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
-      const state = approve || stopCloud ? "Approval required" : evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
+      const state = load ? "No model loaded" : start ? "Source stopped" : approve || stopCloud ? "Approval required" : evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
         reconnect ? "Reconnect required" : record.desktopConnected ? "Already open" : disconnected ? "Disconnected" : record.providerState === "blocked" ? "Provider blocked" :
         record.providerState === "invalid" ? "Settings unreadable" :
         record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
@@ -1754,18 +1816,19 @@
           render();
         }, "scan", "hc-link") : "";
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
-      const activate = approve ? () => reviewCardAccess(evidence) : stopCloud ? () => reviewCloudStop(backToLaunch) :
+      const activate = load ? () => loadSavedModel(source) : start ?
+        () => preview("Start source", "models", {action: "start"}, () => reviewModelChanges()) : approve ? () => reviewCardAccess(evidence) : stopCloud ? () => reviewCloudStop(backToLaunch) :
         sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
       }) : providerRepair ? configure : () => record.desktopConnected
         ? toast(name + " is already open. Switch to its Desktop window.")
         : reconnect ? reviewLocalLaunch(evidence, true) : finishSetupLaunch(role, record);
-      const enabled = sourceReview || incident || recover || (!record.paused && (providerRepair || reconnect || ready || record.desktopConnected));
+      const enabled = load || start || sourceReview || incident || recover || (!record.paused && (providerRepair || reconnect || ready || record.desktopConnected));
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
-          status(state, ready ? local ? "good" : "blue" : "warn")) +
+          status(state, ready && !load && !start ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
-        (local && ready && record.modelConfigured ? msg("Model access approved. Local inference route configured.") : "") +
+        (local && ready && !load && !start && record.modelConfigured ? msg("Model access approved. Local inference route configured.") : "") +
         (firstApproval && !evidence.modelReference ? msg("Model approval is unavailable. Check the protected service and rescan.", "note") : "") +
         (local && active?.environment === "cloud" && (!record.modelConfigured || record.reconnectRequired)
           ? msg("Cloud is running. Prepare the source first, then review stopping Cloud before approving Local access.") : "") +
@@ -1777,7 +1840,7 @@
         (providerRepair ? msg(record.providerState === "blocked"
           ? "Cloud launch blocked. Replace LM Studio or llmster in Hermes, then check again."
           : "Cloud settings need attention. Repair the configuration in Hermes or review a backup.", "note") : "") +
-        (providerRepair ? "" : record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
+        (load ? loadSummary(source) : start ? desc("Start llmster with the saved model.") : providerRepair ? "" : record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
           ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
             ? desc(record.endpointStatus === "unreachable" ? "Cloud endpoint unreachable. Check the provider in Hermes." :
                 record.endpointStatus === "reachable" ? "Cloud endpoint reachable. Authentication and inference unverified." :
@@ -1787,7 +1850,7 @@
           "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && enabled ? "" : "disabled")) +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
-          local ? (sourceReview && !approve && !stopCloud ? btn("Check again", scan, "scan", "hc-link") :
+          local ? (sourceReview && !load && !start && !approve && !stopCloud ? btn("Check again", scan, "scan", "hc-link") :
             btn("Review source", () => reviewSource(record), "sliders", "hc-link")) : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
         checkEndpoint +
         (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", async () => {
@@ -2267,7 +2330,13 @@
       .join("");
     const left = list(rows) + footer(small(message));
     if (local && mode === "model-loading") {
-      const command = savedSource && detailCache.models.loadCommand;
+      const source = detailCache.models;
+      if (canLoadSaved(source))
+        return [left, back("Back to source", () => show()) + heading("Review model loading", "After loading, review Local access.") +
+          loadSummary(source) + actions(primary("Load saved model", () => loadSavedModel(source), "play"),
+            btn("Edit settings", editLoadSettings, "sliders"), btn("Cancel", backToLaunch, "back"), btn("Check again", scan, "scan")) +
+          "<details><summary>Technical details</summary>" + labelPath("Load saved model", source.loadCommand) + "</details>"];
+      const command = savedSource && source.loadCommand;
       return [left, back("Back to source", () => show()) + heading("Review model loading",
         "Keep llmster running. In a terminal under the same Linux login, run lms ps to check the loaded models.") +
         (command ? info(["Saved model", esc(settings.model)], ["Saved context", tokenCount(settings.context)],
@@ -3815,7 +3884,7 @@
     const failed = ["failed", "interrupted"].includes(result?.status);
     const notice = result
       ? split(
-          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · ${esc(result.message)}${result.retryProvider ? actions(primary("Retry configuration", retryProvider, "terminal")) : ""}${result.reviewModel ? actions(primary("Review changes", reviewModelChanges, "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
+          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · <span data-result-message>${esc(result.message)}</span>${result.loadFailure ? loadErrorActions() : ""}${result.retryProvider ? actions(primary("Retry configuration", retryProvider, "terminal")) : ""}${result.reviewModel ? actions(primary("Review changes", () => reviewModelChanges(), "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
           btn(
             "",
             () => {

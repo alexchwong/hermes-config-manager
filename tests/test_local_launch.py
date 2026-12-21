@@ -25,6 +25,47 @@ class LocalLaunch(unittest.TestCase):
     def observe(self):
         return models.listener_status(self.home, self.home)
 
+    def empty_server(self):
+        entry = dict(source="native", model="sample", context=8192, gpu="max", parallel=2)
+        models.write_record(self.home / "model-source.json", entry)
+        self.enterContext(patch.object(models, "cli", return_value="/usr/bin/true"))
+        self.daemon = self.enterContext(patch.object(models, "daemon_identity", return_value={"pid": 123, "startTime": "10"}))
+        row = dict(type="llm", key="sample", loaded_instances=[])
+        self.request.side_effect = lambda path: {"models": [row]} if path.startswith("/api") else {"data": [{"id": "sample"}]}
+        return row, models.preview(self.home, self.home, "Ubuntu", {"action": "load-saved", "model": "ignored"})
+
+    def test_load_refuses_changed_daemon_preset_port_or_inventory(self):
+        row, plan = self.empty_server()
+        record = self.home / "result.json"
+        with patch.object(models.subprocess, "run") as run:
+            for change in ("daemon", "port", "inventory", "preset", "authentication"):
+                with self.subTest(change=change):
+                    self.daemon.return_value = {"pid": 123, "startTime": "11" if change == "daemon" else "10"}
+                    self.binding.return_value = ["0.0.0.0:1234" if change == "port" else "127.0.0.1:1234"]
+                    row["loaded_instances"] = [{}] if change == "inventory" else []
+                    entry = dict(plan["entry"], gpu="off") if change == "preset" else plan["entry"]
+                    models.write_record(self.home / "model-source.json", entry)
+                    if change == "authentication":
+                        self.request.side_effect = models.ModelAuthenticationRequired
+                    models.apply(self.home, self.home, "Ubuntu", plan, record)
+                    self.assertIn("failed", record.read_text())
+                    run.assert_not_called()
+
+    def test_load_requires_verified_context_and_exactly_one_instance(self):
+        row, plan = self.empty_server()
+        record = self.home / "result.json"
+        for count, context in ((1, 2048), (2, 8192), (1, 8192)):
+            row["loaded_instances"] = []
+            def load(argv, **kwargs):
+                self.assertEqual(argv, ["/usr/bin/true", "load", "sample", "--identifier", "sample",
+                                        "--context-length", "8192", "--gpu", "max", "--parallel", "2", "--yes"])
+                row["loaded_instances"] = [dict(id="sample", config=dict(context_length=context))] * count
+                return models.subprocess.CompletedProcess(argv, 0)
+            with patch.object(models.subprocess, "run", side_effect=load) as run:
+                models.apply(self.home, self.home, "Ubuntu", plan, record)
+                run.assert_called_once()
+                self.assertIn("verified" if (count, context) == (1, 8192) else "failed", record.read_text())
+
     def test_existing_listener_without_saved_source(self):
         self.assertEqual(self.observe(), {"state": "independent", "model": "sample",
                                           "context": 32768, "authentication": "required"})
