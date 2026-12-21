@@ -551,6 +551,23 @@
       (listener?.authentication === "disabled" && !!listener.model));
   }
 
+  const deviceSignIn = () => '<p class="hc-desc">Choose <strong>OpenAI Codex</strong> in the terminal. ' +
+    'No browser opens automatically. When the terminal shows a device code, open ' +
+    '<a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">https://auth.openai.com/codex/device</a> ' +
+    'in your browser and enter the code there. Return to the terminal to select a model. Keep the code private.</p>';
+  const providerPlan = plan => ["cloud-provider", "cloud-provider-online"].includes(plan.operation);
+
+  async function retryProvider() {
+    await backToLaunch();
+    const current = detailCache[managedStatusRoute];
+    const cloud = current?.environments?.find(row => row.environment === "cloud");
+    if (current?.incident || !cloud?.providerReference)
+      throw Error("Cannot review Cloud setup. Check the protected service in Agents and rescan.");
+    await preview("Configure provider", "managed", {
+      operation: "cloud-provider", environment: "cloud", reference: cloud.providerReference,
+    });
+  }
+
   async function reviewModelChanges() {
     await backToLaunch();
     const current = detailCache[managedStatusRoute];
@@ -616,20 +633,32 @@
   function previewPanel() {
     const { label, plan, confirmation, setup } = review;
     if (plan.action === "apply-reload") return reloadPanel(plan);
-    if (plan.operation === "cloud-provider") {
-      const environments = detailCache[managedStatusRoute]?.environments || [];
+    if (providerPlan(plan)) {
+      const current = detailCache[managedStatusRoute] || {};
+      const environments = current.environments || [];
       const cloud = environments.find(row => row.environment === "cloud");
-      return back("Agents", () => choose("", false)) + heading("Configure provider",
-        "Open hermes model in a private terminal. You choose the provider and enter credentials there.") +
-        info(["Environment", "Cloud Hermes"], ["Current provider", cloud?.providerDetail === "ollama" ? "Ollama" : cloudProviderLabel(cloud?.providerState)],
-          ["Configuration", "Private Cloud home"],
+      const online = plan.operation === "cloud-provider-online";
+      const repair = ["blocked", "invalid"].includes(cloud?.providerState);
+      const update = !cloud?.onlineProviderSetup;
+      const onlineReview = () => preview("Review online sign-in", "managed", {
+        operation: "cloud-provider-online", environment: "cloud", reference: plan.reference,
+      });
+      return back("Agents", () => choose("", false)) + heading(online ? "Online provider sign-in" : "Configure provider",
+        online ? "This terminal uses the Cloud network and private Cloud home. It has no access to Local Safe, the Library or Docker." :
+          "Use online sign-in for OpenAI Codex. Offline setup can edit settings without an internet connection.") +
+        info(["Environment", "Cloud Hermes"], ["Current provider", cloudRouteLabel(cloud?.providerDetail) || cloudProviderLabel(cloud?.providerState)],
           ["Local model access", "LM Studio and llmster denied"]) +
-        msg(environments.some(row => row.running)
-          ? "Save your work. The active Hermes environment will stop when you open the terminal."
-          : ["blocked", "invalid"].includes(cloud?.providerState)
-            ? "Cloud stays stopped until the repaired settings pass review."
-            : "Cloud Desktop can open with no provider configured.", "note") +
-        actions(primary("Open terminal", apply, "terminal"), btn("Back to Agents", () => choose("", false)));
+        (online ? deviceSignIn() : "") +
+        (environments.some(row => row.running) ? msg("Save your work. Opening the terminal stops the active Hermes environment. Launch it again after setup.", "note") : "") +
+        (repair ? msg("Repair the Cloud provider offline before signing in.", "note") : "") +
+        (update ? msg("Update the protected service for online sign-in and verified setup results.", "note") : "") +
+        desc("Read the result in the terminal, then press Enter to close it.") +
+        actions(online ? primary("Open online terminal", apply, "terminal") :
+          update && current.reference ? primary("Review service update", () =>
+            preview("Review service update", "managed", {operation: "update", reference: current.reference}, retryProvider), "shield") :
+          !repair && !update ? primary("Review online sign-in", onlineReview, "terminal") : "",
+          online ? btn("Back to provider setup", retryProvider) : btn("Open offline terminal", apply, "terminal"),
+          btn("Back to Agents", () => choose("", false)));
     }
     const modelAccess = ["model-bind", "model-reconnect"].includes(plan.operation);
     if (modelAccess && plan.approval) {
@@ -698,7 +727,7 @@
   }
   function operationPanel(route, plan, setup) {
     const panel = view.querySelector(setup ? ".hc-setup-review" : ".hc-detail");
-    const title = plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
+    const title = providerPlan(plan) ? "Configuring Cloud provider" : plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
       prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
       "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
       (route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
@@ -709,7 +738,8 @@
     panel.innerHTML = `<h2 tabindex="-1">${title}</h2>
       <div class="hc-progress" role="status"></div>
       <progress aria-label="Current step" class="hc-install-meter"></progress>
-      <div class="hc-elapsed"></div>` + (plan.approval ? approvalSteps(plan) : desc(plan.diagnostics ?
+      <div class="hc-elapsed"></div>` + (plan.operation === "cloud-provider-online" ? deviceSignIn() : "") +
+      (plan.approval ? approvalSteps(plan) : desc(plan.diagnostics ?
       "Follow the popup terminal. Enter your password only there and keep it open until setup finishes." :
       "Keep HCM open until this step finishes."));
     panel.querySelector("h2").focus();
@@ -766,7 +796,7 @@
       response = await api(route + "/apply", {
         code: plan.code,
         id: plan.id,
-        confirmation: plan.approval?.authentication === "disabled" ? "local-only" : typed,
+        confirmation: plan.operation === "cloud-provider-online" ? "cloud-online" : plan.approval?.authentication === "disabled" ? "local-only" : typed,
       });
       while (response.status === "pending") {
         await new Promise((resolve) => setTimeout(resolve, 750));
@@ -775,7 +805,7 @@
           panel.show(response);
       }
     } catch (e) {
-      result = { status: "failed", message: e.message, reviewModel: plan.approval?.vendor === "llmster" };
+      result = { status: "failed", message: e.message, retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
       render();
       return;
     }
@@ -786,6 +816,7 @@
         : "Workspace saved at " + response.path + ".");
     result = {
       status: response.status,
+      retryProvider: providerPlan(plan) && response.status !== "verified",
       reviewModel: plan.approval?.vendor === "llmster" && ["failed", "interrupted"].includes(response.status),
       message,
       command: response.status === "waiting" || response.status === "verified" ? command : null,
@@ -794,14 +825,14 @@
       integrity: { "backup-missing": "Required data missing", "backup-changed": "Contents changed" }[response.failure],
       backupCreated: backup?.created,
     };
-    if (typeof response.remainingCount === "number")
+    if (!providerPlan(plan) && typeof response.remainingCount === "number")
       result.message += ` ${response.completedCount} completed, ${response.remainingCount} remaining.`;
     mode = "";
     instance = 0;
     if (route === "agents/delete" && response.status === "verified") focus = "";
     if (route === "agents/sandbox-prepare" && response.status === "verified") mode = "sandbox";
     if (tab === 1 && response.status === "verified" && (route === "desktop" ||
-        route === "managed" && [undefined, "install", "reinstall", "remove-managed", "resume-removal", "cloud-provider"].includes(plan.operation))) {
+        route === "managed" && [undefined, "install", "reinstall", "remove-managed", "resume-removal", "cloud-provider", "cloud-provider-online"].includes(plan.operation))) {
       opened = false;
       focus = "";
     }
@@ -810,12 +841,19 @@
       await readInventory();
       await loadSection();
       if (setup && !installationPending(detailCache[managedStatusRoute] || {})) await showSetup("model", false);
-      if (plan.operation === "cloud-provider" && response.status === "verified") {
+      if (providerPlan(plan) && response.status === "verified") {
         const observed = detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud");
-        result.message = "Cloud provider settings · " + cloudProviderLabel(observed?.providerState);
-        if (!["absent", "configured"].includes(observed?.providerState)) result.status = "review required";
+        if (!observed?.onlineProviderSetup || observed.providerState !== "configured") {
+          result.status = "review required";
+          result.message = "Setup result unverified. Cloud provider settings · " + cloudProviderLabel(observed?.providerState);
+          result.retryProvider = true;
+        }
       }
     } catch (e) {
+      if (providerPlan(plan)) {
+        result.status = "review required";
+        result.retryProvider = true;
+      }
       result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
     }
     render();
@@ -1379,6 +1417,7 @@
     invalid: "Could not verify settings", unreachable: "Unreachable",
   })[status] || "Unknown";
   const cloudRouteLabel = (detail) => ({
+    codex_saved: "OpenAI Codex", codex_signin: "OpenAI Codex", codex_unknown: "OpenAI Codex",
     ollama: "Ollama", fallback: "Fallback provider", auxiliary: "Auxiliary provider", model: "Model settings",
     custom: "Custom provider settings", environment: "Environment override", settings: "Provider settings",
   })[detail];
@@ -1731,6 +1770,10 @@
         (local && active?.environment === "cloud" && (!record.modelConfigured || record.reconnectRequired)
           ? msg("Cloud is running. Prepare the source first, then review stopping Cloud before approving Local access.") : "") +
         (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
+        (!local && !incident && record.providerDetail?.startsWith("codex_") ?
+          desc(record.providerDetail === "codex_saved" ? "Hermes reports a saved sign-in. Send a message in Cloud to verify inference." :
+            record.providerDetail === "codex_signin" ? "Sign-in required. Choose Configure provider and review online sign-in." :
+            "Sign-in status unavailable. Review Codex in Configure provider.") : "") +
         (providerRepair ? msg(record.providerState === "blocked"
           ? "Cloud launch blocked. Replace LM Studio or llmster in Hermes, then check again."
           : "Cloud settings need attention. Repair the configuration in Hermes or review a backup.", "note") : "") +
@@ -3772,7 +3815,7 @@
     const failed = ["failed", "interrupted"].includes(result?.status);
     const notice = result
       ? split(
-          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · ${esc(result.message)}${result.reviewModel ? actions(primary("Review changes", reviewModelChanges, "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
+          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · ${esc(result.message)}${result.retryProvider ? actions(primary("Retry configuration", retryProvider, "terminal")) : ""}${result.reviewModel ? actions(primary("Review changes", reviewModelChanges, "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
           btn(
             "",
             () => {

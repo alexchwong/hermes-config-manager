@@ -19,6 +19,7 @@ from hcm.ini import HARDENING, merge, observed_wsl_config
 from hcm.workspace import private_directory
 
 SUDO = "/usr/bin/sudo"
+PROVIDER_OPERATIONS = {"cloud-provider", "cloud-provider-online"}
 APT = "/usr/bin/apt-get"
 DOCKER_REPLACEMENT_CHECKS = [
     ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "pull", "nousresearch/hermes-sandbox:desktop"],
@@ -429,7 +430,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "settings": [f"{key}: {value}" for key, value in sorted(generation.items())] or ["Use model defaults."],
                 "warnings": ["Local sessions will stop. The service verifies the default and named profile routes before saving."]}
 
-    if operation == "cloud-provider":
+    if operation in PROVIDER_OPERATIONS:
         if environment != "cloud" or not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):
             raise ValueError("Rescan and review the Cloud provider configuration in Agents.")
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference]
@@ -437,7 +438,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
                 "environment": environment, "target": "Cloud Hermes",
                 "warnings": ["The active managed environment will stop. Launch it explicitly after setup.",
-                             "The setup process has no network access. Review the provider status after closing the terminal."]}
+                             "The setup terminal will have Cloud network access for provider sign-in."
+                             if operation == "cloud-provider-online" else "The setup process has no network access."]}
 
     if operation in {"model-bind", "model-reconnect", "model-stop", "recover-writer"}:
         connect = operation in {"model-bind", "model-reconnect"}
@@ -973,6 +975,10 @@ def stop_for_signal(*_):
     raise InterruptedError("Terminal closed. Review completed steps and keep the terminal open during authentication.")
 
 
+class ProviderOutcome(Exception):
+    """The private picker returned a fixed non-success outcome."""
+
+
 def run(state, code):
     if os.getuid() == 0 or not sys.stdin.isatty() or not sys.stdout.isatty():
         return 1
@@ -1086,13 +1092,15 @@ def run(state, code):
             print(f"Administrator step {index + 1} of {len(plan['actions'])}: {Path(action[0]).name}", flush=True)
             stream_install = action[:2] == [APT, "install"]
             stream_managed = plan["kind"] == "managed" and plan.get("operation", "install") in {"install", "update"}
-            interactive = operation in {"model-bind", "model-reconnect", "cloud-provider", "resume-removal",
+            interactive = operation in PROVIDER_OPERATIONS or operation in {"model-bind", "model-reconnect", "resume-removal",
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
             process = invoke([SUDO, "-n", "--", *action],
                              capture=not stream_install and not interactive,
                              stream_stdout=stream_managed, timeout=timeout)
+            if operation in PROVIDER_OPERATIONS and process.returncode in protected_engine.PROVIDER_RESULTS:
+                raise ProviderOutcome(process.returncode)
             if process.returncode:
                 failure = "administrator-step"
                 if plan["kind"] == "managed":
@@ -1147,8 +1155,8 @@ def run(state, code):
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
             if operation in {"model-bind", "model-reconnect"}:
                 message = "Local model access approved."
-            if operation == "cloud-provider":
-                message = "Hermes provider terminal closed. Review the observed Cloud settings before launching."
+            if operation in PROVIDER_OPERATIONS:
+                message = "Cloud provider settings updated. Authentication and inference remain unverified."
             result.update(status="verified", message=message)
         elif plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
@@ -1249,6 +1257,10 @@ def run(state, code):
             if response.returncode or response.stdout.strip() != "installed":
                 raise ValueError("The prerequisite package could not be verified. Check the selected package with dpkg -s <package> and rescan prerequisites.")
             result.update(status="verified", message=f"{name} installation verified.")
+    except ProviderOutcome as outcome:
+        exit_code = outcome.args[0]
+        status, message = protected_engine.PROVIDER_RESULTS[exit_code]
+        result.update(status=status, message=message, exitCode=exit_code)
     except PasswordlessPolicy as error:
         result.update(message=str(error), sudoPolicy="passwordless")
     except ValueError as error:
@@ -1310,17 +1322,17 @@ def run(state, code):
             result["message"] += " Could not invalidate the sudo ticket. Run sudo -k in Ubuntu before retrying."
         if payload is not None:
             payload.unlink(missing_ok=True)
+        if plan.get("operation") in PROVIDER_OPERATIONS:
+            result["providerFinished"] = True
         write_record(record, result)
     print(result["message"], flush=True)
-    if result["status"] in ("verified", "restart required"):
-        return 0
-    if not cleared:
-        return 1
-    try:
-        input("Press Enter to close this window.")
-    except (EOFError, OSError, KeyboardInterrupt):
-        pass
-    return 1
+    success = result["status"] in ("verified", "restart required")
+    if cleared and (not success or plan.get("operation") in PROVIDER_OPERATIONS):
+        try:
+            input("Press Enter to close this window.")
+        except (EOFError, OSError, KeyboardInterrupt):
+            pass
+    return 0 if success else 1
 
 
 def main():

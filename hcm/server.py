@@ -171,6 +171,9 @@ class Handler(BaseHTTPRequestHandler):
             process, record = job
             closed = process.poll() is not None
             result = json.loads(record.read_text())
+            if not closed and result.get("providerFinished"):
+                self.reply(200, {"status": "pending", "message": "Read the private terminal, then press Enter to close it."})
+                return
             if closed and result["status"] == "pending":
                 result.update(status="interrupted", message="Terminal closed before the result was verified. Some steps may have finished. Rescan and check Activity before retrying.")
             initial_steps = result.get("plan", {}).get("actions", [])
@@ -786,6 +789,8 @@ class Handler(BaseHTTPRequestHandler):
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Review this plan before confirming.")
                 code, plan = approved
+                if kind == "managed" and plan.get("operation") == "cloud-provider-online" and request.get("confirmation") != "cloud-online":
+                    raise ValueError("Review and confirm network access for Cloud sign-in.")
                 if kind == "managed" and plan.get("approval", {}).get("authentication") == "disabled":
                     if plan["approval"]["service"] != "current" or request.get("confirmation") != "local-only":
                         raise ValueError("Use the current protected service and explicitly approve local-only access.")

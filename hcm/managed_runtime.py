@@ -327,14 +327,25 @@ def review(names):
             if "configured" in checks:
                 verdict = "configured"
                 current = effective.get("model")
-                if not name and isinstance(current, dict) and current.get("provider") == "ollama":
-                    known_model = "ollama"
+                if not name and isinstance(current, dict):
+                    selected = provider or current.get("provider")
+                    if selected == "ollama":
+                        known_model = "ollama"
+                    elif selected == "openai-codex":
+                        # This inspector has read-only mounts and no network. Only
+                        # the fixed local status leaves it, never credential data.
+                        try:
+                            from hermes_cli.auth import get_codex_auth_status
+                            signed_in = get_codex_auth_status().get("logged_in")
+                            known_model = "codex_saved" if signed_in is True else "codex_signin" if signed_in is False else "codex_unknown"
+                        except Exception:
+                            known_model = "codex_unknown"
         finally:
             reset_hermes_home_override(scope)
     return verdict + ":" + known_model if known_model is not None else verdict
 
 try:
-    with contextlib.redirect_stdout(sys.stderr):
+    with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
         verdict = review(json.loads(sys.argv[1]))
     print(verdict)
 except Exception as error:
@@ -380,7 +391,7 @@ class ManagedDocker:
             if re.fullmatch(r"invalid:[A-Za-z_]+", verdict):
                 print("Cloud configuration reader returned " + verdict, file=sys.stderr, flush=True)
                 verdict = "invalid"
-            elif verdict == "configured:ollama" or re.fullmatch(r"blocked:(fallback|auxiliary|model|custom|environment|settings)", verdict):
+            elif verdict in {"configured:ollama", "configured:codex_saved", "configured:codex_signin", "configured:codex_unknown"} or re.fullmatch(r"blocked:(fallback|auxiliary|model|custom|environment|settings)", verdict):
                 verdict, detail = verdict.split(":")
             if verdict not in {"absent", "configured", "blocked", "invalid"}:
                 raise RuntimeRefused("Cloud configuration review did not return a recognized result.")

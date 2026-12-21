@@ -2,7 +2,7 @@
 import argparse
 import base64
 import errno
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 from getpass import getpass, GetPassWarning
 import hashlib
@@ -1008,7 +1008,23 @@ def cloud_setup_reference(guard):
     return managed_guard.reference(["cloud-provider", guard.expected, observed, fingerprint])
 
 
-def configure_cloud(reviewed):
+@contextmanager
+def provider_policy(online):
+    # Mount a setup-only copy, without gateway tokens. Cloud has no desktop
+    # browser or host callback port. Override only the Codex login flow.
+    settings = json.loads(policy_paths()["cloud"].read_bytes())
+    if online:
+        settings.setdefault("auth", {})["codex_login_flow"] = "device_code"
+    with tempfile.TemporaryDirectory(dir=STATE) as directory:
+        root = Path(directory)
+        config = root / "config.yaml"
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        config.chmod(0o644)
+        root.chmod(0o755)
+        yield root
+
+
+def configure_cloud(reviewed, *, online=False):
     config = owner_configuration()
     if (int(os.environ.get("SUDO_UID", "0")) != config["owner"] or not sys.stdin.isatty()
             or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
@@ -1023,22 +1039,49 @@ def configure_cloud(reviewed):
             raise PermissionError("Cloud setup or the running environment changed. Rescan before continuing.")
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         guard.check()
-        home = runtime.cloud_home()
-        print("Cloud home verified. Opening hermes model for setup only. Network access is off.", flush=True)
-        terminal = os.environ.get("TERM", "dumb")
-        if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", terminal):
-            terminal = "dumb"
         try:
-            subprocess.run([
-                managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "run", "--rm", "-it",
-                "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--user", f"{managed_runtime.AGENT[0]}:{managed_runtime.AGENT[1]}",
-                "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
-                "--mount", f"type=bind,src={home},dst=/opt/data",
-                "--mount", f"type=bind,src={managed_runtime.POLICY / 'cloud'},dst=/etc/hermes,readonly",
-                "--env", "HOME=/opt/data", "--env", f"TERM={terminal}",
-                "--entrypoint", managed_runtime.GATEWAY, managed_runtime.IMAGE, "model",
-            ], env=managed_runtime.ENGINE_ENV, check=True)
+            home = runtime.cloud_home()
+            before = managed_runtime.cloud_policy_fingerprint(home)
+            network = "none"
+            if online:
+                if runtime.cloud_provider()[1] not in {"absent", "configured"}:
+                    return protected_engine.PROVIDER_INVALID
+                network = runtime.network()
+                if not re.fullmatch("[a-f0-9]{64}", network):
+                    raise PermissionError("Cannot verify the Cloud network.")
+                print("Choose OpenAI Codex. Open https://auth.openai.com/codex/device yourself in your browser and enter the code shown here.", flush=True)
+            else:
+                print("Offline provider setup. Sign-in requires online setup.", flush=True)
+            terminal = os.environ.get("TERM", "dumb")
+            if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", terminal):
+                terminal = "dumb"
+            with provider_policy(online) as policy:
+                process = subprocess.run([
+                    managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "run", "--rm", "-it",
+                    "--network", network, "--log-driver", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--user", f"{managed_runtime.AGENT[0]}:{managed_runtime.AGENT[1]}",
+                    "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
+                    "--mount", f"type=bind,src={home},dst=/opt/data",
+                    "--mount", f"type=bind,src={policy},dst=/etc/hermes,readonly",
+                    "--env", "HOME=/opt/data", "--env", f"TERM={terminal}",
+                    "--entrypoint", managed_runtime.GATEWAY, managed_runtime.IMAGE, "model",
+                ], env=managed_runtime.ENGINE_ENV, check=False)
+            if process.returncode in (130, -signal.SIGINT):
+                return protected_engine.PROVIDER_CANCELLED
+            if process.returncode:
+                return protected_engine.PROVIDER_FAILED
+            after, provider, detail = runtime.cloud_provider()
+            if provider in {"blocked", "invalid"}:
+                return protected_engine.PROVIDER_INVALID
+            if detail in {"codex_signin", "codex_unknown"}:
+                return protected_engine.PROVIDER_SIGNIN
+            if before == after:
+                return protected_engine.PROVIDER_UNCHANGED
+            if provider != "configured":
+                return protected_engine.PROVIDER_INVALID
+            return 0
+        except KeyboardInterrupt:
+            return protected_engine.PROVIDER_CANCELLED
         finally:
             guard.check()
             start_after_review()
@@ -1772,6 +1815,7 @@ def serve():
             if role == "cloud":
                 try:
                     row["providerReference"] = cloud_setup_reference(guard)
+                    row["onlineProviderSetup"] = True
                 except (OSError, ValueError, managed_runtime.RuntimeRefused):
                     pass
             row["credentials"] = []
@@ -1864,7 +1908,7 @@ def main():
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "recover-transaction", "rollback",
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
-                                              "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "local-generation"))
+                                              "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
     parser.add_argument("--profiles")
@@ -1929,8 +1973,8 @@ def main():
             maintain(str(args.owner_state), args.environment, json.loads(args.keys), args.profile)
         elif args.operation == "remove-profile" and args.owner_state and args.environment and args.profile:
             maintain(str(args.owner_state), args.environment, remove_profile=args.profile)
-        elif args.operation == "cloud-provider" and args.owner_state:
-            configure_cloud(str(args.owner_state))
+        elif args.operation in {"cloud-provider", "cloud-provider-online"} and args.owner_state:
+            raise SystemExit(configure_cloud(str(args.owner_state), online=args.operation == "cloud-provider-online"))
         elif args.operation == "local-generation" and args.owner_state and args.generation:
             configure_local_generation(str(args.owner_state), json.loads(args.generation))
         elif args.operation in {"model-bind", "model-reconnect"} and args.owner_state and args.environment:

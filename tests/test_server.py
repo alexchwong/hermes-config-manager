@@ -194,6 +194,30 @@ class LocalSessionTest(unittest.TestCase):
             self.assertEqual(self.request("/api/managed/apply", "POST", approve, **self.auth())[0], 202)
             terminal.assert_called_once()
 
+    def test_online_provider_requires_review_and_waits_for_terminal_acknowledgement(self):
+        request = {"operation": "cloud-provider-online", "environment": "cloud", "reference": "a" * 64}
+        with patch("hcm.server.subprocess.Popen") as popup, patch("hcm.server.sudo_terminal", return_value="/usr/bin/xterm"):
+            status, plan = self.request("/api/managed/plan", "POST", request, **self.auth())
+            self.assertEqual(status, 200)
+            body = {"code": plan["code"]}
+            self.assertEqual(self.request("/api/managed/apply", "POST", body, **self.auth())[0], 409)
+            popup.assert_not_called()
+            body["confirmation"] = "cloud-online"
+            self.assertEqual(self.request("/api/managed/apply", "POST", body, **self.auth())[0], 202)
+            popup.assert_called_once()
+            process, record = self.server.popup
+            process.poll.return_value = None
+            record.write_text(json.dumps({"status": "unchanged", "providerFinished": True,
+                                          "message": "No changes.", "private": "fixture-secret"}))
+            _, waiting = self.request("/api/managed/result", **self.auth())
+            self.assertEqual(waiting["status"], "pending")
+            self.assertIn("Enter", waiting["message"])
+            process.poll.return_value = 1
+            _, finished = self.request("/api/managed/result", **self.auth())
+            self.assertEqual(finished["status"], "unchanged")
+            self.assertNotIn("fixture-secret", json.dumps(finished))
+            self.assertEqual(self.request("/api/managed/apply", "POST", body, **self.auth())[0], 409)
+
     def test_managed_restore_requires_exact_confirmation_and_consumes_review(self):
         request = {"operation": "restore", "backup": "a" * 32, "reference": "b" * 64}
         with patch("hcm.server.subprocess.Popen") as terminal, patch("hcm.server.shutil.which", return_value="/usr/bin/xterm"):

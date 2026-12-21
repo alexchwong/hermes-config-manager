@@ -9,6 +9,20 @@ import struct
 
 DOCKER_SOCKET = Path("/run/docker.sock")
 
+# Fixed outcomes for the interactive provider picker. Its output may contain secrets.
+PROVIDER_UNCHANGED = 40
+PROVIDER_CANCELLED = 41
+PROVIDER_INVALID = 42
+PROVIDER_FAILED = 43
+PROVIDER_SIGNIN = 44
+PROVIDER_RESULTS = {
+    PROVIDER_SIGNIN: ("review required", "Codex sign-in could not be confirmed. Retry online and complete the device code steps."),
+    PROVIDER_UNCHANGED: ("unchanged", "No Cloud provider changes were detected. Existing settings are unchanged."),
+    PROVIDER_CANCELLED: ("cancelled", "Cloud provider setup was cancelled. Review the current settings before retrying."),
+    PROVIDER_INVALID: ("failed", "Cloud settings are missing, unreadable or prohibited. Review the provider selection."),
+    PROVIDER_FAILED: ("failed", "Hermes provider setup failed. Check the private terminal and retry configuration."),
+}
+
 # Only these fixed descriptions may travel from the protected process to Activity.
 FAILURES = {
     "setup-busy": "Another protected operation is running. Wait for it to finish, then rescan Agents.",

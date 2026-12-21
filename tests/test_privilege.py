@@ -106,6 +106,39 @@ class PrivilegeTest(unittest.TestCase):
             self.assertEqual(err.getvalue(), "HCM-FAILURE:docker-socket\n")
 
     @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
+    def test_cloud_picker_waits_after_revoking_sudo_and_never_records_output(self):
+        import json
+        from pathlib import Path
+        import tempfile
+        from hcm import privilege, protected_engine
+
+        for rc, status in [(0, "verified"), (1, "failed"), (protected_engine.PROVIDER_CANCELLED, "cancelled"),
+                           (protected_engine.PROVIDER_INVALID, "failed"), (protected_engine.PROVIDER_UNCHANGED, "unchanged")]:
+            with self.subTest(rc=rc), tempfile.TemporaryDirectory() as directory:
+                state = Path(directory)
+                plan = privilege.managed_plan(state, "nonce", "cloud-provider", "a" * 64, "cloud")
+                code = privilege.code_for(plan)
+                record = state / f"privilege-{code}.json"
+                privilege.write_record(record, {"status": "pending", "plan": plan})
+
+                def acknowledge(prompt):
+                    self.assertEqual(invoke.call_args.args[0], [SUDO, "-k"])
+                    self.assertIn("Enter", prompt)
+                    self.assertNotIn("private-code", record.read_text())
+                    saved = json.loads(record.read_text())
+                    self.assertEqual(saved["status"], status)
+                    self.assertTrue(saved["providerFinished"])
+
+                with (patch("builtins.open", mock_open()), patch("builtins.print"),
+                      patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True),
+                      patch("signal.signal"), patch.object(privilege, "verify_policy"),
+                      patch.object(privilege, "invoke", side_effect=[result(rc, "private-code", "private-code"), result()]) as invoke,
+                      patch("builtins.input", side_effect=acknowledge) as pause):
+                    self.assertEqual(privilege.run(state, code), int(rc != 0))
+                    pause.assert_called_once()
+                    self.assertFalse(invoke.call_args_list[0].kwargs["capture"])
+
+    @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
     def test_failed_step_saves_safe_reason_and_clears_ticket_before_pause(self):
         import json
         from pathlib import Path

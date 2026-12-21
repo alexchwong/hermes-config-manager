@@ -418,6 +418,44 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Check Cloud endpoint")
                 expect(p.get_by_text("Cloud endpoint unreachable.", exact=False)).to_be_visible()
                 assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            # Online setup requires a separate reviewed action and a fresh plan on retry.
+            cloud.update(providerReference="e" * 64, onlineProviderSetup=True, providerDetail="codex_signin")
+            online_attempts = []
+
+            def provider_result(route):
+                assert route.request.post_data_json["confirmation"] == "cloud-online"
+                online_attempts.append(True)
+                route.fulfill(json={"status": "pending"})
+
+            def picker_finished(route):
+                route.fulfill(json={"status": "unchanged", "message": "No Cloud provider changes were detected."})
+
+            p.route("**/api/managed/result", picker_finished)
+            p.route("**/api/managed/apply", provider_result)
+            p.reload()
+            expect(p.locator(".hc-role-cloud")).to_contain_text("Sign-in required")
+            click("Configure provider")
+            expect(p.get_by_role("button", name="Open offline terminal")).to_be_visible()
+            click("Review online sign-in")
+            expect(p.locator(".hc-detail")).to_contain_text("device code")
+            expect(p.locator(".hc-detail")).to_contain_text("No browser opens automatically")
+            expect(p.locator('.hc-detail a[href="https://auth.openai.com/codex/device"]')).to_have_attribute("rel", "noopener noreferrer")
+            expect(p.locator(".hc-detail")).to_contain_text("stops the active")
+            assert actions[-1] == ("managed", {"operation": "cloud-provider-online", "environment": "cloud", "reference": "e" * 64})
+            assert not online_attempts
+            click("Open online terminal")
+            expect(p.locator('.hc-detail a[href="https://auth.openai.com/codex/device"]')).to_be_visible()
+            expect(p.locator(".hc-banner")).to_contain_text("No Cloud provider changes")
+            cloud.update(providerReference="f" * 64, providerDetail="codex_saved")
+            click("Retry configuration")
+            expect(p.get_by_role("button", name="Review online sign-in")).to_be_enabled()
+            assert actions[-1][1]["reference"] == "f" * 64
+            assert online_attempts == [True]
+            click("Back to Agents")
+            expect(p.locator(".hc-role-cloud")).to_contain_text("saved sign-in")
+            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            p.unroute("**/api/managed/apply", provider_result)
+            p.unroute("**/api/managed/result", picker_finished)
             # An independently started llmster needs no saved preset or service activation.
             local.clear()
             local.update(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")
