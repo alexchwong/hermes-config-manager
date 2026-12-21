@@ -33,7 +33,9 @@ Extract the candidate ZIP into `~/.local/share/hermes-config-manager/` in your U
 ./hermes-config-manager
 ```
 
-The app prints a loopback URL and opens your browser where available. On Windows, open the printed URL in your Windows browser. Keep the launching terminal open during the session and keep the URL private because it contains the session token. For a fresh URL, restart the app.
+The app prints a loopback URL and opens your browser where available. Keep the launching terminal open during the session and keep the URL private because it contains the session token. For a fresh URL, restart the app.
+
+After the first normal start from that directory, native Ubuntu shows **Hermes Config Manager** in the application menu. Development checkouts add no menu entry. On Windows, open **Hermes Config Manager (distro)** from the Start menu after running the [Windows helper](#windows-11-and-wsl2). Each entry opens a terminal window. Opening the entry again returns to the same session. Closing the first window ends the session and its URL.
 
 ## Use the app
 
@@ -45,7 +47,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 | **Agents** | Set up and launch either environment. Use **Manage** to inspect the running environment, profiles, dispatch, service updates, backup and recovery. |
 | **Inference** | Configure local model services. Compare detected values with saved presets. Choose **Return to setup** to continue first launch. |
 | **Checks** | Inspect host and runtime evidence, review unfinished operations, recover backups and download a sanitized activity report. |
-| **File Browser** | Open the Cloud Library or Local Safe. Browse the tree, preview compatible Markdown and text, upload to the store root, download the selected file and move entries within a store. |
+| **File Browser** | Open the Cloud Library or Local Safe. Browse the tree, preview compatible Markdown and text, upload to the root or a selected folder, download the selected file and move entries within a store. |
 
 ### Installation evidence and maintenance
 
@@ -79,7 +81,7 @@ After a Linux or WSL restart, an upgrade from an approval without a boot identit
 
 For a running, configured Cloud role, **Check Cloud endpoint** checks the explicit model URL from inside Cloud. A reachable TCP port establishes connectivity only. Hermes checks authentication and generation when you use the provider. A provider without an explicit URL needs verification in Hermes. The provider picker runs offline unless you explicitly approve online setup. Opening either terminal stops the active managed environment.
 
-Use **Upload to root** to review the destination and filenames before transferring files. Review replacements individually. **Move to…** supports keyboard and touch. The explorer accepts only same-store moves. If a transfer result is uncertain, refresh the affected locations before trying again. Older service versions may require a reviewed update for text previews or moves.
+Use **Upload here** to upload to the store root, or select one folder first. You can also drop files on a folder. Dropping on a file uses its folder. Check the full destination before confirming. If that folder is replaced before the upload, HCM sends nothing and asks you to select it again. Review replacements individually. **Move to…** supports keyboard and touch. The explorer accepts only same-store moves. If a transfer result is uncertain, refresh the affected locations before trying again. Older service versions may require a reviewed update for text previews, moves or folder uploads.
 
 
 Profiles in one runtime share its files and credentials. Treat Cloud publications as untrusted reference material. Owner credentials, administrator privileges and direct Windows control of WSL are outside the ordinary access boundary.
@@ -122,7 +124,9 @@ If Linux llmster accepts requests without authentication on `127.0.0.1:1234`, yo
 
 For authenticated llmster on Linux, enable API authentication and create a dedicated token from LM Studio’s Model Server settings under the same Linux login. Quit LM Studio before starting llmster. Enter the token in HCM’s private Local launch terminal so it can verify the server and loaded model.
 
-Cloud can open without a provider. **Configure provider** opens Hermes’s model picker in the private Cloud home. Choose **Open offline terminal** for offline edits. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
+When Cloud has no provider, choose **Configure and launch**. Review the network access and any environment that will stop, then choose a provider in Hermes’s own terminal. HCM opens Cloud once if the settings verify. A cancelled, failed or unverified setup never launches. **Configure offline** and **Launch without a provider** stay available. Verified settings do not prove that sign-in or inference works.
+
+**Configure provider** opens Hermes’s model picker in the private Cloud home. Choose **Open offline terminal** for offline edits. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
 
 For **OpenAI Codex**, use **Agents → Cloud Hermes → Configure provider → Review online sign-in → Open online terminal**. Update the protected service if prompted. Select **OpenAI Codex** in the terminal. When Hermes shows a device code, manually open [OpenAI device sign-in](https://auth.openai.com/codex/device) in your usual browser and enter the code there. Return to the terminal and finish choosing a model. The setup session uses device codes even if you previously selected browser login. No automatic browser window or host callback is needed.
 
@@ -130,11 +134,39 @@ Read the terminal result and press Enter to close it. HCM reports the outcome an
 
 **Checks → Recovery** identifies a rejected backup separately from an interrupted restore. Preserve a rejected snapshot for inspection and choose another protected copy. Restore replaces both homes, all three stores and policies, including older credentials. Review credentials and revalidate the model and provider before relaunch. A software rollback preserves file changes. To undo a move, check both paths before moving back. Recover replaced bytes from a verified backup.
 
-Use **Agents → Manage → Backup and recovery → Review removal** to remove the managed runtimes and service and retire the owner’s managed client. The five protected volumes and private backups are retained. Use **Review reinstall** to verify and reconnect to the retained data.
+### Uninstall and reinstall
+
+Use **Components → Managed Hermes → Uninstall** or **Agents → Manage → Backup and recovery → Review removal**. Both remove Local and Cloud together. Close managed Desktop first. Opening the review stops nothing.
+
+| Choice | Result |
+| --- | --- |
+| **Uninstall and back up data** | Saves both homes in a new private ZIP and verifies it before removing anything. If the backup fails, no data is removed and the service stays stopped until you repair it. |
+| **Uninstall and delete data** | Makes no backup. A second warning asks you to choose **Delete permanently**. |
+
+Both choices remove the two homes, their settings, profiles, chats, files and credentials, the Local Library copy and earlier versions of all three. Cloud Library, Local Safe, downloaded models, HCM and existing permanent backups stay. **Earlier backups can still contain and restore credentials.** Deleting data does not revoke access at your providers and is not secure erasure.
+
+The ZIPs are in `/var/lib/hermes-config-manager/backups`, readable only by administrators. They are not encrypted. They use an HCM format, so restore them through HCM. Keep the matching `.zip.json` record with each ZIP. HCM refuses a ZIP without it.
+
+To reinstall, choose **Check recovery records**, then **Start fresh** or one saved ZIP. A restore fills two new, empty homes and never overwrites data. The ZIP is kept. Profiles reuse their existing folders with the same names in Library and Safe. Dispatch starts off, and Local needs its model approved again.
+
+### Service updates and recovery
+
+**Review service update** saves a temporary private ZIP of both homes, installs the new service and restores the homes automatically. Library and Safe are not changed. HCM deletes the temporary ZIP after the update verifies. Allow free space of about twice the size of both homes.
+
+If an update or uninstall is interrupted, Hermes stays blocked. Open **Backup and recovery → Check recovery records** and enter your password. The check changes nothing and shows the safe next step.
+
+| State | What you can do |
+| --- | --- |
+| Update stopped before its backup finished | Restart the previous service. Nothing was changed. |
+| Update stopped later | Restore the previous version and data, or cancel the update and delete both homes with its temporary ZIP. |
+| Update verified, cleanup incomplete | Retry cleanup only. |
+| Uninstall interrupted | Continue only the remaining work of the recorded choice. |
+
+If recovery refuses because files changed, keep the recovery data and ask your administrator to review the installation. Finish or recover an interrupted update before installing an older HCM version.
 
 ## Windows 11 and WSL2
 
-Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking and registers startup for that distro. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.
+Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking, registers startup and adds a Start menu entry for that distro. Run `-Setup` again after moving the helper or to add the entry to an existing setup. `-Uninstall` removes the entry. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.
 
 ```powershell
 .\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu -WhatIf
@@ -168,6 +200,7 @@ If the service was already installed, use **Review recovery**. Use **Review comp
 | Request refused | Open the full URL printed by the current terminal, including the session token. |
 | Terminal popup unavailable | Check that xterm is installed and starts in your graphical session. For WSL2, check WSLg. |
 | Sudo policy refused | The development build supports the qualified Ubuntu classic sudo and sudo-rs password-required policies. It refuses passwordless or unverified policies. |
+| Menu entry says HCM did not answer | Close the earlier HCM terminal window, then open the entry again. |
 | Protected file service unavailable | Review the setup result in Agents and check the installed system service. |
 
 Use **Checks → Activity → Download report** to export operation status without command arguments or configuration contents. From the installation directory, `./hermes-config-manager --report` writes the same report under `report/`.

@@ -187,20 +187,26 @@ managed_service.maintain(sys.argv[2], update=managed_guard.reference(managed_ser
 """
     run(sys.executable, "-I", "-c", update_fault, str(CODE), reference(), expected=75, env=env)
     journal = managed_guard.private_record(state / "pending-policy.json")
-    assert journal["operation"] == "service-update"
+    assert journal["operation"] == managed_service.UPDATE_OPERATION
     assert (CODE / "hcm/managed_guard.py").read_bytes().endswith(b"# disposable replacement\n")
-    reviewed = call("review-recovery").splitlines()[-1]
-    call("rollback", reviewed)
-    assert not (state / "pending-policy.json").exists() and boundary() == new
-    assert subprocess.run(["systemctl", "is-active", "--quiet", service]).returncode != 0
+    refused = subprocess.run(["systemctl", "start", service], capture_output=True, timeout=30)
+    assert refused.returncode != 0
+    run("systemctl", "stop", service)
+    call("recover-update", managed_guard.reference(["update", journal]))
+    assert not (state / "pending-policy.json").exists()
+    recovered = boundary()
+    assert {**recovered, "volumes": new["volumes"]} == new
+    healthy()
     expect("migrate")
+    new = recovered
+    run("systemctl", "stop", service)
     digest = managed_guard.reference(managed_service.digests(managed_service.payload()))
     subprocess.run(["script", "-qefc", f"{sys.executable} -I {entry} repair-service --digest {digest}", "/dev/null"],
                    input="REPAIR\n", env=env, text=True, timeout=240, check=True)
     healthy()
     assert all(not runtime.role(role, new["image"])["State"]["Running"] for role in managed_runtime.ROLES)
     expect("migrate")
-    print("PASS interrupted service update restored the exact previous package and reviewed repair verified the stores", flush=True)
+    print("PASS interrupted service update restored the exact previous package and data, and reviewed repair verified the stores", flush=True)
 
 
 if __name__ == "__main__":

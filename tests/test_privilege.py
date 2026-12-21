@@ -218,6 +218,68 @@ class PrivilegeTest(unittest.TestCase):
             self.assertEqual(json.loads(record.read_text())["remaining"], [])
 
 
+class LifecyclePlanTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = Path(directory.name)
+
+    def plan(self, operation, reference="a" * 64, **options):
+        from hcm.privilege import current_plan, managed_plan
+        plan = managed_plan(self.state, "nonce", operation, reference, **options)
+        self.assertEqual(plan, current_plan(self.state, plan))
+        return plan
+
+    def test_modes_are_explicit_and_paths_are_never_accepted(self):
+        from hcm.managed_service import CODE
+        action = self.plan("remove-managed", mode="delete")["actions"][0]
+        self.assertEqual(action[2:], [str(CODE / "hcm/managed_service.py"), "remove-managed", "a" * 64, "--mode", "delete"])
+        for operation, options in (("remove-managed", {"mode": ""}), ("remove-managed", {"mode": "all"}),
+                                   ("uninstall-update", {}), ("uninstall-update", {"mode": "backup"}),
+                                   ("resume-removal", {"mode": "purge"}), ("recover-update", {"mode": "delete"}),
+                                   ("reinstall", {"choice": "../../etc"}), ("backup", {"choice": "fresh"}),
+                                   ("remove-managed", {"mode": "delete", "reference": "short"})):
+            with self.subTest(operation=operation, options=options), self.assertRaises(ValueError):
+                self.plan(operation, **options)
+        self.assertNotIn("--mode", self.plan("remove-managed")["actions"][0])
+
+    def test_warning_names_the_temporary_archive_only_for_a_cancelled_update(self):
+        temporary = "temporary backup for this cancelled update"
+        self.assertNotIn(temporary, self.plan("remove-managed", mode="delete")["warnings"][0])
+        self.assertIn(temporary, self.plan("uninstall-update", mode="delete")["warnings"][0])
+
+    @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
+    def test_results_keep_hints_accurate_and_never_claim_a_failed_removal(self):
+        import json
+        from hcm import privilege
+        for operation, options, rc, stderr, stdout, expected, hint in (
+                ("remove-managed", {"mode": "delete"}, 1, "HCM-FAILURE:removal-changed\n", "", "failed", None),
+                ("remove-managed", {"mode": "delete"}, 1, "HCM-FAILURE:removal-incomplete\n", "", "failed", "removing"),
+                ("remove-managed", {"mode": "backup"}, 0, "", "", "verified", "retained"),
+                ("inspect-recovery", {"reference": None}, 0, "", '{"state": "removing", "mode": "delete"}', "verified", "removing")):
+            with self.subTest(operation=operation, rc=rc, stderr=stderr):
+                (self.state / "managed-retained.json").unlink(missing_ok=True)
+                plan = self.plan(operation, **options)
+                code = privilege.code_for(plan)
+                record = self.state / f"privilege-{code}.json"
+                (self.state / f"claim-{code}").unlink(missing_ok=True)
+                privilege.write_record(record, {"status": "pending", "plan": plan})
+
+                def invoke(argv, **_):
+                    return result(rc, stdout, stderr) if argv[:3] == [SUDO, "-n", "--"] else result()
+
+                with (patch.object(privilege, "invoke", side_effect=invoke), patch.object(privilege, "verify_policy"),
+                      patch("sys.stdin") as stdin, patch("sys.stdout") as output, patch("builtins.open", mock_open()),
+                      patch("builtins.input"), patch.object(privilege, "private_directory")):
+                    stdin.isatty.return_value = output.isatty.return_value = True
+                    privilege.run(self.state, code)
+                self.assertEqual(json.loads(record.read_text())["status"], expected)
+                marker = self.state / "managed-retained.json"
+                self.assertEqual(json.loads(marker.read_text())["status"] if marker.exists() else None, hint)
+
+
 class WslRestoreTest(unittest.TestCase):
     def test_restore_uses_only_recorded_content_and_refuses_drift(self):
         import hashlib

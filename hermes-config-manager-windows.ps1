@@ -3,10 +3,11 @@
 param(
     [Parameter(ParameterSetName='Setup', Mandatory)][switch]$Setup,
     [Parameter(ParameterSetName='Run', Mandatory)][switch]$Run,
+    [Parameter(ParameterSetName='Open', Mandatory)][switch]$Open,
     [Parameter(ParameterSetName='Uninstall', Mandatory)][switch]$Uninstall,
     [Parameter(ParameterSetName='InstallLlmster', Mandatory)][switch]$InstallLlmster,
     [Parameter(ParameterSetName='ManagedModel', Mandatory)][switch]$ManagedModel,
-    [Parameter(ParameterSetName='Setup', Mandatory)][Parameter(ParameterSetName='Run', Mandatory)]
+    [Parameter(ParameterSetName='Setup', Mandatory)][Parameter(ParameterSetName='Run', Mandatory)][Parameter(ParameterSetName='Open', Mandatory)]
     [Parameter(ParameterSetName='Uninstall', Mandatory)][Parameter(ParameterSetName='InstallLlmster', Mandatory)]
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro,
     [Parameter(ParameterSetName='Setup')][Parameter(ParameterSetName='ManagedModel', Mandatory)]
@@ -167,11 +168,78 @@ $record = Join-Path $state "wsl-$Distro.json"
 $backup = Join-Path $state "wsl-$Distro.original"
 $startup = [Environment]::GetFolderPath('Startup')
 $link = Join-Path $startup "HermesConfigManager-$Distro.lnk"
+$menu = Join-Path ([Environment]::GetFolderPath('Programs')) "Hermes Config Manager ($Distro).lnk"
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $desktopKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519_hermes'
 $modelRecord = Join-Path $state "model-$Distro.json"
 $ownedModelRecord = Join-Path $state "model-listener-$Distro.json"
 $lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
+
+function Test-OwnedMenuShortcut($shortcut, [string]$distroName) {
+    return ($shortcut.Description -ceq "HCM menu entry for $distroName" -and
+        [IO.Path]::GetFileName($shortcut.TargetPath) -ieq 'powershell.exe' -and
+        $shortcut.Arguments -cmatch " -Open -Distro $([regex]::Escape($distroName))$")
+}
+
+function Register-MenuShortcut {
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
+    if ((Test-Path -LiteralPath $menu) -and -not (Test-OwnedMenuShortcut $shortcut $Distro)) {
+        Write-Warning "A different Start menu shortcut uses this name and was kept: $menu"
+        return
+    }
+    if (-not $PSCmdlet.ShouldProcess($menu, 'Add Hermes Config Manager to the Start menu')) { return }
+    $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $shortcut.Arguments = "-NoProfile -File `"$PSCommandPath`" -Open -Distro $Distro"
+    $shortcut.Description = "HCM menu entry for $Distro"
+    $shortcut.Save()
+}
+
+function Remove-MenuShortcut {
+    if (-not (Test-Path -LiteralPath $menu)) { return }
+    if (Test-OwnedMenuShortcut ((New-Object -ComObject WScript.Shell).CreateShortcut($menu)) $Distro) {
+        Remove-Item -LiteralPath $menu
+    }
+}
+
+function Test-SessionAddress([string]$line) {
+    return $line -cmatch '^http://127\.0\.0\.1:[0-9]{1,5}/#[A-Za-z0-9_-]{43}$'
+}
+
+function Open-ConfigManager {
+    # The private address travels only through this pipe. Standard input ends with this
+    # console, which stops the server inside WSL when the owner closes the window.
+    $bootstrap = @'
+import os
+import sys
+path = os.path.expanduser("~/.local/share/hermes-config-manager/hermes-config-manager")
+if not os.path.isfile(path):
+    sys.exit("Hermes Config Manager is not installed in this distribution. Extract its ZIP to ~/.local/share/hermes-config-manager and try again.")
+os.execv(path, [path, "--windows-session"])
+'@
+    $program = [Convert]::ToBase64String($utf8.GetBytes($bootstrap.Replace("`r`n", "`n")))
+    $start = [Diagnostics.ProcessStartInfo]::new($wsl)
+    $start.Arguments = "-d $Distro --exec python3 -c `"import base64,sys;sys.argv.pop(0);exec(base64.b64decode(sys.argv[0]))`" $program"
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    Write-Output "Opening Hermes Config Manager in $Distro..."
+    $session = [Diagnostics.Process]::Start($start)
+    try {
+        $address = $session.StandardOutput.ReadLine()
+        if (-not (Test-SessionAddress $address)) {
+            throw 'Hermes Config Manager did not start. Read the message above. Check that Ubuntu starts with wsl --list --verbose, then try again.'
+        }
+        try { Start-Process $address }
+        catch { Write-Warning "The browser did not open. Open this private address yourself: $address" }
+        Write-Output 'Keep this window open. Closing it ends the session.'
+        while ($null -ne $session.StandardOutput.ReadLine()) { }
+        $session.WaitForExit()
+    } finally {
+        $session.StandardInput.Close()
+        if (-not $session.WaitForExit(5000)) { $session.Kill() }
+        $session.Dispose()
+    }
+}
 
 function Read-ModelSettings {
     if (-not (Test-Path -LiteralPath $modelRecord)) { return $null }
@@ -409,6 +477,7 @@ if ($InstallLlmster) {
         $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
         if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Review it before continuing. Compare .wslconfig with the saved backup and preserve unrelated changes.' }
         if ($PSCmdlet.ShouldProcess($Distro, 'Refresh WSL status')) { Send-Status 'mirrored' }
+        Register-MenuShortcut
         Ensure-DesktopKey
         Save-WindowsModel
         Write-Output 'WSL setup is already recorded for this distro.'
@@ -419,7 +488,7 @@ if ($InstallLlmster) {
     $replacement = Merge-Mirrored $original
     if (-not $PSCmdlet.ShouldProcess("$config, $link, $record and the status file in $Distro",
                                     'Back up configuration, set mirrored networking, register WSL startup and record status')) {
-        if ($WhatIfPreference) { Ensure-DesktopKey; Save-WindowsModel }
+        if ($WhatIfPreference) { Register-MenuShortcut; Ensure-DesktopKey; Save-WindowsModel }
         return
     }
     New-Item -ItemType Directory -Path $state -Force | Out-Null
@@ -433,6 +502,7 @@ if ($InstallLlmster) {
     $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $shortcut.Arguments = "-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`" -Run -Distro $Distro"
     $shortcut.Save()
+    Register-MenuShortcut
     Send-Status 'mirrored'
     Ensure-DesktopKey
     Save-WindowsModel
@@ -481,11 +551,20 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     } finally {
         Remove-Job -Job $keepJob -Force
     }
+} elseif ($Open) {
+    try {
+        if (-not (Test-Path -LiteralPath $record)) { throw 'Complete WSL setup with -Setup before opening Hermes Config Manager from the Start menu.' }
+        Open-ConfigManager
+    } catch {
+        Write-Warning $_.Exception.Message
+        [void](Read-Host 'Press Enter to close this window')
+        exit 1
+    }
 } elseif ($Uninstall) {
     if (-not (Test-Path -LiteralPath $record)) { return }
     $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
     if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Selectively restore it before removing this record. Compare .wslconfig with the saved backup and preserve unrelated changes.' }
-    if (-not $PSCmdlet.ShouldProcess("$config and $link", 'Restore the original WSL configuration and remove the managed Startup shortcut')) { return }
+    if (-not $PSCmdlet.ShouldProcess("$config, $link and $menu", 'Restore the original WSL configuration and remove the managed Startup and Start menu shortcuts')) { return }
     Stop-OwnedWindowsModel
     if (Test-Path -LiteralPath $modelRecord) { Remove-Item -LiteralPath $modelRecord }
     $clear = 'import os,pathlib; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; (p/"windows-status.json").unlink(missing_ok=True)'
@@ -497,6 +576,7 @@ with (path / "windows-lifetime.lock").open("a") as lock:
         Remove-Item -LiteralPath $config
     }
     if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
+    Remove-MenuShortcut
     if (Test-Path -LiteralPath $ownedModelRecord) { Remove-Item -LiteralPath $ownedModelRecord }
     Remove-Item -LiteralPath $record
     Invoke-WslPython $clear

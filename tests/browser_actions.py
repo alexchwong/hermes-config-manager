@@ -461,6 +461,179 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
             p.unroute("**/api/managed/apply", provider_result)
             p.unroute("**/api/managed/result", picker_finished)
+            # Configure and launch opens Cloud exactly once, and only on a verified final result.
+            cloud_launches, applied = [], []
+            outcome = {"status": "verified", "message": "Cloud provider settings updated."}
+            after = {}
+
+            def cloud_applied(route):
+                applied.append(route.request.post_data_json)
+                cloud.update(after)
+                route.fulfill(json=outcome)
+
+            def cloud_opened(route):
+                cloud_launches.append(route.request.post_data_json)
+                route.fulfill(status=202, json={"status": "launching"})
+
+            p.route("**/api/managed/apply", cloud_applied)
+            p.route("**/api/managed/desktop", cloud_opened)
+            p.route("**/api/managed/desktop/cloud", lambda route: route.fulfill(json={"status": "connected"}))
+
+            def absent(**result):
+                after.clear()
+                outcome.clear()
+                outcome.update({"status": "verified", "message": "Cloud provider settings updated.", **result})
+                cloud.update(running=False, providerState="absent", providerDetail=None, providerReference="1" * 64,
+                             actionReference="a" * 64, switchReference=None, desktopConnected=False)
+                p.reload()
+
+            absent()
+            card = p.locator(".hc-role-cloud")
+            for name in ("Configure and launch", "Configure offline", "Launch without a provider"):
+                expect(card.get_by_role("button", name=name, exact=True)).to_be_enabled()
+            click("Configure and launch")
+            detail = p.locator(".hc-detail")
+            for text in ("Cloud network", "Launch Cloud Hermes and its Desktop", "Hermes keeps the sign-in"):
+                expect(detail).to_contain_text(text)
+            expect(p.locator('.hc-detail a[href="https://auth.openai.com/codex/device"]')).to_be_hidden()
+            assert not applied
+            after.update(providerState="configured", actionReference="2" * 64)
+            click("Open terminal and launch")
+            expect(p.get_by_text("Hermes Desktop connected to Cloud Hermes.", exact=True)).to_be_visible()
+            assert applied[-1]["confirmation"] == "cloud-online" and len(cloud_launches) == 1
+            assert cloud_launches[0]["environment"] == "cloud"
+            refused = (
+                ({"status": "cancelled", "message": "Cancelled."}, {}, "Cancelled"),
+                ({"status": "failed", "message": "Setup failed."}, {}, "Setup failed"),
+                ({}, {"providerState": "absent"}, "Setup result unverified"),
+                ({}, {"providerState": "configured", "switchReference": "3" * 64}, "environments changed"),
+                ({}, {"providerState": "configured", "running": True}, "environments changed"),
+            )
+            for result, change, text in refused:
+                absent(**result)
+                click("Configure and launch")
+                after.update(change)
+                click("Open terminal and launch")
+                expect(p.locator(".hc-banner")).to_contain_text(text)
+                assert len(cloud_launches) == 1, text
+            p.reload()
+            p.wait_for_timeout(300)
+            assert len(cloud_launches) == 1
+            absent()
+            click("Configure offline")
+            assert actions[-1][1]["operation"] == "cloud-provider"
+            click("Open offline terminal")
+            p.wait_for_timeout(300)
+            assert len(cloud_launches) == 1
+            absent()
+            click("Launch without a provider")
+            expect(p.get_by_text("Hermes Desktop connected to Cloud Hermes.", exact=True)).to_be_visible()
+            assert len(cloud_launches) == 2
+            p.unroute("**/api/managed/desktop", cloud_opened)
+            p.unroute("**/api/managed/apply", cloud_applied)
+            cloud.update(providerState="configured", providerDetail="codex_saved", providerReference="f" * 64)
+
+            # Uninstall starts with backup. Deletion needs a second, separate action.
+            inventory = {"archives": [{"id": "a" * 32, "created": 1700000000, "size": 5000000, "compatible": True}],
+                         "snapshots": [{"created": 1690000000, "compatible": False}], "temporary": 0, "unverified": 1}
+            lifecycle = {"reference": "c" * 64, "modelReference": "d" * 64, "environments": [local, cloud],
+                         "capabilities": ["uninstall-v1"],
+                         "uninstall": {"reference": "7" * 64, "running": ["cloud"], "archivedRuntimes": 2, **inventory}}
+            status_route = lambda route: route.fulfill(json=lifecycle)
+            overview = {}
+
+            def overview_route(route):
+                route.fulfill(json={**route.fetch().json(), "managedDesktop": True, "clientIsolation": True,
+                                    "desktopDisplay": "wayland", "managedServiceInstalled": True, **overview})
+
+            confirmations, removals = [], []
+
+            def confirm(route):
+                confirmations.append(route.request.post_data_json)
+                route.fulfill(json={"confirmation": "t" * 43})
+
+            def warning_plan(route):
+                payload = route.request.post_data_json
+                actions.append(("managed", payload))
+                route.fulfill(json={**payload, "code": "x", "effect": "Test plan", "warnings": ["Deletion cannot be undone."]})
+
+            def removal_applied(route):
+                removals.append(route.request.post_data_json)
+                route.fulfill(json=outcome)
+
+            p.route("**/api/files/status?*", status_route)
+            p.route("**/api/overview", overview_route)
+            p.route("**/api/managed/confirm-delete", confirm)
+            p.route("**/api/managed/plan", warning_plan)
+            p.route("**/api/managed/apply", removal_applied)
+            for width in (1340, 420):
+                p.set_viewport_size({"width": width, "height": 800})
+                p.reload()
+                click("Components")
+                select("Managed Hermes")
+                click("Uninstall")
+                expect(detail).to_contain_text("Cloud Hermes · Will stop")
+                expect(detail).to_contain_text("Count may be incomplete")
+                assert actions[-1][1] == {"operation": "remove-managed", "reference": "7" * 64, "removalMode": "backup"}
+                assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                count = len(confirmations)
+                p.get_by_role("button", name="Uninstall and delete data", exact=True).dblclick()
+                expect(p.get_by_role("alertdialog")).to_contain_text("cannot be undone")
+                expect(p.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
+                assert actions[-1][1]["removalMode"] == "delete" and len(confirmations) == count + 1
+                assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                expect(p.get_by_role("button", name="Delete permanently", exact=True)).to_be_enabled()
+                assert not removals
+                p.keyboard.press("Escape")
+                expect(p.get_by_role("alertdialog")).to_have_count(0)
+                assert confirmations[-1] == {"cancel": True} and not removals
+            click("Uninstall")
+            click("Uninstall and delete data")
+            outcome.clear()
+            outcome.update(status="failed", message="The uninstall is incomplete.")
+            # A key held from the first action reaches Cancel, never the locked button.
+            expect(p.get_by_role("button", name="Delete permanently", exact=True)).to_be_enabled()
+            p.get_by_role("button", name="Delete permanently", exact=True).focus()
+            p.keyboard.press("Enter")
+            expect(p.locator(".hc-banner")).to_contain_text("uninstall is incomplete")
+            assert removals == [{"code": "x", "confirmation": "t" * 43}]
+
+            # Protected records choose the next step. A ZIP is never preselected.
+            records = {"state": "removed", "mode": "backup", "reference": "8" * 64, "remaining": [], "reinstallChoice": None,
+                       **inventory, "archives": [{"id": f"{index:032x}", "created": 1700000000 - index, "size": 1000,
+                                                  "compatible": index != 1, "reason": "Belongs to another installation"} for index in range(14)]}
+            overview.update(managedRetained="retained", managedRemovalMode="backup", managedServiceInstalled=False, managedInstallation="Missing")
+            outcome.update(status="verified", message="Recovery records checked.", recovery=records)
+            p.reload()
+            click("Check recovery records")
+            assert actions[-1][1] == {"operation": "inspect-recovery"}
+            click("Confirm")
+            expect(p.get_by_role("heading", name="Reinstall Hermes", exact=True)).to_be_visible()
+            expect(p.locator("[data-archives] li")).to_have_count(10)
+            expect(p.locator("[data-archives]")).to_contain_text("Belongs to another installation")
+            click("Older")
+            expect(p.locator("[data-archives] li")).to_have_count(4)
+            p.locator("[data-archives] button").last.click()
+            assert actions[-1][1] == {"operation": "reinstall", "choice": f"{13:032x}", "reference": "8" * 64}
+            click("Cancel")
+            click("Start fresh")
+            assert actions[-1][1]["choice"] == "fresh"
+            click("Cancel")
+            records.clear()
+            records.update(state="update", reference="9" * 64, saved=True, created=1700000000, size=1000, **inventory)
+            click("Check recovery records")
+            click("Confirm")
+            click("Restore previous version and data")
+            assert actions[-1][1] == {"operation": "recover-update", "reference": "9" * 64}
+            click("Cancel")
+            click("Cancel update and delete data")
+            assert actions[-1][1] == {"operation": "uninstall-update", "reference": "9" * 64, "removalMode": "delete"}
+            click("Cancel")
+            assert len(removals) == 3 and all("confirmation" not in item or not item["confirmation"] for item in removals[1:])
+            for route, handler in (("files/status?*", status_route), ("overview", overview_route), ("managed/confirm-delete", confirm),
+                                   ("managed/plan", warning_plan), ("managed/apply", removal_applied)):
+                p.unroute("**/api/" + route, handler)
+            click("Agents")
             # An independently started llmster needs no saved preset or service activation.
             local.clear()
             local.update(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")

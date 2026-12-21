@@ -37,6 +37,20 @@ FAILURES = {
     "backup-missing": "Required backup data is missing. Keep the snapshot and select another verified backup.",
     "backup-changed": "Backup contents differ from the verified snapshot. Choose another backup.",
     "backup-rejected": "The selected backup could not be verified. Keep it for inspection and review another backup.",
+    "archive-rejected": "The selected ZIP could not be verified. Nothing was restored from it. Keep it for inspection, then choose another backup or start fresh.",
+    "archive-destination": "A new Hermes home already contains data. Nothing was overwritten. Check the managed volumes before retrying the reinstall.",
+    "removal-changed": "The installation changed after review. Nothing was removed. Rescan and review the uninstall again.",
+    "removal-blocked": "Finish or recover the other pending operation or security incident before uninstalling. Nothing was removed.",
+    "removal-holder": "Another container uses a managed volume. Nothing was removed. Remove that container yourself, then review the uninstall again.",
+    "removal-unstarted": "The uninstall stopped before removing any data. The protected service is stopped. Check free space, other containers and open files, then use service repair in Backup and recovery to restart it.",
+    "client-retirement": "Both environments were removed, but the managed Desktop package was not retired. Close managed Desktop, then resume the uninstall. Only that step will run.",
+    "removal-incomplete": "The uninstall is incomplete. Hermes stays blocked. Check the recovery records in Backup and recovery to review the remaining work.",
+    "removal-leftover": "Docker left data from a managed volume. Hermes stays blocked. Have your administrator check Docker storage, then check the recovery records again.",
+    "recovery-changed": "The recovery records changed after review. Check them again before continuing.",
+    "reinstall-choice": "An earlier reinstall already restored a different choice. Finish that reinstall first, using the choice shown in the recovery records.",
+    "update-interrupted": "The service update did not finish. Both environments are stopped and recovery data is kept. Check the recovery records to restore the previous version and data.",
+    "update-drift": "Files or stored data changed outside the update. Nothing further was switched. Keep the recovery data and have your administrator review the installation.",
+    "update-cleanup": "The service and data are verified, but temporary recovery data remains. Check the recovery records to retry cleanup only.",
     "model-token": "The Local model API rejected the token before generation. Review Local access and enter a valid dedicated token in the private terminal.",
     "protected-service": "Protected service verification failed. Check Docker and review service setup and recovery in Agents before retrying.",
     "administrator-step": "An administrator command failed. Review completed steps and rescan before repeating any changes.",
@@ -49,6 +63,11 @@ class EngineRefused(RuntimeError):
     def __init__(self, message, code="docker-socket"):
         super().__init__(message)
         self.code = code
+
+
+def refuse(code):
+    """Stop with one of the fixed public outcomes."""
+    raise EngineRefused(FAILURES[code], code)
 
 
 def socket_snapshot(path):

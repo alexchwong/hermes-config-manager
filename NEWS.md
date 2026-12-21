@@ -1,5 +1,12 @@
 # Development
 
+- Uninstall Local and Cloud together, with a verified private ZIP by default or deletion after a second warning.
+- Reinstall fresh or restore one saved ZIP. Profiles reuse matching folders and dispatch starts off.
+- Service updates restore both homes automatically and offer the previous version and data if interrupted.
+- Upload or drop files directly into a selected Library or Safe folder.
+- Open HCM from the Ubuntu menu or Windows Start menu and return to a running session.
+- Configure a Cloud provider and launch Cloud in one reviewed flow.
+
 - Reconnect an authenticated Linux model after restart and recover from an invalid restart approval.
 - Launch eligible Local sessions even when a service update is unavailable.
 - Keep using llmster while HCM retries saving its restart fingerprint on the next Local start.

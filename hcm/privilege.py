@@ -18,7 +18,10 @@ from hcm import protected_engine, ssh_setup
 from hcm.ini import HARDENING, merge, observed_wsl_config
 from hcm.workspace import private_directory
 
+UPDATE_CLEANUP_EXIT = 45
 SUDO = "/usr/bin/sudo"
+UNINSTALL_OPERATIONS = {"remove-managed", "resume-removal", "uninstall-update"}
+UNCHANGED_REMOVALS = {"removal-unstarted", "removal-changed", "removal-blocked", "removal-holder", "storage-full", "setup-busy"}
 PROVIDER_OPERATIONS = {"cloud-provider", "cloud-provider-online"}
 APT = "/usr/bin/apt-get"
 DOCKER_REPLACEMENT_CHECKS = [
@@ -349,7 +352,7 @@ def current_plan(state, plan):
         current = managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"),
                             plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"),
                             plan.get("backup"), model=plan.get("model"), generation=plan.get("generation"),
-                            model_vendor=plan.get("modelVendor"))
+                            model_vendor=plan.get("modelVendor"), mode=plan.get("removalMode"), choice=plan.get("choice"))
         # Starting ownership is informational. Neither approval action controls the daemon.
         previous = plan.get("approval", {}).get("listener")
         if previous in ("independent", "managed") and current.get("approval", {}).get("listener") in ("independent", "managed"):
@@ -383,7 +386,7 @@ def current_plan(state, plan):
 
 
 def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None,
-                 profile=None, keys=None, backup=None, *, model=None, generation=None, model_vendor=None):
+                 profile=None, keys=None, backup=None, *, model=None, generation=None, model_vendor=None, mode=None, choice=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
     from hcm.vendor_model import WindowsVendorModel
@@ -393,6 +396,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
             or operation not in {"model-bind", "model-reconnect"}):
         raise ValueError("Choose a supported Local model server before reviewing the connection.")
 
+    if mode is not None or choice is not None or operation in {"inspect-recovery", "recover-update", "uninstall-update"}:
+        return lifecycle_plan(state, nonce, operation, reference, mode, choice)
     if operation in {"remove-managed", "resume-removal", "reinstall", "recover-transaction"}:
         from hcm.desktop_client import desktop_removal_target
 
@@ -576,14 +581,16 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         digest = package_reference(files)
         entry = Path(__file__).resolve().with_name("managed_service.py")
         action = ["/usr/bin/python3", "-I", str(entry), operation, reference, "--digest", digest]
-        effect = "Pause file access, back up both environments and replace compatible protected service code."
+        effect = "Stop both environments, replace the protected service, then restore both homes automatically on the new version."
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
                 "reference": reference, "nonce": nonce, "target": str(CODE), "sourceDigests": files,
                 "settings": ["Package " + digest, "Preserve the installed image, policies and five volumes",
                              "Reuse verified local-only llmster approvals after matching restarts.",
                              "Apply folder guidance for each role, taking precedence over personal environment hints."],
                 "warnings": ["This replaces the installed service with this ZIP’s code. Confirm you have the intended build.",
-                             "An incompatible or interrupted change can leave service access blocked for recovery."]}
+                             "HCM saves a temporary private ZIP of both homes, including credentials. It is deleted after the update verifies.",
+                             "Allow free space of about twice the size of both homes. HCM checks before stopping work.",
+                             "If the update stops, Hermes stays blocked and HCM offers to restore the previous version and data."]}
     if operation == "recheck":
         if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):
             raise ValueError("Review the protected incident before rechecking.")
@@ -659,6 +666,77 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         "warnings": ["Both runtimes remain stopped until their model and client routes are verified.",
                      "Existing Hermes installations are preserved."],
     }
+
+
+DELETE_WARNING = ("Both Hermes environments, their settings, profiles, chats, files, credentials, the Local Library copy and their "
+                  "prior versions will be removed. No new backup will be made.{update} Cloud Library, Local Safe, downloaded models "
+                  "and existing permanent backups will stay. Older backups can restore credentials. Deletion cannot be undone and "
+                  "does not revoke provider access.")
+
+
+def lifecycle_plan(state, nonce, operation, reference, mode, choice):
+    """Plan uninstall, reinstall and update recovery. No field has a destructive default."""
+    from hcm.desktop_client import desktop_removal_target
+    from hcm.managed_runtime import IMAGE
+    from hcm.managed_service import CODE
+
+    package = Path(__file__).resolve().with_name("managed_service.py")
+    if operation != "inspect-recovery" and (not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference)):
+        raise ValueError("Rescan or check the recovery records before reviewing this change.")
+    deleting = operation in UNINSTALL_OPERATIONS
+    if (deleting and mode not in ({"delete"} if operation == "uninstall-update" else {"backup", "delete"})
+            or not deleting and mode is not None or (choice is not None) != (operation == "reinstall")):
+        raise ValueError("Review the current installation and choose the change again.")
+    settings, warnings, target = [], [], None
+    if operation == "inspect-recovery":
+        arguments = [str(package), operation]
+        effect = "Read the protected recovery records. This changes nothing."
+    elif operation == "recover-update":
+        arguments = [str(package), operation, reference]
+        effect = "Restore the previous service version and both homes, or finish cleanup if the update already verified."
+        warnings = ["Both environments stay stopped until the restored service verifies."]
+    elif operation == "reinstall":
+        if not isinstance(choice, str) or choice != "fresh" and not re.fullmatch(r"[a-f0-9]{32}", choice):
+            raise ValueError("Choose Start fresh or one saved ZIP.")
+        arguments = [str(package), operation, str(state), "--choice", choice, "--reference", reference]
+        effect = ("Reinstall Hermes with two new, empty homes." if choice == "fresh"
+                  else "Reinstall Hermes and restore both homes from the selected ZIP.")
+        settings = ["Image " + IMAGE, "Cloud Library and Local Safe stay unchanged."]
+        warnings = ["Ubuntu contacts the image registry to pull the approved image."]
+        if choice != "fresh":
+            settings.insert(0, "Saved ZIP " + choice)
+            warnings.append("The ZIP can restore saved credentials. It is kept after the restore.")
+    else:
+        # Ordinary removal must run in the installed service that produced the review.
+        entry = CODE / "hcm/managed_service.py" if operation == "remove-managed" else package
+        arguments = [str(entry), operation, reference, "--mode", mode]
+        target = desktop_removal_target(state)
+        if mode == "delete":
+            effect = "Uninstall both Hermes environments and delete their data."
+            warnings = [DELETE_WARNING.format(update=" The temporary backup for this cancelled update will also be deleted."
+                                              if operation == "uninstall-update" else "")]
+        else:
+            effect = "Save both homes in a private ZIP, verify it, then uninstall both Hermes environments."
+            warnings = ["The ZIP includes saved credentials. It is private but not encrypted."]
+    return {**with_sudo([["/usr/bin/python3", "-I", *arguments]], effect), "kind": "managed", "operation": operation,
+            "reference": reference, "nonce": nonce, "target": "Managed Hermes", "removalMode": mode, "choice": choice,
+            "desktopTarget": target, "settings": settings, "warnings": warnings}
+
+
+def recovery_hints(state, recovery=None, *, removal=None, updating=None):
+    """Keep per-user hints for the interface. Protected records remain authoritative."""
+    if recovery is not None:
+        status = {"removed": "retained", "legacy-removed": "retained", "removing": "removing",
+                  "legacy-removing": "removing"}.get(recovery.get("state"))
+        removal = (status, recovery.get("mode")) if status else False
+        updating = recovery.get("state") in {"update", "cleanup"}
+    for name, value in (("managed-retained.json", removal and {"status": removal[0], **({"mode": removal[1]} if removal[1] else {})}
+                         if removal is not None else None),
+                        ("managed-update.json", updating and {"status": "pending"} if updating is not None else None)):
+        if value:
+            write_record(state / name, value)
+        elif value is False:
+            (state / name).unlink(missing_ok=True)
 
 
 def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
@@ -983,6 +1061,14 @@ def stop_for_signal(*_):
     raise InterruptedError("Terminal closed. Review completed steps and keep the terminal open during authentication.")
 
 
+def retained_status(state):
+    from hcm.confinement import private_text
+    try:
+        return json.loads(private_text(state / "managed-retained.json", 128)).get("status")
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 class ProviderOutcome(Exception):
     """The private picker returned a fixed non-success outcome."""
 
@@ -1033,8 +1119,10 @@ def run(state, code):
         if current != plan:
             raise ValueError(plan_change(plan, current))
         operation = plan.get("operation")
-        if plan["kind"] == "managed" and operation in {"remove-managed", "resume-removal"}:
-            write_record(state / "managed-retained.json", {"status": "removing"})
+        if plan["kind"] == "managed" and operation in UNINSTALL_OPERATIONS:
+            recovery_hints(state, removal=("removing", plan.get("removalMode")))
+        if operation in {"update", "repair-service", "recover-update"}:
+            recovery_hints(state, updating=True)
         if plan["kind"] == "wsl":
             payload = materialize_wsl(state, plan)
         elif plan["kind"] == "ssh":
@@ -1095,12 +1183,14 @@ def run(state, code):
                 migration_started = True
             if plan["kind"] == "ssh":
                 started = True
-            timeout = 3600 if operation in {"restore", "migrate-storage", "migrate-image", "remove-managed",
-                                            "resume-removal", "reinstall"} else 900
+            timeout = 3600 if operation in {"restore", "migrate-storage", "migrate-image", "reinstall", "update",
+                                            "repair-service", "recover-update", *UNINSTALL_OPERATIONS} else 900
+            reviewed_lifecycle = plan.get("removalMode") is not None or plan.get("choice") is not None
             print(f"Administrator step {index + 1} of {len(plan['actions'])}: {Path(action[0]).name}", flush=True)
             stream_install = action[:2] == [APT, "install"]
-            stream_managed = plan["kind"] == "managed" and plan.get("operation", "install") in {"install", "update"}
-            interactive = operation in PROVIDER_OPERATIONS or operation in {"model-bind", "model-reconnect", "resume-removal",
+            stream_managed = plan["kind"] == "managed" and (plan.get("operation", "install") in {"install", "update", "recover-update"}
+                                                               or reviewed_lifecycle)
+            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"model-bind", "model-reconnect", "resume-removal",
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
@@ -1109,7 +1199,8 @@ def run(state, code):
                              stream_stdout=stream_managed, timeout=timeout)
             if operation in PROVIDER_OPERATIONS and process.returncode in protected_engine.PROVIDER_RESULTS:
                 raise ProviderOutcome(process.returncode)
-            if process.returncode:
+            outstanding = operation in {"update", "recover-update", "repair-service"} and process.returncode == UPDATE_CLEANUP_EXIT
+            if process.returncode and not outstanding:
                 failure = "administrator-step"
                 if plan["kind"] == "managed":
                     from hcm.vendor_model import TOKEN_REFUSED_EXIT
@@ -1121,6 +1212,10 @@ def run(state, code):
                         if marker == "HCM-FAILURE" and code_name in protected_engine.FAILURES:
                             failure = code_name
                             break
+                    if operation == "resume-removal" and failure == "removal-unstarted" or operation == "remove-managed" and (failure in UNCHANGED_REMOVALS or process.returncode == 2):
+                        recovery_hints(state, removal=False)
+                    if operation == "update" and not failure.startswith("update-"):
+                        recovery_hints(state, updating=False)
                 result["failure"] = failure
                 result["exitCode"] = process.returncode
                 raise ValueError(f"{protected_engine.FAILURES[failure]} Administrator step {index + 1} "
@@ -1137,8 +1232,12 @@ def run(state, code):
         if plan["kind"] == "managed":
             message = ("Private backup verified. Earlier copies are preserved." if plan.get("operation") == "backup"
                        else "Protected stores and file service are prepared. Agent execution still requires verification.")
-            if plan.get("operation") == "update":
-                message = "Compatible service package verified. Both agents remain stopped."
+            if operation == "update":
+                message = "Service updated and both homes restored. Both agents remain stopped."
+            if operation == "recover-update":
+                message = "The service and both homes are verified. Both agents remain stopped."
+            if operation in {"update", "recover-update", "repair-service"}:
+                recovery_hints(state, updating=outstanding)
             if plan.get("operation") == "recheck":
                 message = "Original boundary verified and incident archived. Previous disclosure remains possible."
             if plan.get("operation") in {"restore", "migrate-storage", "migrate-image"}:
@@ -1149,22 +1248,45 @@ def run(state, code):
                 message = "Credential removal verified for " + plan["target"] + "."
             if plan.get("operation") == "dispatch":
                 message = "Protected dispatch policy saved for " + plan["target"] + "."
-            if operation in {"remove-managed", "resume-removal"}:
+            if operation == "inspect-recovery":
+                recovery = json.loads(process.stdout)
+                if not isinstance(recovery, dict) or not isinstance(recovery.get("state"), str):
+                    raise ValueError("The protected recovery records could not be read. Check Activity before retrying.")
+                result["recovery"] = recovery
+                retiring = recovery["state"] == "removed" and retained_status(state) == "removing"
+                if retiring:
+                    recovery["clientPending"] = True
+                else:
+                    recovery_hints(state, recovery)
+                message = "Recovery records checked. Nothing was changed."
+            if operation in UNINSTALL_OPERATIONS:
                 from hcm.desktop_client import retire_desktop
-                retire_desktop(state, plan["desktopTarget"], plan["nonce"])
-                write_record(state / "managed-retained.json", {"status": "retained"})
-                message = "Managed software removed. Both homes, all stores and private backups are retained."
+                try:
+                    retire_desktop(state, plan["desktopTarget"], plan["nonce"])
+                except OSError:
+                    result["failure"] = "client-retirement"
+                    raise ValueError(protected_engine.FAILURES["client-retirement"]) from None
+                recovery_hints(state, removal=("retained", plan.get("removalMode")), updating=False)
+                message = {
+                    "backup": "Both environments removed. Their homes are saved in a new private ZIP. Library, Safe, models and earlier backups were kept.",
+                    "delete": "Both environments and their data were removed. Library, Safe, models and permanent backups were kept.",
+                }.get(plan.get("removalMode"), "Managed software removed. Both homes, all stores and private backups are retained.")
             if operation == "reinstall":
                 (state / "managed-retained.json").unlink(missing_ok=True)
                 message = "Retained data verified and the protected service reinstalled. Review Desktop and model setup before launching."
             if operation == "recover-transaction":
                 message = "The interrupted operation returned to the saved state. Review service status before reopening either environment."
+            if operation == "reinstall" and plan.get("choice"):
+                message = ("Hermes reinstalled with new homes. " if plan["choice"] == "fresh" else
+                           "Hermes reinstalled and both homes restored. The ZIP was kept. ") + "Dispatch is off. Review Desktop and model setup before launching."
             if operation == "repair-service":
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
             if operation in {"model-bind", "model-reconnect"}:
                 message = "Local model access approved."
             if operation in PROVIDER_OPERATIONS:
                 message = "Cloud provider settings updated. Authentication and inference remain unverified."
+            if outstanding:
+                message += " Temporary recovery data remains. Check the recovery records to retry cleanup."
             result.update(status="verified", message=message)
         elif plan["kind"] == "docker":
             verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)

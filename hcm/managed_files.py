@@ -200,7 +200,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, path, owner, token, stores, preflight, quiesce, file_owner,
-                 status=None, supervise=None, mutation_lock=None, reserved=None):
+                 status=None, supervise=None, mutation_lock=None, reserved=None, gated=None):
         if owner <= 0 or len(token) != 43 or not token.isascii() or set(stores) != STORES:
             raise ValueError("Invalid file service configuration. Open HCM as the original owner and verify protected service setup in Agents.")
         self.path = path
@@ -216,6 +216,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
         self.tickets = {}
         self.lock = mutation_lock if mutation_lock is not None else threading.RLock()
         self.reserved = reserved or (lambda _: {"default"})
+        self.gated = gated or (lambda: False)
         self.active = set()
         self.active_lock = threading.Lock()
         self.revoked = threading.Event()
@@ -325,6 +326,8 @@ class FileHandler(BaseHTTPRequestHandler):
                 return
             if service.revoked.is_set():
                 raise PermissionError("The managed boundary requires review. Stop transfers and review the protected environment in Agents before continuing.")
+            if service.gated():
+                raise FileRequestError("A service update is still being verified. Wait for it to finish, or check the recovery records in Agents.")
             # A move verifies the store under the mutation lock after parsing the bounded body.
             if operation != "/move":
                 service.preflight(store)
@@ -405,7 +408,9 @@ class FileHandler(BaseHTTPRequestHandler):
                 code = secrets.token_urlsafe(32)
                 service.tickets[code] = (now + TICKET_LIFETIME, session, store, relative, identity)
                 existing = identity[2]  # publication.signature of the reviewed target
-                self.reply(200, {"approval": code, "overwrite": existing is not None,
+                # The browser compares this with its frozen selection before sending any bytes.
+                folder = self.reference(session, store)("folder", relative.rpartition("/")[0], identity[1])
+                self.reply(200, {"approval": code, "overwrite": existing is not None, "folderRef": folder,
                                  "existingBytes": existing[4] if existing else None})
                 return
             length = body_size(self.headers, MAX_UPLOAD)

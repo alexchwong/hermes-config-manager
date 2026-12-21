@@ -183,7 +183,7 @@ def desktop_removal_target(state):
         raise PermissionError("Check the private Desktop package directory before reviewing removal.")
     with desktop_lock(state, "local") as local, desktop_lock(state, "cloud") as cloud:
         if not (local and cloud):
-            raise PermissionError("Close managed Desktop before reviewing its removal.")
+            raise ValueError("Close managed Desktop before reviewing its removal.")
     return [info.st_dev, info.st_ino]
 
 

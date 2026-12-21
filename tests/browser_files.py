@@ -259,6 +259,127 @@ def queue(browser, fixture, width):
         assert (root / "brief.md").read_bytes() == b"new"
 
 
+def direct_upload(browser, fixture, width):
+    """Pick and drop at the root and two levels down. A changed folder receives nothing."""
+    for store, label in (("safe", "Local Safe"), ("library", "Cloud Library")):
+        root = fixture.directory / store
+        (root / "Reports/2026").mkdir(parents=True)
+        page = browser.new_page(viewport={"width": width, "height": 840})
+        page.set_default_timeout(6000)
+        sent = []
+        page.on("request", lambda request: sent.append(request.url.split("/api/files/")[1].split("?")[0])
+                if "/api/files/" in request.url and request.method == "POST" else None)
+        page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
+        page.get_by_role("button", name="File Browser", exact=True).click()
+        page.get_by_role("button", name=label, exact=True).click()
+        panel = page.locator(".hc-file-operation")
+
+        def click(name):
+            page.get_by_role("button", name=name, exact=True).click()
+
+        def pick(name, content=b"picked"):
+            page.locator('input[name="hcmFile"]').set_input_files({"name": name, "mimeType": "text/plain", "buffer": content})
+
+        def drop(target, name):
+            page.locator(f'[data-path="{target}"]').wait_for(state="attached")
+            page.evaluate("""([path, name]) => {
+                const row = [...document.querySelectorAll("[data-path]")].find(item => item.dataset.path === path);
+                const data = new DataTransfer();
+                data.items.add(new File(["dropped"], name));
+                // Synthetic transfers have no file system entry.
+                DataTransferItem.prototype.webkitGetAsEntry = () => ({ isFile: true });
+                for (const kind of ["dragover", "drop"])
+                    row.dispatchEvent(new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: data }));
+            }""", [target, name])
+
+        expect(page.get_by_label(f"Upload to {label} root", exact=True)).to_have_count(1)
+        pick("root.txt")
+        click("Confirm upload")
+        expect(panel).to_contain_text("root.txt · Saved")
+        click("Close")
+        page.get_by_role("treeitem", name="Reports").click()
+        page.get_by_role("treeitem", name="2026").click()
+        nested = page.get_by_label(f"Upload to {label} / Reports/2026", exact=True)
+        expect(nested).to_have_count(1)
+        pick("nested.txt")
+        expect(panel).to_contain_text("Reports/2026/nested.txt")
+        expect(panel).to_contain_text(f"Files go to {label} / Reports/2026.")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        click("Confirm upload")
+        expect(panel).to_contain_text("Reports/2026/nested.txt · Saved")
+        click("Reveal Reports/2026/nested.txt")
+        assert (root / "Reports/2026/nested.txt").read_bytes() == b"picked"
+        # A file row stands for its folder, and the empty name means the root.
+        for target, folder in (("Reports/2026", "Reports/2026"), ("Reports/2026/nested.txt", "Reports/2026"), ("", "")):
+            name = f"drop-{len(target)}.txt"
+            drop(target, name)
+            click("Confirm upload")
+            expect(panel).to_contain_text(name + " · Saved")
+            click("Close")
+            assert (root / folder / name).read_bytes() == b"dropped"
+
+        # Swap the folder after selection, before review. No body may leave the browser.
+        drop("Reports/2026", "late.txt")
+        expect(page.get_by_role("button", name="Confirm upload")).to_be_enabled()
+        (root / "Reports/2026").rename(root / "Reports/moved")
+        (root / "Reports/2026").mkdir()
+        sent.clear()
+        click("Confirm upload")
+        expect(panel).to_contain_text("Nothing was sent")
+        assert sent == ["review"]
+        assert not list((root / "Reports/2026").iterdir()) and not list(root.rglob("late.txt"))
+        click("Close")
+
+        # Swap it after the ticket was issued. The protected commit refuses.
+        def swap(route):
+            (root / "Reports/2026").rename(root / "Reports/second")
+            (root / "Reports/2026").mkdir()
+            route.continue_()
+
+        click("Refresh")
+        page.get_by_role("treeitem", name="Reports").click()
+        page.get_by_role("treeitem", name="Reports").click()
+        drop("Reports/2026", "later.txt")
+        expect(page.get_by_role("button", name="Confirm upload")).to_be_enabled()
+        page.route("**/api/files/upload?*", swap, times=1)
+        click("Confirm upload")
+        expect(page.get_by_role("button", name="Review destination")).to_be_visible()
+        click("Review destination")
+        expect(panel).to_contain_text("Nothing was sent")
+        assert not list(root.rglob("later.txt"))
+        click("Close")
+
+        # An older service cannot identify the folder, so only the explicit root is offered.
+        def older(route):
+            response = route.fetch()
+            body = response.json()
+            body.pop("folderRef", None)
+            route.fulfill(response=response, json=body)
+
+        page.route("**/api/files/review?*", older)
+        page.route("**/api/files/list?*", lambda route: older_listing(route))
+
+        def older_listing(route):
+            response = route.fetch()
+            body = response.json()
+            for key in ("folderRef", "folderSourceRef"):
+                body.pop(key, None)
+            body["capabilities"] = ["write-results-v1"]
+            route.fulfill(response=response, json=body)
+
+        page.reload()
+        page.get_by_role("button", name="File Browser", exact=True).click()
+        page.get_by_role("button", name=label, exact=True).click()
+        page.get_by_role("treeitem", name="Reports").click()
+        expect(page.get_by_role("treeitem", name="2026")).to_be_visible()
+        expect(page.get_by_label(f"Upload to {label} root", exact=True)).to_have_count(1)
+        pick("older.txt")
+        click("Confirm upload")
+        expect(panel).to_contain_text("older.txt · Saved")
+        assert (root / "older.txt").exists()
+        page.close()
+
+
 def queued_download(browser, fixture, width):
     root = fixture.directory / "safe"
     (root / "Archive").mkdir()
@@ -369,7 +490,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         for width in (1340, 420):
-            for check in (exercise, queue, queued_download, interrupted_move):
+            for check in (exercise, direct_upload, queue, queued_download, interrupted_move):
                 with tempfile.TemporaryDirectory() as directory, closing(FilesFixture(Path(directory))) as fixture:
                     check(browser, fixture, width)
         browser.close()

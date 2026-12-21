@@ -1323,3 +1323,7 @@ body {
 #hcm-studio .hc-identity-local, #hcm-studio .hc-identity-local h2 {
   color: light-dark(#a51943, #ffb1c4);
 }
+#hcm-studio [data-archives] .hc-btn {
+  flex: none;
+  white-space: nowrap;
+}

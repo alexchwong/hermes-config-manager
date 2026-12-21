@@ -36,6 +36,14 @@ VOLUMES = {
     "cloud-home": "hcm-cloud-home",
     "local-home": "hcm-local-home",
 }
+HOMES = ("cloud-home", "local-home")
+# Uninstall removes only these. Library and Safe are never deletion targets.
+REMOVED_VOLUMES = (*HOMES, "copy")
+ORIGINAL_VOLUMES = ("library", "safe")
+ARCHIVED_ROLE = re.compile(r"hcm-previous-[0-9a-f]{32}-(cloud|local)")
+STAGED_GENERATION = re.compile(r"\.hcm-[0-9a-f]{32}")
+PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
+CANDIDATES = "@candidates"
 CLOUD_NETWORK = "hcm-cloud"
 COPIER = "hcm-library-copier"
 COPIER_ENTRY = "/opt/hermes/.venv/bin/python"
@@ -169,6 +177,43 @@ def directory_identity(fd):
         return store_directory_identity(fd)
     except FileRequestError as error:
         raise RuntimeRefused("A managed directory identity could not be verified. Have your administrator check the original Linux storage before moving data.") from error
+
+
+def mounts_below(directory):
+    """Find mounts under a directory in this namespace."""
+    found = []
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        point = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), line.split()[4])
+        if Path(point) == directory or directory in Path(point).parents:
+            found.append(point)
+    return found
+
+
+def open_below(directories):
+    """Find processes using a directory. Containers must already be stopped."""
+    prefixes = tuple(str(directory) + "/" for directory in directories)
+    for process in Path("/proc").glob("[0-9]*"):
+        if process.name == str(os.getpid()):
+            continue
+        try:
+            links = [process / "cwd", process / "root", *(process / "fd").iterdir()]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        for link in links:
+            try:
+                if (os.readlink(link) + "/").startswith(prefixes):
+                    return True
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    return False
+
+
+def private_folder(folder, parent):
+    """Check that an existing profile folder is safe to hand to its environment."""
+    found = os.fstat(folder)
+    return ((found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) == (*AGENT, 0o700)
+            and mount_identity(folder) == mount_identity(parent)
+            and not mounts_below(Path(os.readlink(f"/proc/self/fd/{folder}"))))
 
 
 def bundled_agent_version(bundle):
@@ -440,6 +485,82 @@ class ManagedDocker:
             raise RuntimeRefused("A Docker store is absent or has changed identity. Preserve remaining data and review verified backups in Agents before restoring the store.")
         return expected
 
+    def volume_inventory(self, root, keys=tuple(VOLUMES)):
+        """Identify whole volume directories, including staged and earlier generations."""
+        result = {}
+        for key in keys:
+            data = self.volume(root, key)
+            with descriptor(data.parent, DIRECTORY) as directory:
+                info = os.fstat(directory)
+                if info.st_uid or info.st_mode & 0o022 or mounts_below(data.parent):
+                    raise RuntimeRefused("A Docker volume directory is unsafe or contains another mount. Preserve it for administrator review.")
+                for name in set(os.listdir(directory)) - {"_data"}:
+                    if not STAGED_GENERATION.fullmatch(name):
+                        raise RuntimeRefused("A Docker volume directory contains an unexpected entry. Preserve it for administrator review.")
+                    with descriptor(name, DIRECTORY, directory) as wrapper:
+                        held = os.fstat(wrapper)
+                        if (held.st_uid or stat.S_IMODE(held.st_mode) != 0o700
+                                or mount_identity(wrapper) != mount_identity(directory)
+                                or set(os.listdir(wrapper)) - {"generation"}):
+                            raise RuntimeRefused("A staged storage generation is unsafe. Preserve it for administrator review.")
+                with descriptor("_data", DIRECTORY, directory) as live:
+                    if mount_identity(live) != mount_identity(directory):
+                        raise RuntimeRefused("A Docker volume crosses a mount. Preserve it for administrator review.")
+                    result[key] = {"directory": directory_identity(directory), "data": directory_identity(live)}
+        identities = [tuple(item[part]) for item in result.values() for part in ("directory", "data")]
+        if len(set(identities)) != len(identities):
+            raise RuntimeRefused("Two Docker volumes share a directory. Preserve them for administrator review.")
+        return result
+
+    def volume_gone(self, root, key):
+        names = run_engine("volume", "ls", "--format", "{{.Name}}").decode().splitlines()
+        return VOLUMES[key] not in names and not os.path.lexists(root / "volumes" / VOLUMES[key])
+
+    def holders(self, root, keys):
+        """Return every container that references a volume by name or path."""
+        names = {VOLUMES[key] for key in keys}
+        folders = [root / "volumes" / name for name in names]
+        found = {}
+        for identity in run_engine("container", "ls", "--all", "--no-trunc", "--quiet").decode().split():
+            container = inspect("container", identity)
+            for mount in container.get("Mounts") or []:
+                source = Path(mount.get("Source") or "/nonexistent")
+                if mount.get("Name") in names or any(
+                        source == folder or folder in source.parents or source in folder.parents for folder in folders):
+                    found[identity] = container
+        return found
+
+    def archived_role(self, container, image):
+        """Verify a stopped runtime left behind by an image migration."""
+        named = ARCHIVED_ROLE.fullmatch(container["Name"].removeprefix("/"))
+        config, state = container["Config"], container["State"]
+        if not named or state["Running"] or state.get("Paused") or (config.get("Labels") or {}).get(LABEL) != self.installation:
+            return False
+        role = named[1]
+        platform = config.get("Image", "").removeprefix("docker.io/") == platform_image().removeprefix("docker.io/")
+        mounts = {(entry.get("Type"), entry.get("Name") or entry.get("Source"), entry.get("Destination"), entry.get("RW"))
+                  for entry in container["Mounts"]}
+        expected = {("volume", VOLUMES[key], target, write) for key, (target, write) in ROLES[role]["volumes"].items()}
+        expected.add(("bind", str(POLICY / role), "/etc/hermes", False))
+        return (container["Image"] == image or platform) and mounts == expected
+
+    def folder_candidates(self):
+        """Record verified profile folders before their old profile bindings are discarded."""
+        found = {}
+        with self.stores() as stores:
+            for role, store in (("cloud", "library"), ("local", "safe")):
+                directory = stores[store].root
+                for name in sorted(os.listdir(directory)):
+                    if not PROFILE_NAME.fullmatch(name):
+                        continue
+                    try:
+                        with descriptor(name, DIRECTORY, directory) as folder:
+                            if private_folder(folder, directory):
+                                found[role + "/" + name] = directory_identity(folder)
+                    except OSError:
+                        continue
+        return found
+
     def network(self):
         network = inspect("network", CLOUD_NETWORK)
         if (network.get("Driver") != "bridge" or network.get("Internal")
@@ -512,17 +633,31 @@ class ManagedDocker:
             arguments.extend(("--label", "io.hermes-config-manager.migration=" + transaction))
         run_engine(*arguments, image or IMAGE, *GATEWAY_ARGS)
 
-    def prepare(self, *, retained=False):
+    def prepare(self, *, retained=False, created=None, remember=None):
+        """Create missing resources. After an uninstall, accept only recorded new volumes."""
         root = verify_daemon(self.owner)
         image = self.image()
         print("Checking the two homes and three storage volumes.", flush=True)
         existing = set(run_engine("volume", "ls", "--format", "{{.Name}}").decode().splitlines())
         for key, name in VOLUMES.items():
+            tracked = created is not None and key in REMOVED_VOLUMES
             if name not in existing:
-                if retained:
+                if retained and not tracked:
                     raise RuntimeRefused("A retained volume is missing. Preserve the original data and review the backup before reinstalling.")
+                if tracked:
+                    if created.get(key):
+                        raise RuntimeRefused("A new managed volume disappeared during reinstall. Check Docker storage before retrying.")
+                    remember(key, None)
                 run_engine("volume", "create", "--driver", "local", "--label", self.label(), name)
             volume = self.volume(root, key)
+            if tracked:
+                with descriptor(volume, DIRECTORY) as data:
+                    found = directory_identity(data)
+                    if found not in created.get(key, []):
+                        # Adopt a volume only after a recorded, interrupted creation.
+                        if key not in created or created[key] or os.listdir(data):
+                            raise RuntimeRefused("A managed volume appeared outside this reinstall. Preserve it for review.")
+                        remember(key, found)
             if key in {"library", "safe"}:
                 self.prepare_file_volume(volume)
             elif key.endswith("-home"):
@@ -694,6 +829,7 @@ class ManagedDocker:
         return profiles
 
     def assign_folders(self, remember, records):
+        """Bind each profile once. Candidates come only from a completed uninstall."""
         root = verify_daemon(self.owner)
         for role in ROLES:
             self.role(role, self.image())
@@ -706,9 +842,16 @@ class ManagedDocker:
                     if prior is not None and prior["profile"] != identity:
                         raise RuntimeRefused("A profile identity changed. Its original folder has been preserved. Preserve the folder and review the original profile assignment in Agents.")
                     if prior is None:
+                        candidate = records.get(CANDIDATES, {}).get(key)
                         try:
                             os.mkdir(name, mode=0o700, dir_fd=directory)
                         except FileExistsError as exc:
+                            if candidate is not None:
+                                with descriptor(name, DIRECTORY, directory) as folder:
+                                    if directory_identity(folder) == candidate and private_folder(folder, directory):
+                                        remember(key, {"profile": identity, "folder": candidate})
+                                        continue
+                                raise RuntimeRefused("A folder kept by uninstall changed. Preserve it and check its owner, permissions and mounts in Agents.") from exc
                             raise RuntimeRefused("A profile folder exists without a verified assignment. Preserve the folder and review the original profile assignment in Agents.") from exc
                     with descriptor(name, DIRECTORY, directory) as folder:
                         folder_id = directory_identity(folder)

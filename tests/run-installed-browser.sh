@@ -226,6 +226,7 @@ echo "PASS service identity drift revoked both stores until reviewed recovery"
 
 python3 tests/installed_maintenance.py --disposable
 stop_browser
+python3 tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate"
 model_status=0
 HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop || model_status=$?
 start_browser

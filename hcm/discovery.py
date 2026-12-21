@@ -101,6 +101,8 @@ OPERATION_LABEL = {
     "model-operation": "Model operation", "desktop": "Desktop installation",
 }
 MANAGED_OPERATION_LABEL = {
+    "inspect-recovery": "Check recovery records", "recover-update": "Restore previous service version",
+    "uninstall-update": "Uninstall after a cancelled update",
     "install": "Install managed Hermes", "update": "Update protected service",
     "backup": "Create managed backup", "restore": "Restore managed data",
     "migrate-storage": "Migrate storage", "migrate-image": "Migrate equivalent image",

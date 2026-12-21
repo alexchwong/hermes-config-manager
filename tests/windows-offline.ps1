@@ -35,3 +35,25 @@ try {
     [IO.File]::Delete($fixture)
 }
 Write-Output 'PASS: native relay binary digest'
+
+foreach ($name in 'Test-OwnedMenuShortcut', 'Test-SessionAddress') {
+    $function = $ast.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true)
+    . ([scriptblock]::Create($function.Extent.Text))
+}
+$owned = @{ Description = 'HCM menu entry for Ubuntu'; TargetPath = '/x/powershell.exe'
+            Arguments = '-NoProfile -File "C:\HCM\helper.ps1" -Open -Distro Ubuntu' }
+if (-not (Test-OwnedMenuShortcut $owned 'Ubuntu')) { throw 'The owned menu shortcut was not recognized.' }
+foreach ($change in @{ Description = 'Another program' }, @{ TargetPath = '/x/other.exe' }, @{ Arguments = '-Run -Distro Ubuntu' }) {
+    $foreign = $owned.Clone()
+    foreach ($key in $change.Keys) { $foreign[$key] = $change[$key] }
+    if (Test-OwnedMenuShortcut $foreign 'Ubuntu') { throw 'A foreign menu shortcut was accepted.' }
+}
+if (Test-OwnedMenuShortcut $owned 'Debian') { throw 'A shortcut for another distribution was accepted.' }
+$address = 'http://127.0.0.1:43210/#' + ('a' * 43)
+if (-not (Test-SessionAddress $address)) { throw 'A valid session address was refused.' }
+foreach ($unsafe in '', "$address & calc", 'http://127.0.0.1.example:1/#' + ('a' * 43), "file:///c:/#$('a' * 43)") {
+    if (Test-SessionAddress $unsafe) { throw 'An unsafe session address was accepted.' }
+}
+Write-Output 'PASS: owned Start menu shortcut and private session address checks'

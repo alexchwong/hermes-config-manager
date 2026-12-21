@@ -1,5 +1,6 @@
 """Local browser entry point and confirmed workspace operations."""
 import argparse
+from contextlib import contextmanager
 import errno
 import hmac
 import json
@@ -9,9 +10,14 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
+import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,6 +27,9 @@ from hcm import maintenance, models, profile_management, services, ssh_setup, ve
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, managed_plan, plan_change, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
+
+
+DELETE_CONFIRMATION_SECONDS = 120
 
 
 def sudo_terminal():
@@ -52,6 +61,7 @@ class LocalServer(ThreadingHTTPServer):
         self.platform = platform
         self.lock = threading.Lock()
         self.plans = {}
+        self.deletion = None
         self.popup = None
         self.vendor_job = None
         self.desktop = desktop
@@ -180,6 +190,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
                              "remainingCount": len(result.get("remaining", initial_steps)),
+                             **({"recovery": result["recovery"]} if result["status"] == "verified" and "recovery" in result else {}),
                              **({"failure": result["failure"]} if result["status"] == "failed" and
                                 result.get("failure") in ("backup-rejected", "backup-missing", "backup-changed") else {})})
         elif self.path in ("/api/hermes/result", "/api/hermes-upgrade/result", "/api/service/result", "/api/agents/result", "/api/models/result", "/api/maintenance/result", "/api/studio-upgrade/result", "/api/desktop/result", "/api/hcm-update/result"):
@@ -282,11 +293,12 @@ class Handler(BaseHTTPRequestHandler):
             desktop_version = installed_version(state)
             from hcm.managed_service import service_version
             managed_installation = inventory.managed_installation()
-            retained = None
+            retained = removal_mode = None
             try:
-                marker = json.loads(private_text(state / "managed-retained.json", 128)).get("status")
-                if marker in {"removing", "retained"}:
-                    retained = marker
+                marker = json.loads(private_text(state / "managed-retained.json", 128))
+                if marker.get("status") in {"removing", "retained"}:
+                    retained = marker["status"]
+                    removal_mode = marker.get("mode") if marker.get("mode") in {"backup", "delete"} else None
             except (OSError, AttributeError, ValueError):
                 pass
             desktop_display = display_state(os.environ)
@@ -304,6 +316,8 @@ class Handler(BaseHTTPRequestHandler):
                 "managedInstallation": managed_installation,
                 "serviceVersion": service_version() if managed_installation == "Installed" else None,
                 "managedRetained": retained,
+                "managedRemovalMode": removal_mode,
+                "managedUpdatePending": (state / "managed-update.json").is_file(),
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
                 "defaultPath": str(self.server.workspace.home / "hermes-work"),
                 "pending": self.server.workspace.pending() + pending_operations(self.server.workspace.state),
@@ -743,6 +757,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.vendor_job = (worker, record)
                 worker.start()
                 self.reply(202, {"status": "pending"})
+            elif self.path == "/api/managed/confirm-delete":
+                # The first action issues a token for this plan. The second consumes it.
+                self.server.deletion = None
+                approved = self.server.plans.get("managed")
+                if set(request) == {"cancel"}:
+                    self.server.plans.pop("managed", None)
+                    self.reply(200, {"cancelled": True})
+                    return
+                if (set(request) != {"code"} or approved is None or request["code"] != approved[0]
+                        or approved[1].get("removalMode") != "delete"):
+                    raise ValueError("Review the uninstall again before deleting data.")
+                token = secrets.token_urlsafe(32)
+                self.server.deletion = (token, approved[0], time.monotonic() + DELETE_CONFIRMATION_SECONDS)
+                self.reply(200, {"confirmation": token})
             elif self.path in ("/api/managed/plan", "/api/docker/plan", "/api/wsl/plan", "/api/wsl-restore/plan",
                                "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan", "/api/docker-remove/plan", "/api/ssh-remove/plan", "/api/legacy-model-migrate/plan", "/api/legacy-gateway-migrate/plan"):
                 sudo_terminal()
@@ -756,7 +784,7 @@ class Handler(BaseHTTPRequestHandler):
                                         request.get("reference"), request.get("environment"), request.get("profiles"),
                                         request.get("profile"), request.get("keys"), request.get("backup"),
                                         model=request.get("model"), generation=request.get("generation"),
-                                        model_vendor=vendor)
+                                        model_vendor=vendor, mode=request.get("removalMode"), choice=request.get("choice"))
                 elif kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
                 elif kind == "wsl-restore":
@@ -792,6 +820,12 @@ class Handler(BaseHTTPRequestHandler):
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Review this plan before confirming.")
                 code, plan = approved
+                deletion, self.server.deletion = self.server.deletion, None
+                if kind == "managed" and plan.get("removalMode") == "delete" and (
+                        deletion is None or deletion[1] != code or time.monotonic() >= deletion[2]
+                        or not hmac.compare_digest(deletion[0].encode(), str(request.get("confirmation", "")).encode())):
+                    self.server.plans.pop(kind)
+                    raise ValueError("The deletion confirmation expired or was already used. Review the uninstall again.")
                 if kind == "managed" and plan.get("operation") == "cloud-provider-online" and request.get("confirmation") != "cloud-online":
                     raise ValueError("Review and confirm network access for Cloud sign-in.")
                 if kind == "managed" and plan.get("approval", {}).get("authentication") == "disabled":
@@ -805,7 +839,7 @@ class Handler(BaseHTTPRequestHandler):
                     confirmation = "RESTORE" if plan["operation"] == "restore" else "MIGRATE"
                     if request.get("confirmation") != confirmation:
                         raise ValueError("Type the exact maintenance confirmation.")
-                if kind == "managed" and plan.get("operation") == "remove-managed" and request.get("confirmation") != "REMOVE":
+                if kind == "managed" and plan.get("operation") == "remove-managed" and plan.get("removalMode") is None and request.get("confirmation") != "REMOVE":
                     raise ValueError("Type REMOVE to confirm removal of the reviewed managed software.")
                 if kind == "docker-remove" and request.get("confirmation") != plan["package"]:
                     raise ValueError("Type the package name exactly to confirm removal.")
@@ -855,8 +889,148 @@ def platform(require_display=True):
     return "WSL2 Ubuntu" if "wsl2" in kernel else "Native Ubuntu"
 
 
+APPLICATION_ENTRY = "hermes-config-manager.desktop"
+
+
+def menu_entry(launcher):
+    # Exec quoting follows the Desktop Entry Specification.
+    quoted = "".join("\\" + char if char in '"`$\\' else char for char in str(launcher)).replace("\\", "\\\\").replace("%", "%%")
+    return ("[Desktop Entry]\nType=Application\nName=Hermes Config Manager\nComment=Manage local and cloud Hermes\n"
+            f'Exec="{quoted}"\nTerminal=true\nCategories=Utility;\nX-HCM-Launcher=1\n')
+
+
+def register_menu(home, label):
+    """Add one owned Ubuntu menu entry for the standard installation only."""
+    from hcm.application_update import target
+    if label != "Native Ubuntu":
+        return
+    try:
+        launcher = target(home) / "hermes-config-manager"
+        if any(char in str(launcher) for char in "\n\r\t"):
+            return
+        folder = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share") / "applications"
+        if not folder.is_absolute():
+            return
+        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        entry, content = folder / APPLICATION_ENTRY, menu_entry(launcher)
+        try:
+            info = entry.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 4096:
+                return
+            current = entry.read_text(encoding="utf-8")
+            if current == content or "X-HCM-Launcher=1" not in current.splitlines():
+                return
+        with tempfile.NamedTemporaryFile("w", dir=folder, prefix=".hcm-", delete=False, encoding="utf-8") as staged:
+            staged.write(content)
+        os.chmod(staged.name, 0o644)
+        os.replace(staged.name, entry)
+    except (OSError, ValueError):
+        # A checkout, unusual path or read-only menu never blocks startup.
+        return
+
+
+SESSION_SOCKET = "session.sock"
+SESSION_URL = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}/#[A-Za-z0-9_-]{43}")
+
+
+@contextmanager
+def session_address(state):
+    """Reach the private state directory by descriptor. Socket paths have a short length limit."""
+    folder = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        yield f"/proc/self/fd/{folder}/{SESSION_SOCKET}"
+    finally:
+        os.close(folder)
+
+
+@contextmanager
+def session_handoff(state, url):
+    """Give the live URL to the same user for as long as this process runs. Never store it."""
+    (state / SESSION_SOCKET).unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        with session_address(state) as address:
+            listener.bind(address)
+        os.chmod(state / SESSION_SOCKET, 0o600)
+        listener.listen(4)
+
+        def answer():
+            while True:
+                try:
+                    client, _ = listener.accept()
+                except OSError:
+                    return
+                with client:
+                    try:
+                        if managed_files.peer(client) == os.getuid():
+                            client.settimeout(2)
+                            client.sendall(url.encode("ascii"))
+                    except OSError:
+                        continue
+
+        threading.Thread(target=answer, daemon=True).start()
+        try:
+            yield
+        finally:
+            (state / SESSION_SOCKET).unlink(missing_ok=True)
+
+
+def live_session(state):
+    """Ask the process holding the session lock for its URL."""
+    for _ in range(20):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client, session_address(state) as address:
+                client.settimeout(2)
+                client.connect(address)
+                if managed_files.peer(client) != os.getuid():
+                    break
+                url = b""
+                while block := client.recv(256):
+                    url += block
+                    if len(url) > 256:
+                        break
+                url = url.decode("ascii")
+                if SESSION_URL.fullmatch(url):
+                    return url
+        except (OSError, UnicodeError):
+            pass
+        # The other process may still be starting.
+        time.sleep(0.1)
+    raise ValueError("Hermes Config Manager is already running but its session did not answer. "
+                     "Close its terminal window, then open it again from the menu.")
+
+
+def open_browser(url, label):
+    wsl = "WSL2" in label
+    opener = shutil.which("powershell.exe" if wsl else "xdg-open")
+    if not opener:
+        print("No browser opener was found. Open the private address above in your browser.", flush=True)
+        return
+    args = ["-NoProfile", "-Command", f"Start-Process '{url}'"] if wsl else [url]
+    try:
+        subprocess.Popen([opener, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        print("The browser could not be opened. Open the private address above in your browser.", flush=True)
+
+
+def stop_with_window(server):
+    """End the session with the Windows console that owns this process's standard input."""
+    def wait():
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass
+        server.shutdown()
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--windows-session", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening the browser.")
     parser.add_argument("--report", action="store_true", help="Write a sanitized diagnostic report under report/.")
     parser.add_argument("--desktop", choices=("cloud", "local"), help="Launch the selected contained Hermes Desktop client.")
@@ -866,6 +1040,8 @@ def main():
     args = parser.parse_args()
     try:
         label = platform(require_display=not (args.report or args.no_open))
+        if args.windows_session and "WSL2" not in label:
+            raise ValueError("Use the Windows Start menu entry for the configured WSL2 distribution.")
         home = Path.home()
         state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
         private_directory(state)
@@ -888,8 +1064,14 @@ def main():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise ValueError("Another Config Manager session is active. Return to its browser window or close the previous HCM session first.") from None
-            return serve(home, state, label, args.no_open, desktop)
+                url = live_session(state)
+                print(url, flush=True)
+                if not (args.no_open or args.windows_session):
+                    open_browser(url, label)
+                return 0
+            if not (args.no_open or args.windows_session):
+                register_menu(home, label)
+            return serve(home, state, label, args.no_open, desktop, windows=args.windows_session)
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError, KeyError) as error:
@@ -897,16 +1079,24 @@ def main():
         return 1
 
 
-def serve(home, state, label, no_open, desktop=None):
+def serve(home, state, label, no_open, desktop=None, *, windows=False):
+    def end(*_):
+        raise KeyboardInterrupt
+
+    # Closing the owning terminal ends the server and its private address.
+    for name in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(name, end)
     with LocalServer(home, state, label, desktop) as server:
         url = f"http://{server.authority}/#{server.token}"
-        print(url, flush=True)
-        wsl = "WSL2" in label
-        opener = shutil.which("powershell.exe" if wsl else "xdg-open")
-        if opener and not no_open:
-            args = ["-NoProfile", "-Command", f"Start-Process '{url}'"] if wsl else [url]
-            subprocess.Popen([opener, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        server.serve_forever()
+        with session_handoff(state, url):
+            print(url, flush=True)
+            if windows:
+                stop_with_window(server)
+            else:
+                print("Keep this window open. Closing it ends the session.", flush=True)
+                if not no_open:
+                    open_browser(url, label)
+            server.serve_forever()
     return 0
 
 

@@ -1,8 +1,13 @@
 """CI tests of the real filesystem exchanges and maintenance review binding."""
+import hashlib
+import json
+import os
 from pathlib import Path
 import secrets
+import shutil
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import call, patch
 
 from hcm import managed_backup, managed_runtime, managed_service
@@ -109,3 +114,163 @@ class GenerationTest(unittest.TestCase):
             equivalent["RootFS"] = {"Type": "layers", "Layers": ["different-layer"]}
             with self.assertRaises(managed_runtime.RuntimeRefused):
                 runtime.compatible_platform_image(image["Id"], {})
+
+
+class HomeArchiveTest(unittest.TestCase):
+    """Exercise real files. Docker and installed coverage lives in installed_lifecycle.py."""
+
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.state = Path(workspace.name)
+        self.roots = {}
+        for home in managed_backup.HOMES:
+            root = self.state / home
+            (root / "profiles/writer").mkdir(parents=True)
+            root.chmod(0o700)
+            (root / ".env").write_text("SYNTHETIC=" + home)
+            (root / ".env").chmod(0o600)
+            os.link(root / ".env", root / "same")
+            (root / "link").symlink_to("/outside")
+            with open(os.path.join(os.fsencode(root), b"odd\xffname"), "wb") as stream:
+                stream.write(b"\0" * 5000)
+            os.utime(root / ".env", ns=(1, 1_577_934_245_123_456_789))
+            self.roots[home] = root
+        self.binding = {"owner": 1000, "installation": "ab" * 16, "runtime": "image"}
+
+    def archive(self):
+        return managed_backup.create_archive(self.state, managed_backup.reserve_archive(self.state, "uninstall"),
+                                             self.roots, self.binding)
+
+    def destinations(self):
+        result = {}
+        for home in managed_backup.HOMES:
+            result[home] = self.state / ("new-" + home)
+            result[home].mkdir(mode=0o700)
+        return result
+
+    def test_pair_round_trips_exactly_without_replacing_anything(self):
+        record = self.archive()
+        path, record_path, partial = managed_backup.archive_paths(self.state, record)
+        self.assertEqual((path.stat().st_mode & 0o777, record_path.stat().st_mode & 0o777), (0o600, 0o600))
+        self.assertFalse(partial.exists())
+        targets = self.destinations()
+        managed_backup.restore_homes(self.state, record, targets)
+        for home, root in self.roots.items():
+            self.assertEqual(managed_backup.describe_tree(root), managed_backup.describe_tree(targets[home]))
+            self.assertEqual((targets[home] / ".env").stat().st_ino, (targets[home] / "same").stat().st_ino)
+            self.assertEqual(os.readlink(targets[home] / "link"), "/outside")
+        with self.assertRaises(managed_backup.BackupRejected) as refused:
+            managed_backup.restore_homes(self.state, record, targets)
+        self.assertEqual(refused.exception.code, "archive-destination")
+
+    def test_one_occupied_home_prevents_writing_the_other(self):
+        record, targets = self.archive(), self.destinations()
+        (targets["local-home"] / "theirs").write_text("keep")
+        with self.assertRaises(managed_backup.BackupRejected):
+            managed_backup.restore_homes(self.state, record, targets)
+        self.assertEqual(os.listdir(targets["cloud-home"]), [])
+        self.assertEqual((targets["local-home"] / "theirs").read_text(), "keep")
+
+    def test_collision_and_failure_preserve_existing_files_and_sources(self):
+        target = managed_backup.reserve_archive(self.state, "uninstall")
+        path, record_path, partial = managed_backup.archive_paths(self.state, target)
+        path.write_text("existing")
+        with self.assertRaises(FileExistsError):
+            managed_backup.create_archive(self.state, target, self.roots, self.binding)
+        self.assertEqual(path.read_text(), "existing")
+        self.assertFalse(partial.exists() or record_path.exists())
+        with patch.object(managed_backup, "check_members", side_effect=managed_backup.rejected("verification")):
+            with self.assertRaises(managed_backup.BackupRejected):
+                self.archive()
+        with patch.object(managed_backup.shutil, "disk_usage", return_value=shutil._ntuple_diskusage(1, 1, 0)):
+            with self.assertRaises(OSError):
+                self.archive()
+        self.assertEqual(os.listdir(self.state / "backups"), [path.name])
+
+    def rewrite(self, record, change):
+        """Forge an archive whose digest matches, to test the parser on its own."""
+        path, record_path, _ = managed_backup.archive_paths(self.state, record)
+        with zipfile.ZipFile(path) as source:
+            members = [(item.filename, source.read(item)) for item in source.infolist()]
+        manifest = json.loads(members[0][1])
+        members = change(manifest, members) or [("manifest.json", json.dumps(manifest)), *members[1:]]
+        with zipfile.ZipFile(path, "w") as output:
+            for name, data in members:
+                output.writestr(name, data)
+        forged = {**record, "size": path.stat().st_size, "digest": hashlib.sha256(path.read_bytes()).hexdigest(),
+                  "trees": {home: managed_backup.entries_digest(entries) for home, entries in manifest["homes"].items()}}
+        managed_backup.durable_record(record_path, forged)
+        return forged
+
+    def test_unsafe_layouts_are_refused_before_any_write(self):
+        def renamed(path):
+            def change(manifest, members):
+                entry = next(item for item in manifest["homes"]["cloud-home"] if item["path"] == ".env")
+                entry["path"] = path
+            return change
+
+        def oversized(manifest, members):
+            next(item for item in manifest["homes"]["cloud-home"] if item["type"] == "file")["size"] += 1
+
+        def linked(manifest, members):
+            # A link must never act as the parent of a later entry.
+            entries = manifest["homes"]["cloud-home"]
+            entries.append({**next(item for item in entries if item["path"] == ".env"), "path": "link/escape"})
+
+        import warnings
+        cases = {"escape": renamed("../escape"), "absolute": renamed("/etc/escape"), "nested": renamed("profiles/../../x"),
+                 "size": oversized, "link": linked, "extra": lambda manifest, members: [*members, ("extra", b"")],
+                 "duplicate": lambda manifest, members: [*members, members[1]], "missing": lambda manifest, members: members[:-1]}
+        for name, change in cases.items():
+            with self.subTest(name), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                record = self.rewrite(self.archive(), change)
+                targets = self.destinations()
+                with self.assertRaises(managed_backup.BackupRejected):
+                    managed_backup.restore_homes(self.state, record, targets)
+                for target in targets.values():
+                    self.assertEqual(os.listdir(target), [])
+                    target.rmdir()
+
+    def test_temporary_cleanup_keeps_a_different_file_at_the_same_path(self):
+        record = self.archive()
+        path, record_path, _ = managed_backup.archive_paths(self.state, record)
+        path.rename(self.state / "moved")
+        path.write_text("foreign")
+        with self.assertRaises(PermissionError):
+            managed_backup.remove_archive(self.state, record)
+        self.assertEqual(path.read_text(), "foreign")
+        path.unlink()
+        (self.state / "moved").rename(path)
+        managed_backup.remove_archive(self.state, record)
+        self.assertFalse(path.exists() or record_path.exists())
+        managed_backup.remove_archive(self.state, record)
+
+    def test_retiring_a_generation_never_follows_links_or_touches_the_live_home(self):
+        transaction, live = "a" * 32, self.state / "volume/_data"
+        live.mkdir(parents=True)
+        wrapper = live.parent / (".hcm-" + transaction)
+        wrapper.mkdir(mode=0o700)
+        shutil.copytree(self.roots["cloud-home"], wrapper / "generation", symlinks=True)
+        outside = self.state / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("keep")
+        (wrapper / "generation/profiles/escape").symlink_to(outside)
+        held = managed_backup.identity(wrapper / "generation")
+        with self.assertRaises(PermissionError):
+            managed_backup.remove_generation(live, transaction, [managed_backup.identity(live)])
+        self.assertTrue((wrapper / "generation/.env").exists())
+        managed_backup.remove_generation(live, transaction, [held])
+        self.assertFalse(wrapper.exists())
+        self.assertEqual((outside / "keep").read_text(), "keep")
+        self.assertTrue(live.is_dir())
+
+    def test_inventory_labels_incompatible_and_unverified_entries(self):
+        good = self.archive()
+        self.binding = {**self.binding, "installation": "cd" * 16}
+        self.archive()
+        (self.state / "backups/unknown.zip").write_text("x")
+        found = managed_backup.archive_inventory(self.state, "ab" * 16, 1000, {"image"})
+        self.assertEqual([row["id"] for row in found["archives"] if row["compatible"]], [good["id"]])
+        self.assertEqual((len(found["archives"]), found["unverified"]), (2, 1))

@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -113,6 +114,70 @@ class LocalSessionTest(unittest.TestCase):
             self.assertIn("managed", self.server.plans)
             groups.assert_not_called()
             popup.assert_not_called()
+
+    def test_deletion_needs_a_fresh_single_use_confirmation_for_the_same_plan(self):
+        def post(route, **body):
+            return self.request("/api/managed/" + route, "POST", body, **self.auth())
+
+        body = {"operation": "remove-managed", "reference": "a" * 64}
+        with (patch("hcm.server.shutil.which", return_value="/usr/bin/xterm"),
+              patch("hcm.server.subprocess.Popen") as popup):
+            popup.return_value.poll.return_value = 0
+            self.assertEqual(post("plan", **body, removalMode="other")[0], 409)
+            backup = post("plan", **body, removalMode="backup")[1]
+            self.assertEqual(post("confirm-delete", code=backup["code"])[0], 409)
+            plan = post("plan", **body, removalMode="delete")[1]
+            for confirmation in (None, "", "DELETE", "x" * 43):
+                self.assertEqual(post("apply", code=plan["code"], confirmation=confirmation)[0], 409)
+                plan = post("plan", **body, removalMode="delete")[1]
+            token = post("confirm-delete", code=plan["code"])[1]["confirmation"]
+            changed = post("plan", **body, removalMode="delete")[1]
+            self.assertEqual(post("apply", code=changed["code"], confirmation=token)[0], 409)
+            plan = post("plan", **body, removalMode="delete")[1]
+            token = post("confirm-delete", code=plan["code"])[1]["confirmation"]
+            post("confirm-delete", cancel=True)
+            self.assertEqual(post("apply", code=plan["code"], confirmation=token)[0], 409)
+            plan = post("plan", **body, removalMode="delete")[1]
+            token = post("confirm-delete", code=plan["code"])[1]["confirmation"]
+            with patch("hcm.server.time.monotonic", return_value=1e12):
+                self.assertEqual(post("apply", code=plan["code"], confirmation=token)[0], 409)
+            popup.assert_not_called()
+            plan = post("plan", **body, removalMode="delete")[1]
+            token = post("confirm-delete", code=plan["code"])[1]["confirmation"]
+            self.assertEqual(post("apply", code=plan["code"], confirmation=token)[0], 202)
+            self.assertEqual(post("apply", code=plan["code"], confirmation=token)[0], 409)
+            popup.assert_called_once()
+
+    def test_second_launch_reuses_the_live_session_and_stores_no_address(self):
+        from hcm import server
+        state, url = self.server.workspace.state, "http://127.0.0.1:1234/#" + "a" * 43
+        with server.session_handoff(state, url):
+            self.assertEqual(server.live_session(state), url)
+            self.assertEqual((state / server.SESSION_SOCKET).stat().st_mode & 0o777, 0o600)
+            self.assertFalse([path for path in state.iterdir() if path.is_file() and url[-43:] in path.read_text(errors="replace")])
+        self.assertFalse((state / server.SESSION_SOCKET).exists())
+        with patch("hcm.server.time.sleep"), self.assertRaisesRegex(ValueError, "did not answer"):
+            server.live_session(state)
+
+    def test_menu_entry_belongs_to_the_standard_installation_only(self):
+        from hcm import server
+        package = self.home / ".local/share/hermes-config-manager"
+        entry = self.home / ".local/share/applications" / server.APPLICATION_ENTRY
+        with patch.dict("os.environ"):
+            os.environ.pop("XDG_DATA_HOME", None)
+            server.register_menu(self.home, "Native Ubuntu")
+            self.assertFalse(entry.exists())
+            with patch("hcm.application_update.target", return_value=package):
+                server.register_menu(self.home, "WSL2 Ubuntu")
+                self.assertFalse(entry.exists())
+                server.register_menu(self.home, "Native Ubuntu")
+                content = entry.read_text()
+                self.assertIn("Terminal=true\n", content)
+                self.assertIn(f'Exec="{package}/hermes-config-manager"\n', content)
+                self.assertNotIn("http", content)
+                entry.write_text("[Desktop Entry]\nName=Someone else\n")
+                server.register_menu(self.home, "Native Ubuntu")
+                self.assertEqual(entry.read_text(), "[Desktop Entry]\nName=Someone else\n")
 
     def test_docker_group_membership_changes_are_not_offered(self):
         for kind in ("group", "remove-group"):

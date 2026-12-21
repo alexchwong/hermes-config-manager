@@ -189,39 +189,40 @@ class MaintenanceTest(unittest.TestCase):
             self.assertFalse(guard.Guard(None, self.state, []).blocked)
             self.assertTrue((self.state / ("incident-" + reviewed + ".json")).exists())
 
-    def test_compatible_service_upgrade_swaps_atomically_and_rolls_back_bad_identity(self):
+    def test_service_package_swaps_atomically_and_returns_to_the_exact_previous_files(self):
+        import base64
         from hcm import managed_service as service
-        from unittest.mock import Mock
         package = self.state / "service"
         installed = package / "hcm"
         installed.mkdir(parents=True)
-        module = installed / "managed_service.py"
+        module, added = installed / "managed_service.py", installed / "managed_desktop.py"
         module.write_text("release = 1")
         module.chmod(0o644)
-        added = installed / "managed_desktop.py"
-        source = {module.name: b"release = 2", added.name: b"enabled = True", service.SERVICE: service.UNIT.encode()}
-        digest = guard.reference(service.digests(source))
         unit = self.state / service.SERVICE
         unit.write_text(service.PREVIOUS_UNIT)
-        control = Mock(files=[module, unit])
-        control.expected = {"files": guard.fingerprint(control.files)}
-        original = control.expected
+        source = {module.name: b"release = 2", added.name: b"enabled = True", service.SERVICE: service.UNIT.encode()}
         with patch("os.fchown"), patch.object(service, "CODE", package), patch.object(service, "STATE", self.state), \
                 patch.object(service, "payload", return_value=source), patch.object(service, "UNIT_PATH", unit), \
-                patch.object(service.subprocess, "run") as systemd, patch.object(guard, "inventory") as inspect:
-            inspect.return_value = {"unexpected": True}
-            with self.assertRaises(PermissionError):
-                service.update_service(control, self.state / "saved", digest)
-            self.assertEqual(module.read_text(), "release = 1")
-            self.assertEqual(unit.read_text(), service.PREVIOUS_UNIT)
-            self.assertFalse(added.exists())
-            self.assertEqual(control.expected, original)
-            inspect.side_effect = lambda runtime, files: {"files": guard.fingerprint(files)}
-            service.update_service(control, self.state / "saved", digest)
-            self.assertEqual(module.read_text(), "release = 2")
-            self.assertEqual(unit.read_text(), service.UNIT)
-            self.assertEqual(added.read_text(), "enabled = True")
-            self.assertIn(added, control.files)
-            self.assertEqual(systemd.call_count, 3)
-            self.assertEqual(guard.private_record(self.state / "boundary.json"), control.expected)
-            self.assertFalse((self.state / "pending-policy.json").exists())
+                patch.object(service.subprocess, "run"):
+            before = {"files": guard.fingerprint([module, unit])}
+            hashes = service.digests(source)
+            record = {"before": before, "package": None, "units": {
+                          "before": base64.b64encode(service.PREVIOUS_UNIT.encode()).decode(),
+                          "after": base64.b64encode(service.UNIT.encode()).decode()},
+                      "after": {"files": {str(module): hashes[module.name], str(added): hashes[added.name],
+                                          str(unit): hashes[service.SERVICE]}}}
+            service.stage_package(record)
+            self.assertEqual(guard.private_record(self.state / "pending-policy.json")["package"], record["package"])
+            for _ in range(2):
+                service.select_package(record, "after")
+                self.assertEqual((module.read_text(), added.read_text(), unit.read_text()),
+                                 ("release = 2", "enabled = True", service.UNIT))
+            for _ in range(2):
+                service.select_package(record, "before")
+                self.assertEqual((module.read_text(), added.exists(), unit.read_text()),
+                                 ("release = 1", False, service.PREVIOUS_UNIT))
+            module.write_text("changed elsewhere")
+            with self.assertRaises(service.protected_engine.EngineRefused) as refused:
+                service.select_package(record, "after")
+            self.assertEqual(refused.exception.code, "update-drift")
+            self.assertEqual(module.read_text(), "changed elsewhere")

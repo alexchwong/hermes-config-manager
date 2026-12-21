@@ -128,7 +128,7 @@ def publish_file(directory, name, data, mode, owner=(0, 0)):
             os.unlink(staged.name)
 
 
-def install(owner_state, *, reinstall=False):
+def install(owner_state, *, reinstall=False, choice=None, reviewed=None):
     account = pwd.getpwuid(int(os.environ.get("SUDO_UID", "0")))
     if account.pw_uid <= 0:
         raise PermissionError("Run setup in the existing password-required terminal.")
@@ -171,7 +171,15 @@ def install(owner_state, *, reinstall=False):
         runtime = managed_runtime.ManagedDocker(account.pw_uid, configuration["installation"])
         boundary = STATE / "boundary.json"
         retained = managed_guard.private_record(RETAINED) if RETAINED.exists() else None
-        if retained:
+        removed = retained is not None and retained.get("schema") == REMOVAL_SCHEMA
+        if removed:
+            if not reinstall or not choice:
+                protected_engine.refuse("recovery-changed")
+            networks = managed_networks()
+            if managed_runtime.CLOUD_NETWORK in networks and not retained.get("reinstall"):
+                raise PermissionError("A Cloud network is already present. Review its ownership before reinstalling.")
+            begin_reinstall(runtime, retained, choice, reviewed)
+        elif retained:
             if not reinstall or not sys.stdin.isatty() or not retained["removed"]:
                 raise PermissionError("Review the retained installation before reinstalling the protected service.")
             verify_retained(runtime, retained)
@@ -187,13 +195,13 @@ def install(owner_state, *, reinstall=False):
             no_volume_writers()
             managed_guard.durable_record(RETAINED, {**retained, "reinstalling": True})
         elif reinstall:
-            if not boundary.exists() or not sys.stdin.isatty():
+            if not boundary.exists() or not (choice or sys.stdin.isatty()):
                 raise PermissionError("A retained or reinstalled service could not be verified. Rescan the existing installation.")
             guard = managed_guard.Guard(runtime, STATE, installed_files())
             if not installed_payload_matches(guard.expected["files"]):
                 raise PermissionError("Review the verified service repair in Agents before resuming.")
             print("Verify the already restored stores and finish activating the protected service.")
-            if input("Type REINSTALL to continue: ").strip() != "REINSTALL":
+            if not choice and input("Type REINSTALL to continue: ").strip() != "REINSTALL":
                 raise PermissionError("Reinstallation cancelled.")
             guard.check()
             publish_file(owner_dir, managed_files.TOKEN_FILE, configuration["key"].encode("ascii"), 0o600,
@@ -220,7 +228,17 @@ def install(owner_state, *, reinstall=False):
             if not boundary.exists():
                 publish_file(policy_dir, "config.yaml", json.dumps(policy, sort_keys=True).encode(), 0o644)
         print("Preparing the managed network, two homes and three stores.", flush=True)
-        runtime.prepare(retained=bool(retained))
+        if removed:
+            created = retained["reinstall"]["volumes"]
+
+            def remember(key, identity):
+                created.setdefault(key, []).extend([] if identity is None else [identity])
+                managed_guard.durable_record(RETAINED, retained)
+
+            runtime.prepare(retained=True, created=created, remember=remember)
+            restore_reinstall(runtime, retained)
+        else:
+            runtime.prepare(retained=bool(retained))
         print("Managed resources prepared. Installing and verifying the protected service.", flush=True)
         package = stack.enter_context(descriptor(CODE / "hcm", DIRECTORY))
         for module in MODULES:
@@ -232,7 +250,13 @@ def install(owner_state, *, reinstall=False):
         publish_file(owner_dir, managed_files.TOKEN_FILE, configuration["key"].encode("ascii"), 0o600,
                      (account.pw_uid, account.pw_gid))
         if retained:
-            verify_retained(runtime, retained)
+            if removed:
+                verify_removed(runtime, retained, managed_runtime.verify_daemon(runtime.owner))
+                if retained["reinstall"]["transaction"]:
+                    for home, path in home_roots(runtime, managed_runtime.verify_daemon(runtime.owner)).items():
+                        managed_backup.remove_generation(path, retained["reinstall"]["transaction"], created[home])
+            else:
+                verify_retained(runtime, retained)
             worker = STATE / "copier.json"
             worker.unlink(missing_ok=True)
             managed_guard.durable_record(boundary, snapshot)
@@ -299,76 +323,15 @@ def service_version():
         return "unverified"
 
 
-def update_service(guard, saved, reviewed):
-    """Swap only a compatible service package. Never migrate data implicitly."""
-    contents = payload()
-    hashes = digests(contents)
-    previous_unit = UNIT_PATH.read_bytes()
-    if managed_guard.reference(hashes) != reviewed or previous_unit not in SUPPORTED_UNITS:
-        raise PermissionError("Review the changed package or incompatible system unit.")
-    previous = guard.expected
-    changed = {str(CODE / "hcm" / name): digest for name, digest in hashes.items() if name != SERVICE}
-    unit_changed = previous_unit != contents[SERVICE]
-    if unit_changed:
-        changed[str(UNIT_PATH)] = hashes[SERVICE]
-    after = {**previous, "files": {**previous["files"], **changed}}
-    next_files = list(guard.files) + [Path(path) for path in changed if path not in previous["files"]]
-    if after == previous:
-        raise ValueError("The verified service is already current. Rescan Agents instead of applying the same update.")
-    journal = STATE / "pending-policy.json"
-    if journal.exists():
-        raise PermissionError("Interrupted maintenance requires recovery. Review the interrupted change in Agents and complete recovery before making further changes.")
-    print("Preparing the verified service replacement.", flush=True)
-    stage = Path(tempfile.mkdtemp(prefix=".service-", dir=CODE))
-    with descriptor(stage, DIRECTORY) as target, descriptor(CODE, DIRECTORY) as parent:
-        for name, data in contents.items():
-            if name == SERVICE:
-                continue
-            compile(data, name, "exec")
-            publish_file(target, name, data, 0o644)
-        os.fchmod(target, 0o755)
-        os.fsync(target)
-        guard.check()
-        record = {"operation": "service-update", "backup": saved.name, "package": stage.name,
-                  "before": previous, "after": after}
-        managed_guard.durable_record(journal, record)
-        print("Replacing the service and checking installed identities.", flush=True)
-        exchange(stage.name, "hcm", parent)
-        os.fsync(parent)
-        try:
-            if unit_changed:
-                replace_private(UNIT_PATH, UNIT.encode(), 0o644)
-                subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
-            if managed_guard.inventory(guard.runtime, next_files) != after:
-                raise PermissionError("The replacement service did not match its reviewed identity. Keep both environments stopped. Preserve the recovery data and review the verified pre-change backup in Agents before proceeding.")
-            managed_guard.durable_record(STATE / "boundary.json", after)
-        except Exception:
-            if unit_changed:
-                replace_private(UNIT_PATH, previous_unit, 0o644)
-                subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
-            package_hashes = {path: changed[path] for path in changed if path != str(UNIT_PATH)}
-            if managed_guard.fingerprint([Path(path) for path in package_hashes]) == package_hashes:
-                exchange(stage.name, "hcm", parent)
-                os.fsync(parent)
-                guard.check()
-                managed_guard.durable_record(STATE / "boundary.json", previous)
-                journal.unlink()
-                with descriptor(STATE, DIRECTORY) as state:
-                    os.fsync(state)
-            raise
-        guard.files = next_files
-        guard.expected = after
-        guard.check()
-        journal.unlink()
-        with descriptor(STATE, DIRECTORY) as state:
-            os.fsync(state)
-
-
 DATA_JOURNAL = "pending-data.json"
 DATA_OPERATIONS = {"restore", "migrate-storage", "migrate-image"}
 
 
 def pending_maintenance():
+    return interrupted_maintenance() or os.path.lexists(STATE / ACTIVATION)
+
+
+def interrupted_maintenance():
     return any(os.path.lexists(STATE / name) for name in ("pending-policy.json", DATA_JOURNAL))
 
 
@@ -435,7 +398,8 @@ def restore_choices(current):
     if not parent.exists():
         return []
     choices = []
-    for path in sorted(managed_backup.private_directory(parent).iterdir(),
+    for path in sorted((item for item in managed_backup.private_directory(parent).iterdir()
+                        if managed_backup.ARCHIVE_ID.fullmatch(item.name)),
                        key=lambda item: item.lstat().st_mtime_ns, reverse=True)[:100]:
         try:
             record = managed_backup.backup_record(STATE, path.name)
@@ -453,7 +417,7 @@ def no_volume_writers():
             raise PermissionError("A container still holds a protected storage mount. Close active clients, stop affected environments and wait for Library transfers to finish before maintenance.")
 
 
-def snapshot_installation(guard, roots):
+def discard_sockets(roots):
     # The stopped Agent can leave these two runtime socket types after a
     # forced stop. They carry no persistent data and cannot be restored.
     def discard_socket(directory, name):
@@ -477,6 +441,10 @@ def snapshot_installation(guard, roots):
                             discard_socket(status, name)
             except FileNotFoundError:
                 pass
+
+
+def snapshot_installation(guard, roots):
+    discard_sockets(roots)
     with tempfile.TemporaryDirectory(dir=STATE) as directory:
         metadata = Path(directory)
         for path in [*installed_files(), STATE / "boundary.json", STATE / "profile-folders.json"]:
@@ -526,6 +494,8 @@ def remove_managed(reviewed=None):
             raise PermissionError("Recover the interrupted maintenance or security incident before removal.")
         if RETAINED.exists():
             record = managed_guard.private_record(RETAINED)
+            if record.get("schema") == REMOVAL_SCHEMA:
+                protected_engine.refuse("recovery-changed")
             if reviewed is not None or not sys.stdin.isatty():
                 raise PermissionError("Review remaining managed removal in the owner terminal.")
             print("Stop and remove the remaining verified managed containers and service. Retain all data.")
@@ -603,6 +573,890 @@ def remove_managed(reviewed=None):
         managed_guard.durable_record(RETAINED, {**record, "removed": True})
 
 
+# Uninstall and update recovery. Every journal is written before the change it describes.
+RUNTIMES = {managed_runtime.IMAGE}
+REMOVAL_SCHEMA = 2
+UPDATE_OPERATION = "service-update-restore"
+ACTIVATION = "update-activation.json"
+CLEANUP = "update-cleanup.json"
+CAPABILITIES = ["uninstall-v1"]
+UPDATE_CLEANUP_EXIT = 45
+
+
+def sync_state():
+    with descriptor(STATE, DIRECTORY) as state:
+        os.fsync(state)
+
+
+def move_record(source, target):
+    os.rename(STATE / source, STATE / target)
+    sync_state()
+
+
+def owner_runtime():
+    config = owner_configuration()
+    if int(os.environ.get("SUDO_UID", "0")) != config["owner"]:
+        raise PermissionError("Run this reviewed operation from the original owner login.")
+    return config, managed_runtime.ManagedDocker(config["owner"], config["installation"])
+
+
+@contextmanager
+def state_lock():
+    with descriptor(STATE, DIRECTORY) as state:
+        try:
+            fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            protected_engine.refuse("setup-busy")
+        yield state
+
+
+def home_roots(runtime, root):
+    return {home: runtime.volume(root, home) for home in managed_runtime.HOMES}
+
+
+def archive_binding(config):
+    return {"owner": config["owner"], "installation": config["installation"], "runtime": managed_runtime.IMAGE}
+
+
+def saved_archive(state, roots, target, config, remember):
+    """Create a new archive. A collision never opens or replaces the existing file."""
+    while True:
+        try:
+            return managed_backup.create_archive(state, target, roots, archive_binding(config))
+        except FileExistsError:
+            target = managed_backup.reserve_archive(state, target["purpose"])
+            remember(target)
+
+
+def removal_targets(runtime, boundary, worker, root):
+    """Identify everything an uninstall may remove and refuse unknown volume users."""
+    archived = {}
+    known = {*boundary["roles"].values(), worker}
+    for identity, container in runtime.holders(root, managed_runtime.REMOVED_VOLUMES).items():
+        if identity in known:
+            continue
+        if not runtime.archived_role(container, boundary["image"]):
+            protected_engine.refuse("removal-holder")
+        archived[identity] = container["Name"].removeprefix("/")
+    return {"stores": runtime.volume_inventory(root), "archived": archived}
+
+
+def removal_review(guard):
+    """Describe one exact uninstall. The reference changes with any target or running work."""
+    runtime, boundary = guard.runtime, guard.expected
+    root = managed_runtime.verify_daemon(runtime.owner)
+    targets = removal_targets(runtime, boundary, guard.worker, root)
+    impact = {}
+    for role, identity in boundary["roles"].items():
+        state = managed_runtime.inspect("container", identity)["State"]
+        impact[role] = [identity, state["Running"], state["Paused"], state["StartedAt"]]
+    inventory = managed_backup.archive_inventory(STATE, runtime.installation, runtime.owner, RUNTIMES)
+    return {"reference": managed_guard.reference(["uninstall", boundary, guard.worker, targets, impact, inventory]),
+            "running": [role for role, state in impact.items() if state[1]],
+            "archivedRuntimes": len(targets["archived"]), **inventory}, targets
+
+
+def public_removal_review(guard):
+    try:
+        return removal_review(guard)[0]
+    except protected_engine.EngineRefused as error:
+        return {"reference": None, "problem": protected_engine.FAILURES[error.code]}
+    except (OSError, RuntimeError, ValueError, KeyError):
+        return {"reference": None, "problem": "The managed volumes could not be verified. Check Docker storage and rescan before uninstalling."}
+
+
+def quiesce(guard):
+    """Stop the service and copier, then require that nothing still uses managed storage."""
+    subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
+    if guard.worker and not managed_guard.halt([guard.worker]):
+        raise PermissionError("The Library copier could not be stopped.")
+    no_volume_writers()
+
+
+def quiet_volumes(root, keys):
+    if managed_runtime.open_below([root / "volumes" / managed_runtime.VOLUMES[key] for key in keys]):
+        raise PermissionError("Another process still uses managed storage. Close it before retrying.")
+
+
+def fresh_policies():
+    result = {}
+    for role in managed_runtime.ROLES:
+        policy = managed_inference.policy(role, "unbound", {"default"}, [])
+        if role == "cloud":
+            del policy["model"]
+        result[role] = json.dumps(policy, sort_keys=True).encode()
+    return result
+
+
+def uninstall(reviewed, mode):
+    """Remove both environments after an approval bound to this exact review."""
+    if mode not in {"backup", "delete"}:
+        raise ValueError("Choose whether to back up or delete both Hermes homes.")
+    config, runtime = owner_runtime()
+    if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
+        raise PermissionError("Start an uninstall using the installed protected service.")
+    with state_lock():
+        if pending_maintenance() or RETAINED.exists() or (STATE / "incident.json").exists():
+            protected_engine.refuse("removal-blocked")
+        guard = managed_guard.Guard(runtime, STATE, installed_files())
+        if managed_guard.inventory(runtime, installed_files()) != guard.expected:
+            protected_engine.refuse("removal-changed")
+        review, targets = removal_review(guard)
+        if review["reference"] != reviewed:
+            protected_engine.refuse("removal-changed")
+        if (STATE / CLEANUP).exists():
+            finish_update(runtime, managed_guard.private_record(STATE / CLEANUP))
+        root = managed_runtime.verify_daemon(runtime.owner)
+        roots = home_roots(runtime, root)
+        record = {"schema": REMOVAL_SCHEMA, "mode": mode, "removed": False, "phase": "prepare",
+                  "boundary": guard.expected, "worker": guard.worker, **targets, "archive": None, "steps": {}}
+        if mode == "backup":
+            managed_backup.require_space([(STATE, sum(managed_backup.tree_bytes(path) for path in roots.values()))])
+            record["archive"] = managed_backup.reserve_archive(STATE, "uninstall")
+
+        def remember(target):
+            record["archive"] = target
+            managed_guard.durable_record(RETAINED, record)
+
+        remember(record["archive"])
+        try:
+            print("Stopping managed Hermes and checking its storage.", flush=True)
+            quiesce(guard)
+            quiet_volumes(root, managed_runtime.REMOVED_VOLUMES)
+            discard_sockets(roots)
+            if removal_targets(runtime, guard.expected, guard.worker, root) != targets:
+                raise PermissionError("The managed volumes changed while stopping.")
+            guard.check()
+            if mode == "backup":
+                print("Saving and verifying both homes.", flush=True)
+                record["archive"] = saved_archive(STATE, roots, record["archive"], config, remember)
+                guard.check()
+            record["folders"] = runtime.folder_candidates()
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+            close_removal_intent(guard, record)
+            protected_engine.refuse("removal-unstarted")
+        record["phase"] = "removing"
+        managed_guard.durable_record(RETAINED, record)
+        continue_removal(runtime, record)
+
+
+def close_removal_intent(guard, record):
+    """Withdraw an uninstall that removed nothing, after proving the installation is unchanged."""
+    if record["archive"] is not None:
+        managed_backup.discard_partial(STATE, record["archive"])
+    if managed_guard.inventory(guard.runtime, guard.files) != guard.expected:
+        protected_engine.refuse("removal-incomplete")
+    RETAINED.unlink()
+    sync_state()
+
+
+def advance(record, name, done, action):
+    """Run one recorded step. Exact absence is success; a replacement is refused by each check."""
+    if record["steps"].get(name) == "done":
+        if not done():
+            protected_engine.refuse("removal-incomplete")
+        return
+    if not done():
+        record["steps"][name] = "intent"
+        managed_guard.durable_record(RETAINED, record)
+        action()
+        if not done():
+            protected_engine.refuse("removal-incomplete")
+    record["steps"][name] = "done"
+    managed_guard.durable_record(RETAINED, record)
+
+
+def containers_present():
+    return dict(line.split(" ", 1) for line in managed_runtime.run_engine(
+        "container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}").decode().splitlines())
+
+
+def continue_removal(runtime, record):
+    """Finish only recorded work. Safe to repeat after any interruption."""
+    try:
+        remove_recorded(runtime, record)
+    except protected_engine.EngineRefused:
+        raise
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print("Uninstall stopped (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
+        protected_engine.refuse("removal-incomplete")
+
+
+def remove_recorded(runtime, record):
+    root = managed_runtime.verify_daemon(runtime.owner)
+    boundary = record["boundary"]
+    policies = fresh_policies()
+    paths = policy_paths()
+    old_policy = {str(path): boundary["files"][str(path)] for path in paths.values()}
+    new_policy = {str(paths[role]): hashlib.sha256(data).hexdigest() for role, data in policies.items()}
+    bindings = STATE / "profile-folders.json"
+    candidates = {managed_runtime.CANDIDATES: record["folders"]}
+
+    def originals():
+        kept = runtime.volume_inventory(root, managed_runtime.ORIGINAL_VOLUMES)
+        if any(kept[key] != record["stores"][key] for key in kept):
+            protected_engine.refuse("removal-incomplete")
+
+    originals()
+    if managed_guard.fingerprint([CONFIG])[str(CONFIG)] != boundary["files"][str(CONFIG)]:
+        protected_engine.refuse("removal-incomplete")
+    services = [Path(path) for path in boundary["files"] if path not in {str(CONFIG), *old_policy}]
+    for path in services:
+        if os.path.lexists(path) and managed_guard.fingerprint([path])[str(path)] != boundary["files"][str(path)]:
+            protected_engine.refuse("removal-incomplete")
+    if UNIT_PATH.exists():
+        subprocess.run([SYSTEMD, "disable", "--now", SERVICE], check=True, timeout=190)
+    no_volume_writers()
+
+    print("Removing managed runtimes.", flush=True)
+    targets = {boundary["roles"][role]: policy["name"] for role, policy in managed_runtime.ROLES.items()}
+    if record["worker"]:
+        targets[record["worker"]] = managed_runtime.COPIER
+    targets.update(record["archived"])
+    for identity, name in targets.items():
+        def gone():
+            present = containers_present()
+            if name in present.values() and present.get(identity) != name:
+                protected_engine.refuse("removal-incomplete")
+            return identity not in present
+
+        def remove():
+            container = managed_runtime.inspect("container", identity)
+            if (container["Id"] != identity or container["State"]["Running"]
+                    or container["Config"]["Labels"].get(managed_runtime.LABEL) != runtime.installation
+                    or identity in record["archived"] and not runtime.archived_role(container, boundary["image"])):
+                protected_engine.refuse("removal-incomplete")
+            managed_runtime.run_engine("container", "rm", identity)
+
+        advance(record, "container " + identity, gone, remove)
+
+    def network_gone():
+        networks = managed_networks()
+        current = networks.get(managed_runtime.CLOUD_NETWORK)
+        if current not in {None, boundary["network"]}:
+            protected_engine.refuse("removal-incomplete")
+        return boundary["network"] not in networks.values()
+
+    def remove_network():
+        if runtime.network() != boundary["network"]:
+            protected_engine.refuse("removal-incomplete")
+        managed_runtime.run_engine("network", "rm", boundary["network"])
+
+    advance(record, "network", network_gone, remove_network)
+
+    def reset_done():
+        return (managed_guard.fingerprint(paths.values()) == new_policy and bindings.exists()
+                and managed_guard.private_record(bindings) == candidates)
+
+    def reset():
+        for role, path in paths.items():
+            if managed_guard.fingerprint([path])[str(path)] not in {old_policy[str(path)], new_policy[str(path)]}:
+                protected_engine.refuse("removal-incomplete")
+            guidance(role, remove=True)
+            path.with_name(managed_runtime.GATEWAY_TOKEN_FILE).unlink(missing_ok=True)
+            replace_private(path, policies[role], 0o644)
+        if MODEL_ROUTE.exists():
+            managed_guard.durable_record(MODEL_ROUTE, {"role": "local", "enabled": False})
+        managed_guard.durable_record(bindings, candidates)
+
+    advance(record, "bindings", reset_done, reset)
+
+    print("Removing both homes, the Library copy and their earlier versions.", flush=True)
+    for key in managed_runtime.REMOVED_VOLUMES:
+        volume = managed_runtime.VOLUMES[key]
+        folder = root / "volumes" / volume
+        retry = record["steps"].get("volume " + key) == "intent"
+
+        def remove_volume():
+            if runtime.holders(root, [key]):
+                protected_engine.refuse("removal-incomplete")
+            quiet_volumes(root, [key])
+            if volume not in managed_runtime.run_engine("volume", "ls", "--format", "{{.Name}}").decode().splitlines():
+                # Docker no longer owns this directory. Never delete it by path.
+                protected_engine.refuse("removal-leftover")
+            if not retry:
+                if runtime.volume_inventory(root, [key])[key] != record["stores"][key]:
+                    protected_engine.refuse("removal-incomplete")
+            else:
+                known = managed_runtime.inspect("volume", volume)
+                if ((known.get("Labels") or {}).get(managed_runtime.LABEL) != runtime.installation
+                        or known.get("Driver") != "local" or known.get("Options")
+                        or known.get("Mountpoint") != str(folder / "_data")
+                        or os.path.lexists(folder) and managed_backup.identity(folder) != record["stores"][key]["directory"]
+                        or managed_runtime.mounts_below(folder)):
+                    protected_engine.refuse("removal-incomplete")
+            managed_runtime.run_engine("volume", "rm", volume, timeout=900)
+            if not runtime.volume_gone(root, key):
+                protected_engine.refuse("removal-leftover")
+
+        advance(record, "volume " + key, lambda: runtime.volume_gone(root, key), remove_volume)
+
+    originals()
+    print("Removing the protected service.", flush=True)
+
+    def remove_service():
+        for path in sorted(services, key=lambda item: item == UNIT_PATH):
+            path.unlink(missing_ok=True)
+        try:
+            retire_package(CODE / "hcm")
+        except PermissionError:
+            print("Unrecognized files remain beside the removed service. Review " + str(CODE) + ".", flush=True)
+
+    advance(record, "service", lambda: not any(os.path.lexists(path) for path in services), remove_service)
+    subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
+    if record.get("update"):
+        update = record["update"]
+
+        def remove_update():
+            if update["package"]:
+                retire_package(CODE / update["package"], update["modules"])
+            managed_backup.remove_archive(STATE, update["archive"])
+
+        record_path = managed_backup.archive_paths(STATE, update["archive"])[1]
+        advance(record, "update", lambda: not (os.path.lexists(record_path) or
+                update["package"] and os.path.lexists(CODE / update["package"])), remove_update)
+    if CODE.exists() and not os.listdir(CODE):
+        CODE.rmdir()
+    (STATE / "copier.json").unlink(missing_ok=True)
+    managed_guard.durable_record(RETAINED, {**record, "removed": True, "phase": "removed", "policies": new_policy})
+
+
+def retire_package(directory, modules=()):
+    """Remove a service package directory holding only its recorded modules and bytecode."""
+    if not os.path.lexists(directory):
+        return
+    with descriptor(directory, DIRECTORY) as package:
+        info = os.fstat(package)
+        if info.st_uid or info.st_mode & 0o022:
+            raise PermissionError("A service package directory changed. Preserve it for review.")
+        names = set(os.listdir(package))
+        # An interrupted publish can leave its private staging file.
+        modules = {*modules, *(name for name in names if re.fullmatch(r"tmp[a-z0-9_]{8}", name))}
+        cached = []
+        if "__pycache__" in names:
+            with descriptor("__pycache__", DIRECTORY, package) as cache:
+                cached = os.listdir(cache)
+                if any(not name.endswith(".pyc") and ".pyc." not in name for name in cached):
+                    raise PermissionError("A service package contains unexpected files. Preserve it for review.")
+        if names - {"__pycache__", *modules}:
+            raise PermissionError("A service package contains unexpected files. Preserve it for review.")
+        for name in names - {"__pycache__"}:
+            os.unlink(name, dir_fd=package)
+        if "__pycache__" in names:
+            with descriptor("__pycache__", DIRECTORY, package) as cache:
+                for name in cached:
+                    os.unlink(name, dir_fd=cache)
+            os.rmdir("__pycache__", dir_fd=package)
+    directory.rmdir()
+    with descriptor(directory.parent, DIRECTORY) as parent:
+        os.fsync(parent)
+
+
+def removal_reference(record):
+    return managed_guard.reference(["removal", record])
+
+
+def resume_uninstall(reviewed, mode):
+    config, runtime = owner_runtime()
+    with state_lock():
+        record = managed_guard.private_record(RETAINED)
+        if record.get("schema") != REMOVAL_SCHEMA or record["mode"] != mode or removal_reference(record) != reviewed:
+            protected_engine.refuse("recovery-changed")
+        if (STATE / "incident.json").exists():
+            protected_engine.refuse("removal-blocked")
+        pending = STATE / "pending-policy.json"
+        if pending.exists():
+            # The uninstall took over this exact cancelled update before the crash.
+            update = managed_guard.private_record(pending)
+            if update.get("transaction") != (record.get("update") or {}).get("transaction") or not update.get("cancelled"):
+                protected_engine.refuse("removal-blocked")
+            pending.unlink()
+            sync_state()
+        if record["removed"]:
+            return
+        if record["phase"] == "prepare":
+            files = [Path(path) for path in record["boundary"]["files"]]
+            guard = managed_guard.Guard(runtime, STATE, files)
+            quiesce(guard)
+            close_removal_intent(guard, record)
+            protected_engine.refuse("removal-unstarted")
+        if record["archive"] is not None:
+            check_archive(record["archive"])
+        print("Continuing the reviewed uninstall.", flush=True)
+        continue_removal(runtime, record)
+
+
+def check_archive(record):
+    """Verify an archive in full against its protected record."""
+    if managed_backup.archive_record(STATE, record) != record:
+        raise managed_backup.rejected("The archive record changed.")
+    with managed_backup.open_archive(managed_backup.archive_paths(STATE, record)[0], record) as (archive, manifest):
+        managed_backup.check_members(archive, manifest)
+
+
+def pending_update():
+    """Return the one interrupted service update and the journal that holds it."""
+    for name in ("pending-policy.json", ACTIVATION):
+        if os.path.lexists(STATE / name):
+            record = managed_guard.private_record(STATE / name)
+            if record.get("operation") == UPDATE_OPERATION:
+                return name, record
+    return None, None
+
+
+def recovery_records():
+    """Summarise protected recovery state for the owner. Never include file names or secrets."""
+    try:
+        config = owner_configuration()
+    except FileNotFoundError:
+        return {"state": "absent"}
+    config, runtime = owner_runtime()
+    result = {"state": "installed" if (STATE / "boundary.json").exists() else "incomplete",
+              **managed_backup.archive_inventory(STATE, runtime.installation, runtime.owner, RUNTIMES)}
+    if (STATE / "incident.json").exists():
+        return {**result, "state": "incident"}
+    if RETAINED.exists():
+        record = managed_guard.private_record(RETAINED)
+        if record.get("schema") != REMOVAL_SCHEMA:
+            return {**result, "state": "legacy-removed" if record["removed"] else "legacy-removing"}
+        state = "removed" if record["removed"] else "unstarted" if record["phase"] == "prepare" else "removing"
+        steps = {"network": "Cloud network", "bindings": "Profile and dispatch reset", "volume cloud-home": "Cloud home",
+                 "volume local-home": "Local home", "volume copy": "Library copy", "service": "Protected service"}
+        if record.get("update"):
+            steps["update"] = "Temporary update backup"
+        remaining = [label for step, label in steps.items() if record["steps"].get(step) != "done"]
+        restored = record.get("reinstall", {})
+        return {**result, "state": state, "mode": record["mode"], "reference": removal_reference(record),
+                "remaining": [] if record["removed"] else remaining, "cancelledUpdate": bool(record.get("update")),
+                "reinstallChoice": restored.get("choice") if restored.get("restore") in {"switching", "restored"} else None,
+                "archive": (record["archive"] or {}).get("id")}
+    _, record = pending_update()
+    if record:
+        archive = record["archive"]
+        return {**result, "state": "update", "reference": managed_guard.reference(["update", record]),
+                "saved": record["phase"] != "backup", "created": archive.get("created"), "size": archive.get("size")}
+    if (STATE / CLEANUP).exists():
+        record = managed_guard.private_record(STATE / CLEANUP)
+        return {**result, "state": "cleanup", "reference": managed_guard.reference(["update", record])}
+    if pending_maintenance():
+        return {**result, "state": "maintenance"}
+    return result
+
+
+def package_modules(boundary):
+    return {Path(path).name: digest for path, digest in boundary["files"].items() if Path(path).parent == CODE / "hcm"}
+
+
+def packages(record, directory):
+    names = {*package_modules(record["before"]), *package_modules(record["after"])}
+    files = [directory / name for name in names if os.path.lexists(directory / name)]
+    return {Path(path).name: digest for path, digest in managed_guard.fingerprint(files).items()}
+
+
+def select_package(record, side):
+    """Put one exact recorded package and unit in place. Repeating it changes nothing."""
+    other = "before" if side == "after" else "after"
+    live = CODE / "hcm"
+    wanted = package_modules(record[side])
+    if packages(record, live) != wanted:
+        stage = CODE / record["package"] if record["package"] else None
+        if (stage is None or packages(record, live) != package_modules(record[other])
+                or packages(record, stage) != wanted):
+            protected_engine.refuse("update-drift")
+        with descriptor(CODE, DIRECTORY) as parent:
+            exchange(stage.name, live.name, parent)
+            os.fsync(parent)
+    unit = str(UNIT_PATH)
+    current = managed_guard.fingerprint([UNIT_PATH])[unit]
+    if current not in {record["before"]["files"][unit], record["after"]["files"][unit]}:
+        protected_engine.refuse("update-drift")
+    if current != record[side]["files"][unit]:
+        data = base64.b64decode(record["units"][side], validate=True)
+        if hashlib.sha256(data).hexdigest() != record[side]["files"][unit]:
+            protected_engine.refuse("update-drift")
+        replace_private(UNIT_PATH, data, 0o644)
+    subprocess.run([SYSTEMD, "daemon-reload"], check=True, timeout=30)
+
+
+def known_homes(record, home):
+    known = [record["before"]["volumes"][home]]
+    for generation in record["generations"]:
+        if "volumes" in generation:
+            known.extend(generation["volumes"][home].values())
+    return known
+
+
+def unchanged_homes(record, roots):
+    """Refuse unknown storage and any write made since the archive was created."""
+    for home, root in roots.items():
+        if (managed_backup.identity(root) not in known_homes(record, home)
+                or managed_backup.home_digest(root) != record["archive"]["trees"][home]):
+            protected_engine.refuse("update-drift")
+
+
+def restore_update(guard, record, side):
+    """Restore the update archive into new homes and bind them to one package."""
+    runtime = guard.runtime
+    root = managed_runtime.verify_daemon(runtime.owner)
+    roots = home_roots(runtime, root)
+    journal = STATE / "pending-policy.json"
+    check_archive(record["archive"])
+    unchanged_homes(record, roots)
+    last = record["generations"][-1] if record["generations"] else None
+    if not last or last["side"] != side or last["state"] != "switching":
+        last = {"transaction": secrets.token_hex(16), "side": side, "state": "staging"}
+        record["generations"].append(last)
+        managed_guard.durable_record(journal, record)
+        print("Restoring both homes into new storage.", flush=True)
+        last["volumes"] = managed_backup.stage_homes(STATE, record["archive"], roots, last["transaction"])
+        last["state"] = "switching"
+        managed_guard.durable_record(journal, record)
+    no_volume_writers()
+    managed_backup.activate_generations(roots, last["transaction"], last["volumes"])
+    unchanged_homes(record, roots)
+    volumes = {**record["before"]["volumes"], **{home: pair["after"] for home, pair in last["volumes"].items()}}
+    bindings = STATE / "profile-folders.json"
+    if record["folders"] is not None:
+        managed_guard.durable_record(bindings, rebound_folders(runtime, root, record))
+    boundary = {**record[side], "volumes": volumes}
+    guard.files = [Path(path) for path in boundary["files"]]
+    if managed_guard.inventory(runtime, guard.files) != boundary:
+        protected_engine.refuse("update-drift")
+    managed_guard.durable_record(STATE / "boundary.json", boundary)
+    guard.expected = boundary
+    last["state"] = "switched"
+    record.update(phase="restored", boundary=boundary)
+    managed_guard.durable_record(journal, record)
+
+
+def rebound_folders(runtime, root, record):
+    """Follow restored profiles to their new identities. Leave existing drift visible."""
+    result = {}
+    current = {role: runtime.profiles(root, role) for role in managed_runtime.ROLES}
+    for role, profiles in record["profiles"].items():
+        if set(profiles) != set(current[role]):
+            protected_engine.refuse("update-drift")
+    for key, value in record["folders"].items():
+        role, _, name = key.partition("/")
+        if role in current and value["profile"] == record["profiles"][role].get(name):
+            value = {**value, "profile": current[role][name]}
+        result[key] = value
+    return result
+
+
+def activate_update(guard, record, side):
+    """Start the selected service with access gated, then verify it before success."""
+    record["phase"] = "activating"
+    record["side"] = side
+    managed_guard.durable_record(STATE / "pending-policy.json", record)
+    move_record("pending-policy.json", ACTIVATION)
+    try:
+        subprocess.run([SYSTEMD, "enable", SERVICE], check=True, timeout=30)
+        print("Starting and verifying the protected service.", flush=True)
+        start_after_review()
+        verify_activation(guard, record)
+        unchanged_homes(record, home_roots(guard.runtime, managed_runtime.verify_daemon(guard.runtime.owner)))
+    except BaseException:
+        subprocess.run([SYSTEMD, "stop", SERVICE], check=False, timeout=190)
+        move_record(ACTIVATION, "pending-policy.json")
+        raise
+    finished_activation(record)
+
+
+def verify_activation(guard, record):
+    subprocess.run([SYSTEMD, "is-active", "--quiet", SERVICE], check=True, timeout=15)
+    boundary = record["boundary"]
+    if (packages(record, CODE / "hcm") != package_modules(record[record["side"]])
+            or managed_guard.private_record(STATE / "boundary.json") != boundary
+            or managed_guard.inventory(guard.runtime, [Path(path) for path in boundary["files"]]) != boundary):
+        protected_engine.refuse("update-drift")
+    with guard.runtime.stores():
+        pass
+
+
+def finished_activation(record):
+    record["phase"] = "verified"
+    managed_guard.durable_record(STATE / ACTIVATION, record)
+    # Removing the activation record releases ordinary access.
+    move_record(ACTIVATION, CLEANUP)
+
+
+def finish_update(runtime, record):
+    """Retire only recorded temporary data. The archive goes last."""
+    root = managed_runtime.verify_daemon(runtime.owner)
+    try:
+        for home, path in home_roots(runtime, root).items():
+            for generation in record["generations"]:
+                managed_backup.remove_generation(path, generation["transaction"],
+                    None if generation["state"] == "staging" else known_homes(record, home))
+        if record["package"]:
+            retire_package(CODE / record["package"],
+                           {*package_modules(record["before"]), *package_modules(record["after"])})
+        managed_backup.remove_archive(STATE, record["archive"])
+        (STATE / CLEANUP).unlink()
+        sync_state()
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        print("Update cleanup stopped (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
+        protected_engine.refuse("update-cleanup")
+
+
+def stage_package(record):
+    contents = payload()
+    stage = CODE / (".service-" + secrets.token_hex(4))
+    record["package"] = stage.name
+    managed_guard.durable_record(STATE / "pending-policy.json", record)
+    stage.mkdir(mode=0o700)
+    with descriptor(stage, DIRECTORY) as target:
+        for name, data in contents.items():
+            if name != SERVICE:
+                compile(data, name, "exec")
+                publish_file(target, name, data, 0o644)
+        os.fchmod(target, 0o755)
+        os.fsync(target)
+
+
+def update_service(guard, reviewed):
+    """Install a reviewed package, then restore both homes from a temporary archive."""
+    contents = payload()
+    hashes = digests(contents)
+    previous_unit = UNIT_PATH.read_bytes()
+    if managed_guard.reference(hashes) != reviewed or previous_unit not in SUPPORTED_UNITS:
+        raise PermissionError("Review the changed package or incompatible system unit.")
+    before, runtime = guard.expected, guard.runtime
+    changed = {str(CODE / "hcm" / name): digest for name, digest in hashes.items() if name != SERVICE}
+    changed[str(UNIT_PATH)] = hashes[SERVICE]
+    after = {**before, "files": {**before["files"], **changed}}
+    if after == before:
+        raise ValueError("The verified service is already current. Rescan Agents instead of applying the same update.")
+    if (STATE / CLEANUP).exists():
+        finish_update(runtime, managed_guard.private_record(STATE / CLEANUP))
+    root = managed_runtime.verify_daemon(runtime.owner)
+    roots = home_roots(runtime, root)
+    sizes = {home: managed_backup.tree_bytes(path) for home, path in roots.items()}
+    managed_backup.require_space([(STATE, sum(sizes.values())), *((roots[home], size) for home, size in sizes.items())])
+    print("Stopping managed Hermes for the update.", flush=True)
+    quiesce(guard)
+    discard_sockets(roots)
+    guard.check()
+    bindings = STATE / "profile-folders.json"
+    record = {"operation": UPDATE_OPERATION, "schema": 1, "transaction": secrets.token_hex(16), "phase": "backup",
+              "before": before, "after": after, "package": None, "generations": [],
+              "units": {"before": base64.b64encode(previous_unit).decode(), "after": base64.b64encode(contents[SERVICE]).decode()},
+              "profiles": {role: runtime.profiles(root, role) for role in managed_runtime.ROLES},
+              "folders": managed_guard.private_record(bindings) if bindings.exists() else None,
+              "archive": managed_backup.reserve_archive(STATE, "update")}
+    journal = STATE / "pending-policy.json"
+
+    def remember(target):
+        record["archive"] = target
+        managed_guard.durable_record(journal, record)
+
+    remember(record["archive"])
+    try:
+        print("Saving a temporary copy of both homes.", flush=True)
+        record["archive"] = saved_archive(STATE, roots, record["archive"], owner_configuration(), remember)
+        guard.check()
+        record["phase"] = "saved"
+        managed_guard.durable_record(journal, record)
+        print("Preparing the verified service replacement.", flush=True)
+        stage_package(record)
+        print("Replacing the service and checking installed identities.", flush=True)
+        select_package(record, "after")
+        guard.files = [Path(path) for path in after["files"]]
+        if managed_guard.inventory(runtime, guard.files) != after:
+            protected_engine.refuse("update-drift")
+        restore_update(guard, record, "after")
+        activate_update(guard, record, "after")
+    except (OSError, RuntimeError, ValueError, KeyError, SyntaxError, subprocess.SubprocessError) as error:
+        print("Service update stopped (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
+        protected_engine.refuse("update-interrupted")
+    finish_update(runtime, record)
+
+
+def recovery_guard(runtime, record):
+    guard = managed_guard.Guard(runtime, STATE, [Path(path) for path in record["before"]["files"]])
+    if guard.blocked:
+        protected_engine.refuse("removal-blocked")
+    return guard
+
+
+def recover_update(reviewed):
+    """Return to the previous version and data, or finish cleanup after verified success."""
+    config, runtime = owner_runtime()
+    with state_lock():
+        cleanup = STATE / CLEANUP
+        name, record = pending_update()
+        if record is None:
+            record = managed_guard.private_record(cleanup)
+            if managed_guard.reference(["update", record]) != reviewed:
+                protected_engine.refuse("recovery-changed")
+            return finish_update(runtime, record)
+        if managed_guard.reference(["update", record]) != reviewed or RETAINED.exists():
+            protected_engine.refuse("recovery-changed")
+        guard = recovery_guard(runtime, record)
+        if name == ACTIVATION and record["side"] == "before":
+            # The older service has no access gate, so later owner work is expected.
+            try:
+                verify_activation(guard, record)
+            except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+                pass
+            else:
+                finished_activation(record)
+                return finish_update(runtime, record)
+        try:
+            quiesce(guard)
+            if name == ACTIVATION:
+                move_record(ACTIVATION, "pending-policy.json")
+            if record["phase"] == "backup":
+                return restart_previous(guard, record)
+            check_archive(record["archive"])
+            print("Restoring the previous service version.", flush=True)
+            select_package(record, "before")
+            restore_update(guard, record, "before")
+            activate_update(guard, record, "before")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError, managed_runtime.RuntimeRefused) as error:
+            print("Update recovery stopped (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
+            protected_engine.refuse("update-interrupted")
+        finish_update(runtime, record)
+
+
+def restart_previous(guard, record):
+    """Nothing was switched before the archive was complete, so verify and restart."""
+    if managed_guard.inventory(guard.runtime, guard.files) != record["before"]:
+        protected_engine.refuse("update-drift")
+    target = {key: record["archive"][key] for key in ("id", "name", "purpose")}
+    if os.path.lexists(managed_backup.archive_paths(STATE, target)[1]):
+        managed_backup.remove_archive(STATE, managed_backup.archive_record(STATE, target))
+    else:
+        managed_backup.discard_partial(STATE, target)
+    (STATE / "pending-policy.json").unlink()
+    sync_state()
+    subprocess.run([SYSTEMD, "enable", SERVICE], check=True, timeout=30)
+    start_after_review()
+
+
+def uninstall_cancelled_update(reviewed):
+    """Cancel one interrupted update and delete both homes and its temporary archive."""
+    config, runtime = owner_runtime()
+    with state_lock():
+        name, record = pending_update()
+        if (record is None or managed_guard.reference(["update", record]) != reviewed or RETAINED.exists()
+                or os.path.lexists(STATE / DATA_JOURNAL)):
+            protected_engine.refuse("recovery-changed")
+        if record["phase"] == "backup":
+            protected_engine.refuse("removal-blocked")
+        guard = recovery_guard(runtime, record)
+        quiesce(guard)
+        if name == ACTIVATION:
+            move_record(ACTIVATION, "pending-policy.json")
+        if managed_backup.archive_record(STATE, record["archive"]) != record["archive"]:
+            protected_engine.refuse("recovery-changed")
+        record["cancelled"] = True
+        managed_guard.durable_record(STATE / "pending-policy.json", record)
+        root = managed_runtime.verify_daemon(runtime.owner)
+        roots = home_roots(runtime, root)
+        # Either package may be live, but every file must match one of the two.
+        modules = packages(record, CODE / "hcm")
+        unit = managed_guard.fingerprint([UNIT_PATH])
+        if (modules not in (package_modules(record["before"]), package_modules(record["after"]))
+                or unit[str(UNIT_PATH)] not in {record[side]["files"][str(UNIT_PATH)] for side in ("before", "after")}
+                or any(managed_backup.identity(path) not in known_homes(record, home) for home, path in roots.items())):
+            protected_engine.refuse("update-drift")
+        fixed = {path: digest for path, digest in record["before"]["files"].items()
+                 if Path(path).parent != CODE / "hcm" and path != str(UNIT_PATH)}
+        files = {**fixed, **{str(CODE / "hcm" / item): digest for item, digest in modules.items()}, **unit}
+        boundary = {**record["before"], "files": files, "volumes": {
+            **record["before"]["volumes"], **{home: managed_backup.identity(path) for home, path in roots.items()}}}
+        if managed_guard.inventory(runtime, [Path(path) for path in files]) != boundary:
+            protected_engine.refuse("update-drift")
+        quiet_volumes(root, managed_runtime.REMOVED_VOLUMES)
+        removal = {"schema": REMOVAL_SCHEMA, "mode": "delete", "removed": False, "phase": "removing",
+                   "boundary": boundary, "worker": guard.worker,
+                   **removal_targets(runtime, boundary, guard.worker, root), "archive": None, "steps": {},
+                   "folders": runtime.folder_candidates(),
+                   "update": {"transaction": record["transaction"], "archive": record["archive"], "package": record["package"],
+                              "modules": sorted({*package_modules(record["before"]), *package_modules(record["after"])})}}
+        managed_guard.durable_record(RETAINED, removal)
+        (STATE / "pending-policy.json").unlink()
+        sync_state()
+        continue_removal(runtime, removal)
+
+
+def verify_removed(runtime, record, root):
+    """Check what an uninstall kept, and that only recorded new volumes exist."""
+    paths = policy_paths().values()
+    created = record.get("reinstall", {}).get("volumes", {})
+    if (managed_guard.fingerprint(paths) != record["policies"]
+            or managed_guard.fingerprint([CONFIG])[str(CONFIG)] != record["boundary"]["files"][str(CONFIG)]
+            or runtime.volume_inventory(root, managed_runtime.ORIGINAL_VOLUMES) !=
+            {key: record["stores"][key] for key in managed_runtime.ORIGINAL_VOLUMES}):
+        raise PermissionError("The retained stores or policies changed. Preserve them for review.")
+    for key in managed_runtime.REMOVED_VOLUMES:
+        if key not in created and not runtime.volume_gone(root, key):
+            raise PermissionError("A managed volume appeared after removal. Preserve it for review.")
+
+
+def begin_reinstall(runtime, record, choice, reviewed):
+    """Bind one explicit choice before creating any home."""
+    if record["removed"] is not True or removal_reference(record) != reviewed:
+        protected_engine.refuse("recovery-changed")
+    root = managed_runtime.verify_daemon(runtime.owner)
+    verify_removed(runtime, record, root)
+    no_volume_writers()
+    target = None
+    if choice != "fresh":
+        inventory = managed_backup.archive_inventory(STATE, runtime.installation, runtime.owner, RUNTIMES)
+        if not any(entry["id"] == choice and entry["compatible"] for entry in inventory["archives"]):
+            raise managed_backup.rejected("Choose a compatible saved ZIP.")
+        name, = [path.name for path in (STATE / "backups").iterdir()
+                 if path.name.startswith("hermes-") and path.name.endswith("-" + choice + ".zip")]
+        target = {"id": choice, "name": name, "purpose": "uninstall"}
+        target = managed_backup.archive_record(STATE, target)
+    prior = record.get("reinstall")
+    if prior and prior["choice"] != choice and prior["restore"] in {"switching", "restored"}:
+        protected_engine.refuse("reinstall-choice")
+    if target and (not prior or prior["restore"] != "restored"):
+        check_archive(target)
+    record["reinstall"] = {"choice": choice, "archive": target, "volumes": {}, "restore": None, "transaction": None,
+                           **({"volumes": prior["volumes"], "restore": prior["restore"], "transaction": prior["transaction"],
+                               "generation": prior.get("generation")} if prior else {})}
+    managed_guard.durable_record(RETAINED, record)
+
+
+def restore_reinstall(runtime, record):
+    """Fill both new, empty homes before anything can write to them."""
+    state = record["reinstall"]
+    roots = home_roots(runtime, managed_runtime.verify_daemon(runtime.owner))
+    if state["restore"] == "restored":
+        return
+    if state["restore"] == "staging":
+        for path in roots.values():
+            managed_backup.remove_generation(path, state["transaction"], None)
+        state.update(restore=None, transaction=None)
+    if state["archive"] is None:
+        for path in roots.values():
+            managed_backup.empty_home(path)
+        managed_guard.durable_record(RETAINED, record)
+        return
+    if state["restore"] is None:
+        for path in roots.values():
+            managed_backup.empty_home(path)
+        state.update(restore="staging", transaction=secrets.token_hex(16))
+        managed_guard.durable_record(RETAINED, record)
+        print("Restoring both homes from the selected ZIP.", flush=True)
+        state["generation"] = managed_backup.stage_homes(STATE, state["archive"], roots, state["transaction"])
+        for home, pair in state["generation"].items():
+            state["volumes"][home].append(pair["after"])
+        state["restore"] = "switching"
+        managed_guard.durable_record(RETAINED, record)
+    managed_backup.activate_generations(roots, state["transaction"], state["generation"])
+    for home, path in roots.items():
+        if managed_backup.home_digest(path) != state["archive"]["trees"][home]:
+            raise managed_backup.rejected("A restored home does not match its archive.")
+    state["restore"] = "restored"
+    managed_guard.durable_record(RETAINED, record)
+
+
 def replace_private(path, data, mode, owner=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
         staged = Path(temporary.name)
@@ -648,7 +1502,7 @@ def replace_storage_metadata(runtime, root, source, expected, *, rebind):
         replace_private(assignments, data, 0o600)
         return
     records = json.loads(data)
-    replacement = {}
+    replacement = {key: records[key] for key in (managed_runtime.CANDIDATES,) if key in records}
     with runtime.stores() as stores:
         for role, store in (("cloud", "library"), ("local", "safe")):
             for name, identity in runtime.profiles(root, role).items():
@@ -985,6 +1839,8 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
             runtime.compatible_platform_image(guard.expected["image"])
             if managed_guard.inventory(runtime, files) != guard.expected:
                 raise PermissionError("The protected installation changed while preparing maintenance.")
+        if update:
+            return update_service(guard, update)
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         if guard.worker and not managed_guard.halt([guard.worker]):
             raise PermissionError("Could not quiesce the Library copier. Close active clients, stop affected environments and wait for Library transfers to finish before maintenance.")
@@ -1006,9 +1862,6 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                     guard.check()
                 start_after_review()
                 raise
-        elif update:
-            update_service(guard, saved, update)
-            subprocess.run([SYSTEMD, "enable", SERVICE], check=True, timeout=30)
         elif remove_profile:
             journal = STATE / "pending-policy.json"
             if journal.exists():
@@ -1109,7 +1962,7 @@ def configure_cloud(reviewed, *, online=False):
                 network = runtime.network()
                 if not re.fullmatch("[a-f0-9]{64}", network):
                     raise PermissionError("Cannot verify the Cloud network.")
-                print("Choose OpenAI Codex. Open https://auth.openai.com/codex/device yourself in your browser and enter the code shown here.", flush=True)
+                print("Choose a provider and follow its sign-in steps. For OpenAI Codex, open https://auth.openai.com/codex/device in your browser and enter the code shown here.", flush=True)
             else:
                 print("Offline provider setup. Sign-in requires online setup.", flush=True)
             terminal = os.environ.get("TERM", "dumb")
@@ -1837,7 +2690,7 @@ class RunningModel:
 def serve():
     if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
         raise PermissionError("Start the installed service copy through systemd.")
-    if pending_maintenance() or os.path.lexists(RETAINED):
+    if interrupted_maintenance() or os.path.lexists(RETAINED):
         raise PermissionError("Interrupted maintenance. Preserve the verified backup for recovery. Review the interrupted change in Agents and complete recovery before making further changes.")
     configuration = owner_configuration()
     runtime = managed_runtime.ManagedDocker(configuration["owner"], configuration["installation"])
@@ -1856,8 +2709,13 @@ def serve():
         assignments = {}
     folder_issue = False
 
+    def unverified():
+        return os.path.lexists(STATE / ACTIVATION)
+
     def remember(key, record):
-        next_records = {**assignments, key: record}
+        # Write the binding and consume its uninstall candidate together.
+        candidates = {name: value for name, value in assignments.get(managed_runtime.CANDIDATES, {}).items() if name != key}
+        next_records = {**assignments, managed_runtime.CANDIDATES: candidates, key: record}
         with tempfile.NamedTemporaryFile(dir=STATE, delete=False) as output:
             try:
                 output.write(json.dumps(next_records).encode("utf-8"))
@@ -1868,12 +2726,14 @@ def serve():
                     os.fsync(state)
             finally:
                 Path(output.name).unlink(missing_ok=True)
-        assignments[key] = record
+        assignments.update(next_records)
 
     def supervise():
         nonlocal folder_issue
         with guard.lock:
             guard.check()
+            if unverified():
+                return
             model.check()
             guard.copier(CODE)
             try:
@@ -1903,6 +2763,10 @@ def serve():
         if binding and binding["enabled"]:
             evidence["modelEnvironment"] = binding["role"]
         evidence["backups"] = restore_choices(guard.expected)
+        evidence["capabilities"] = CAPABILITIES
+        evidence["updateCleanup"] = os.path.lexists(STATE / CLEANUP)
+        evidence["updateVerification"] = unverified()
+        evidence["uninstall"] = public_removal_review(guard)
         try:
             evidence["migrationImage"] = managed_runtime.platform_image()
         except managed_runtime.RuntimeRefused:
@@ -2002,8 +2866,13 @@ def serve():
                     if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
                         raise managed_runtime.RuntimeRefused("The protected store identity changed. Stop changes. Preserve the protected records and review service recovery with your administrator.")
 
+        def desktop_gateway(*args, **kwargs):
+            if unverified():
+                raise PermissionError("Finish the service update before opening Desktop.")
+            return model.desktop_gateway(*args, **kwargs)
+
         desktop = session.enter_context(managed_desktop.Broker(
-            managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop,
+            managed_desktop.SOCKET, configuration["owner"], configuration["key"], desktop_gateway, model.stop,
             model.test_local, check_cloud=model.check_cloud, restart=model.restart, status=model.desktop_status))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
         desktop_thread.start()
@@ -2024,7 +2893,7 @@ def serve():
         with managed_files.FileBroker(
             managed_files.CONTROL_SOCKET, configuration["owner"], configuration["key"], stores,
             ensure_store, quiesce_store, managed_runtime.AGENT, status=status, supervise=supervise,
-            mutation_lock=guard.lock, reserved=reserved_folders,
+            mutation_lock=guard.lock, reserved=reserved_folders, gated=unverified,
         ) as service:
             guard.revoke = service.revoke
             if guard.blocked:
@@ -2049,8 +2918,12 @@ def main():
     parser.add_argument("operation", choices=("install", "serve", "backup", "dispatch", "credentials", "remove-profile", "recheck", "update",
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "recover-transaction", "rollback",
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
+                                              "inspect-recovery", "recover-update", "uninstall-update",
                                               "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation"))
     parser.add_argument("owner_state", nargs="?", type=Path)
+    parser.add_argument("--mode", choices=("backup", "delete"))
+    parser.add_argument("--choice")
+    parser.add_argument("--reference")
     parser.add_argument("--environment", choices=tuple(managed_runtime.ROLES))
     parser.add_argument("--profiles")
     parser.add_argument("--profile")
@@ -2072,7 +2945,19 @@ def main():
         if args.operation == "install" and args.owner_state is not None:
             install(args.owner_state)
         elif args.operation == "reinstall" and args.owner_state is not None:
-            install(args.owner_state, reinstall=True)
+            if args.choice is not None and args.choice != "fresh" and not managed_backup.ARCHIVE_ID.fullmatch(args.choice):
+                raise ValueError("Choose a fresh installation or one saved ZIP.")
+            install(args.owner_state, reinstall=True, choice=args.choice, reviewed=args.reference)
+        elif args.operation == "inspect-recovery" and args.owner_state is None:
+            print(json.dumps(recovery_records()))
+        elif args.operation == "recover-update" and args.owner_state:
+            recover_update(str(args.owner_state))
+        elif args.operation == "uninstall-update" and args.owner_state and args.mode == "delete":
+            uninstall_cancelled_update(str(args.owner_state))
+        elif args.operation == "remove-managed" and args.owner_state is not None and args.mode:
+            uninstall(str(args.owner_state), args.mode)
+        elif args.operation == "resume-removal" and args.owner_state is not None and args.mode:
+            resume_uninstall(str(args.owner_state), args.mode)
         elif args.operation == "remove-managed" and args.owner_state is not None:
             remove_managed(str(args.owner_state))
         elif args.operation == "resume-removal" and args.owner_state is None:
@@ -2165,6 +3050,8 @@ def main():
             code = "docker-operation"
         # Never send arbitrary exception text, subprocess output or paths to the caller.
         print(f"HCM-FAILURE:{code}", file=sys.stderr)
+        if code == "update-cleanup":
+            raise SystemExit(UPDATE_CLEANUP_EXIT) from None
         raise SystemExit(protected_engine.FAILURES[code]) from None
 
 

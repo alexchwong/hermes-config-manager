@@ -87,6 +87,28 @@ class ManagedFilesTest(unittest.TestCase):
         self.assertNotIn(secret, reply["error"])
         self.assertNotIn("private.md", reply["error"])
 
+    def test_review_identifies_the_exact_destination_folder(self):
+        fixture, folder = self.fixture, self.fixture.directory / "safe/one/two"
+        folder.mkdir(parents=True)
+        request = fixture.request
+        _, listed, _ = request("GET", "list", "safe", "one/two")
+        _, review, _ = request("POST", "review", "safe", "one/two/note.md", b"")
+        self.assertEqual(review["folderRef"], listed["folderRef"])
+        self.assertNotEqual(request("POST", "review", "safe", "one/note.md", b"")[1]["folderRef"], listed["folderRef"])
+        ticket = {"X-HCM-Upload-Approval": review["approval"]}
+        folder.rename(folder.with_name("moved"))
+        folder.mkdir()
+        self.assertNotEqual(request("POST", "review", "safe", "one/two/note.md", b"")[1]["folderRef"], listed["folderRef"])
+        status, reply, _ = request("POST", "upload", "safe", "one/two/note.md", b"late", **ticket)
+        self.assertEqual((status, reply["reviewRequired"]), (409, True))
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_unverified_update_blocks_every_file_operation(self):
+        self.fixture.broker.gated = lambda: True
+        status, reply, _ = self.fixture.request("GET", "list")
+        self.assertEqual(status, 409)
+        self.assertIn("still being verified", reply["error"])
+
     def test_browser_auth_and_store_bound_uploads(self):
         fixture = self.fixture
         request = fixture.request

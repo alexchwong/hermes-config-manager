@@ -374,7 +374,7 @@
     if (route === "managed" && plan.operation === "recheck") return "REVIEWED";
     if (route === "managed" && plan.operation === "remove-profile") return plan.profile;
     if (route === "managed" && plan.operation === "restore") return "RESTORE";
-    if (route === "managed" && plan.operation === "remove-managed") return "REMOVE";
+    if (route === "managed" && plan.operation === "remove-managed" && !plan.removalMode) return "REMOVE";
     if (route === "managed" && ["migrate-storage", "migrate-image"].includes(plan.operation)) return "MIGRATE";
     if (route === "docker-remove") return plan.package;
     if (route === "ssh-remove" && plan.package) return "openssh-server";
@@ -556,11 +556,34 @@
       (listener?.authentication === "disabled" && !!listener.model));
   }
 
-  const deviceSignIn = () => '<p class="hc-desc">Choose <strong>OpenAI Codex</strong> in the terminal. ' +
+  const deviceSignIn = detail => desc("Choose your provider in the terminal and follow its sign-in steps. Hermes keeps the sign-in.") +
+    (detail?.startsWith("codex_") ? codexSteps() : fold("Using OpenAI Codex?", codexSteps()));
+  const codexSteps = () => '<p class="hc-desc">Choose <strong>OpenAI Codex</strong> in the terminal. ' +
     'No browser opens automatically. When the terminal shows a device code, open ' +
     '<a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">https://auth.openai.com/codex/device</a> ' +
     'in your browser and enter the code there. Return to the terminal to select a model. Keep the code private.</p>';
   const providerPlan = plan => ["cloud-provider", "cloud-provider-online"].includes(plan.operation);
+
+  async function configureAndLaunch(cloud) {
+    let pending = true;
+    await preview("Configure and launch Cloud", "managed", {
+      operation: "cloud-provider-online", environment: "cloud", reference: cloud.providerReference,
+    }, () => {
+      // Use the approval once, and only while its reviewed impact still holds.
+      if (!pending) return;
+      pending = false;
+      const current = detailCache[managedStatusRoute];
+      const row = current?.environments?.find(item => item.environment === "cloud");
+      if (current?.incident || installationPending(current || {}) || row?.providerState !== "configured" || !row.actionReference ||
+          row.paused || row.switchReference || current.environments.some(item => item.running)) {
+        result = { status: "review required", message: "Cloud is configured but was not launched because the environments changed. Choose Launch Cloud Hermes to review the current state." };
+        return render();
+      }
+      finishSetupLaunch("cloud", row);
+    });
+    review.launch = true;
+    render();
+  }
 
   async function retryProvider() {
     await backToLaunch();
@@ -695,8 +718,150 @@
       esc(message) + "</p>" + actions(btn("Review service update", reviewApprovalUpdate, "shield")) + "</section>" : "";
   }
 
+  // Uninstall, reinstall and update recovery. Protected records come from the
+  // running service, or from an owner-approved terminal check when it is absent.
+  let recoveryRecords = null, archivePage = 0;
+  const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString() : "Date unknown";
+  const megabytes = bytes => Number.isFinite(bytes) ? (bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : "Size unknown";
+
+  async function reviewUninstall() {
+    const evidence = detailCache[managedStatusRoute] = await api(managedStatusRoute);
+    if (evidence.incident) throw Error("Review the security incident in Checks before uninstalling.");
+    if (!evidence.reference)
+      throw Error("The protected service could not be verified. Open Backup and recovery and check the recovery records.");
+    if (!evidence.capabilities?.includes("uninstall-v1")) {
+      if (incompatibleService()) throw Error("The installed service is newer or incompatible. Use a matching HCM package.");
+      await preview("Review service update", "managed", { operation: "update", reference: evidence.reference }, reviewUninstall);
+      review.note = "This older service cannot uninstall with a verified backup. Update it first, then review the uninstall again.";
+      return render();
+    }
+    if (!evidence.uninstall?.reference)
+      throw Error(evidence.uninstall?.problem || "The uninstall could not be verified. Rescan before trying again.");
+    await preview("Uninstall managed Hermes", "managed",
+      { operation: "remove-managed", reference: evidence.uninstall.reference, removalMode: "backup" });
+    review.removal = evidence.uninstall;
+    render();
+  }
+
+  // First deliberate action. The warning opens with Cancel focused and deletion locked.
+  async function warnDelete(operation, reference) {
+    const previous = review || { draft: captureFields(), opened };
+    const plan = await api("managed/plan", { operation, reference, removalMode: "delete" });
+    const { confirmation: token } = await api("managed/confirm-delete", { code: plan.code });
+    result = null;
+    const warning = review = { label: "Delete Hermes data", route: "managed", plan, token, setup: false,
+      draft: previous.draft, opened: previous.opened, deleting: true };
+    opened = true;
+    render();
+    view.querySelector("[data-cancel-delete]")?.focus();
+    setTimeout(() => {
+      const button = view.querySelector("[data-delete]");
+      if (review === warning && button) button.disabled = false;
+    }, 700);
+  }
+
+  function cancelDelete() {
+    void api("managed/confirm-delete", { cancel: true }).catch(() => {});
+    cancelReview();
+  }
+
+  function deletePanel() {
+    return '<section role="alertdialog" aria-labelledby="hc-delete-title" aria-describedby="hc-delete-text">' +
+      '<h2 id="hc-delete-title">Delete both Hermes environments?</h2>' +
+      `<div id="hc-delete-text" class="hc-note">${esc(review.plan.warnings[0])}</div>` +
+      desc("Ubuntu asks for your password in a separate terminal before anything is removed. Close managed Desktop first.") +
+      actions(btn("Cancel", cancelDelete, "", "hc-btn hc-primary", "data-cancel-delete"),
+        btn("Delete permanently", apply, "remove", "hc-btn hc-danger", "data-delete disabled")) + "</section>";
+  }
+
+  function copiesSummary(inventory) {
+    const count = (rows, name) => rows.length ? `${rows.length} · latest ${esc(when(rows[0].created))}` : "None";
+    const unusable = [...inventory.archives, ...inventory.snapshots].filter(row => !row.compatible).length;
+    const dates = [...inventory.archives.map(row => ["ZIP", row]), ...inventory.snapshots.map(row => ["Snapshot", row])];
+    return info(["Permanent ZIPs", count(inventory.archives)], ["Private snapshots", count(inventory.snapshots)],
+      ...(unusable ? [["Unavailable or incompatible", String(unusable)]] : []),
+      ...(inventory.temporary ? [["Temporary update ZIP", String(inventory.temporary)]] : []),
+      ...(inventory.unverified ? [["Unrecognized entries", inventory.unverified + " · Count may be incomplete"]] : [])) +
+      (dates.length ? fold("All backup dates", '<ul class="hc-transfer-list">' + dates.map(([kind, row]) =>
+        `<li><span>${kind} · ${esc(when(row.created))}</span><strong>${row.compatible ? "Available" : esc(row.reason || "Unavailable")}</strong></li>`).join("") + "</ul>") : "");
+  }
+
+  function uninstallPanel() {
+    const { plan, removal } = review;
+    const running = removal.running.map(role => role === "local" ? "Local Hermes" : "Cloud Hermes");
+    return back("Back", cancelReview) + heading("Uninstall managed Hermes", "This removes Local and Cloud together. Nothing stops until you approve.") +
+      info(["Running now", running.length ? esc(running.join(", ")) + " · Will stop" : "Nothing"],
+        ["Removed", "Both runtimes, homes, credentials, the Library copy and their earlier versions"],
+        ["Kept", "Cloud Library, Local Safe, models, HCM and existing backups"],
+        ...(removal.archivedRuntimes ? [["Earlier runtimes", removal.archivedRuntimes + " · Will be removed"]] : [])) +
+      section(heading("Existing backups", "These stay in protected storage and can contain credentials.") + copiesSummary(removal)) +
+      msg("Close managed Desktop. Ubuntu asks for your password in a separate terminal.", "note") +
+      section(heading("Back up, then uninstall", "HCM saves both homes in a new private ZIP and verifies it first. If that fails, nothing is removed. The ZIP keeps saved credentials and is not encrypted.") +
+        actions(primary("Uninstall and back up data", apply, "archive"))) +
+      section(heading("Delete without a backup", "HCM shows one more warning before deleting.") +
+        actions(btn("Uninstall and delete data", () => warnDelete("remove-managed", plan.reference), "remove", "hc-btn hc-danger"))) +
+      actions(btn("Cancel", cancelReview));
+  }
+
+  const checkRecords = (variant = primary) => variant("Check recovery records", () => preview("Check recovery records", "managed",
+    { operation: "inspect-recovery" }, go(3, 1, "protected-recovery")), "shield");
+
+  function reinstallChoices(records) {
+    const review = choice => () => preview("Review reinstall", "managed", { operation: "reinstall", choice, reference: records.reference });
+    const size = 10, pages = Math.max(1, Math.ceil(records.archives.length / size));
+    archivePage = Math.min(archivePage, pages - 1);
+    const rows = records.archives.slice(archivePage * size, (archivePage + 1) * size);
+    const turn = step => () => { archivePage += step; render(); };
+    const locked = records.reinstallChoice;
+    return heading("Reinstall Hermes", locked ? "An earlier reinstall already restored one choice. Finish that reinstall first."
+      : "Choose how to start. Cloud Library and Local Safe stay as they are. Dispatch starts off.") +
+      (!locked || locked === "fresh" ? section(heading("Start fresh", "Create two new, empty homes. No saved credentials are restored.") +
+        actions(btn("Start fresh", review("fresh"), "box"))) : "") +
+      (records.archives.length ? section(heading("Restore from backup", "Choose one saved ZIP. It restores both homes, including saved credentials.") +
+        '<ul class="hc-transfer-list" data-archives>' + rows.map(row =>
+          `<li><span>${esc(when(row.created))} · ${esc(megabytes(row.size))}<small> · ID ${esc(row.id.slice(0, 12))}</small></span>` +
+          (row.compatible && (!locked || locked === row.id) ? btn("Review", review(row.id), "", "hc-btn", 'aria-label="Review ZIP from ' + esc(when(row.created)) + " " + esc(row.id.slice(0, 8)) + '"')
+            : `<strong>${esc(row.reason || "Unavailable")}</strong>`) + "</li>").join("") + "</ul>" +
+        (pages > 1 ? actions(btn("Newer", turn(-1), "back", "hc-btn", archivePage ? "" : "disabled"),
+          small(`Page ${archivePage + 1} of ${pages}`), btn("Older", turn(1), "right", "hc-btn", archivePage < pages - 1 ? "" : "disabled")) : "")) : "");
+  }
+
+  function recordsPanel(records) {
+    const { state, reference } = records;
+    if (state === "removed" && !records.clientPending) return reinstallChoices(records);
+    if (state === "removed") return heading("Finish uninstalling", "Both environments are removed. Only the managed Desktop package remains.") +
+      actions(records.mode === "delete" ? primary("Finish uninstall", () => warnDelete("resume-removal", reference), "shield")
+        : reviewBtn("Finish uninstall", "managed", { operation: "resume-removal", reference, removalMode: "backup" }, "shield"));
+    if (state === "removing" || state === "unstarted") {
+      const nothing = state === "unstarted";
+      return heading("Uninstall interrupted", nothing ? "Nothing was removed. Withdraw the uninstall, then use service repair to restart Hermes."
+        : "Hermes stays blocked until the uninstall finishes. Removed data cannot be recovered from here.") +
+        (nothing ? "" : info(["Choice", records.mode === "delete" ? "Delete data" : "Saved in a ZIP"], ["Remaining", esc(records.remaining.join(", ") || "Final checks")])) +
+        actions(records.mode === "delete" ? btn(nothing ? "Withdraw uninstall" : "Continue and delete data", () => warnDelete("resume-removal", reference), "remove", "hc-btn hc-danger")
+          : reviewBtn(nothing ? "Withdraw uninstall" : "Continue uninstall", "managed", { operation: "resume-removal", reference, removalMode: "backup" }, "shield"));
+    }
+    if (state === "update") return heading("Service update interrupted", records.saved
+      ? "Hermes is stopped. The previous version and a private copy of both homes are kept until you decide."
+      : "Hermes is stopped. The update did not change the service or your data.") +
+      (records.saved ? info(["Private copy", esc(when(records.created))], ["Size", esc(megabytes(records.size))]) : "") +
+      actions(reviewBtn(records.saved ? "Restore previous version and data" : "Restart previous service", "managed",
+        { operation: "recover-update", reference }, "shield"),
+        records.saved ? btn("Cancel update and delete data", () => warnDelete("uninstall-update", reference), "remove", "hc-btn hc-danger") : "");
+    if (state === "cleanup") return heading("Update cleanup remains", "The service and data are verified. Only temporary recovery data is left.") +
+      actions(reviewBtn("Retry cleanup", "managed", { operation: "recover-update", reference }, "shield"));
+    if (state === "maintenance") return heading("Interrupted maintenance", "Review the recorded change before reopening either environment.") +
+      actions(reviewBtn("Review interrupted maintenance", "managed", { operation: "recover-transaction" }, "shield"));
+    if (state === "incident") return heading("Protection incident", "Review the incident before any other change.") + actions(btn("View Checks", go(3), "shield"));
+    if (state === "legacy-removing") return actions(reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield"));
+    if (state === "legacy-removed") return actions(reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield"));
+    if (state === "installed") return msg("No interrupted uninstall or update was found.");
+    return msg("No managed installation was found.") + actions(reviewBtn("Review protected setup", "managed", {}, "shield"));
+  }
+
   function previewPanel() {
     const { label, plan, confirmation, setup } = review;
+    if (review.deleting) return deletePanel();
+    if (review.removal) return uninstallPanel();
     if (plan.action === "apply-reload") return reloadPanel(plan);
     if (providerPlan(plan)) {
       const current = detailCache[managedStatusRoute] || {};
@@ -704,16 +869,28 @@
       const cloud = environments.find(row => row.environment === "cloud");
       const online = plan.operation === "cloud-provider-online";
       const repair = ["blocked", "invalid"].includes(cloud?.providerState);
+      if (review.launch) {
+        const active = environments.find(row => row.running);
+        return back("Agents", () => choose("", false)) + heading("Configure and launch Cloud",
+          "Choose a provider in Hermes's own terminal, then HCM opens Cloud once the setup verifies.") +
+          info(["Network", "The setup terminal uses the Cloud network for sign-in"],
+            ["Stops now", active ? esc(active.environment === "local" ? "Local Hermes · Cloud replaces it" : "Cloud Hermes · Restarts after setup") : "Nothing"],
+            ["Then", "Launch Cloud Hermes and its Desktop"], ["No access to", "Local Safe, the Library or Docker"]) +
+          deviceSignIn(cloud?.providerDetail) +
+          (active ? msg("Save your work first. Opening the terminal stops the running environment.", "note") : "") +
+          desc("If setup is cancelled or cannot be verified, Cloud does not launch.") +
+          actions(primary("Open terminal and launch", apply, "terminal"), btn("Cancel", () => choose("", false)));
+      }
       const update = !cloud?.onlineProviderSetup;
       const onlineReview = () => preview("Review online sign-in", "managed", {
         operation: "cloud-provider-online", environment: "cloud", reference: plan.reference,
       });
       return back("Agents", () => choose("", false)) + heading(online ? "Online provider sign-in" : "Configure provider",
         online ? "This terminal uses the Cloud network and private Cloud home. It has no access to Local Safe, the Library or Docker." :
-          "Use online sign-in for OpenAI Codex. Offline setup can edit settings without an internet connection.") +
+          "Use online sign-in for providers that need it. Offline setup can edit settings without an internet connection.") +
         info(["Environment", "Cloud Hermes"], ["Current provider", cloudRouteLabel(cloud?.providerDetail) || cloudProviderLabel(cloud?.providerState)],
           ["Local model access", "LM Studio and llmster denied"]) +
-        (online ? deviceSignIn() : "") +
+        (online ? deviceSignIn(cloud?.providerDetail) : "") +
         (environments.some(row => row.running) ? msg("Save your work. Opening the terminal stops the active Hermes environment. Launch it again after setup.", "note") : "") +
         (repair ? msg("Repair the Cloud provider offline before signing in.", "note") : "") +
         (update ? msg("Update the protected service for online sign-in and verified setup results.", "note") : "") +
@@ -769,7 +946,7 @@
     }[plan.operation];
     return (
       back("Back", cancelReview) +
-      heading(label, "Review changes") +
+      heading(label, "Review changes") + (review.note ? msg(review.note, "note") : "") +
       `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
       actions(
         btn(modelAccess ? "Approve model access" : setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
@@ -797,7 +974,10 @@
     const title = plan.action === "load-saved" ? "Loading saved model" : providerPlan(plan) ? "Configuring Cloud provider" : plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
       prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
       "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
-      (route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
+      (route === "managed" && plan.removalMode ? "Uninstalling managed Hermes" :
+       route === "managed" && plan.operation === "update" ? "Updating the protected service" :
+       route === "managed" && plan.operation === "inspect-recovery" ? "Checking recovery records" :
+       route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
        route === "models" && plan.windowsCommand ? "Windows model setup" :
        route === "models" && ["install", "update"].includes(plan.action) ? "Setting up llmster" : "Applying changes");
     view.querySelector(".hc-progress")?.remove();
@@ -805,7 +985,7 @@
     panel.innerHTML = `<h2 tabindex="-1">${title}</h2>
       <div class="hc-progress" role="status"></div>
       <progress aria-label="Current step" class="hc-install-meter"></progress>
-      <div class="hc-elapsed"></div>` + (plan.operation === "cloud-provider-online" ? deviceSignIn() : "") +
+      <div class="hc-elapsed"></div>` + (plan.operation === "cloud-provider-online" ? deviceSignIn(detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud")?.providerDetail) : "") +
       (plan.approval ? approvalSteps(plan) : desc(plan.diagnostics ?
       "Follow the popup terminal. Enter your password only there and keep it open until setup finishes." :
       "Keep HCM open until this step finishes."));
@@ -840,6 +1020,7 @@
   async function apply() {
     const active = review;
     const { route, plan, confirmation, setup } = active;
+    if (route === "managed") recoveryRecords = null;
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     review = null;
@@ -852,7 +1033,7 @@
     }
   }
 
-  async function execute(panel, { route, plan, setup, afterVerified }, typed) {
+  async function execute(panel, { route, plan, setup, afterVerified, token: deletion }, typed) {
     const command = plan.windowsCommand;
     const backup = plan.operation === "restore" &&
       detailCache[managedStatusRoute]?.backups?.find(entry => entry.backup === plan.backup);
@@ -863,13 +1044,17 @@
       response = await api(route + "/apply", {
         code: plan.code,
         id: plan.id,
-        confirmation: plan.operation === "cloud-provider-online" ? "cloud-online" : plan.approval?.authentication === "disabled" ? "local-only" : typed,
+        confirmation: deletion ? deletion : plan.operation === "cloud-provider-online" ? "cloud-online" : plan.approval?.authentication === "disabled" ? "local-only" : typed,
       });
       while (response.status === "pending") {
         await new Promise((resolve) => setTimeout(resolve, 750));
         response = await api((route.startsWith("agents/") ? "agents" : route) + "/result");
         if (response.status === "pending")
           panel.show(response);
+      }
+      if (response.recovery) {
+        recoveryRecords = response.recovery;
+        archivePage = 0;
       }
     } catch (e) {
       result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
@@ -900,7 +1085,7 @@
     if (route === "agents/delete" && response.status === "verified") focus = "";
     if (route === "agents/sandbox-prepare" && response.status === "verified") mode = "sandbox";
     if (tab === 1 && response.status === "verified" && (route === "desktop" ||
-        route === "managed" && [undefined, "install", "reinstall", "remove-managed", "resume-removal", "cloud-provider", "cloud-provider-online"].includes(plan.operation))) {
+        route === "managed" && [undefined, "install", "reinstall", "remove-managed", "resume-removal", "uninstall-update", "cloud-provider", "cloud-provider-online"].includes(plan.operation))) {
       opened = false;
       focus = "";
     }
@@ -925,7 +1110,8 @@
       result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
     }
     render();
-    if (response.status === "verified" && afterVerified) await afterVerified(response);
+    // A provider result can be downgraded by the refresh above. Continue only on the final result.
+    if (response.status === "verified" && result.status === "verified" && afterVerified) await afterVerified(response);
   }
 
   const catalog = {
@@ -1120,7 +1306,9 @@
         (data.hcmRestartRequired ? msg("Relaunch HCM to finish the package update.") : "") +
         actions(primary("Versions and updates", go(1, 2, "cloud"), "sliders"),
           !data.hcmRestartRequired ? btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update") : "",
-          btn("Checks", go(3), "shield"));
+          btn("Checks", go(3), "shield"),
+          data.managedServiceInstalled && !data.managedRetained ? btn("Uninstall", reviewUninstall, "remove", "hc-btn hc-danger") :
+            data.managedRetained ? btn("Backup and recovery", go(3, 1, "protected-recovery"), "shield") : "");
     }
     if (["group", "linger", "legacy", "wsl", "connection", "keys", "helper"].includes(id)) return systemDetail(id);
     const p = data.parts[id],
@@ -1765,6 +1953,13 @@
             ? reviewBtn("Review Docker installation", "docker", {}, "shield")
             : reviewBtn(incomplete ? "Resume installation" : data.managedServiceInstalled ? "Check installation" : "Review installation", "managed", {}, "shield");
       const retained = data.managedRetained;
+      if (retained && data.managedRemovalMode && !wslDisplayMissing) {
+        return `<h2 tabindex="-1">${retained === "retained" ? "Hermes is uninstalled" : "Uninstall interrupted"}</h2>` +
+          info(["Cloud Library and Local Safe", "Kept"], ["Both homes", retained === "removing" ? "Check required" :
+            data.managedRemovalMode === "backup" ? "Saved in a private ZIP" : "Deleted"]) +
+          msg(retained === "retained" ? "Check the saved backups, then start fresh or restore one of them." : "Check the recovery records to finish the uninstall.") +
+          actions(checkRecords());
+      }
       if (retained) {
         return `<h2 tabindex="-1">${retained === "retained" ? "Retained installation found" : "Removal interrupted"}</h2>` +
           info(["Homes and stores", retained === "retained" ? "Retained · Identity check required" : "Verify remaining resources"],
@@ -1847,7 +2042,9 @@
           render();
         }, "scan", "hc-link") : "";
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
-      const activate = update ? () => preview("Review service update", "managed",
+      const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !disconnected && ready &&
+        record.providerState === "absent" && record.providerReference && record.onlineProviderSetup;
+      const activate = setupLaunch ? () => configureAndLaunch(record) : update ? () => preview("Review service update", "managed",
         {operation: "update", reference: evidence.reference}, backToLaunch) : load ? () => loadSavedModel(source) : start ?
         () => preview("Start source", "models", {action: "start"}, () => reviewModelChanges()) : approve ? () => reviewCardAccess(evidence) : stopCloud ? () => reviewCloudStop(backToLaunch) :
         sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
@@ -1884,14 +2081,16 @@
                 record.endpointStatus === "reachable" ? "Cloud endpoint reachable. Authentication and inference unverified." :
                 record.endpointStatus === "unknown" ? "No explicit endpoint to check. Verify the provider in Hermes." :
                 "Provider configured. Connectivity unverified.") : "") +
-        actions(btn(label, activate, approve || stopCloud || incident || recover ? "shield" : providerRepair ? "terminal" : "play",
+        actions(btn(setupLaunch ? "Configure and launch" : label, activate, approve || stopCloud || incident || recover ? "shield" : providerRepair ? "terminal" : "play",
           "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && enabled ? "" : "disabled")) +
+        (setupLaunch ? actions(btn("Configure offline", () => preview("Configure provider offline", "managed", providerInput), "terminal"),
+          btn("Launch without a provider", () => finishSetupLaunch(role, record), "play", "hc-btn", desktopLaunches.size ? "disabled" : "")) : "") +
         (record.reconnectRequired && record.actionReference && !incident && !record.paused && !update ?
           btn("Retry launch", () => finishSetupLaunch(role, record), "play", "hc-link") : "") +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
           local ? (sourceReview && !load && !start && !approve && !stopCloud ? btn("Check again", scan, "scan", "hc-link") :
-            btn("Review source", () => reviewSource(record), "sliders", "hc-link")) : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
+            btn("Review source", () => reviewSource(record), "sliders", "hc-link")) : providerRepair ? btn("Check again", scan, "scan", "hc-link") : setupLaunch ? "" : provider) +
         checkEndpoint +
         (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", async () => {
           await move(1, 3, "cloud");
@@ -2716,7 +2915,15 @@
         actions(reviewInterrupted, btn("Operation details", go(3, 2), "clock"),
           reviewBtn("Review compatible service repair", "managed", { operation: "repair-service" }, "shield")));
     }
-    return heading("Backup and recovery", "Review protected storage and interrupted work.") + issue +
+    const lifecycle = recoveryRecords ? section(recordsPanel(recoveryRecords)) :
+      data.managedUpdatePending || evidence.updateCleanup || evidence.updateVerification || data.managedRemovalMode || !evidence.reference
+        ? section(heading(data.managedUpdatePending || evidence.updateCleanup || evidence.updateVerification ? "Service update needs attention" :
+          data.managedRetained === "retained" ? "Hermes is uninstalled" : data.managedRetained ? "Uninstall interrupted" : "Protected recovery records",
+          "Check the protected records to see saved backups and the safe next step. Ubuntu asks for your password. Nothing changes.") + actions(checkRecords())) : "";
+    if (data.managedRemovalMode || (recoveryRecords && !["installed", "maintenance"].includes(recoveryRecords.state)))
+      return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle +
+        actions(recoveryRecords ? checkRecords(btn) : "", btn("Rescan environments", scan, "scan"));
+    return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle + issue +
       (evidence.reference ? section(heading("Back up both environments", "Keep a protected copy of both homes, three stores and their policies.") +
         actions(reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "archive"))) : "") +
       (choices.length ? `<div class="hc-section" data-restore-points>` +
@@ -2728,7 +2935,7 @@
         data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") :
           data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") :
             reviewBtn("Review protected setup", "managed", {}, "shield"),
-        evidence.reference ? reviewBtn("Review removal", "managed", { operation: "remove-managed", reference: evidence.reference }, "remove") : "",
+        evidence.reference ? btn("Review removal", reviewUninstall, "remove", "hc-btn hc-danger") : "",
         btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan"));
   }
   function checks() {
@@ -3041,7 +3248,7 @@
   const transferName = op => ({ upload: "Import", download: "Export", move: "Move" })[op.type];
 
   function enqueue(op) {
-    if (!op || acquiring || op.stage !== "review" || (op.type === "move" && !op.folderRef)) return;
+    if (!op || acquiring || op.stage !== "review" || (op.type === "move" && !op.folderRef) || (op.type === "upload" && !canUpload(op))) return;
     if (transfers.length && op.type === "download" && (!op.items[0].sourceRef ||
         !fileStores.get(op.store).folders.get("")?.capabilities?.includes("download-source-v1"))) {
       showFileNotice("Wait for transfers to finish or review the service update to queue downloads.");
@@ -3191,7 +3398,7 @@
     } else renderFileBrowser();
   }
 
-  function beginUpload(files) {
+  async function beginUpload(files, destination = "") {
     const store = currentStore, state = fileStores.get(store);
     if (acquiring || fileOperation || !state.folders.get("")?.entries || !files.length) return;
     if (files.length > 1 && !state.folders.get("").capabilities?.includes("write-results-v1")) {
@@ -3211,24 +3418,42 @@
     }
     previewJob?.abort();
     filePreview = null;
-    fileOperation = { store, type: "upload", stage: "review", files, index: 0, results: [] };
+    const op = fileOperation = { store, type: "upload", stage: "review", files, destination, index: 0, results: [],
+      openFolders: new Set() };
+    renderFileBrowser();
+    if (state.folders.get("").capabilities?.includes("move-v1")) await selectDestination(destination);
+    else if (destination) op.message = "This older service can upload to the store root only. Review the service update in Agents.";
+    if (fileOperation !== op) return;
     renderFileBrowser();
     explorer?.querySelector('[data-fs="start-upload"]')?.focus();
   }
 
+  // Root uploads to an older service have no folder reference to compare.
+  const canUpload = op => !!op.folderRef || (!op.destination && !op.message &&
+    !fileStores.get(op.store).folders.get("")?.capabilities?.includes("move-v1"));
+
   async function runUpload(op, choice) {
     if (!op || op.type !== "upload") return;
     if (choice === "skip") {
-      op.results.push([op.files[op.index++].name, "Skipped"]);
+      op.results.push([fileJoin(op.destination, op.files[op.index++].name), "Skipped"]);
       op.ticket = null;
     }
     while (op.index < op.files.length && !op.stop) {
-      const file = op.files[op.index];
+      const file = op.files[op.index], path = fileJoin(op.destination, file.name);
       try {
         if (!op.ticket) {
-          const ticket = await fileApi("review", op.store, file.name, { body: "" });
+          const ticket = await fileApi("review", op.store, path, { body: "" });
           if (typeof ticket.approval !== "string" || !ticket.approval || typeof ticket.overwrite !== "boolean")
             throw Error("Incomplete upload review. Check the destination and review the file again.");
+          // Older services omit the reference. Accept that for an explicit root upload only.
+          if (ticket.folderRef === undefined ? op.destination : ticket.folderRef !== op.folderRef) {
+            op.index = op.files.length;
+            for (const waiting of op.files.slice(op.results.length)) op.results.push([fileJoin(op.destination, waiting.name), "Refused"]);
+            op.message = ticket.folderRef === undefined
+              ? "This service cannot verify a folder upload. Upload to the store root or review the service update in Agents."
+              : "The destination folder changed. Nothing was sent. Refresh the store and select the folder again.";
+            break;
+          }
           op.ticket = ticket;
           if (op.stop) break;
           if (op.ticket.overwrite) {
@@ -3239,11 +3464,11 @@
           }
         }
         const { approval } = op.ticket;
-        const result = await fileApi("upload", op.store, file.name, { body: file, approval });
+        const result = await fileApi("upload", op.store, path, { body: file, approval });
         const modern = fileStores.get(op.store).folders.get("")?.capabilities?.includes("write-results-v1");
         if (result.uploaded !== true || (modern && (result.outcome !== "saved" ||
             !["unchanged", "recovery-required"].includes(result.environment)))) throw Object.assign(Error("The upload result is unknown. Refresh the destination."), { uncertain: true });
-        op.results.push([file.name, "Saved"]);
+        op.results.push([path, "Saved"]);
         op.index++;
         op.ticket = null;
         renderFileBrowser();
@@ -3262,7 +3487,7 @@
           return;
         }
         op.recovery = error.recovery;
-        op.results.push([file.name, error.uncertain ? "Uncertain" : "Refused"]);
+        op.results.push([path, error.uncertain ? "Uncertain" : "Refused"]);
         op.message = error.message;
         op.index++;
         break;
@@ -3274,7 +3499,9 @@
       state.active = saved[0];
       state.selected = new Set([saved[0]]);
     }
-    await loadFolder(op.store, "");
+    for (let folder = op.destination; folder; folder = fileParent(folder)) state.expanded.add(folder);
+    // Writing changes the folder's own entry in its parent, so refresh both.
+    await Promise.all([...new Set([op.destination, fileParent(op.destination)])].map(path => loadFolder(op.store, path)));
     op.stage = "done";
   }
 
@@ -3454,24 +3681,25 @@
     const waiting = transfers.slice(1);
     let title, content, buttons;
     if (op.stage === "review-again") {
-      title = "Review " + label + op.files[op.index].name + " again";
+      title = "Review " + label + (op.destination ? "/" : "") + op.files[op.index].name + " again";
       content = '<p>Keep completed files and check this destination before continuing.</p>';
       buttons = fileButton("Review destination", "review-upload-again", "scan", "", "hc-primary") + stop;
     } else if (op.stage === "review") {
       title = isUpload ? "Upload to " + label : "Move within " + stores[op.store];
       content = isUpload
-        ? '<ul class="hc-transfer-list">' + op.files.map(file => '<li><span>' + esc(file.name) +
+        ? '<ul class="hc-transfer-list">' + op.files.map(file => '<li><span>' + esc(fileJoin(op.destination, file.name)) +
           '</span><strong>' + file.size.toLocaleString() + ' bytes</strong></li>').join("") + '</ul>' +
-          '<p class="hc-transfer-info">Files go to the store root. Review each existing file separately.</p>'
+          '<p class="hc-transfer-info">' + esc(op.destination ? "Files go to " + stores[op.store] + " / " + op.destination + "."
+            : "Files go to the store root.") + ' Review each existing file separately.</p>'
         : '<ul class="hc-transfer-list">' + op.items.map(item => '<li>' + esc(item.path) + '</li>').join("") +
           '</ul><h3>Move to…</h3>' + renderDestinationPicker(op, state) +
           '<p>' + esc(op.destination === undefined ? "Choose a destination folder." : label) + '</p>' +
           '<p>Existing references may stop working after a move.</p>';
-      buttons = (isUpload ? fileButton("Confirm upload", "start-upload", "up", "", "hc-primary")
+      buttons = (isUpload ? fileButton("Confirm upload", "start-upload", "up", canUpload(op) ? "" : "disabled", "hc-primary")
         : fileButton("Move here", "start-move", "folder", op.folderRef ? "" : "disabled", "hc-primary")) + cancel;
     } else if (op.stage === "conflict") {
       title = "Replace " + op.files[op.index].name + "?";
-      content = desc("Import to " + stores[op.store] + " root · Waiting for your decision");
+      content = desc("Import to " + stores[op.store] + (op.destination ? " / " + op.destination : " root") + " · Waiting for your decision");
       buttons = fileButton("Replace", "replace", "check") + fileButton("Skip", "skip", "", "", "hc-primary") + stop;
     } else {
       title = op.paused ? "Transfers stopped" : op.stage === "done" ? "Transfer results" :
@@ -3600,7 +3828,7 @@
       const label = (row.directory && row.path ? icon(state.expanded.has(row.path) ? "down" : "right") : "") +
         icon(row.directory ? row.path ? "folder" : currentStore === "safe" ? "lock" : "cloud" : "copy") + esc(row.name);
       if (button.innerHTML !== label) button.innerHTML = label;
-      if (row.path === fileDrag?.target || (!row.path && fileOperation?.type === "upload")) {
+      if (row.path === fileDrag?.target || (fileOperation?.type === "upload" && row.path === fileOperation.destination)) {
         button.classList.add("hc-drop-target");
       }
       if (button.parentElement !== paper) paper.append(button);
@@ -3626,15 +3854,18 @@
         (fileOperation || transfers.length || acquiring ? " disabled" : ""))).join("");
     const selected = fileRows(state).filter(row => state.selected.has(row.path));
     const file = selected.length === 1 && !selected[0].directory ? selected[0] : null;
+    // One selected folder is the destination. Any other selection means the store root.
+    const uploadFolder = selected.length === 1 && selected[0].directory && root?.capabilities?.includes("move-v1") ? selected[0].path : "";
+    const uploadLabel = "Upload to " + stores[currentStore] + (uploadFolder ? " / " + uploadFolder : " root");
     const limited = root?.entries && !root.capabilities?.includes("move-v1");
     const waitForDownload = transfers.length && file && (!file.sourceRef || !root?.capabilities?.includes("download-source-v1"));
     explorer.querySelector(".hc-explorer-actions").innerHTML =
       (transfers.length && !fileOperation ? fileButton("Transfers (" + transfers.length + ")", "transfers", "clock") : "") +
       fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && selected.length && !fileOperation ? "" : "disabled") +
       fileButton("Download", "download", "download", file && file.size <= fileLimit && !fileOperation && !waitForDownload ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") +
-      (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload">' + icon("up") +
-        'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' :
-        fileButton("Upload to root", "upload-disabled", "up", "disabled", "hc-primary")) +
+      (root?.entries && !fileOperation ? '<label class="hc-btn hc-primary hc-root-upload" title="' + esc(uploadLabel) + '">' + icon("up") +
+        'Upload here<input name="hcmFile" type="file" multiple data-destination="' + esc(uploadFolder) + '" aria-label="' + esc(uploadLabel) + '"></label>' :
+        fileButton("Upload here", "upload-disabled", "up", "disabled", "hc-primary")) +
       (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
       ((limited || waitForDownload) && !fileOperation && !incompatibleService() ? fileButton("Review service update", "service-update", "shield") : "");
     const role = currentStore === "library" ? "cloud" : "local";
@@ -3733,7 +3964,7 @@
       if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {
         const op = fileOperation;
-        const paths = op.type === "move" ? [...op.refreshPaths] : [op.type === "download" ? fileParent(op.items[0].path) : ""];
+        const paths = op.type === "move" ? [...op.refreshPaths] : op.type === "download" ? [fileParent(op.items[0].path)] : [...new Set([op.destination, fileParent(op.destination)])];
         void Promise.all(paths.map(path => loadFolder(op.store, path))).then(async listings => {
           let ready = listings.every(list => list?.entries);
           if (ready && op.recovery) {
@@ -3768,7 +3999,7 @@
       }
     });
     explorer.addEventListener("change", event => {
-      if (event.target.name === "hcmFile") beginUpload([...event.target.files]);
+      if (event.target.name === "hcmFile") void beginUpload([...event.target.files], event.target.dataset.destination);
     });
     tree.addEventListener("keydown", event => {
       if (fileOperation) return;
@@ -3803,6 +4034,13 @@
       event.dataTransfer.clearData();
       event.dataTransfer.setData("application/x-hcm-move", fileDrag.marker);
     });
+    let importTarget;
+    // A folder row receives the drop. A file row stands for its containing folder.
+    const dropFolder = event => {
+      const row = event.target.closest?.("[data-path]");
+      if (!row || !fileStores.get(currentStore).folders.get("")?.capabilities?.includes("move-v1")) return "";
+      return row.hasAttribute("aria-expanded") ? row.dataset.path : fileParent(row.dataset.path);
+    };
     explorer.addEventListener("dragover", event => {
       if (fileOperation) return;
       const drag = event.dataTransfer, row = event.target.closest('[aria-expanded][data-path]');
@@ -3840,18 +4078,28 @@
         event.preventDefault();
         drag.dropEffect = "copy";
         explorer.classList.add("hc-import-target");
+        const path = dropFolder(event);
+        if (importTarget !== path) {
+          importTarget = path;
+          explorer.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+          [...tree.querySelectorAll("[data-path]")].find(item => item.dataset.path === path)?.classList.add("hc-drop-target");
+          explorer.querySelector(".hc-explorer-info").textContent = "Upload to " + stores[currentStore] + " / " + path;
+        }
       }
     });
     function endDrag() {
       clearTimeout(fileDrag?.hover);
       fileDrag = null;
+      importTarget = undefined;
       explorer?.classList.remove("hc-import-target");
       explorer?.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
       renderFileBrowser();
     }
     explorer.addEventListener("dragend", endDrag);
     explorer.addEventListener("dragleave", event => {
-      if (!explorer.contains(event.relatedTarget)) explorer.classList.remove("hc-import-target");
+      if (explorer.contains(event.relatedTarget)) return;
+      explorer.classList.remove("hc-import-target");
+      if (importTarget !== undefined) endDrag();
     });
     explorer.addEventListener("drop", event => {
       event.preventDefault();
@@ -3864,7 +4112,7 @@
         void beginMove(destination);
       } else if (drag.types.length === 1 && drag.types.includes("Files")
                  && drag.items.length && [...drag.items].every(item => item.kind === "file" && item.webkitGetAsEntry?.()?.isFile)) {
-        beginUpload([...drag.files]);
+        void beginUpload([...drag.files], dropFolder(event));
       } else showFileNotice("Drop ordinary computer files into the selected store, or move a selection within that store.");
       endDrag();
     });
@@ -4006,9 +4254,10 @@
     else task(() => fn(el));
   });
   view.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || busy || review?.plan.action !== "apply-reload") return;
+    if (event.key !== "Escape" || busy || (review?.plan.action !== "apply-reload" && !review?.deleting)) return;
     event.preventDefault();
-    cancelReview();
+    if (review.deleting) cancelDelete();
+    else cancelReview();
   });
   for (const kind of ["dragover", "drop"])
     document.addEventListener(kind, event => {
