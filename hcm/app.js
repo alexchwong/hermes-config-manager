@@ -618,7 +618,7 @@
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     review = null;
-    if (setup) opened = false;
+    if (setup || (tab === 1 && !active.opened && plan.operation === "model-bind")) opened = false;
     const panel = operationPanel(route, plan, setup);
     try {
       await execute(panel, active, typed);
@@ -1271,15 +1271,15 @@
     await move(1);
   }
 
-  async function reviewCloudStop() {
+  async function reviewCloudStop(returnTo) {
     await backToLaunch();
     const evidence = detailCache[managedStatusRoute];
     const cloud = evidence?.environments?.find(row => row.environment === "cloud");
-    if (!cloud?.running) return reviewSource({modelSource: "llmster"});
+    if (!cloud?.running) return returnTo();
     if (!cloud.stopReference || cloud.paused || evidence.incident) return move(1, 0, "cloud");
     opened = true;
     focus = "cloud";
-    stopReview = {role: "cloud", reference: cloud.stopReference, forLocal: true};
+    stopReview = {role: "cloud", reference: cloud.stopReference, returnTo};
     render();
     view.querySelector(".hc-detail button")?.focus();
   }
@@ -1288,6 +1288,19 @@
     // Preserve the vendor choice only. The terminal must establish fresh process and model evidence.
     return ["lmstudio", "windows-lmstudio", "windows-llmster"].includes(record?.modelSource)
       ? record.modelSource : undefined;
+  }
+
+  async function reviewCardAccess(evidence) {
+    // Let the private terminal collect any details the browser cannot verify.
+    const input = {operation: "model-bind", environment: "local", reference: evidence.modelReference};
+    if (["windows-lmstudio", "windows-llmster"].includes(data.source)) {
+      input.modelVendor = data.source;
+    } else if (data.parts.units.llmsterListening) {
+      const {listener} = await api("models");
+      input.modelVendor = "llmster";
+      input.model = listener?.model;
+    }
+    return preview("Review model access", "managed", input);
   }
 
   function reviewLocalLaunch(evidence, reconnect = false) {
@@ -1548,10 +1561,15 @@
       const incident = !!evidence.incident;
       const sourceReview = local && !ready && !record.running && !record.paused && !incident &&
         !reconnect && !record.launchReason?.includes("migration");
-      const label = sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
+      const firstApproval = sourceReview && !record.modelConfigured && !evidence.modelEnvironment;
+      const approve = firstApproval && !active && !!evidence.modelReference;
+      const stopCloud = firstApproval && active?.environment === "cloud" && !active.paused &&
+        !!active.stopReference && !!evidence.modelReference;
+      const label = approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
+        sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
         record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? "Reconnect Local Hermes" : record.desktopConnected ? "Show session" :
           disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
-      const state = evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
+      const state = approve || stopCloud ? "Approval required" : evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
         reconnect ? "Reconnect required" : record.desktopConnected ? "Already open" : disconnected ? "Disconnected" : record.providerState === "blocked" ? "Provider blocked" :
         record.providerState === "invalid" ? "Settings unreadable" :
         record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
@@ -1565,7 +1583,8 @@
           render();
         }, "scan", "hc-link") : "";
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
-      const activate = sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
+      const activate = approve ? () => reviewCardAccess(evidence) : stopCloud ? () => reviewCloudStop(backToLaunch) :
+        sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
       }) : providerRepair ? configure : () => record.desktopConnected
         ? toast(name + " is already open. Switch to its Desktop window.")
@@ -1575,6 +1594,8 @@
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
           status(state, ready ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
+        (local && ready && record.modelConfigured ? msg("Model access approved. Local inference route configured.") : "") +
+        (firstApproval && !evidence.modelReference ? msg("Model approval is unavailable. Check the protected service and rescan.", "note") : "") +
         (local && active?.environment === "cloud" && (!record.modelConfigured || record.reconnectRequired)
           ? msg("Cloud is running. Prepare the source first, then review stopping Cloud before approving Local access.") : "") +
         (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
@@ -1587,11 +1608,11 @@
                 record.endpointStatus === "reachable" ? "Cloud endpoint reachable. Authentication and inference unverified." :
                 record.endpointStatus === "unknown" ? "No explicit endpoint to check. Verify the provider in Hermes." :
                 "Provider configured. Connectivity unverified.") : "") +
-        actions(btn(label, activate, incident || recover ? "shield" : providerRepair ? "terminal" : "play",
+        actions(btn(label, activate, approve || stopCloud || incident || recover ? "shield" : providerRepair ? "terminal" : "play",
           "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && enabled ? "" : "disabled")) +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
-          local ? (sourceReview ? btn("Check again", scan, "scan", "hc-link") :
+          local ? (sourceReview && !approve && !stopCloud ? btn("Check again", scan, "scan", "hc-link") :
             btn("Review source", () => reviewSource(record), "sliders", "hc-link")) : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
         checkEndpoint +
         (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", async () => {
@@ -1654,10 +1675,10 @@
     const reviewAction = stopReview?.restart ? "Restart" : "Stop";
     const stopping = stopReview ? section(heading(reviewAction + " " + names[stopReview.role],
       "Active Hermes work will stop and Desktop will disconnect. Files and model settings are kept.") +
-      (stopReview.forLocal ? desc("Return to Local model approval after stopping Cloud. Active workers: " +
+      (stopReview.returnTo ? desc("Return to Local model approval after stopping Cloud. Active workers: " +
         (record?.activeWorkers ?? "unknown")) : "") +
       actions(primary("Confirm " + reviewAction.toLowerCase(), async () => {
-        const { role, reference, restart, forLocal } = stopReview;
+        const { role, reference, restart, returnTo } = stopReview;
         stopReview = null;
         let outcome = await api("managed/desktop/" + (restart ? "restart" : "stop"), { environment: role, reference });
         const deadline = Date.now() + 185000;
@@ -1669,9 +1690,11 @@
           toast(outcome.message || "Restart is still being verified. Check Agents before retrying.");
         }
         delete detailCache[sectionRoute()];
-        if (forLocal) {
-          await reviewSource({modelSource: "llmster"});
-          if (detailCache.models?.activeCloud) {
+        if (returnTo) {
+          delete detailCache.models;
+          await returnTo();
+          if (outcome.status !== "stopped" || detailCache.models?.activeCloud ||
+              detailCache[managedStatusRoute]?.environments?.some(row => row.environment === "cloud" && row.running)) {
             result = {status: "failed", message: outcome.message || "Cloud stop is unverified. Check again before approval."};
             render();
           }
@@ -1679,7 +1702,7 @@
         }
         await move(1, 0, role);
       }, "stop"), btn("Cancel", () => {
-        if (stopReview.forLocal) return reviewSource({modelSource: "llmster"});
+        if (stopReview.returnTo) return stopReview.returnTo();
         stopReview = null;
         render();
       }))) : "";
@@ -2022,7 +2045,7 @@
       note = "Check API authentication before stopping Cloud. Confirm that both model APIs require a dedicated token.";
     } else if (activeCloud) {
       note = "Cloud must stop before Local model approval. Review the impact before confirming.";
-      next = primary("Review stopping Cloud", reviewCloudStop, "shield");
+      next = primary("Review stopping Cloud", () => reviewCloudStop(() => reviewSource({modelSource: "llmster"})), "shield");
     } else {
       note = "Approve the loaded model for the Local default agent only. The private terminal verifies both APIs and the exact loaded instance.";
       next = primary(configured ? "Reconnect model" : "Review model access", access, "shield");

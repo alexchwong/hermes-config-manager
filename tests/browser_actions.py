@@ -66,6 +66,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j["parts"]["units"]["status"] = "Installed"
                 j["parts"]["desktop"].update(status="Installed", paths=["/home/dev/legacy-linux/Hermes"])
                 j["parts"]["units"]["runtime"] = "active"
+                j["parts"]["units"]["llmsterListening"] = True
                 j["source"] = "wsl"
                 j["parts"]["helper"]["status"] = "Installed"
                 j["parts"]["libatomic"]["status"] = "Installed"
@@ -471,6 +472,32 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Launch Local Hermes")
             expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
             assert events == ["stop", "approve", "launch"]
+
+            # First approval must also work entirely from the Local launch card.
+            events.clear()
+            local.clear()
+            local.update(environment="local", profiles=[], running=False,
+                         launchReason="Review the Local model connection before launching.")
+            cloud["running"] = True
+            p.reload()
+            card = p.locator(".hc-role-local")
+            expect(card.get_by_role("button", name="Review source", exact=True)).to_be_visible()
+            card.get_by_role("button", name="Review stopping Cloud").click()
+            click("Cancel")
+            expect(card.get_by_role("button", name="Review stopping Cloud")).to_be_visible()
+            assert not events
+            click("Review stopping Cloud")
+            click("Confirm stop")
+            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
+            test("Review model access", "managed", operation="model-bind", environment="local",
+                 reference="d" * 64, modelVendor="llmster", model="reasoner")
+            assert events == ["stop"]
+            card.get_by_role("button", name="Review model access").click()
+            click("Confirm")
+            expect(card).to_contain_text("Model access approved")
+            expect(card.get_by_role("button", name="Launch Local Hermes")).to_be_enabled()
+            expect(card.get_by_role("button", name="Review source", exact=True)).to_be_visible()
+            assert events == ["stop", "approve"]
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:
