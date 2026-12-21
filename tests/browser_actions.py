@@ -516,6 +516,17 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Open terminal and launch")
                 expect(p.locator(".hc-banner")).to_contain_text(text)
                 assert len(cloud_launches) == 1, text
+            # A failed final scan must not launch, and a later good scan must not replay it.
+            scan = lambda route: route.fulfill(status=500, json={"error": "scan failed"})
+            absent()
+            click("Configure and launch")
+            after.update(providerState="configured", actionReference="2" * 64)
+            p.route("**/api/files/status?*", scan)
+            count = len(applied)
+            click("Open terminal and launch")
+            p.wait_for_timeout(1500)
+            assert len(applied) == count + 1 and len(cloud_launches) == 1
+            p.unroute("**/api/files/status?*", scan)
             p.reload()
             p.wait_for_timeout(300)
             assert len(cloud_launches) == 1
@@ -587,6 +598,27 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 p.keyboard.press("Escape")
                 expect(p.get_by_role("alertdialog")).to_have_count(0)
                 assert confirmations[-1] == {"cancel": True} and not removals
+            p.reload()
+            click("Agents")
+            p.get_by_role("button", name="Manage", exact=True).first.click()
+            click("Backup and recovery")
+            click("Review removal")
+            expect(detail).to_contain_text("Cloud Hermes · Will stop")
+            assert actions[-1][1] == {"operation": "remove-managed", "reference": "7" * 64, "removalMode": "backup"}
+            click("Cancel")
+            # A service without this capability offers its update instead of removal.
+            lifecycle["capabilities"] = []
+            p.reload()
+            click("Components")
+            select("Managed Hermes")
+            click("Uninstall")
+            expect(p.get_by_role("button", name="Uninstall and delete data", exact=True)).to_have_count(0)
+            expect(detail).to_contain_text("Update it first, then review the uninstall again.")
+            assert actions[-1][1] == {"operation": "update", "reference": "c" * 64}
+            lifecycle["capabilities"] = ["uninstall-v1"]
+            p.reload()
+            click("Components")
+            select("Managed Hermes")
             click("Uninstall")
             click("Uninstall and delete data")
             outcome.clear()

@@ -128,6 +128,54 @@ def exercise(page, address, stored_name=None):
             download.click()
         assert Path(result.value.path()).read_bytes() == f"# {heading}\n".encode()
 
+    def exercise_nested(store, label):
+        """R1: pick and drop at the root and two levels down reach exactly that folder."""
+        def saved(path, content):
+            link = url._replace(path="/api/files/download", query=urlencode({"store": store, "path": path}), fragment="")
+            response = page.request.get(link.geturl(), headers=headers)
+            assert response.ok and response.body() == content, (path, response.status)
+
+        def confirm():
+            with page.expect_response(lambda response: "/api/files/upload?" in response.url) as result:
+                page.get_by_role("button", name="Confirm upload", exact=True).click()
+            assert result.value.ok, result.value.status
+            page.get_by_role("button", name="Close", exact=True).click()
+
+        def drop(target, filename):
+            page.locator(f'[data-path="{target}"]').wait_for(state="attached")
+            page.evaluate("""([path, name]) => {
+                const row = [...document.querySelectorAll("[data-path]")].find(item => item.dataset.path === path);
+                const data = new DataTransfer();
+                data.items.add(new File(["dropped"], name));
+                DataTransferItem.prototype.webkitGetAsEntry = () => ({ isFile: true });
+                for (const kind of ["dragover", "drop"])
+                    row.dispatchEvent(new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: data }));
+            }""", [target, filename])
+
+        root_pick, deep_pick, deep_drop = (kind + "-" + name for kind in ("root", "deep", "drop"))
+        upload.set_input_files({"name": root_pick, "mimeType": "text/plain", "buffer": b"at root"})
+        confirm()
+        saved(root_pick, b"at root")
+        drop("Uploads", "into-" + name)
+        confirm()
+        saved("Uploads/into-" + name, b"dropped")
+        drop("", "rootdrop-" + name)
+        confirm()
+        saved("rootdrop-" + name, b"dropped")
+        page.get_by_role("treeitem", name="Uploads").click()
+        page.get_by_role("treeitem", name="Nested").click()
+        expect(page.get_by_label(f"Upload to {label} / Uploads/Nested", exact=True)).to_have_count(1)
+        upload.set_input_files({"name": deep_pick, "mimeType": "text/plain", "buffer": b"picked"})
+        confirm()
+        saved("Uploads/Nested/" + deep_pick, b"picked")
+        drop("Uploads/Nested", deep_drop)
+        confirm()
+        saved("Uploads/Nested/" + deep_drop, b"dropped")
+        page.reload()
+        page.get_by_role("button", name="File Browser", exact=True).click()
+        page.get_by_role("button", name=label, exact=True).click()
+        print(f"PASS {label} root and nested uploads through installed service", flush=True)
+
     def exercise_move(label):
         moved_name = "move-" + name
         stored_bytes = f"Moved through {label}".encode()
@@ -165,6 +213,8 @@ def exercise(page, address, stored_name=None):
             put(f"{label} replacement", "Replace")
         check(store, f"{label} replacement")
         exercise_move(label)
+        if stored_name is None:
+            exercise_nested(store, label)
         print(f"PASS {label} bytes through installed service", flush=True)
 
     page.get_by_role("button", name="Cloud Library", exact=True).click()

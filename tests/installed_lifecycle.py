@@ -3,6 +3,7 @@
 Every scenario uses synthetic data, real Docker volumes and the packaged entry point.
 """
 import argparse
+import itertools
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import pwd
 import shutil
 import subprocess
 import sys
+import time
+import zipfile
 
 PROTECTED = Path("/var/lib/hermes-config-manager")
 CODE = Path("/usr/local/lib/hermes-config-manager")
@@ -40,6 +43,43 @@ for name in ("move_record", "exchange", "sync_state"):
     interrupt(managed_service, name)
 managed_service.maintain(sys.argv[3], update=sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] not in {"backup", "delete"} \\
     else managed_service.uninstall(sys.argv[3], sys.argv[4])
+"""
+# Replace one protected step with a failure, then run the reviewed operation.
+FAIL = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from hcm import managed_backup, managed_runtime, managed_service, protected_engine
+if sys.argv[2] in ("unlink", "unlinked"):
+    remove = managed_backup.remove_archive
+    def refuse(*args, **kwargs):
+        if sys.argv[2] == "unlinked":
+            remove(*args, **kwargs)
+        raise OSError(5, "synthetic unlink failure")
+    managed_backup.remove_archive = refuse
+    run = lambda: managed_service.maintain(sys.argv[3], update=sys.argv[4])
+elif sys.argv[2] == "restore":
+    def refuse(*args, **kwargs):
+        # The new package must already be in place when the restore starts.
+        installed = (managed_service.CODE / "hcm/managed_guard.py").read_bytes()
+        assert installed == (Path(sys.argv[1]) / "hcm/managed_guard.py").read_bytes()
+        raise OSError(5, "synthetic restore failure")
+    managed_backup.restore_homes = refuse
+    run = lambda: managed_service.maintain(sys.argv[3], update=sys.argv[4])
+elif sys.argv[2] == "backup":
+    write = managed_backup.write_archive
+    def refuse(*args, **kwargs):
+        write(*args, **kwargs)
+        raise OSError(28, "synthetic full disk")
+    managed_backup.write_archive = refuse
+    run = lambda: managed_service.uninstall(sys.argv[3], sys.argv[4])
+else:
+    managed_runtime.ManagedDocker.volume_gone = lambda *args, **kwargs: False
+    run = lambda: managed_service.uninstall(sys.argv[3], sys.argv[4])
+try:
+    run()
+except protected_engine.EngineRefused as error:
+    print(error.code)
 """
 STATUS = """
 import json, secrets, sys
@@ -175,10 +215,242 @@ class Lifecycle:
         digest = subprocess.run([PYTHON, "-I", "-c", code, str(target)], check=True, text=True, capture_output=True).stdout.strip()
         return target, digest, self.guard.reference(self.guard.private_record(PROTECTED / "boundary.json"))
 
+    def policies(self):
+        return {str(path.relative_to(PROTECTED)): path.read_bytes()
+                for path in sorted((PROTECTED / "policy").rglob("*")) if path.is_file()}
+
     def no_update_remains(self):
         assert not [path for path in (PROTECTED / "backups").iterdir() if path.name.startswith(("update-2", ".partial-"))]
         assert not list(PROTECTED.glob("update-*.json")) and not (PROTECTED / "pending-policy.json").exists()
         assert not list(CODE.glob(".service-*"))
+
+    def injected(self, kind, *args, package=None):
+        result = subprocess.run([PYTHON, "-I", "-c", FAIL, str(package or CODE), kind, *args],
+                                env=self.env, text=True, capture_output=True, timeout=1200)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.split()[-1]
+
+    def refused(self, reference, label, env=None, compare=True):
+        """A refused uninstall removes nothing, whatever stopped it."""
+        homes = self.homes() if compare else None
+        result = subprocess.run([PYTHON, "-I", str(CODE / "hcm/managed_service.py"), "remove-managed", reference,
+                                 "--mode", "delete"], env=env or self.env, text=True, capture_output=True, timeout=1200)
+        assert result.returncode, (label, "was accepted")
+        assert (not compare or self.homes() == homes) and not (PROTECTED / "retained.json").exists(), label
+        code = [line.split(":", 1)[1] for line in result.stderr.splitlines() if line.startswith("HCM-FAILURE:")]
+        print("  refused " + label + ": " + (code[0] if code else "no failure code"), flush=True)
+
+    def restart(self):
+        subprocess.run(["systemctl", "reset-failed", SERVICE], check=False)
+        subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=190)
+
+    def refusals(self):
+        """C2-C5: owner, incident, pending work, mounts, swapped roots and open files."""
+        self.seed()
+        reference = self.status()["uninstall"]["reference"]
+        other = pwd.getpwnam("nobody")
+        self.refused(reference, "another owner", env={**self.env, "SUDO_UID": str(other.pw_uid)})
+        assert self.active()
+        for name, label in (("incident.json", "an incident"), ("pending-policy.json", "unrelated pending work")):
+            record = PROTECTED / name
+            assert not record.exists()
+            record.write_text("{}\n")
+            record.chmod(0o600)
+            try:
+                self.refused(reference, label)
+            finally:
+                record.unlink()
+        self.restart()
+
+        reference = self.status()["uninstall"]["reference"]
+        outside = Path("/var/tmp/hcm-nested-source")
+        outside.mkdir(exist_ok=True)
+        (outside / "keep").write_text("keep")
+        nested = self.home("cloud") / "nested"
+        nested.mkdir(exist_ok=True)
+        os.chown(nested, *self.runtime.AGENT)
+        homes = self.homes()
+        # The running service treats this as an incident, so test the uninstall's own check.
+        subprocess.run(["systemctl", "stop", SERVICE], check=True)
+        subprocess.run(["mount", "--bind", str(outside), str(nested)], check=True)
+        try:
+            self.refused(reference, "a nested mount", compare=False)
+        finally:
+            subprocess.run(["umount", str(nested)], check=True)
+        assert self.homes() == homes
+        nested.rmdir()
+        assert (outside / "keep").read_text() == "keep"
+        self.restart()
+
+        reference = self.status()["uninstall"]["reference"]
+        root = self.home("local")
+        subprocess.run(["systemctl", "stop", SERVICE], check=True)
+        aside = root.with_name("_data-aside")
+        root.rename(aside)
+        root.mkdir(mode=0o700)
+        try:
+            result = subprocess.run([PYTHON, "-I", str(CODE / "hcm/managed_service.py"), "remove-managed", reference,
+                                     "--mode", "delete"], env=self.env, text=True, capture_output=True, timeout=1200)
+            assert result.returncode and aside.is_dir() and not (PROTECTED / "retained.json").exists()
+        finally:
+            root.rmdir()
+            aside.rename(root)
+        self.restart()
+
+        reference = self.status()["uninstall"]["reference"]
+        with (self.home("local") / ".env").open():
+            self.refused(reference, "an open file")
+        self.restart()
+        self.status()
+        print("PASS refused uninstalls kept both homes", flush=True)
+
+    def adopted(self, guides):
+        """Create named profiles and require each to use its own store folder."""
+        for name in ("cloud", "local"):
+            for path in (self.home(name) / "profiles", self.home(name) / "profiles/writer"):
+                path.mkdir(mode=0o700, exist_ok=True)
+                os.chown(path, *self.runtime.AGENT)
+        for _ in range(60):
+            status = self.status()
+            if all({"default", "writer"} <= set(row["assigned"]) for row in status["environments"]):
+                break
+            time.sleep(1)
+        assert not status["folderIssue"]
+        assert all({"default", "writer"} <= set(row["assigned"]) and row["dispatch"] == []
+                   for row in status["environments"]), status
+        assert all(guide.read_text() == "kept " + str(guide) for guide in guides)
+        copy = list((self.volumes / "hcm-library-copy/_data").rglob("kept.md"))
+        assert copy and all("hcm-cloud-library" in path.read_text() for path in copy), copy
+
+    def profiles(self):
+        """R6: default and named profiles adopt their own folders, fresh or restored."""
+        self.seed()
+        self.status()
+        guides = []
+        for volume in ("hcm-cloud-library", "hcm-local-safe"):
+            for profile in ("default", "writer"):
+                guide = self.volumes / volume / "_data/files" / profile / "kept.md"
+                guide.write_text("kept " + str(guide))
+                os.chown(guide, *self.runtime.AGENT)
+                guides.append(guide)
+        for mode in ("delete", "backup"):
+            self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", mode, package=CODE)
+            self.reinstall("fresh" if mode == "delete" else self.records()["archives"][0]["id"])
+            self.adopted(guides)
+        print("PASS fresh and restored profiles adopted their own folders with dispatch off", flush=True)
+
+    def incomplete_removal(self):
+        """Docker reporting leftovers must never count as removal."""
+        self.seed()
+        reference = self.status()["uninstall"]["reference"]
+        documents = self.documents()
+        assert self.injected("leftover", reference, "delete") == "removal-leftover"
+        found = self.records()
+        assert found["state"] == "removing" and found["remaining"], found
+        self.call("reinstall", self.state, "--choice", "fresh", "--reference", found["reference"], failure="recovery-changed")
+        # A new volume under a removed name must never widen the reviewed removal.
+        gone = [name for name in ("hcm-cloud-home", "hcm-local-home", "hcm-library-copy")
+                if name not in self.docker("volume", "ls", "--format", "{{.Name}}").split()]
+        if gone:
+            self.docker("volume", "create", gone[0])
+            (self.volumes / gone[0] / "_data/theirs").write_text("theirs")
+            result = subprocess.run([PYTHON, "-I", str(self.package / "hcm/managed_service.py"), "resume-removal",
+                                     found["reference"], "--mode", "delete"], env=self.env, capture_output=True, timeout=1200)
+            assert result.returncode and (self.volumes / gone[0] / "_data/theirs").read_text() == "theirs"
+            self.docker("volume", "rm", gone[0])
+            found = self.records()
+        self.call("resume-removal", found["reference"], "--mode", "delete")
+        self.removed()
+        assert self.documents() == documents
+        self.reinstall("fresh")
+        print("PASS leftover storage kept the uninstall incomplete until verified", flush=True)
+
+    def archived_runtime(self):
+        """A stopped runtime left by an image migration must be removed with the rest."""
+        current = json.loads(self.docker("inspect", "hcm-cloud-hermes"))[0]
+        name = "hcm-previous-" + "c" * 32 + "-cloud"
+        mounts = []
+        for entry in current["Mounts"]:
+            source = entry["Name"] if entry["Type"] == "volume" else entry["Source"]
+            mounts += ["--mount", f"type={entry['Type']},src={source},dst={entry['Destination']}"
+                       + ("" if entry["RW"] else ",readonly")]
+        labels = [f"--label={key}={value}" for key, value in current["Config"]["Labels"].items()]
+        self.docker("create", "--name", name, *labels, *mounts, current["Config"]["Image"], "true")
+
+    def failed_backup(self):
+        """A backup that cannot be completed removes nothing."""
+        self.seed()
+        reference = self.status()["uninstall"]["reference"]
+        homes, kept = self.homes(), self.backups()
+        assert self.injected("backup", reference, "backup") == "removal-unstarted"
+        assert self.homes() == homes and self.backups() == kept and not (PROTECTED / "retained.json").exists()
+        self.restart()
+        self.status()
+        print("PASS a failed backup kept both homes and allowed a restart", flush=True)
+
+    def interface(self):
+        """C1: both choices through the packaged Components page."""
+        from playwright.sync_api import expect, sync_playwright
+
+        launcher = self.package / "hermes-config-manager"
+        app = subprocess.Popen(["runuser", "-u", self.owner.pw_name, "--", "env", "DISPLAY=" + os.environ.get("DISPLAY", ":99"),
+                                str(launcher), "--no-open"], stdout=subprocess.PIPE, text=True)
+        try:
+            address = next(line.strip() for line in app.stdout if line.startswith("http://127.0.0.1:"))
+            with sync_playwright() as playwright, playwright.chromium.launch(executable_path=shutil.which("chromium")) as browser:
+                for mode, label in (("delete", "Uninstall and delete data"), ("backup", "Uninstall and back up data")):
+                    self.seed()
+                    self.status()
+                    homes, documents, kept = self.homes(), self.documents(), self.backups()
+                    page = browser.new_page()
+                    page.set_default_timeout(60000)
+
+                    def button(name):
+                        return page.get_by_role("button", name=name, exact=True)
+
+                    def review():
+                        page.goto(address)
+                        button("Components").click()
+                        page.locator(".hc-list button").filter(has_text="Managed Hermes").first.click()
+                        button("Uninstall").or_(page.locator(".hc-detail button").filter(
+                            has=page.get_by_text("Uninstall", exact=True))).first.click()
+                        expect(button("Uninstall and back up data")).to_be_visible()
+
+                    review()
+                    button("Uninstall and delete data").click()
+                    button("Cancel").click()
+                    expect(page.get_by_role("alertdialog")).to_have_count(0)
+                    assert self.active() and self.homes() == homes and self.backups() == kept
+                    review()
+                    before = set(self.state.glob("privilege-*.json"))
+                    button(label).click()
+                    if mode == "delete":
+                        assert set(self.state.glob("privilege-*.json")) == before, "the first click started work"
+                        button("Delete permanently").click()
+                    for _ in range(100):
+                        created = set(self.state.glob("privilege-*.json")) - before
+                        if created:
+                            break
+                        time.sleep(.2)
+                    assert created, "no protected plan was created"
+                    record = created.pop()
+                    action = json.loads(record.read_text())["plan"]["actions"][0]
+                    assert action[-2:] == ["--mode", mode] and self.homes() == homes, action
+                    # The test host has no sudo password for this owner. Run the exact reviewed action.
+                    subprocess.run(["pkill", "-f", record.stem.removeprefix("privilege-")], check=False)
+                    page.close()
+                    subprocess.run(action, env=self.env, check=True, timeout=1200)
+                    self.removed()
+                    assert self.documents() == documents
+                    added = self.backups() - kept
+                    assert bool(added) == (mode == "backup"), added
+                    archives = self.records()["archives"]
+                    self.reinstall(archives[0]["id"] if mode == "backup" else "fresh")
+                    assert mode == "delete" or self.homes() == homes
+        finally:
+            app.terminate()
+            app.wait(timeout=30)
+        print("PASS both uninstall choices ran from Components and Cancel changed nothing", flush=True)
 
     def removal(self):
         """R4-R8: refusals, both choices, leftovers and interruptions."""
@@ -191,7 +463,9 @@ class Lifecycle:
         self.docker("create", "--name", "hcm-test-holder", "--volume", "hcm-cloud-home:/data", image, "true")
         assert self.status()["uninstall"]["reference"] is None
         self.docker("rm", "hcm-test-holder")
+        self.archived_runtime()
         review = self.status()["uninstall"]
+        assert review["archivedRuntimes"] == 1, review
         self.call("remove-managed", "0" * 64, "--mode", "delete", package=CODE, failure="removal-changed")
         assert self.active() and self.homes() == homes
         permanent = self.backups()
@@ -205,14 +479,28 @@ class Lifecycle:
         assert not (self.home("cloud") / ".env").exists() and self.documents() == documents
         print("PASS deletion removed every eligible generation and runtime, kept documents and reinstalled fresh", flush=True)
 
-        for mode, events in (("delete", (2, 4, 14, 17)), ("backup", (3, 12))):
+        for mode, events in (("delete", itertools.count(1)), ("backup", (3, 12))):
             for event in events:
                 self.seed()
                 reference = self.status()["uninstall"]["reference"]
                 homes, documents = self.homes(), self.documents()
-                assert self.crash(event, reference, mode, CODE), (mode, event)
+                if not self.crash(event, reference, mode, CODE):
+                    assert mode == "delete" and event > 10, (mode, event)
+                    self.removed()
+                    self.reinstall("fresh")
+                    print(f"  swept all {event - 1} interruption points of a deletion", flush=True)
+                    break
+                if not (PROTECTED / "retained.json").exists():
+                    # Lost before the intent was recorded: nothing changed and nothing is blocked.
+                    assert self.homes() == homes
+                    self.restart()
+                    continue
                 found = self.records()
                 assert subprocess.run(["systemctl", "start", SERVICE], capture_output=True).returncode, "started while incomplete"
+                if found["state"] == "removed":
+                    self.removed()
+                    self.reinstall("fresh" if mode == "delete" else found["archives"][0]["id"])
+                    continue
                 subprocess.run(["systemctl", "stop", SERVICE], check=True)
                 other = "backup" if mode == "delete" else "delete"
                 self.call("resume-removal", found["reference"], "--mode", other, failure="recovery-changed")
@@ -266,6 +554,18 @@ class Lifecycle:
             stream.write(bytes([byte[0] ^ 1]))
         self.call("reinstall", self.state, "--choice", found["archives"][0]["id"], "--reference", found["reference"], failure="archive-rejected")
         self.removed()
+        self.call("reinstall", self.state, "--choice", first, "--reference", "0" * 64, failure="recovery-changed")
+        self.removed()
+        with zipfile.ZipFile(next((PROTECTED / "backups").glob(f"hermes-*-{first}.zip"))) as archived:
+            contents = b"".join(archived.read(name) for name in archived.namelist())
+        assert b"added after the backup" not in contents and b"SYNTHETIC_KEY=cloud" in contents
+        # Lose the process part way through a restore, then retry the same choice.
+        code = ("import os, sys; sys.path.insert(0, sys.argv[1]); from hcm import managed_backup as b, managed_service as s; "
+                "from pathlib import Path; b.restore_homes = lambda *a, **k: os._exit(73); "
+                "s.install(Path(sys.argv[2]), reinstall=True, choice=sys.argv[3], reviewed=sys.argv[4])")
+        result = subprocess.run([PYTHON, "-I", "-c", code, str(self.package), str(self.state), first,
+                                 self.records()["reference"]], env=self.env, capture_output=True, text=True, timeout=1200)
+        assert result.returncode == 73, result.stderr
         self.reinstall(first)
         assert self.homes() == homes and self.documents() == documents
         assert (self.home("cloud") / ".env").stat().st_ino == (self.home("cloud") / "same").stat().st_ino
@@ -281,9 +581,11 @@ class Lifecycle:
         similar.write_text("unrelated")
         kept = self.backups()
         inode = self.home("cloud").stat().st_ino
+        policies = self.policies()
         target, digest, reference = self.update_target()
         self.call("update", reference, "--digest", digest, package=target)
         assert self.installed(target) and self.homes() == homes and self.documents() == documents
+        assert self.policies() == policies
         assert self.home("cloud").stat().st_ino != inode
         assert self.backups() == kept
         self.no_update_remains()
@@ -315,6 +617,35 @@ class Lifecycle:
         print("PASS interrupted updates restored the previous version and data, and kept evidence on failure", flush=True)
 
         target, digest, reference = self.update_target()
+        assert self.injected("unlink", reference, digest, package=target) == "update-cleanup"
+        restored = self.home("cloud").stat().st_ino
+        assert self.active() and self.installed(target) and list((PROTECTED / "backups").glob("update-2*.zip"))
+        found = self.records()
+        assert found["state"] == "cleanup", found
+        self.call("recover-update", found["reference"])
+        assert self.home("cloud").stat().st_ino == restored, "cleanup retry repeated the restore"
+        assert self.homes() == homes and self.backups() == kept
+        self.no_update_remains()
+        print("PASS a failed ZIP delete was retried as cleanup only", flush=True)
+
+        target, digest, reference = self.update_target()
+        assert self.injected("unlinked", reference, digest, package=target) == "update-cleanup"
+        assert not list((PROTECTED / "backups").glob("update-2*.zip"))
+        self.call("recover-update", self.records()["reference"])
+        self.no_update_remains()
+        assert self.homes() == homes and self.backups() == kept
+        print("PASS cleanup verified an already deleted ZIP as absent", flush=True)
+
+        previous = self.package if self.installed(self.package) else self.other
+        target, digest, reference = self.update_target()
+        assert self.injected("restore", reference, digest, package=target) == "update-interrupted"
+        assert not self.active() and list((PROTECTED / "backups").glob("update-2*.zip"))
+        self.call("recover-update", self.records()["reference"])
+        assert self.installed(previous) and self.homes() == homes and self.backups() == kept
+        self.no_update_remains()
+        print("PASS a failed restore kept the recovery data and returned to the previous version", flush=True)
+
+        target, digest, reference = self.update_target()
         assert self.crash(12, reference, digest, target)
         self.call("uninstall-update", self.records()["reference"], "--mode", "delete")
         self.removed()
@@ -333,6 +664,11 @@ if __name__ == "__main__":
     parser.add_argument("package", type=Path)
     arguments = parser.parse_args()
     lifecycle = Lifecycle(arguments.owner, arguments.package.resolve(strict=True))
+    lifecycle.interface()
+    lifecycle.refusals()
+    lifecycle.profiles()
+    lifecycle.incomplete_removal()
+    lifecycle.failed_backup()
     lifecycle.removal()
     lifecycle.restoration()
     lifecycle.updates()

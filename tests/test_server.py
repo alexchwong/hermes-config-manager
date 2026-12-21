@@ -159,6 +159,46 @@ class LocalSessionTest(unittest.TestCase):
         with patch("hcm.server.time.sleep"), self.assertRaisesRegex(ValueError, "did not answer"):
             server.live_session(state)
 
+    def test_second_launcher_exits_and_closing_the_owner_ends_the_session(self):
+        import signal
+        import socket
+        import subprocess
+        import sys
+        from urllib.parse import urlsplit
+        root = Path(__file__).resolve().parent.parent
+        env = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(root)}
+        env.pop("XDG_STATE_HOME", None)
+
+        def launch():
+            process = subprocess.Popen([sys.executable, "-m", "hcm.server", "--no-open"], cwd=root, env=env,
+                                       stdout=subprocess.PIPE, text=True)
+            self.addCleanup(process.stdout.close)
+            self.addCleanup(process.kill)
+            for line in process.stdout:
+                if line.startswith("http://127.0.0.1:"):
+                    return process, line.strip()
+            self.fail("The launcher published no address.")
+
+        def reachable(url):
+            try:
+                socket.create_connection(("127.0.0.1", urlsplit(url).port), 1).close()
+                return True
+            except OSError:
+                return False
+
+        owner, first = launch()
+        second, again = launch()
+        self.assertEqual(again, first)
+        self.assertEqual(second.wait(timeout=10), 0)
+        self.assertTrue(owner.poll() is None and reachable(first))
+        owner.send_signal(signal.SIGHUP)
+        owner.wait(timeout=10)
+        self.assertFalse(reachable(first))
+        fresh, url = launch()
+        self.assertNotEqual(url, first)
+        fresh.send_signal(signal.SIGHUP)
+        fresh.wait(timeout=10)
+
     def test_menu_entry_belongs_to_the_standard_installation_only(self):
         from hcm import server
         package = self.home / ".local/share/hermes-config-manager"

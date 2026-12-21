@@ -280,6 +280,63 @@ class LifecyclePlanTest(unittest.TestCase):
                 self.assertEqual(json.loads(marker.read_text())["status"] if marker.exists() else None, hint)
 
 
+    @unittest.skipIf(os.getuid() == 0, "The privileged popup runner requires a regular user")
+    def test_failed_desktop_retirement_retries_only_that_step(self):
+        import json
+        from hcm import privilege
+        from hcm.desktop_client import desktop_lock
+        packages = self.state / "desktop-packages"
+        packages.mkdir(mode=0o700)
+        (packages / "Hermes.AppImage").write_text("synthetic")
+
+        def run(plan, during=None, stdout=""):
+            code = privilege.code_for(plan)
+            record = self.state / f"privilege-{code}.json"
+            privilege.write_record(record, {"status": "pending", "plan": plan})
+            commands = []
+
+            def invoke(argv, **_):
+                if argv[:3] != [SUDO, "-n", "--"]:
+                    return result()
+                commands.append(argv[3:])
+                if during:
+                    during()
+                return result(0, stdout)
+
+            with (patch.object(privilege, "invoke", side_effect=invoke), patch.object(privilege, "verify_policy"),
+                  patch("sys.stdin") as stdin, patch("sys.stdout") as output, patch("builtins.open", mock_open()),
+                  patch("builtins.input"), patch.object(privilege, "private_directory")):
+                stdin.isatty.return_value = output.isatty.return_value = True
+                privilege.run(self.state, code)
+            return json.loads(record.read_text()), commands
+
+        opened = desktop_lock(self.state, "local")
+        saved, _ = run(self.plan("remove-managed", mode="backup"), during=opened.__enter__)
+        opened.__exit__(None, None, None)
+        self.assertEqual((saved["status"], saved["failure"]), ("failed", "client-retirement"))
+        self.assertTrue((packages / "Hermes.AppImage").exists())
+
+        saved, _ = run(self.plan("inspect-recovery", None), stdout='{"state": "removed", "mode": "backup"}')
+        self.assertTrue(saved["recovery"]["clientPending"])
+
+        retry = self.plan("resume-removal", mode="backup")
+        saved, commands = run(retry)
+        self.assertEqual(saved["status"], "verified", saved)
+        self.assertEqual(commands, retry["actions"])
+        self.assertFalse(packages.exists())
+        self.assertEqual((self.state / ("retired-desktop-nonce") / "Hermes.AppImage").read_text(), "synthetic")
+        self.assertEqual(privilege.retained_status(self.state), "retained")
+
+    def test_pending_update_hint_survives_until_recovery_verifies(self):
+        from hcm.privilege import recovery_hints
+        marker = self.state / "managed-update.json"
+        recovery_hints(self.state, updating=True)
+        recovery_hints(self.state)
+        self.assertTrue(marker.exists())
+        recovery_hints(self.state, updating=False)
+        self.assertFalse(marker.exists())
+
+
 class WslRestoreTest(unittest.TestCase):
     def test_restore_uses_only_recorded_content_and_refuses_drift(self):
         import hashlib

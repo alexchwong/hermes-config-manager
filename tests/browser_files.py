@@ -355,6 +355,24 @@ def direct_upload(browser, fixture, width):
         assert not list(root.rglob("later.txt"))
         click("Close")
 
+        def swap_first(route):
+            (root / "Reports/2026").rename(root / "Reports/third")
+            (root / "Reports/2026").mkdir()
+            route.continue_()
+
+        click("Refresh")
+        page.get_by_role("treeitem", name="Reports").click()
+        page.get_by_role("treeitem", name="Reports").click()
+        page.get_by_role("treeitem", name="2026").click()
+        page.wait_for_timeout(200)
+        page.route("**/api/files/review?*", swap_first, times=1)
+        before = sent.count("upload")
+        pick("early.txt")
+        click("Confirm upload")
+        expect(panel).to_contain_text("Nothing was sent")
+        assert sent.count("upload") == before and not list(root.rglob("early.txt"))
+        click("Close")
+
         # An older service cannot identify the folder, so only the explicit root is offered.
         def older(route):
             response = route.fetch()

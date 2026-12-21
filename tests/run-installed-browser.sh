@@ -122,7 +122,7 @@ else
     systemctl is-active --quiet "$unit"
     for volume in hcm-local-safe hcm-cloud-library; do
         root=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
-        install -d -o 10000 -g 10000 -m 700 "$root/files/Archive"
+        install -d -o 10000 -g 10000 -m 700 "$root/files/Archive" "$root/files/Uploads" "$root/files/Uploads/Nested"
     done
 fi
 if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
@@ -155,7 +155,15 @@ print(reference(private_record(STATE / "boundary.json")), reference(digests(payl
 PYTEST
 )
 EOF
+    homes() {
+        python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from hcm.managed_backup import home_digest; print([home_digest(Path(p)) for p in sys.argv[2:]])' \
+            "$fixture/candidate" "$(docker volume inspect --format '{{.Mountpoint}}' hcm-cloud-home)" \
+            "$(docker volume inspect --format '{{.Mountpoint}}' hcm-local-home)"
+    }
+    before=$(homes)
     SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" update "$boundary" --digest "$package"
+    test "$(homes)" = "$before"
+    echo "PASS both homes are unchanged after updating the older service"
     start_browser "$fixture/baseline/hermes-config-manager"
     browser_test --compatibility older-ui
     stop_browser
@@ -226,7 +234,7 @@ echo "PASS service identity drift revoked both stores until reviewed recovery"
 
 python3 tests/installed_maintenance.py --disposable
 stop_browser
-python3 tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate"
+"$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate"
 model_status=0
 HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop || model_status=$?
 start_browser
