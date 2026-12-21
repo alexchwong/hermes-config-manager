@@ -127,7 +127,15 @@ class LocalLaunch(unittest.TestCase):
             self.assertEqual(privilege.current_plan(self.home, plan), plan)
             with self.assertRaises(ValueError):
                 privilege.managed_plan(*args, model_vendor="llmster", model="wrong")
-            inventory["models"][0]["loaded_instances"][0]["config"]["context_length"] = 4096
+            row = inventory["models"][0]
+            row["loaded_instances"][0]["elapsed"] = 100
+            status = self.observe()
+            with patch.object(models, "listener_status", return_value={**status, "state": "managed"}):
+                self.assertEqual(privilege.current_plan(self.home, plan), plan)
+            row["key"] = "other-model"
+            self.assertNotEqual(privilege.current_plan(self.home, plan), plan)
+            row["key"] = "sample"
+            row["loaded_instances"][0]["config"]["context_length"] = 4096
             self.assertNotEqual(privilege.current_plan(self.home, plan), plan)
             self.request.side_effect = models.ModelAuthenticationRequired
             changed = privilege.current_plan(self.home, plan)

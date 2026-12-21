@@ -56,6 +56,8 @@ class VendorRouteTest(unittest.TestCase):
         for source, anonymous in (("lmstudio", False), ("llmster", False), ("llmster", True)):
             with self.subTest(source=source), self.vendor(source) as fixture, ExitStack() as stack:
                 digest = self.desktop_digest(fixture) if source == "lmstudio" else None
+                if source == "llmster":
+                    Path(str(fixture.received) + "-telemetry").touch()
                 flag = Path(str(fixture.received) + "-anonymous")
                 with closing(LinuxVendorModel(*fixture.authority, desktop_digest=digest)) as initial:
                     original = initial.approval()
@@ -66,7 +68,12 @@ class VendorRouteTest(unittest.TestCase):
                         LinuxVendorModel.resume(os.getuid(), original, TOKEN)
                 route = LinuxVendorModel(*fixture.authority[:-1], secret, desktop_digest=digest,
                                          expected_start=original["start"], local_only=anonymous)
-                with closing(LinuxVendorModel.resume(os.getuid(), route.approval(), secret)) as resumed:
+                saved = route.approval()
+                if source == "llmster":
+                    key, instance = json.loads(saved["instance"])
+                    self.assertNotIn("elapsed", instance)
+                    saved["instance"] = json.dumps([key, {**instance, "elapsed": 123}])
+                with closing(LinuxVendorModel.resume(os.getuid(), saved, secret, source=source)) as resumed:
                     self.assertEqual(resumed.approval(), route.approval())
                 stack.callback(route.close)
                 namespace = Path("/proc/self/ns/pid").stat().st_ino

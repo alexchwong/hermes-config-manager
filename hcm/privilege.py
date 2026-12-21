@@ -327,12 +327,33 @@ def wsl_restore_plan(state, nonce, source_code=None):
             "backup": backup, "backup_check": backup_check, "result_hash": original_hash if backup else None}
 
 
+def plan_change(plan, current):
+    if plan.get("approval", {}).get("vendor") == "llmster":
+        observed = current.get("approval", {})
+        if observed.get("authentication") != plan["approval"].get("authentication"):
+            return "llmster API authentication changed. Review the new access requirements."
+        if observed.get("service") != plan["approval"].get("service"):
+            return "The protected service changed. Review the installed version."
+        if current.get("model") != plan.get("model"):
+            return "The loaded model changed. Review the new model."
+        if current.get("settings") != plan.get("settings"):
+            return "The llmster process or executable changed. Verify the new listener."
+        if current.get("actions") != plan.get("actions"):
+            return "The loaded model identity or its load settings changed. Review the current model."
+    return "Target state changed. Review a new plan."
+
+
 def current_plan(state, plan):
     if plan.get("kind") == "managed":
-        return managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"),
+        current = managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"),
                             plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"),
                             plan.get("backup"), model=plan.get("model"), generation=plan.get("generation"),
                             model_vendor=plan.get("modelVendor"))
+        # Starting ownership is informational. Neither approval action controls the daemon.
+        previous = plan.get("approval", {}).get("listener")
+        if previous in ("independent", "managed") and current.get("approval", {}).get("listener") in ("independent", "managed"):
+            current["approval"]["listener"] = previous
+        return current
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
     if plan.get("kind") == "wsl":
@@ -447,7 +468,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 if authentication not in {"required", "disabled"} or models.listener_identity(home) != listener:
                     raise ValueError("Cannot verify both llmster APIs. Choose Review source, load one model and check again.")
                 if "loadedCount" in status or (model and status.get("model", model) != model):
-                    raise ValueError("Load exactly the reviewed model in llmster and check again.")
+                    raise ValueError("The loaded model or number of instances changed. Check the current llmster model.")
                 model = model or status.get("model") or (selected or {}).get("model")
                 if authentication == "disabled" and not status.get("model"):
                     raise ValueError("Choose Review source and verify the loaded llmster model again.")
@@ -963,8 +984,16 @@ def run(state, code):
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
         return 1
     saved = json.loads(record.read_text())
-    plan = current_plan(state, saved.get("plan", {}))
-    if saved != {"status": "pending", "plan": plan} or code_for(plan) != code:
+    reviewed = saved.get("plan", {})
+    if saved != {"status": "pending", "plan": reviewed} or code_for(reviewed) != code:
+        return 1
+    try:
+        plan = current_plan(state, reviewed)
+        if plan != reviewed:
+            raise ValueError(plan_change(reviewed, plan))
+    except ValueError as error:
+        if reviewed.get("approval", {}).get("vendor") == "llmster":
+            write_record(record, {"status": "failed", "message": str(error)})
         return 1
     result = {"status": "failed", "completed": [], "remaining": list(plan["actions"]),
               "message": "Batch interrupted or refused. Check terminal output and rescan before repeating any step."}
@@ -986,8 +1015,9 @@ def run(state, code):
         for args in plan["diagnostics"] + plan["argv"]:
             print(" ".join(args), flush=True)
         verify_policy(plan)
-        if current_plan(state, plan) != plan:
-            raise ValueError("Target state changed during authentication. Rescan and approve a new plan.")
+        current = current_plan(state, plan)
+        if current != plan:
+            raise ValueError(plan_change(plan, current))
         operation = plan.get("operation")
         if plan["kind"] == "managed" and operation in {"remove-managed", "resume-removal"}:
             write_record(state / "managed-retained.json", {"status": "removing"})
@@ -1115,6 +1145,8 @@ def run(state, code):
                 message = "The interrupted operation returned to the saved state. Review service status before reopening either environment."
             if operation == "repair-service":
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
+            if operation in {"model-bind", "model-reconnect"}:
+                message = "Local model access approved."
             if operation == "cloud-provider":
                 message = "Hermes provider terminal closed. Review the observed Cloud settings before launching."
             result.update(status="verified", message=message)

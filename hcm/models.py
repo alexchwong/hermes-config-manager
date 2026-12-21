@@ -370,7 +370,7 @@ def listener_status(home, state):
             exposed = inventories["/v1/models"].get("data")
             if "loadedCount" not in result:
                 try:
-                    model, instance = VendorModel.loaded_instance(native, exposed)
+                    model, instance = VendorModel.loaded_instance(native, exposed, linux_llmster=True)
                 except (ValueError, RecursionError):
                     pass
                 else:

@@ -546,6 +546,33 @@
       "Keep the terminal open until it finishes.</section>";
   }
 
+  async function reviewModelChanges() {
+    await backToLaunch();
+    const current = detailCache[managedStatusRoute];
+    const local = current?.environments?.find(row => row.environment === "local");
+    if (!local || current.incident || local.paused || !current.modelReference ||
+        current.environments.some(row => row.running) || installationPending(current)) return;
+    const {listener} = await api("models");
+    if (!["disabled", "required"].includes(listener?.authentication) || listener.loadedCount !== undefined)
+      return reviewSource({modelSource: "llmster"});
+    await preview(local.modelConfigured ? "Reconnect model" : "Review model access", "managed", {
+      operation: local.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
+      reference: current.modelReference, modelVendor: "llmster", model: listener.model,
+    });
+  }
+
+  async function launchApprovedModel(plan) {
+    await backToLaunch();
+    const current = detailCache[managedStatusRoute];
+    const local = current?.environments?.find(row => row.environment === "local");
+    if (!local?.actionReference || current.incident || installationPending(current) || local.paused ||
+        local.reconnectRequired || local.switchReference || !local.modelConfigured || local.desktopConnected ||
+        current.environments.some(row => row.environment === "cloud" && row.running) ||
+        local.modelSource !== "llmster" || local.model !== plan.model ||
+        !!local.modelLocalOnly !== (plan.approval.authentication === "disabled")) return;
+    finishSetupLaunch("local", local);
+  }
+
   async function reviewApprovalUpdate() {
     const previous = review;
     const evidence = await api(managedStatusRoute);
@@ -604,6 +631,8 @@
       const {service, vendor, authentication} = plan.approval;
       const localOnly = vendor === "llmster" && authentication === "disabled";
       const notice = approvalNotice(service);
+      const canLaunch = vendor === "llmster" && service === "current" && plan.model && data.managedDesktop;
+      const approve = localOnly ? "Approve local-only access" : notice ? "Approve with existing service" : "Approve model access";
       const guide = vendor === "llmster" ? llmsterAuthentication(localOnly) : "";
       if (localOnly && service !== "current")
         return back("Back", cancelReview) + heading(label, "Update the protected service to approve local-only access.") +
@@ -612,8 +641,14 @@
         (plan.approval.listener ? info(["Linux llmster", plan.approval.listener === "managed" ? "Managed by HCM" : "Running independently"],
           ["Address", "127.0.0.1:1234"], ["Model", esc(plan.model || "Verify in terminal")]) : "") +
         guide + notice + '<div class="hc-review">' + planDetails(plan) + "</div>" + approvalSteps(plan) +
-        actions(primary(localOnly ? "Approve local-only access" : notice ? "Approve with existing service" : "Approve model access", apply, "shield"),
-          btn("Cancel", cancelReview));
+        actions(canLaunch ? primary("Approve access and launch", () => {
+          review.afterVerified = () => launchApprovedModel(plan);
+          return apply();
+        }, "play") : "",
+        canLaunch ? btn(approve, () => {
+          review.afterVerified = backToLaunch;
+          return apply();
+        }, "shield") : primary(approve, apply, "shield"), btn("Cancel", cancelReview));
     }
     const guidance = modelAccess
       ? "Ubuntu needs your password to save the protected Local connection. Enter your password and dedicated model API token only in the private terminal."
@@ -721,7 +756,8 @@
       detailCache[managedStatusRoute]?.backups?.find(entry => entry.backup === plan.backup);
     let response;
     try {
-      panel.show({message: plan.diagnostics ? "Opening the terminal…" : "Starting…"});
+      panel.show({message: plan.approval ? "Checking the reviewed model connection…" :
+        plan.diagnostics ? "Opening the terminal…" : "Starting…"});
       response = await api(route + "/apply", {
         code: plan.code,
         id: plan.id,
@@ -734,7 +770,7 @@
           panel.show(response);
       }
     } catch (e) {
-      result = { status: "failed", message: e.message };
+      result = { status: "failed", message: e.message, reviewModel: plan.approval?.vendor === "llmster" };
       render();
       return;
     }
@@ -745,6 +781,7 @@
         : "Workspace saved at " + response.path + ".");
     result = {
       status: response.status,
+      reviewModel: plan.approval?.vendor === "llmster" && ["failed", "interrupted"].includes(response.status),
       message,
       command: response.status === "waiting" || response.status === "verified" ? command : null,
       operation: route === "desktop" ? "desktop-install" : plan.operation,
@@ -3713,7 +3750,7 @@
     const failed = ["failed", "interrupted"].includes(result?.status);
     const notice = result
       ? split(
-          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · ${esc(result.message)}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
+          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · ${esc(result.message)}${result.reviewModel ? actions(primary("Review changes", reviewModelChanges, "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
           btn(
             "",
             () => {

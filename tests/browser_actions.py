@@ -582,6 +582,31 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
             assert events == ["model-bind", "update", "model-bind"]
             assert not errors, errors
+            def changed(route):
+                route.fulfill(status=409, json={"error": "The loaded model identity or its load settings changed."})
+
+            p.route("**/api/managed/apply", changed)
+            click("Review changes")
+            click("Approve access and launch")
+            expect(p.locator(".hc-banner")).to_contain_text("load settings changed")
+            listener["model"] = "new-model"
+            click("Review changes")
+            expect(p.locator(".hc-detail")).to_contain_text("new-model")
+            assert actions[-1][1]["model"] == "new-model"
+            assert events == ["model-bind", "update", "model-bind"]
+
+            def complete(route):
+                assert route.request.post_data_json["confirmation"] == "local-only"
+                events.append("approved")
+                local.update(modelConfigured=True, modelSource="llmster", modelLocalOnly=True,
+                             model="new-model", actionReference="f" * 64)
+                route.fulfill(json={"status": "verified", "message": "Approved"})
+
+            p.route("**/api/managed/apply", complete)
+            click("Approve access and launch")
+            expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
+            assert events[-2:] == ["approved", "launch"]
+            assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:
             print("Last action", actions[-1] if actions else None, "errors", errors)

@@ -19,7 +19,7 @@ from hcm import inventory, versions
 from hcm import managed_files
 from hcm import maintenance, models, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
-from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, managed_plan, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
+from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, managed_plan, plan_change, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
 
 
@@ -806,8 +806,9 @@ class Handler(BaseHTTPRequestHandler):
                 if kind == "agent-sandbox" and request.get("confirmation") != plan["name"]:
                     raise ValueError("Type the profile name exactly to confirm the sandbox removal.")
                 del self.server.plans[kind]
-                if current_plan(self.server.workspace.state, plan) != plan:
-                    raise ValueError("Target state changed. Review a new plan.")
+                current = current_plan(self.server.workspace.state, plan)
+                if current != plan:
+                    raise ValueError(plan_change(plan, current))
                 terminal = sudo_terminal()
                 state = self.server.workspace.state
                 record = state / f"privilege-{code}.json"

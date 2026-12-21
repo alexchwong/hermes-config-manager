@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from hcm.managed_files import UnixConnection
 from hcm.model_channel import ModelHandler, VerifiedLoopback
-from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
+from hcm.vendor_model import MODEL, ModelRefused, VendorModel, WindowsVendorModel, llmster_identity, valid_vendor_token
 from hcm.publication import descriptor
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -166,6 +166,7 @@ class LinuxVendorModel(VendorModel):
     """Attest Linux LM Studio or llmster before sending private model requests."""
 
     def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None, expected_start=None, local_only=False):
+        self.linux_llmster = source == "llmster"
         self.local_only = local_only
         if local_only and (source != "llmster" or secret is not None or not expected_start):
             raise ModelRefused("Review the running Linux llmster process for local-only access.")
@@ -196,7 +197,7 @@ class LinuxVendorModel(VendorModel):
                 "model": self.model, "instance": self.instance}
 
     @classmethod
-    def resume(cls, owner, evidence, secret):
+    def resume(cls, owner, evidence, secret, *, source=None):
         if evidence.get("boot") != BOOT_ID or not evidence.get("start"):
             raise ModelRefused("The original model process cannot be verified. Reconnect Local Hermes.")
         if evidence.get("localOnly") is True:
@@ -206,6 +207,11 @@ class LinuxVendorModel(VendorModel):
             raise ModelRefused("Reconnect the model using its dedicated API token.")
         route = cls.__new__(cls)
         route.local_only = evidence.get("localOnly") is True
+        route.linux_llmster = route.local_only or source == "llmster"
+        if route.linux_llmster:
+            # Older protected records include the full vendor response.
+            key, instance = json.loads(evidence["instance"])
+            evidence = {**evidence, "instance": llmster_identity(key, instance)}
         route.bind(owner, evidence["pid"], evidence["executable"], evidence["port"],
                    evidence["model"], secret, tuple(evidence["binary"]), evidence["start"])
         if route.approval() != evidence:

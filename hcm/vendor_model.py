@@ -27,10 +27,17 @@ def valid_vendor_token(secret):
     return isinstance(secret, str) and re.fullmatch(r"[\x21-\x7e]{16,512}", secret) is not None
 
 
+def llmster_identity(key, instance):
+    """Bind the loaded model and all load settings, excluding runtime telemetry."""
+    stable = {"id": instance["id"], "config": instance["config"]}
+    return json.dumps([key, stable], sort_keys=True, allow_nan=False)
+
+
 class VendorModel:
     """A fixed vendor API with one approved authentication mode and loaded instance."""
 
     local_only = False
+    linux_llmster = False
 
     def listing(self, path, authorized):
         with self.transport() as client:
@@ -70,13 +77,13 @@ class VendorModel:
             for path in paths:
                 self.listing(path, authorized=False)
         native, exposed = (self.listing(path, authorized=not self.local_only) for path in paths)
-        model, instance = self.loaded_instance(native.get("models"), exposed.get("data"))
+        model, instance = self.loaded_instance(native.get("models"), exposed.get("data"), linux_llmster=self.linux_llmster)
         if model != self.model:
             raise ModelRefused("The loaded model changed. Review model access again.")
         return instance
 
     @staticmethod
-    def loaded_instance(native, exposed):
+    def loaded_instance(native, exposed, *, linux_llmster=False):
         if not isinstance(native, list) or not isinstance(exposed, list):
             raise ModelRefused("The model inventories are invalid. Check the model server and review access again.")
         # Some vendor releases list downloaded models too. The channel exposes
@@ -96,6 +103,8 @@ class VendorModel:
         model = instance["id"]
         if sum(isinstance(row, dict) and row.get("id") == model for row in exposed) != 1:
             raise ModelRefused("The server must publish the exact selected model instance. Load only the selected model and refresh the server inventory.")
+        if linux_llmster:
+            return model, llmster_identity(row["key"], instance)
         return model, json.dumps([row["key"], instance], sort_keys=True, allow_nan=False)
 
     @contextmanager

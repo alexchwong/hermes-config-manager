@@ -1477,7 +1477,8 @@ class RunningModel:
                                                         record["secret"], record["pairing"], expected=evidence)
         if evidence.get("localOnly") and (record["source"] != "llmster" or evidence["port"] != 1234):
             raise PermissionError("Review the approved local-only llmster listener again.")
-        return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"])
+        return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
+                                                           source=record["source"])
 
     def open(self, record):
         role, guard = self.role, self.guard

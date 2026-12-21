@@ -3,7 +3,7 @@ TOKEN = "synthetic:test-token+01="
 MODEL = "approved"
 VENDOR = """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json, os, pathlib, sys
+import json, os, pathlib, sys, time
 
 class SimulatedVendor(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -19,8 +19,9 @@ class SimulatedVendor(BaseHTTPRequestHandler):
             status = 401
         elif self.path == "/api/v1/models":
             config = {"context_length": int(pathlib.Path(sys.argv[2]).read_text())}
+            metadata = {"elapsed": time.monotonic_ns()} if pathlib.Path(sys.argv[3] + "-telemetry").exists() else {}
             data = {"models": [{"key": "vendor/model", "type": "llm",
-                    "loaded_instances": [{"id": "approved", "config": config}]}]}
+                    "loaded_instances": [{"id": "approved", "config": config, **metadata}]}]}
         elif self.path == "/v1/models":
             data = {"data": [{"id": "approved"}, {"id": "unapproved"}]}
         elif self.path == "/v1/chat/completions":
@@ -32,7 +33,6 @@ class SimulatedVendor(BaseHTTPRequestHandler):
                                for message in submitted["messages"])
             # Hold the real worker at its first generation until the switch stops it.
             if "HCM-SWITCH-PROBE" in str(submitted["messages"]):
-                import time
                 active = pathlib.Path(sys.argv[3] + "-worker")
                 if not active.exists():
                     active.touch()
