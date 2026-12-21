@@ -13,5 +13,5 @@ docker run --rm --volume "$PWD:/source:ro" --workdir /source ubuntu:24.04 sh -ec
   cp -R /source/hcm /source/tests /source/hermes-config-manager /home/hcmfixture/fixture/
   chown -R hcmfixture:hcmfixture /home/hcmfixture/fixture
   cd /home/hcmfixture/fixture
-  exec runuser -u hcmfixture -- xvfb-run -a python3 tests/ubuntu_popup.py
+  runuser -u hcmfixture -- xvfb-run -a -e xvfb.log -s "-screen 0 1280x1024x24 -noreset" python3 tests/ubuntu_popup.py || { cat xvfb.log; exit 1; }
 '

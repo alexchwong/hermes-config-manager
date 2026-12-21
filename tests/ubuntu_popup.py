@@ -22,6 +22,12 @@ def wait_until(function, timeout):
 
 
 def main():
+    # Keep the display stable across short-lived xdotool clients and the popup.
+    def ready():
+        result = invoke(["xdotool", "getdisplaygeometry"], check=False)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    print("Authenticated X display geometry:", wait_until(ready, 10), flush=True)
     with subprocess.Popen(["./hermes-config-manager", "--no-open"], stdout=subprocess.PIPE, text=True) as app:
         try:
             url = urlsplit(app.stdout.readline().strip())
@@ -43,7 +49,11 @@ def main():
             api("/api/docker/apply", {"code": plan["code"]})
             def terminal_window():
                 result = invoke(["xdotool", "search", "--name", "^Hermes Config Manager$"], check=False)
-                return result.stdout.strip() if result.returncode == 0 else None
+                if result.returncode == 0:
+                    return result.stdout.strip()
+                status = api("/api/docker/result")
+                assert status["status"] == "pending", status["message"]
+                return None
             window = wait_until(terminal_window, 20)
             # Let the runner complete its read-only diagnostics and activate the prompt.
             time.sleep(2)
