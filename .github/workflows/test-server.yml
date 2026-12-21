@@ -1,0 +1,22 @@
+name: Debug test_server
+on:
+  push:
+    branches: [debug/test-server-994d46e]
+
+permissions:
+  contents: read
+
+jobs:
+  test_server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Show launcher environment
+        run: |
+          lsb_release -ds
+          python3 --version
+      - name: Run only test_server
+        run: python3 -u -m unittest discover -s tests -p 'test_server.py' -v
