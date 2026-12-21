@@ -165,11 +165,11 @@ def review_linux_vendor(source, owner, executable, *, desktop_digest=None):
 class LinuxVendorModel(VendorModel):
     """Attest Linux LM Studio or llmster before sending private model requests."""
 
-    def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None):
+    def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None, expected_start=None):
         if not MODEL.fullmatch(model) or not valid_vendor_token(secret):
             raise ModelRefused("An approved model and a dedicated API token are required. Create a dedicated token in the model server and approve the selected model in HCM.")
         approved = review_linux_vendor(source, owner, executable, desktop_digest=desktop_digest)
-        self.bind(owner, pid, executable, port, model, secret, approved)
+        self.bind(owner, pid, executable, port, model, secret, approved, expected_start=expected_start)
 
     def bind(self, owner, pid, executable, port, model, secret, binary, expected_start=None):
         self.loopback = VerifiedLoopback(pid, executable, port, exclusive=True, binary=binary)

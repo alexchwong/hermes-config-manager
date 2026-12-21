@@ -529,7 +529,10 @@
             : "Cloud Desktop can open with no provider configured.", "note") +
         actions(primary("Open terminal", apply, "terminal"), btn("Back to Agents", () => choose("", false)));
     }
-    const guidance = plan.windowsCommand
+    const modelAccess = ["model-bind", "model-reconnect"].includes(plan.operation);
+    const guidance = modelAccess
+      ? "Ubuntu needs your password to save the protected Local connection. Enter your password and dedicated model API token only in the private terminal."
+      : plan.windowsCommand
       ? "The Windows command runs separately in PowerShell."
       : plan.diagnostics
         ? "Enter your password only in the separate terminal window. Keep it open until the operation finishes."
@@ -549,7 +552,7 @@
       heading(label, "Review changes") +
       `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
       actions(
-        btn(setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
+        btn(modelAccess ? "Approve model access" : setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
         btn("Cancel", cancelReview),
       )
     );

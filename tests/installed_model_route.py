@@ -60,7 +60,7 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None, *, mod
     try:
         transcript = b""
         deadline = time.monotonic() + 220
-        prompts = [(b"Exact loaded model ID: ", model), (b"Type the environment name to approve: ", "local"),
+        prompts = [(b"Exact loaded model ID: ", model), (b"to approve: ", "local"),
                    (b"Dedicated vendor API token: ", token)]
         if pairing:
             prompts.append((b"Windows model pairing code: ", pairing))

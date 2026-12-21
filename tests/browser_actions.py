@@ -468,7 +468,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Review stopping Cloud")
             click("Confirm stop")
             click("Review model access")
-            click("Confirm")
+            click("Approve model access")
             click("Launch Local Hermes")
             expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
             assert events == ["stop", "approve", "launch"]
@@ -493,7 +493,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                  reference="d" * 64, modelVendor="llmster", model="reasoner")
             assert events == ["stop"]
             card.get_by_role("button", name="Review model access").click()
-            click("Confirm")
+            click("Approve model access")
             expect(card).to_contain_text("Model access approved")
             expect(card.get_by_role("button", name="Launch Local Hermes")).to_be_enabled()
             expect(card.get_by_role("button", name="Review source", exact=True)).to_be_visible()

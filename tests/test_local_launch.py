@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from hcm import desktop_client, models, privilege
+from hcm import desktop_client, managed_service, models, privilege
 
 
 class LocalLaunch(unittest.TestCase):
@@ -74,6 +74,7 @@ class LocalLaunch(unittest.TestCase):
         self.assertEqual(self.observe(), {"state": "unknown"})
 
     def test_review_binds_process_and_model_without_adopting_server(self):
+        self.enterContext(patch.object(managed_service, "CODE", self.home))
         args = (self.home, "nonce", "model-bind", "a" * 64)
         plan = privilege.managed_plan(*args, "local", model_vendor="llmster", model="sample")
         self.assertEqual(plan["actions"][0][-8:], ["--source", "llmster", "--pid", "123", "--port", "1234",
@@ -87,6 +88,47 @@ class LocalLaunch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reserved for Local"):
             privilege.managed_plan(*args, "cloud", model_vendor="llmster")
         self.call.assert_not_called()
+
+    def test_only_complete_reviews_on_a_current_helper_pin_the_listener(self):
+        with patch.object(managed_service, "CODE", Path(managed_service.__file__).parent.parent):
+            for operation in ("model-bind", "model-reconnect"):
+                args = (self.home, "nonce", operation, "a" * 64, "local")
+                plan = privilege.managed_plan(*args, model_vendor="llmster", model="sample")
+                action = plan["actions"][0]
+                self.assertEqual(action[action.index("--reviewed-start") + 1], "10")
+                self.assertEqual(privilege.current_plan(self.home, plan), plan)
+                for vendor in ("llmster", "lmstudio", "windows-llmster"):
+                    incomplete = privilege.managed_plan(*args, model_vendor=vendor)
+                    self.assertNotIn("--reviewed-start", incomplete["actions"][0])
+
+    def test_complete_approval_skips_typing_and_rejects_stale_process(self):
+        pid = os.getpid()
+        started = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        with patch("builtins.input", side_effect=AssertionError("Unexpected prompt")):
+            managed_service.confirm_local_model(started, pid)
+            with self.assertRaisesRegex(PermissionError, "changed after review"):
+                managed_service.confirm_local_model("0", pid)
+
+    def test_manual_review_still_requires_explicit_local_approval(self):
+        with patch("builtins.input", return_value="cloud") as prompt:
+            with self.assertRaisesRegex(PermissionError, "cancelled"):
+                managed_service.confirm_local_model(None, None)
+            prompt.assert_called_once_with("Type local to approve: ")
+            prompt.return_value = "local"
+            managed_service.confirm_local_model(None, None)
+
+    def test_incomplete_arguments_cannot_claim_a_full_review(self):
+        args = ["managed_service.py", "model-bind", "a" * 64, "--environment", "local",
+                "--source", "llmster", "--port", "1234", "--pid", "123", "--reviewed-start", "10"]
+        with (patch("sys.argv", args), patch("os.geteuid", return_value=0),
+              patch("sys.stdin.isatty", return_value=True), patch("sys.stderr"),
+              patch.object(managed_service, "select_model") as select):
+            with self.assertRaises(SystemExit):
+                managed_service.main()
+            select.assert_not_called()
+            args.extend(["--model", "sample"])
+            managed_service.main()
+            self.assertEqual(select.call_args.kwargs["reviewed_start"], "10")
 
     def test_generation_inherits_server_defaults(self):
         self.request.side_effect = [{"data": [{"id": "sample"}]}, {"choices": [{"message": {"content": "OK"}}]},

@@ -428,32 +428,36 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
         observed = []
-        if model_vendor == "llmster":
-            from hcm import models
-
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-            listener = models.listener_identity(home)
-            if not listener:
-                raise ValueError("The llmster listener changed. Choose Review source and check the server again.")
-            pid, _, started = listener
-            action.extend(("--source", "llmster", "--pid", pid, "--port", "1234"))
-            observed.extend([f"llmster on 127.0.0.1:1234, PID {pid}, process start {started}.",
-                             f"Local default model: {model or 'Enter the loaded model ID in the terminal'}.",
-                             "Use the protected Local route without restarting llmster. Cloud receives no access."])
-        elif model_vendor:
+        if model_vendor and model_vendor != "llmster":
             action.extend(("--source", model_vendor))
         elif connect:
             from hcm import models
 
-            selected = models.source_record(state)
+            selected = models.source_record(state) if not model_vendor else None
             home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-            listener = models.listener_identity(home) if selected["source"] in models.LINUX else None
+            listener = models.listener_identity(home) if model_vendor or selected["source"] in models.LINUX else None
+            if model_vendor and not listener:
+                raise ValueError("The llmster listener changed. Choose Review source and check the server again.")
             if listener:
-                pid, _, _ = listener
+                pid, executable, started = listener
+                if model is None and selected:
+                    model = selected.get("model")
                 action.extend(("--source", "llmster", "--pid", pid, "--port", "1234"))
-                observed.append(f"Owned llmster listener on 127.0.0.1:1234, PID {pid}.")
-                if model is None and selected.get("model"):
-                    model = selected["model"]
+                observed.extend([f"llmster on 127.0.0.1:1234, PID {pid}, process start {started}.",
+                                 f"Executable: {executable}",
+                                 f"Local default model: {model or 'Enter the loaded model ID in the terminal'}.",
+                                 "Only Local Hermes receives access. Cloud stays blocked."])
+                if model:
+                    # Older installed helpers do not accept the process start argument.
+                    try:
+                        installed = (CODE / "hcm/managed_service.py").read_bytes()
+                        current = installed == Path(__file__).with_name("managed_service.py").read_bytes()
+                    except OSError:
+                        current = False
+                    if current:
+                        action.extend(("--reviewed-start", started))
+                    else:
+                        observed.append("If prompted for the environment, type local. To remove that prompt, review the service update in Agents → Manage → Versions and updates.")
         if connect and model is not None:
             from hcm.managed_inference import MODEL
             if not isinstance(model, str) or not MODEL.fullmatch(model) or ".." in model:
@@ -469,7 +473,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     "settings": ["Keep the files and completed transfers.", next_step],
                     "warnings": ["Active sessions in the affected environment will end."]}
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
-        settings = [*observed, "Confirm the selected model and enter the dedicated API token in the private terminal."] if observed else (
+        settings = [*observed, "Enter the dedicated API token only in the private terminal."] if observed else (
             ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else [])
         if model_vendor == "lmstudio":
             settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]

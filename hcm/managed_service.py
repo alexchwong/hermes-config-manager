@@ -1172,8 +1172,20 @@ print(json.dumps(raw))
     os.fsync(state)
 
 
+def confirm_local_model(reviewed_start, pid):
+    if reviewed_start is None:
+        if input("Type local to approve: ").strip() != "local":
+            raise PermissionError("Model approval cancelled. Review model access in Agents to try again.")
+        return
+    # Reject a recycled PID before prompting for a credential. The pinned
+    # loopback transport checks the start time again before sending it.
+    current = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()[19]
+    if current != reviewed_start:
+        raise PermissionError("llmster changed after review. Check the source in Agents and review model access again.")
+
+
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
-                 recover_writer=False, reconnect=False, proposed_model=None):
+                 recover_writer=False, reconnect=False, proposed_model=None, reviewed_start=None):
     if source is not None and role != "local":
         raise PermissionError("LM Studio and llmster are reserved for Local Hermes. Remove any former Cloud binding in Agents.")
     config = owner_configuration()
@@ -1229,8 +1241,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             location = "Windows helper via WSL2 · pairing pending" if windows else f"PID {pid}, {executable}"
             print(f"Server: {source} · 127.0.0.1:{port}\nProcess: {location}\nModel: {model}")
             print("Only Local Hermes will receive access after verification. Cloud access stays blocked.")
-            if input("Type the environment name to approve: ").strip() != role:
-                raise PermissionError("Model approval was cancelled. Review the server and model in Models and restart approval when ready.")
+            confirm_local_model(reviewed_start, pid)
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
                 secret = getpass("Dedicated vendor API token: ")
@@ -1240,7 +1251,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                 target = managed_inference.WindowsVendorModel(source, port, model, secret, pairing)
             else:
                 target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
-                                                            secret, desktop_digest=digest)
+                                                            secret, desktop_digest=digest, expected_start=reviewed_start)
             try:
                 evidence = target.approval()
             finally:
@@ -1853,6 +1864,7 @@ def main():
     parser.add_argument("--pid", type=int)
     parser.add_argument("--port", type=int)
     parser.add_argument("--model")
+    parser.add_argument("--reviewed-start")
     parser.add_argument("--generation")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -1912,6 +1924,10 @@ def main():
                 raise PermissionError("LM Studio and llmster are reserved for Local Hermes.")
             if not sys.stdin.isatty():
                 raise PermissionError("Use the reviewed password-required terminal to connect the model.")
+            if args.reviewed_start is not None and not (
+                    args.source == "llmster" and args.pid and args.pid > 1 and args.port == 1234
+                    and args.model and args.reviewed_start.isdecimal()):
+                raise ValueError("Incomplete llmster review. Return to Agents and review the current model and listener.")
             source = args.source or input("Model server (lmstudio, llmster, windows-lmstudio or windows-llmster): ").strip()
             windows = source in managed_inference.WindowsVendorModel.SOURCES
             if not windows and source not in {"lmstudio", "llmster"}:
@@ -1925,7 +1941,8 @@ def main():
             if source == "lmstudio" and not digest:
                 digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()
             select_model(str(args.owner_state), args.environment, source, pid, port, digest,
-                         reconnect=args.operation == "model-reconnect", proposed_model=args.model)
+                         reconnect=args.operation == "model-reconnect", proposed_model=args.model,
+                         reviewed_start=args.reviewed_start)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:
             select_model(str(args.owner_state), args.environment, recover_writer=args.operation == "recover-writer")
         elif args.operation == "serve" and args.owner_state is None:

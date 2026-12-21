@@ -93,6 +93,10 @@ class VendorRouteTest(unittest.TestCase):
     def test_stale_process_rejected_before_authenticated_probe(self):
         with self.vendor("llmster") as fixture, closing(LinuxVendorModel(*fixture.authority)) as route:
             evidence = route.approval()
+            with patch.object(LinuxVendorModel, "probe") as probe:
+                with self.assertRaisesRegex(ValueError, "process changed"):
+                    LinuxVendorModel(*fixture.authority, expected_start="stale")
+                probe.assert_not_called()
             with closing(LinuxVendorModel.resume(os.getuid(), evidence, TOKEN)):
                 pass
             with patch.object(LinuxVendorModel, "probe") as probe:
