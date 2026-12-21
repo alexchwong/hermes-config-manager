@@ -546,6 +546,11 @@
       "Keep the terminal open until it finishes.</section>";
   }
 
+  function canReviewLlmster(listener) {
+    return listener?.loadedCount === undefined && (listener?.authentication === "required" ||
+      (listener?.authentication === "disabled" && !!listener.model));
+  }
+
   async function reviewModelChanges() {
     await backToLaunch();
     const current = detailCache[managedStatusRoute];
@@ -553,7 +558,7 @@
     if (!local || current.incident || local.paused || !current.modelReference ||
         current.environments.some(row => row.running) || installationPending(current)) return;
     const {listener} = await api("models");
-    if (!["disabled", "required"].includes(listener?.authentication) || listener.loadedCount !== undefined)
+    if (!canReviewLlmster(listener))
       return reviewSource({modelSource: "llmster"});
     await preview(local.modelConfigured ? "Reconnect model" : "Review model access", "managed", {
       operation: local.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
@@ -588,7 +593,7 @@
       const reconnect = previous.plan.operation === "model-reconnect";
       if (!!local.modelConfigured !== reconnect) return;
       const {listener} = await api("models");
-      if (!["independent", "managed"].includes(listener?.state) || listener.model !== previous.plan.model)
+      if (!["independent", "managed"].includes(listener?.state) || !canReviewLlmster(listener) || listener.model !== previous.plan.model)
         return reviewSource({modelSource: "llmster"});
       await preview(reconnect ? "Reconnect model" : "Review model access", "managed", {
         operation: previous.plan.operation, environment: "local", reference: current.modelReference,
@@ -1422,7 +1427,7 @@
       input.modelVendor = data.source;
     } else if (data.parts.units.llmsterListening) {
       const {listener} = await api("models");
-      if (!["disabled", "required"].includes(listener?.authentication) || listener.loadedCount !== undefined)
+      if (!canReviewLlmster(listener))
         return reviewSource({modelSource: "llmster"});
       input.modelVendor = "llmster";
       input.model = listener?.model;
@@ -2136,7 +2141,7 @@
     const protectedApi = listener?.authentication === "required";
     const disabled = listener?.authentication === "disabled";
     const configured = local?.modelConfigured;
-    const approved = (disabled || protectedApi) && configured && !!local.modelLocalOnly === disabled && local.modelSource === "llmster" && !local.reconnectRequired &&
+    const approved = canReviewLlmster(listener) && configured && !!local.modelLocalOnly === disabled && local.modelSource === "llmster" && !local.reconnectRequired &&
       local.actionReference && (!listener?.model || listener.model === local.model);
     const access = () => preview(configured ? "Reconnect model" : "Review model access", "managed", {
       operation: configured ? "model-reconnect" : "model-bind", environment: "local",
@@ -2152,8 +2157,13 @@
     } else if (!running) {
       note = state === "conflict" ? "Port 1234 is not restricted to the expected IPv4 loopback listener. Review the server binding." :
         "Unable to verify llmster. Check the listener on 127.0.0.1:1234 under this login, then check again.";
+    } else if (listener.loadedCount === 0) {
+      note = disabled ? "llmster is running with no model loaded." : "The local CLI reports no loaded model. Check the server before loading one.";
+      next = primary("Review model loading", () => show("model-loading"), "play");
     } else if (listener.loadedCount !== undefined) {
       note = "Found " + listener.loadedCount + " loaded instances. Load exactly one language model in llmster, then check again.";
+    } else if (disabled && !listener.model) {
+      note = "The two model APIs could not verify the same loaded language model. Check the model identifier and try again.";
     } else if (!protectedApi && !disabled) {
       note = "Cannot verify both model APIs. Load one language model, check authentication and try again.";
     } else if (!modelReference || !local) {
@@ -2177,7 +2187,7 @@
     }
     return '<div data-local-access>' + section(heading("Local Hermes access", note) +
       (running ? info(["Server", state === "managed" ? "Managed by HCM" : "Running independently"],
-        ["Address", "127.0.0.1:1234"], ["Loaded model", esc(listener.model || "Unverified")],
+        ["Address", "127.0.0.1:1234"], ["Loaded model", esc(listener.model || (listener.loadedCount === 0 && disabled ? "None" : "Unverified"))],
         ["Loaded context", listener.context ? tokenCount(listener.context) : "Unknown"],
         ["API authentication", disabled ? "Disabled · local-only access" : protectedApi ? "Dedicated token required" : "Unverified"]) : "") +
       (listener?.model && settings.source === modelSource() && settings.model !== listener.model ?
@@ -2213,6 +2223,18 @@
       .map(([id, [name, host, i, t]]) => item(id, name, host, i, t, id === selected ? "Selected" : ""))
       .join("");
     const left = list(rows) + footer(small(message));
+    if (local && mode === "model-loading") {
+      const command = savedSource && detailCache.models.loadCommand;
+      return [left, back("Back to source", () => show()) + heading("Review model loading",
+        "Keep llmster running. In a terminal under the same Linux login, run lms ps to check the loaded models.") +
+        (command ? info(["Saved model", esc(settings.model)], ["Saved context", tokenCount(settings.context)],
+          ["GPU offload", esc(settings.gpu === "max" ? "Maximum" : String(settings.gpu))]) +
+          desc("If no model is loaded, run this command to load the saved preset. Wait for loading to finish.") +
+          labelPath("Load saved model", command) :
+          desc("If no model is loaded, run lms ls to find the installed model key. Run lms load followed by that key.")) +
+        desc("If the model is already loaded, skip the load command. Check again to verify the running server.") +
+        actions(primary("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))];
+    }
     if (mode === "managed-generation") {
       const activeGeneration = managedLocal?.generation || {};
       const fields = generationFields.map(([id, label, min, max, step, help]) =>

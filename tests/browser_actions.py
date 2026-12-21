@@ -422,11 +422,12 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             local.clear()
             local.update(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")
             cloud.update(running=True, stopReference="e" * 64)
-            listener = dict(state="independent", authentication="disabled", model="reasoner", context=8192)
             events = []
 
+            preset = dict(source="wsl", model="qwen4-35b-a3b", context=262144, gpu="max")
             def local_source(route):
-                route.fulfill(json=dict(settings={"source": "unconfigured"}, message="", listener=listener,
+                route.fulfill(json=dict(settings=preset, message="", listener=listener,
+                                        loadCommand="lms load qwen4-35b-a3b --identifier qwen4-35b-a3b --context-length 262144 --gpu max --yes",
                                         managedLocal=local, modelReference="d" * 64,
                                         activeCloud=cloud["running"]))
 
@@ -454,6 +455,33 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.route("**/api/managed/desktop/stop", stop_cloud)
             p.route("**/api/managed/apply", approve_local)
             p.route("**/api/managed/desktop", launch_local)
+            cloud["running"] = False
+            listener = dict(state="independent", authentication="disabled", loadedCount=0)
+            p.reload()
+            click("Review model access")
+            access_panel = p.locator("[data-local-access]")
+            expect(access_panel).to_contain_text("no model loaded")
+            expect(access_panel).to_contain_text("Disabled")
+            expect(access_panel.get_by_role("button", name="Review model access")).to_have_count(0)
+            click("Review model loading")
+            expect(p.locator(".hc-detail")).to_contain_text("262,144 tokens")
+            expect(p.locator(".hc-detail samp")).to_contain_text("lms load qwen4-35b-a3b")
+            expect(p.get_by_role("button", name="Copy Load saved model")).to_be_visible()
+            listener = dict(state="independent", authentication="disabled", model="qwen4-35b-a3b", context=262144)
+            click("Check again")
+            expect(access_panel).to_contain_text("262,144 tokens")
+            expect(access_panel.get_by_role("button", name="Review model access")).to_be_enabled()
+            expect(access_panel.get_by_role("button", name="Review model loading")).to_have_count(0)
+            test("Review model access", "managed", operation="model-bind", environment="local",
+                 modelVendor="llmster", model="qwen4-35b-a3b")
+            listener.pop("model")
+            click("Check again")
+            expect(access_panel).to_contain_text("could not verify the same")
+            expect(access_panel.get_by_role("button", name="Review model access")).to_have_count(0)
+            assert not events
+            preset = {"source": "unconfigured"}
+            cloud["running"] = True
+            listener = dict(state="independent", authentication="disabled", model="reasoner", context=8192)
             p.reload()
             click("Review source")
             expect(p.locator(".hc-detail")).to_contain_text("Running independently")

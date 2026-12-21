@@ -68,10 +68,59 @@ class LocalLaunch(unittest.TestCase):
     def test_partial_auth_multiple_instances_and_process_change(self):
         self.request.side_effect = [models.ModelAuthenticationRequired, {}]
         self.inventory.return_value *= 2
-        self.assertEqual(self.observe(), {"state": "independent", "authentication": "unknown", "loadedCount": 2})
+        self.assertEqual(self.observe(), {"state": "independent", "authentication": "unknown"})
+        self.request.side_effect = models.ModelAuthenticationRequired
+        self.assertEqual(self.observe(), {"state": "independent", "authentication": "required", "loadedCount": 2})
         self.request.side_effect = ValueError
         self.listener.side_effect = [self.identity, ("123", self.identity[1], "11")]
         self.assertEqual(self.observe(), {"state": "unknown"})
+
+    def test_public_listener_wins_over_empty_missing_stale_and_matching_cli(self):
+        name = "qwen4-35b-a3b"
+        instance = {"id": name, "config": {"context_length": 262144}}
+        native = {"models": [{"type": "llm", "key": name, "loaded_instances": [instance]}]}
+        self.request.side_effect = lambda path: native if path.startswith("/api") else {"data": [{"id": name}]}
+        args = (self.home, "nonce", "model-bind", "a" * 64, "local")
+        matching = {"type": "llm", "identifier": name, "contextLength": 262144}
+        stale = {**matching, "identifier": "other", "contextLength": 4096}
+        with patch.object(managed_service, "CODE", Path(managed_service.__file__).parent.parent):
+            for rows in ([], None, [stale], [matching, stale], [matching]):
+                with self.subTest(rows=rows):
+                    self.inventory.side_effect = ValueError if rows is None else None
+                    self.inventory.return_value = rows
+                    status = self.observe()
+                    self.assertEqual(status["model"], name)
+                    self.assertEqual(status["context"], 262144)
+                    self.assertEqual(status["authentication"], "disabled")
+                    self.assertNotIn("loadedCount", status)
+                    plan = privilege.managed_plan(*args, model_vendor="llmster")
+                    self.assertEqual(plan["model"], name)
+                    self.assertIn(status["instanceHash"], plan["actions"][0])
+                    self.assertEqual(privilege.current_plan(self.home, plan), plan)
+        self.inventory.assert_not_called()
+        self.call.assert_not_called()
+
+    def test_public_listener_requires_one_verified_instance_even_with_matching_preset(self):
+        preset = {"source": "native", "model": "sample", "context": 262144, "gpu": "max"}
+        models.write_record(self.home / "model-source.json", preset)
+        instance = {"id": "sample", "config": {"context_length": 262144}}
+        row = {"type": "llm", "key": "sample", "loaded_instances": []}
+        exposed = {"data": [{"id": "sample"}]}
+        self.request.side_effect = lambda path: {"models": [row]} if path.startswith("/api") else exposed
+        detail = models.status(self.home, self.home)
+        self.assertEqual(detail["loadCommand"], "lms load sample --identifier sample --context-length 262144 --gpu max --yes")
+        for instances, count in (([], 0), ([instance, instance], 2), ([{}], None), ([{**instance, "id": "other"}], None)):
+            with self.subTest(instances=instances):
+                row["loaded_instances"] = instances
+                status = self.observe()
+                self.assertEqual(status["authentication"], "disabled")
+                self.assertEqual(status.get("loadedCount"), count)
+                self.assertNotIn("model", status)
+                self.assertNotIn("instanceHash", status)
+                with self.assertRaises(ValueError):
+                    privilege.managed_plan(self.home, "nonce", "model-bind", "a" * 64, "local",
+                                           model_vendor="llmster", model="sample")
+        self.call.assert_not_called()
 
     def test_review_binds_process_and_model_without_adopting_server(self):
         self.enterContext(patch.object(managed_service, "CODE", self.home))

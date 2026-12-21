@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import stat
 import subprocess
@@ -23,6 +24,7 @@ from hcm.agents import publish, vendor_environment, vendor_python
 from hcm.confinement import load_config, private_text
 from hcm.discovery import NoRedirect, query, safe_load
 from hcm.managed_inference import GENERATION, generation_settings
+from hcm.vendor_model import VendorModel
 from hcm.privilege import progress, write_record
 from hcm.services import USER_SYSTEMCTL, trusted_hermes
 from hcm.vendor import run_bounded, tool_path
@@ -321,6 +323,26 @@ def next_source(record, entry):
     return {**entry, **({"presets": presets} if presets else {})}
 
 
+def public_inventory_status(native, exposed):
+    """Describe the listener itself, even when lms ps sees a different daemon."""
+    if not isinstance(native, list) or not isinstance(exposed, list):
+        return {}
+    result = {"authentication": "disabled"}
+    if not all(isinstance(row, dict) and isinstance(row.get("loaded_instances"), list) for row in native):
+        return result
+    loaded = [instance for row in native for instance in row["loaded_instances"]]
+    if len(loaded) != 1:
+        return {**result, "loadedCount": len(loaded)}
+    try:
+        model, instance = VendorModel.loaded_instance(native, exposed, linux_llmster=True)
+    except (ValueError, RecursionError):
+        return result  # Both APIs answered but did not attest a usable language model.
+    if NATIVE_MODEL_KEY.fullmatch(model) and ".." not in model:
+        result.update(model=model, context=tokens(loaded[0]["config"].get("context_length")),
+                      instanceHash=hashlib.sha256(instance.encode()).hexdigest())
+    return result
+
+
 def listener_status(home, state):
     """Read-only hints for source review. Only protected approval authorizes inference."""
     unknown = {"state": "unknown"}
@@ -341,7 +363,6 @@ def listener_status(home, state):
         except (OSError, ValueError, RecursionError):
             pass
         # Never infer anonymous access from a single endpoint.
-        from hcm.vendor_model import VendorModel
         inventories = {}
         challenges = 0
         for path in ("/v1/models", "/api/v1/models"):
@@ -353,30 +374,23 @@ def listener_status(home, state):
                 continue
         if challenges == 2:
             result["authentication"] = "required"
-        try:
-            rows = cli_inventory(cli(home), "ps")
-            if len(rows) != 1:
-                result["loadedCount"] = len(rows)
-            else:
-                row = rows[0]
-                model = row.get("identifier")
-                if (row.get("type") == "llm" and isinstance(model, str)
-                        and NATIVE_MODEL_KEY.fullmatch(model) and ".." not in model):
-                    result.update(model=model, context=tokens(row.get("contextLength")))
-        except (OSError, ValueError, RecursionError):
-            pass
-        if len(inventories) == 2 and all(isinstance(item, dict) for item in inventories.values()):
+            # Both APIs are locked. CLI details are hints for the private token review only.
+            try:
+                rows = cli_inventory(cli(home), "ps")
+                if len(rows) != 1:
+                    result["loadedCount"] = len(rows)
+                else:
+                    row = rows[0]
+                    model = row.get("identifier")
+                    if (row.get("type") == "llm" and isinstance(model, str)
+                            and NATIVE_MODEL_KEY.fullmatch(model) and ".." not in model):
+                        result.update(model=model, context=tokens(row.get("contextLength")))
+            except (OSError, ValueError, RecursionError):
+                pass
+        elif len(inventories) == 2 and all(isinstance(item, dict) for item in inventories.values()):
             native = inventories["/api/v1/models"].get("models")
             exposed = inventories["/v1/models"].get("data")
-            if "loadedCount" not in result:
-                try:
-                    model, instance = VendorModel.loaded_instance(native, exposed, linux_llmster=True)
-                except (ValueError, RecursionError):
-                    pass
-                else:
-                    if NATIVE_MODEL_KEY.fullmatch(model) and ".." not in model and result.get("model", model) == model:
-                        result.update(authentication="disabled", model=model,
-                                      instanceHash=hashlib.sha256(instance.encode()).hexdigest())
+            result.update(public_inventory_status(native, exposed))
         return result if listener_identity(home) == identity else unknown
     except (OSError, ValueError):
         return unknown
@@ -397,6 +411,9 @@ def status(state, home=None):
     result = {"settings": entry, "presets": record.get("presets", {})}
     if home is not None:
         result["listener"] = listener_status(home, state)
+        if (result["listener"].get("loadedCount") == 0 and entry["source"] in LINUX
+                and all(key in entry for key in ("model", "context", "gpu"))):
+            result["loadCommand"] = shlex.join(load_command("lms", entry))
     if entry["source"] in WINDOWS:
         message = "Use the paired Windows helper to verify this model through Local Hermes."
     elif entry["source"] in LINUX:
