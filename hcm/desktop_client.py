@@ -280,7 +280,7 @@ def display_problem(state, wsl):
 
 
 @contextmanager
-def private_display(directory):
+def private_display(directory, role):
     env = dict(os.environ)
     state = display_state(env)
     if state == "wayland":
@@ -297,7 +297,8 @@ def private_display(directory):
                     "MIT-MAGIC-COOKIE-1", secrets.token_hex(16)], check=True, timeout=10)
     if os.path.lexists(path):
         raise ValueError("Could not allocate a private X11 display. Start Desktop again.")
-    with subprocess.Popen([XEPHYR, ":" + display, "-screen", "1152x768", "-nolisten", "tcp", "-auth", str(auth)],
+    with subprocess.Popen([XEPHYR, ":" + display, "-title", "HCM " + role.title(),
+                           "-screen", "1152x768", "-nolisten", "tcp", "-auth", str(auth)],
                           env=env, stdin=subprocess.DEVNULL) as nested:
         try:
             for _ in range(100):
@@ -448,7 +449,7 @@ def launch(state, role, application, release=None, action=None):
             extracted = directory / "unpack"
             extracted.mkdir(mode=0o700)
             bundle = unpack(executable, extracted)
-            with private_display(directory) as display:
+            with private_display(directory, role) as display:
                 return launch_confined(state, role, bundle, directory, action, environment=display)
 
 

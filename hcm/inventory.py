@@ -406,6 +406,7 @@ def scan(home, state, platform):
             for k in (models.SERVICE, models.WATCHDOG, models.TIMER)
             if user.get(k, {}).get("path")
         ],
+        llmsterListening=models.listener_identity(home) is not None,
         runtime=user.get(models.SERVICE, {}).get("state"),
         timer=user.get(models.TIMER, {}).get("state"),
     )

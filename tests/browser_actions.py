@@ -384,7 +384,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 expect(p.get_by_role("heading", name="On-device model", exact=True)).to_be_visible()
                 click("Continue to launch")
                 expect(p.get_by_role("heading", name="Launch Hermes", exact=True)).to_be_visible()
-                expect(p.get_by_role("button", name="Launch Local Hermes", exact=True)).to_be_disabled()
+                expect(p.get_by_role("button", name="Review source", exact=True)).to_be_enabled()
                 expect(p.get_by_role("button", name="Launch Cloud Hermes", exact=True)).to_be_enabled()
                 assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -417,6 +417,60 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Check Cloud endpoint")
                 expect(p.get_by_text("Cloud endpoint unreachable.", exact=False)).to_be_visible()
                 assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            # An independently started llmster needs no saved preset or service activation.
+            local.clear()
+            local.update(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")
+            cloud.update(running=True, stopReference="e" * 64)
+            listener = dict(state="independent", authentication="disabled", model="reasoner", context=8192)
+            events = []
+
+            def local_source(route):
+                route.fulfill(json=dict(settings={"source": "unconfigured"}, message="", listener=listener,
+                                        managedLocal=local, modelReference="d" * 64,
+                                        activeCloud=cloud["running"]))
+
+            def stop_cloud(route):
+                assert route.request.post_data_json == {"environment": "cloud", "reference": "e" * 64}
+                events.append("stop")
+                cloud["running"] = False
+                route.fulfill(json={"status": "stopped"})
+
+            def approve_local(route):
+                assert route.request.post_data_json["code"] == "x"
+                assert actions[-1] == ("managed", {"operation": "model-bind", "environment": "local",
+                                                  "reference": "d" * 64, "modelVendor": "llmster", "model": "reasoner"})
+                events.append("approve")
+                local.update(modelConfigured=True, modelSource="llmster", model="reasoner", actionReference="f" * 64)
+                local.pop("launchReason")
+                route.fulfill(json={"status": "verified", "message": "Approved"})
+
+            def launch_local(route):
+                assert route.request.post_data_json == {"environment": "local", "actionReference": "f" * 64}
+                events.append("launch")
+                route.fulfill(json={"status": "launching"})
+
+            p.route("**/api/models", local_source)
+            p.route("**/api/managed/desktop/stop", stop_cloud)
+            p.route("**/api/managed/apply", approve_local)
+            p.route("**/api/managed/desktop", launch_local)
+            p.reload()
+            click("Review source")
+            expect(p.locator(".hc-detail")).to_contain_text("Running independently")
+            expect(p.locator(".hc-detail")).to_contain_text("Set up authentication")
+            expect(p.get_by_text("Start source", exact=True)).to_have_count(0)
+            expect(p.get_by_text("Review stopping Cloud", exact=True)).to_have_count(0)
+            listener["authentication"] = "required"
+            click("Check again")
+            click("Review stopping Cloud")
+            click("Cancel")
+            assert not events
+            click("Review stopping Cloud")
+            click("Confirm stop")
+            click("Review model access")
+            click("Confirm")
+            click("Launch Local Hermes")
+            expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
+            assert events == ["stop", "approve", "launch"]
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:

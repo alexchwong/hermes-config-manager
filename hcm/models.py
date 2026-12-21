@@ -268,7 +268,7 @@ def verify(entry):
     if entry["model"] not in observed_models():
         raise ValueError("The selected model was not listed by the loopback endpoint. Load the selected model or choose one from the refreshed list.")
     result = request("/v1/chat/completions", {
-        "model": entry["model"], "max_tokens": 8,
+        "model": entry["model"],
         "messages": [{"role": "user", "content": "Reply with exactly OK"}],
     }, timeout=50)
     try:
@@ -321,24 +321,78 @@ def next_source(record, entry):
     return {**entry, **({"presets": presets} if presets else {})}
 
 
-def status(state):
+def listener_status(home, state):
+    """Read-only hints for source review. Only protected approval authorizes inference."""
+    unknown = {"state": "unknown"}
+    try:
+        addresses = binding()
+        if not addresses:
+            return {"state": "stopped"}
+        if addresses != ["127.0.0.1:1234"]:
+            return {"state": "conflict"}
+        identity = listener_identity(home)
+        if not identity:
+            return unknown
+        result = {"state": "independent", "authentication": "unknown"}
+        try:
+            marker = json.loads(private_text(state / "model-daemon.json", 8192))
+            if marker == {"pid": int(identity[0]), "startTime": identity[2]} and daemon_identity(cli(home)) == marker:
+                result["state"] = "managed"
+        except (OSError, ValueError, RecursionError):
+            pass
+        # Both APIs must refuse anonymous access. Never send a token from here.
+        challenges = 0
+        for path in ("/v1/models", "/api/v1/models"):
+            try:
+                request(path)
+            except ModelAuthenticationRequired:
+                challenges += 1
+            except (ValueError, RecursionError):
+                continue
+            else:
+                result["authentication"] = "disabled"
+                break
+        if challenges == 2:
+            result["authentication"] = "required"
+        try:
+            rows = cli_inventory(cli(home), "ps")
+            if len(rows) != 1:
+                result["loadedCount"] = len(rows)
+            else:
+                row = rows[0]
+                model = row.get("identifier")
+                if (row.get("type") == "llm" and isinstance(model, str)
+                        and NATIVE_MODEL_KEY.fullmatch(model) and ".." not in model):
+                    result.update(model=model, context=tokens(row.get("contextLength")))
+        except (OSError, ValueError, RecursionError):
+            pass
+        return result if listener_identity(home) == identity else unknown
+    except (OSError, ValueError):
+        return unknown
+
+
+def check_start_port(home):
+    if not binding():
+        return
+    if listener_identity(home):
+        raise ValueError("llmster is already running. Choose Review source in Agents to use it without restarting.")
+    raise ValueError("Cannot verify the listener on port 1234. Check ss -ltnp 'sport = :1234' and review the source before starting.")
+
+
+def status(state, home=None):
     record = source_record(state)
     entry = {key: value for key, value in record.items() if key != "presets"}
     message = "Not configured."
-    authentication_required = False
+    result = {"settings": entry, "presets": record.get("presets", {})}
+    if home is not None:
+        result["listener"] = listener_status(home, state)
     if entry["source"] in WINDOWS:
         message = "Use the paired Windows helper to verify this model through Local Hermes."
-    elif entry["source"] != "unconfigured":
-        try:
-            listed = observed_models()
-            message = "Responding. Selected model listed." if entry["model"] in listed else "Responding. Selected model absent."
-        except ModelAuthenticationRequired as error:
-            message = str(error)
-            authentication_required = True
-        except ValueError as error:
-            message = str(error)
-    return {"settings": entry, "presets": record.get("presets", {}), "message": message,
-            **({"authenticationRequired": True} if authentication_required else {})}
+    elif entry["source"] in LINUX:
+        message = "Saved settings are separate from the running model."
+    elif result.get("listener", {}).get("state") in {"managed", "independent"}:
+        message = "A running server can be approved without saving a preset."
+    return {**result, "message": message}
 
 
 def binding():
@@ -809,11 +863,16 @@ def preview(home, state, platform, data):
     if action in ("start", "stop"):
         if active["source"] not in LINUX:
             raise ValueError("Manage the Windows source through the Windows helper and vendor controls.")
+        if action == "start":
+            if binding():
+                observed = listener_status(home, state)
+                if observed.get("model") == active["model"]:
+                    return {"action": "start", "entry": active, "alreadyRunning": True,
+                            "effect": "llmster is already running with the selected model. No service changes are needed. Choose Review source in Agents for Local access."}
+                check_start_port(home)
         binary = cli(home)
         if action == "start" and query(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", home.owner()]) != "yes":
             raise ValueError("Enable user linger before starting the managed Linux model source.")
-        if action == "start" and binding():
-            raise ValueError("Port 1234 already has a listener. Stop its owner before starting this source.")
         if action == "start" and query(["/usr/bin/systemctl", "show", "-p", "ActiveState", "--value", "lmstudio.service"]) == "active":
             raise ValueError("An existing system llmster service is active. Migrate it before using this source.")
         if any(not unit_path(home, name).is_file() for name in unit_files(state)):
@@ -1078,6 +1137,9 @@ def apply(home, state, platform, plan, record):
         else:
             if preview(home, state, platform, {"action": plan["action"]}) != plan:
                 raise ValueError("The model service changed after preview. Refresh Models and review a new plan using the current selection.")
+            if plan.get("alreadyRunning"):
+                result.update(status="verified", message=plan["effect"])
+                return
             try:
                 for argv in plan["argv"]:
                     call(argv, timeout=165)
@@ -1120,8 +1182,7 @@ def worker(home, state, action):
         raise ValueError("No Linux model source is selected. Select and configure a Linux source in Models.")
     binary = cli(home)
     if action == "start":
-        if binding():
-            raise ValueError("Port 1234 is already in use. Run ss -ltnp 'sport = :1234' in Ubuntu. Identify the listener before stopping a conflicting server through its own controls.")
+        check_start_port(home)
         # Qualify the daemon state before taking ownership. A responding model
         # daemon cannot be adopted by invoking its global stop command.
         if daemon_identity(binary) is not None:
@@ -1162,6 +1223,12 @@ def worker(home, state, action):
         failures = 0 if healthy else previous + 1
         write_record(counter, {"failures": 0 if failures >= 3 else failures})
         if failures >= 3:
+            if binding():
+                try:
+                    if not owned_listener(home, state, binary):
+                        return
+                except (OSError, ValueError):
+                    return
             call([*USER_SYSTEMCTL, "--no-block", "restart", SERVICE])
 
 

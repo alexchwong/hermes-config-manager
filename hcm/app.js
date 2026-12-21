@@ -925,6 +925,7 @@
     else if (id === "units") {
       const stop = p.runtime === "active" || p.timer === "active";
       main =
+        p.llmsterListening && !stop ? primary("Review source", () => reviewSource({modelSource: "llmster"}), "sliders") :
         data.source === modelSource()
           ? reviewBtn(
               stop ? "Stop service" : "Start service",
@@ -1256,6 +1257,33 @@
   let switchReview = null;
   let stopReview = null;
 
+  async function reviewSource(record = {}) {
+    delete detailCache.models;
+    const source = record.modelSource === "lmstudio" ? "native-lmstudio" :
+      record.modelSource === "llmster" ? modelSource() : record.modelSource || data.source;
+    await move(2, 0, source && source !== "unconfigured" ? source : modelSource());
+    view.querySelector("[data-local-access] button")?.focus();
+  }
+
+  async function backToLaunch() {
+    delete detailCache[managedStatusRoute];
+    setupStep = "";
+    await move(1);
+  }
+
+  async function reviewCloudStop() {
+    await backToLaunch();
+    const evidence = detailCache[managedStatusRoute];
+    const cloud = evidence?.environments?.find(row => row.environment === "cloud");
+    if (!cloud?.running) return reviewSource({modelSource: "llmster"});
+    if (!cloud.stopReference || cloud.paused || evidence.incident) return move(1, 0, "cloud");
+    opened = true;
+    focus = "cloud";
+    stopReview = {role: "cloud", reference: cloud.stopReference, forLocal: true};
+    render();
+    view.querySelector(".hc-detail button")?.focus();
+  }
+
   function reconnectVendor(record) {
     // Preserve the vendor choice only. The terminal must establish fresh process and model evidence.
     return ["lmstudio", "windows-lmstudio", "windows-llmster"].includes(record?.modelSource)
@@ -1510,9 +1538,7 @@
     const cards = Object.entries(names).map(([role, name]) => {
       const record = evidence.environments?.find(item => item.environment === role) || {};
       const local = role === "local";
-      const ready = !evidence.incident && !!record.actionReference;
-      const needsApproval = local && !ready && !active && !record.paused && !record.modelConfigured &&
-        !evidence.incident && !evidence.modelEnvironment && !!evidence.modelReference && !record.launchReason?.includes("migration");
+      const ready = !evidence.incident && !!record.actionReference && !record.reconnectRequired;
       const reconnect = local && record.reconnectRequired && !active && !!evidence.modelReference;
       const starting = desktopLaunches.has(role);
       const disconnected = desktopProblem?.role === role && record.running && !record.desktopConnected;
@@ -1520,7 +1546,9 @@
       const providerRepair = record.providerReference && ["blocked", "invalid"].includes(record.providerState);
       const recover = record.paused && record.pausedWriterReference;
       const incident = !!evidence.incident;
-      const label = starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
+      const sourceReview = local && !ready && !record.running && !record.paused && !incident &&
+        !reconnect && !record.launchReason?.includes("migration");
+      const label = sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
         record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? "Reconnect Local Hermes" : record.desktopConnected ? "Show session" :
           disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
       const state = evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
@@ -1537,16 +1565,18 @@
           render();
         }, "scan", "hc-link") : "";
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
-      const activate = incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
+      const activate = sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
       }) : providerRepair ? configure : () => record.desktopConnected
         ? toast(name + " is already open. Switch to its Desktop window.")
-        : needsApproval || reconnect ? reviewLocalLaunch(evidence, reconnect) : finishSetupLaunch(role, record);
-      const enabled = incident || recover || (!record.paused && (providerRepair || reconnect || ready || record.desktopConnected || needsApproval));
+        : reconnect ? reviewLocalLaunch(evidence, true) : finishSetupLaunch(role, record);
+      const enabled = sourceReview || incident || recover || (!record.paused && (providerRepair || reconnect || ready || record.desktopConnected));
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
         split(`<div class="hc-row">${symbol(local ? "lock" : "cloud", local ? "accent" : "blue")}<h2>${name}</h2></div>`,
           status(state, ready ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
+        (local && active?.environment === "cloud" && (!record.modelConfigured || record.reconnectRequired)
+          ? msg("Cloud is running. Prepare the source first, then review stopping Cloud before approving Local access.") : "") +
         (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
         (providerRepair ? msg(record.providerState === "blocked"
           ? "Cloud launch blocked. Replace LM Studio or llmster in Hermes, then check again."
@@ -1561,7 +1591,8 @@
           "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && enabled ? "" : "disabled")) +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
-          local ? btn("Model settings", go(2), "sliders", "hc-link") : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
+          local ? (sourceReview ? btn("Check again", scan, "scan", "hc-link") :
+            btn("Review source", () => reviewSource(record), "sliders", "hc-link")) : providerRepair ? btn("Check again", scan, "scan", "hc-link") : provider) +
         checkEndpoint +
         (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", async () => {
           await move(1, 3, "cloud");
@@ -1623,8 +1654,10 @@
     const reviewAction = stopReview?.restart ? "Restart" : "Stop";
     const stopping = stopReview ? section(heading(reviewAction + " " + names[stopReview.role],
       "Active Hermes work will stop and Desktop will disconnect. Files and model settings are kept.") +
+      (stopReview.forLocal ? desc("Return to Local model approval after stopping Cloud. Active workers: " +
+        (record?.activeWorkers ?? "unknown")) : "") +
       actions(primary("Confirm " + reviewAction.toLowerCase(), async () => {
-        const { role, reference, restart } = stopReview;
+        const { role, reference, restart, forLocal } = stopReview;
         stopReview = null;
         let outcome = await api("managed/desktop/" + (restart ? "restart" : "stop"), { environment: role, reference });
         const deadline = Date.now() + 185000;
@@ -1636,8 +1669,20 @@
           toast(outcome.message || "Restart is still being verified. Check Agents before retrying.");
         }
         delete detailCache[sectionRoute()];
+        if (forLocal) {
+          await reviewSource({modelSource: "llmster"});
+          if (detailCache.models?.activeCloud) {
+            result = {status: "failed", message: outcome.message || "Cloud stop is unverified. Check again before approval."};
+            render();
+          }
+          return;
+        }
         await move(1, 0, role);
-      }, "stop"), btn("Cancel", () => { stopReview = null; render(); }))) : "";
+      }, "stop"), btn("Cancel", () => {
+        if (stopReview.forLocal) return reviewSource({modelSource: "llmster"});
+        stopReview = null;
+        render();
+      }))) : "";
     const sessionPanel =
         (record ? section(info(
           ["Gateway", record.paused ? "Paused" : record.gatewayReady ? "Verified" : record.running === false ? "Stopped" : "Unverified"],
@@ -1852,7 +1897,8 @@
     } catch (e) {
       cache.catalog = { models: [], controls: {}, message: e.message };
     }
-    cache.key = previous || cache.catalog.models[0]?.key || "";
+    cache.key = previous || cache.catalog.models.find(model => model.instances === 1)?.key ||
+      cache.catalog.models[0]?.key || "";
     show("configure");
     if (refresh && cache.key === previous) {
       restoreFields(draft);
@@ -1872,7 +1918,8 @@
     const gpuPercent = (gpu) => gpu === "off" ? 0 : gpu === "max" ? 100 : Math.round(gpu * 10000) / 100;
     const gpu = saved ? gpuPercent(saved.gpu) : Number(model?.gpu?.split("%")[0]) || 0;
     const controls = catalog.controls || {};
-    const reload = settings.source === "native" && key === settings.model && data.parts.units.runtime === "active";
+    const reload = detailCache.models.listener?.state !== "independent" &&
+      settings.source === "native" && key === settings.model && data.parts.units.runtime === "active";
     const generation = controls.generation ? generationFields.map(([id, label, min, max, step, help]) =>
       generationControl(label, id, saved?.generation?.[id], min, max, step, help)) : [];
     const reset = () => {
@@ -1933,8 +1980,66 @@
       );
   }
 
+  function llmsterAccess({listener, managedLocal: local, modelReference, activeCloud, incident, settings}) {
+    const state = listener?.state;
+    const running = state === "independent" || state === "managed";
+    const protectedApi = listener?.authentication === "required";
+    const disabled = listener?.authentication === "disabled";
+    const configured = local?.modelConfigured;
+    const approved = !disabled && configured && local.modelSource === "llmster" && !local.reconnectRequired &&
+      local.actionReference && (!listener?.model || listener.model === local.model);
+    const access = () => preview(configured ? "Reconnect model" : "Review model access", "managed", {
+      operation: configured ? "model-reconnect" : "model-bind", environment: "local",
+      reference: modelReference, modelVendor: "llmster", model: listener.model,
+    }, backToLaunch);
+    let next = "";
+    let note = "";
+    if (incident || local?.paused) {
+      note = "Resolve the protection or recovery requirement in Agents first.";
+      next = primary("Review recovery", backToLaunch, "shield");
+    } else if (state === "stopped") {
+      note = "Start llmster and load one model. Use your own server controls or configure a managed source below.";
+    } else if (!running) {
+      note = state === "conflict" ? "Port 1234 is not restricted to the expected IPv4 loopback listener. Review the server binding." :
+        "Unable to verify llmster. Check the listener on 127.0.0.1:1234 under this login, then check again.";
+    } else if (disabled) {
+      note = "Set up authentication. The server allows anonymous access to a model API.";
+    } else if (listener.loadedCount !== undefined) {
+      note = "Found " + listener.loadedCount + " loaded instances. Load exactly one language model in llmster, then check again.";
+    } else if (!modelReference || !local) {
+      note = "Protected access is unavailable. Check the installation and service in Agents.";
+      next = primary("Review setup", backToLaunch, "shield");
+    } else if (approved) {
+      note = "Local uses the protected route. Cloud has no access.";
+      next = primary(local.switchReference ? "Review switch to Local" : local.running ? "Open Local Hermes" : "Launch Local Hermes",
+        async () => {
+          await backToLaunch();
+          const fresh = detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "local");
+          if (data.managedDesktop && !installationPending(detailCache[managedStatusRoute]) && fresh?.actionReference && !fresh.reconnectRequired && fresh.model === local.model &&
+              fresh.modelSource === "llmster" && !fresh.desktopConnected) finishSetupLaunch("local", fresh);
+        }, "play");
+    } else if (activeCloud && !protectedApi) {
+      note = "Check API authentication before stopping Cloud. Confirm that both model APIs require a dedicated token.";
+    } else if (activeCloud) {
+      note = "Cloud must stop before Local model approval. Review the impact before confirming.";
+      next = primary("Review stopping Cloud", reviewCloudStop, "shield");
+    } else {
+      note = "Approve the loaded model for the Local default agent only. The private terminal verifies both APIs and the exact loaded instance.";
+      next = primary(configured ? "Reconnect model" : "Review model access", access, "shield");
+    }
+    return '<div data-local-access>' + section(heading("Local Hermes access", note) +
+      (running ? info(["Server", state === "managed" ? "Managed by HCM" : "Running independently"],
+        ["Address", "127.0.0.1:1234"], ["Loaded model", esc(listener.model || "Unverified")],
+        ["Loaded context", listener.context ? tokenCount(listener.context) : "Unknown"],
+        ["API authentication", disabled ? "Setup required" : protectedApi ? "Dedicated token required" : "Unverified"]) : "") +
+      (listener?.model && settings.source === modelSource() && settings.model !== listener.model ?
+        msg("The loaded model differs from the preset. Approval uses the loaded model. To use the preset, load it first and check again.") : "") +
+      (!protectedApi && running ? desc("If authentication is off, stop llmster using its own controls. In LM Studio under the same login, enable API authentication in Model Server settings and create a dedicated token. Quit LM Studio, restart llmster and load one model. Enter the token only in the private terminal.") : "") +
+      actions(next, btn("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))) + "</div>";
+  }
+
   function inference() {
-    const { settings, message, managedLocal, modelReference, authenticationRequired } = detailCache.models;
+    const { settings, message, managedLocal, modelReference, listener } = detailCache.models;
     const sources = {
       [modelSource()]: ["llmster", data.wsl ? "Ubuntu on WSL2" : "Local Linux", "server", "accent"],
       ...(data.wsl
@@ -1949,7 +2054,8 @@
         Object.hasOwn(sources, settings.source) ? settings.source : modelSource();
     const nativeStudio = focus === "native-lmstudio";
     const windowsModel = focus.startsWith("windows-");
-    const selected = !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" : settings.source;
+    const selected = managedLocal?.modelSource === "llmster" ? modelSource() :
+      !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" : settings.source;
     const active = focus === selected,
       savedSource = focus === settings.source,
       local = focus === modelSource();
@@ -1961,10 +2067,8 @@
     const left = list(rows) + footer(small(message));
     if (mode === "managed-generation") {
       const activeGeneration = managedLocal?.generation || {};
-      const presets = detailCache.models.presets || {};
-      const savedGeneration = (settings.model === managedLocal?.model ? settings.generation : presets[managedLocal?.model]?.generation) || {};
       const fields = generationFields.map(([id, label, min, max, step, help]) =>
-        generationControl(label, id, activeGeneration[id] ?? savedGeneration[id], min, max, step, help));
+        generationControl(label, id, activeGeneration[id], min, max, step, help));
       return [left, back("Inference", () => show()) +
         formHead("Configure and Test Local Hermes", "Blank generation fields use the model defaults.") +
         info(["Loaded model", esc(managedLocal?.model || "Unknown")],
@@ -2015,13 +2119,13 @@
         left,
         formHead("Configure " + name, "Use the exact model key from lms ls. Save before starting the source.") +
           stack(
-            field("Model key", "model", active ? settings.model : ""),
-            contextControl(active ? settings.context : 2048),
-            select("GPU offload", "gpu", ["off", "max"], active ? settings.gpu : "off"),
+            field("Model key", "model", savedSource ? settings.model : (local && listener?.model) || ""),
+            contextControl(savedSource ? settings.context : local && listener?.context || 2048),
+            select("GPU offload", "gpu", ["off", "max"], savedSource ? settings.gpu : "off"),
             formEnd("Review source", () => configure("configure")),
           ),
       ];
-    const sourceButton = local && installEligibility(component) === "install"
+    const sourceButton = local && !["managed", "independent"].includes(listener?.state) && installEligibility(component) === "install"
       ? primary("Review llmster installation", () => install(component), "download")
       : nativeStudio ? (modelReference ? reviewBtn("Review Local model access", "managed", {
       operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
@@ -2029,7 +2133,9 @@
     }, "shield") : btn("Open Agents", go(1), "people")) : primary(focus === settings.source ? "Edit settings" : "Configure",
       () => focus === "native" ? detectModels() : show("configure"), "sliders");
     let right = heading(name, host);
-    const running = data.parts.units.runtime === "active" || data.parts.units.timer === "active";
+    const running = listener ? listener.state === "managed" :
+      data.parts.units.runtime === "active" || data.parts.units.timer === "active";
+    if (local) right += llmsterAccess(detailCache.models);
     right +=
       actions(sourceButton, btn("Component", go(0, 0, component), "box")) +
       section(
@@ -2046,19 +2152,7 @@
           ...(local && !data.parts.units.scopes ? [["Service", status(runtime(data.parts.units))]] : []),
         ),
       );
-    if (local) {
-      const authInstructions = desc("In LM Studio under the same Linux login, enable API authentication in Model Server settings and create a dedicated token. Quit LM Studio before starting llmster. Enter the token only in the private Local access terminal.");
-      right += (authenticationRequired && savedSource
-        ? section(heading("Authentication required", "The model API responded. The loaded model still requires verification.") +
-          info(["Address", "127.0.0.1 · 1234"], ["API access", "Dedicated token required"]) +
-          actions(modelReference ? reviewBtn("Review Local access", "managed", {
-            operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
-            reference: modelReference,
-          }, "shield") : btn("Open Agents", go(1), "people"), btn("Check again", scan, "scan")) +
-          fold("Setup instructions", authInstructions))
-        : fold("API authentication", authInstructions)) +
-        fold("Processes and service units", inferenceObservations());
-    }
+    if (local) right += fold("Processes and service units", inferenceObservations());
     if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (windowsModel) {
       const paired = managedLocal?.modelReady && managedLocal.modelSource === focus;
@@ -2073,9 +2167,9 @@
         btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));
     }
     if (managedLocal?.modelConfigured) {
-      right += section(heading("Managed Local default agent", "Generation settings apply to this agent. Model presets are saved separately.") +
+      right += section(heading("Managed Local default agent", "Blank overrides inherit model defaults. The agent test is optional and uses the protected route.") +
         info(["Loaded model", esc(managedLocal.model || "Unknown")],
-          ["Local route", managedLocal.modelReady ? "Verified" : "Review required"],
+          ["Local route", managedLocal.modelReady ? "Verified" : managedLocal.reconnectRequired ? "Reconnect required" : "Configured"],
           ["Applied overrides", esc(Object.entries(managedLocal.generation || {}).map(([key, value]) =>
             key + " " + value).join(", ") || "Model defaults")]) +
         actions(btn("Configure and Test", () => show("managed-generation"), "sliders"),
@@ -2091,20 +2185,18 @@
           }, "bolt")] : [])));
     }
     if (savedSource && local) {
-      right += options(
-          run(
-              running ? "Stop source" : "Start source",
-              "models",
-              { action: running ? "stop" : "start" },
-              running ? "stop" : "play",
-            ),
-        run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt to the model endpoint"),
-      );
-      if (!running && !["active", "inactive"].includes(data.parts.units.runtime))
+      const canStart = !listener || listener.state === "stopped";
+      if (running || canStart) right += options(run(running ? "Stop source" : "Start source",
+        "models", { action: running ? "stop" : "start" }, running ? "stop" : "play"));
+      right += section(heading("Optional diagnostics", "Generation results do not determine launch eligibility.") +
+        (listener?.authentication === "required" ? desc("Use Test Local default agent after approval to test authenticated generation.") :
+          listener && listener.model !== settings.model ? desc("Check the loaded model before testing this preset.") :
+          options(run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt using server defaults"))));
+      if (!running && canStart && !["active", "inactive"].includes(data.parts.units.runtime))
         right += actions(
           btn("Stop managed services", () => preview("Stop source", "models", { action: "stop" }), "stop"),
         );
-    } else if (local) right += desc("Save this source to enable its generation test.");
+    } else if (local) right += desc("The Local agent test is optional. No managed preset is needed for an independently running server.");
     return [left, right];
   }
 

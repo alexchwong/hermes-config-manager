@@ -367,7 +367,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     from hcm.vendor_model import WindowsVendorModel
 
     if model_vendor is not None and (not isinstance(model_vendor, str)
-            or model_vendor not in {"lmstudio", *WindowsVendorModel.SOURCES}
+            or model_vendor not in {"llmster", "lmstudio", *WindowsVendorModel.SOURCES}
             or operation not in {"model-bind", "model-reconnect"}):
         raise ValueError("Choose a supported Local model server before reviewing the connection.")
 
@@ -428,7 +428,19 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
         observed = []
-        if model_vendor:
+        if model_vendor == "llmster":
+            from hcm import models
+
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            listener = models.listener_identity(home)
+            if not listener:
+                raise ValueError("The llmster listener changed. Choose Review source and check the server again.")
+            pid, _, started = listener
+            action.extend(("--source", "llmster", "--pid", pid, "--port", "1234"))
+            observed.extend([f"llmster on 127.0.0.1:1234, PID {pid}, process start {started}.",
+                             f"Local default model: {model or 'Enter the loaded model ID in the terminal'}.",
+                             "Use the protected Local route without restarting llmster. Cloud receives no access."])
+        elif model_vendor:
             action.extend(("--source", model_vendor))
         elif connect:
             from hcm import models

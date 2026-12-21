@@ -237,13 +237,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(409, {"error": "The backup inventory could not be read. Check access to the backup directory and review unfinished maintenance before deleting backups."})
         elif self.path == "/api/models":
             try:
-                result = models.status(self.server.workspace.state)
+                result = models.status(self.server.workspace.state, self.server.workspace.home)
                 try:
                     with self.server.file_client.request("GET", "/status?store=safe&path=", self.server.token) as response:
                         status = json.load(response) if response.status == 200 else {}
                     result["managedLocal"] = next((item for item in status.get("environments", [])
                                                    if item["environment"] == "local"), None)
                     result["modelReference"] = status.get("modelReference")
+                    result["activeCloud"] = any(item["environment"] == "cloud" and item.get("running")
+                                                for item in status.get("environments", []))
+                    result["incident"] = bool(status.get("incident"))
                 except (OSError, HTTPException, ValueError):
                     pass
                 self.reply(200, result)

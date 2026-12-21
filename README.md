@@ -104,6 +104,10 @@ Use **Review Desktop installation** to inspect the official build. HCM checks th
 
 Use **Launch Local Hermes** or **Launch Cloud Hermes** in Agents. Review a switch before the active gateway stops. A gateway remains authorised when HCM closes. `--desktop local` and `--desktop cloud` can reopen Desktop for an active gateway. The client connects with a fresh role-specific ticket and runs in a private Linux environment. The Linux client can run under WSLg.
 
+To use an already running Linux llmster, choose **Agents → Local Hermes → Review source**. Check the loaded model and context. HCM leaves independent servers under your control. You can approve one loaded language model without saving a preset or starting a second server. If Cloud is running, prepare the model first, then choose **Review stopping Cloud** and confirm only when its work can stop. Choose **Review model access**, verify the process and model in the private terminal, then **Launch Local Hermes**. A previously approved route can use the reviewed switch.
+
+**Test generation** and **Test Local default agent** are optional. The standalone test uses server generation defaults. For authenticated inference, use the Local default agent test through the approved route. Private X11 windows show **HCM Local** or **HCM Cloud** in the outer title. On Wayland and WSLg, check the connected environment in Agents.
+
 For authenticated llmster on Linux, enable API authentication and create a dedicated token from LM Studio’s Model Server settings under the same Linux login. Quit LM Studio before starting llmster. Enter the token in HCM’s private Local launch terminal so it can verify the server and loaded model.
 
 Cloud can open without a provider. **Configure provider** opens Hermes’s model picker in the private Cloud home. The setup terminal has no network access. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
