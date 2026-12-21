@@ -86,7 +86,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 return route.fulfill(json={"reference": "c" * 64, "modelReference": "9" * 64, "migrationImage": "synthetic",
                                            "backups": [{"backup": "f" * 32, "reference": "1" * 64, "created": 123456}],
                                            "environments": [
-                    {"environment": role, "profiles": ["default", "research"], "dispatch": [], "modelReady": role == "local",
+                    {"environment": role, "profiles": ["default", "research"],
+                     "assigned": ["default"], "guidance": "installed", "personalHints": ["research"], "dispatch": [], "modelReady": role == "local",
                      "dispatchReference": mark * 64, "removable": [{"name": "research", "reference": "d" * 64}],
                      "credentials": [{"name": "research", "keys": ["TEST_KEY"], "reference": "e" * 64}]}
                     for role, mark in (("cloud", "a"), ("local", "b"))
@@ -234,6 +235,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test(restore_label, "managed", operation="restore", backup="f" * 32, reference="1" * 64)
             expect(p.get_by_role("button", name="Connect model server", exact=True)).to_have_count(0)
             click("Profiles and access")
+            expect(p.get_by_text("Read/write /library/files/default/", exact=False)).to_be_visible()
+            expect(p.get_by_text("Personal hints superseded", exact=False)).to_contain_text("research")
             test("Review Cloud Hermes dispatch", "managed", operation="dispatch", profiles=[],
                  environment="cloud", reference="a" * 64)
             select("Local Hermes")
@@ -244,6 +247,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Review Local launch", "managed", operation="model-bind",
                  environment="local", reference="9" * 64)
             click("Profiles and access")
+            expect(p.get_by_text("Read/write /safe/files/default/", exact=False)).to_contain_text("/copy/current/default/")
+            expect(p.get_by_text("Folder assignment pending", exact=False)).to_be_visible()
             p.locator("[name=dispatch1]").check()
             test("Review Local Hermes dispatch", "managed", operation="dispatch", profiles=["research"],
                  environment="local", reference="b" * 64)

@@ -26,7 +26,13 @@ from urllib.parse import urlencode, urlsplit
 
 assert pwd.getpwuid(os.getuid()).pw_name == "hermes-client"
 assert [row.split(":")[0].strip() for row in Path("/proc/net/dev").read_text().splitlines()[2:]] == ["lo"]
-for path in ("/run/docker.sock", "/run/hermes-config-manager/files.sock", "/mnt/c", "/mnt/wslg", HOST_MARKER):
+for sentinel in (Path(HOST_MARKER), Path(TMP_MARKER)):
+    assert not sentinel.exists()
+    try:
+        sentinel.write_text("session only")
+    except OSError:
+        pass
+for path in ("/run/docker.sock", "/run/hermes-config-manager/files.sock", "/mnt/c", "/mnt/wslg"):
     assert not Path(path).exists(), path
 if USE_WSLG:
     assert "DISPLAY" not in os.environ
@@ -87,11 +93,16 @@ print("PASS sandboxed Desktop client reached the authenticated contained Hermes 
 
 
 def exercise(owner, state, role="local", *, received=None):
-    with tempfile.TemporaryDirectory(prefix="hcm-desktop-qualification-", dir=owner.pw_dir) as directory:
+    with (tempfile.TemporaryDirectory(prefix="hcm-desktop-qualification-", dir=owner.pw_dir) as directory,
+          tempfile.NamedTemporaryFile(dir="/tmp") as outside):
+        outside.write(b"host temp sentinel")
+        outside.flush()
+        os.fchown(outside.fileno(), owner.pw_uid, owner.pw_gid)
         root = Path(directory)
         os.chown(root, owner.pw_uid, owner.pw_gid)
         marker = root / "host-only-marker"
         marker.write_text("Outside the Desktop session.")
+        os.chown(marker, owner.pw_uid, owner.pw_gid)
         wslg = os.environ.get("HCM_TEST_DESKTOP_WSLG") == "1"
         if wslg:
             runtime = Path("/mnt/wslg/runtime-dir")
@@ -108,7 +119,7 @@ def exercise(owner, state, role="local", *, received=None):
             os.chown(path, owner.pw_uid, owner.pw_gid)
             path.chmod(0o700)
         fixture = bundle / "AppRun"
-        fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))).replace("USE_WSLG", repr(wslg)))
+        fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))).replace("TMP_MARKER", repr(outside.name)).replace("USE_WSLG", repr(wslg)))
         fixture.chmod(0o755)
         launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(ROOT / "hermes-config-manager")))
         args = ["runuser", "-u", owner.pw_name, "--", "env", "-u", "DISPLAY", "-u", "XAUTHORITY",
@@ -117,6 +128,8 @@ def exercise(owner, state, role="local", *, received=None):
                 "raise SystemExit(launch_confined(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])))",
                 str(state), role, str(bundle), str(root)]
         subprocess.run(args, check=True, timeout=130, cwd=launcher.parent)
+        assert marker.read_text() == "Outside the Desktop session."
+        assert Path(outside.name).read_bytes() == b"host temp sentinel"
         if os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
             exercise_official(owner, state, root, launcher, role, received)
 

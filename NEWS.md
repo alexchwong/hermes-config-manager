@@ -1,5 +1,8 @@
 # Development
 
+- Retry Local launch without repeat approval when the verified Linux llmster executable and model settings still match.
+- See profile document paths, folder guidance and colour-coded roles in Agents.
+
 - Follow installation and update progress in HCM or the terminal. Windows llmster stays unconfirmed until a rescan detects it.
 - Resume interrupted Hermes installation directly from Agents. HCM checks existing resources before reusing them.
 

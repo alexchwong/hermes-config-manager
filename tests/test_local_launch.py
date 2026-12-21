@@ -13,6 +13,9 @@ class LocalLaunch(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
+        unit = self.home / "installed.service"
+        unit.write_text(managed_service.UNIT)
+        self.enterContext(patch.object(managed_service, "UNIT_PATH", unit))
         self.identity = ("123", self.home / "llmster", "10")
         self.listener = self.enterContext(patch.object(models, "listener_identity", return_value=self.identity))
         self.binding = self.enterContext(patch.object(models, "binding", return_value=["127.0.0.1:1234"]))
@@ -33,6 +36,58 @@ class LocalLaunch(unittest.TestCase):
         row = dict(type="llm", key="sample", loaded_instances=[])
         self.request.side_effect = lambda path: {"models": [row]} if path.startswith("/api") else {"data": [{"id": "sample"}]}
         return row, models.preview(self.home, self.home, "Ubuntu", {"action": "load-saved", "model": "ignored"})
+
+    def test_verifier_alone_and_unit_alone_require_update(self):
+        code = self.home / "hcm"
+        code.mkdir()
+        with patch.object(managed_service, "CODE", self.home):
+            self.assertEqual(managed_service.service_version(), "unverified")
+            for name, raw in managed_service.payload().items():
+                if name != managed_service.SERVICE:
+                    (code / name).write_bytes(raw)
+            self.assertEqual(managed_service.service_version(), "current")
+            helper = code / "managed_inference.py"
+            raw = helper.read_bytes()
+            helper.write_text("stale verifier")
+            self.assertEqual(managed_service.service_version(), "different")
+            helper.write_bytes(raw)
+            managed_service.UNIT_PATH.write_text("stale unit")
+            self.assertEqual(managed_service.service_version(), "different")
+
+    def test_launch_failure_preserves_cloud_and_excludes_exception_details(self):
+        model = managed_service.RunningModel(None)
+        model.role = "cloud"
+        model.failures["cloud"] = "Existing result"
+        with patch.object(model, "verify_target", side_effect=TimeoutError("/private/secret")):
+            with self.assertRaises(TimeoutError):
+                model.local_target({})
+        self.assertEqual(model.role, "cloud")
+        self.assertEqual(model.failures["cloud"], "Existing result")
+        self.assertNotIn("secret", model.failures["local"])
+        self.assertFalse(model.reconnect_required)
+        with patch.object(model, "verify_target", return_value=object()):
+            model.local_target({})
+        self.assertNotIn("local", model.failures)
+
+    def test_legacy_upgrade_preserves_replacement_and_revocation(self):
+        model = managed_service.RunningModel(None)
+        model.target = unittest.mock.Mock(local_only=True, digest="b"*64)
+        old = {"enabled": True, "generation": {"setting": "kept"}}
+        with patch.object(managed_service, "STATE", self.home), patch.object(
+                managed_service, "pending_maintenance", return_value=False), patch.object(
+                managed_service.managed_guard, "private_record", return_value=old) as read, patch.object(
+                managed_service.managed_guard, "durable_record") as save:
+            model.remember_executable(old)
+            save.assert_called_once_with(managed_service.MODEL_ROUTE, {**old, "executableSha256": "b"*64})
+            save.reset_mock()
+            for replacement in ({"enabled": False}, {**old, "generation": {}}):
+                read.return_value = replacement
+                model.remember_executable(old)
+            save.assert_not_called()
+            read.return_value = old
+            save.side_effect = OSError()
+            model.remember_executable(old)
+            self.assertIn("pending", model.failures["local"])
 
     def test_load_refuses_changed_daemon_preset_port_or_inventory(self):
         row, plan = self.empty_server()

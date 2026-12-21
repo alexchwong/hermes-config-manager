@@ -281,6 +281,17 @@ def installed_payload_matches(files):
                for name, digest in digests(payload()).items())
 
 
+def service_version():
+    """Compare public installed files without reading the private boundary."""
+    try:
+        installed = {name + ".py": (CODE / "hcm" / (name + ".py")).read_bytes() for name in MODULES}
+        expected = payload()
+        installed[SERVICE] = UNIT_PATH.read_bytes()
+        return "current" if digests(installed) == digests(expected) else "different"
+    except OSError:
+        return "unverified"
+
+
 def update_service(guard, saved, reviewed):
     """Swap only a compatible service package. Never migrate data implicitly."""
     contents = payload()
@@ -356,6 +367,47 @@ def pending_maintenance():
 
 def policy_paths():
     return {role: managed_runtime.POLICY / role / "config.yaml" for role in managed_runtime.ROLES}
+
+
+POLICY_OWNER = (0, 0)
+
+
+def guidance(role, *, create=False, remove=False):
+    location = {
+        "cloud": "Cloud Hermes shares Cloud Library at /library/files/<profile>/ (read/write). No Safe access. Library is published one way to Local.",
+        "local": "Local Hermes is offline. Use Local Safe at /safe/files/<profile>/ (read/write). The independent published Library at /copy/current/<profile>/ is read-only and may be stale or absent.",
+    }[role]
+    note = (location + " Replace <profile> with your active Hermes profile name, including default. "
+            "Use runtime file tools for documents and report saved paths. Profiles in this role share access. "
+            "Keep secrets out of Library. Desktop session, home and scratch are not host document folders. "
+            "If identity or assignment is unclear, wait five seconds then check HCM. Never guess or create a substitute folder.")
+    content = ('HERMES_ENVIRONMENT_HINT="' + note + '"\n').encode()
+    with descriptor(policy_paths()[role].parent, DIRECTORY) as directory:
+        folder = os.fstat(directory)
+        if folder.st_uid != POLICY_OWNER[0] or folder.st_mode & 0o022:
+            raise PermissionError("Review the protected policy directory.")
+        try:
+            os.stat(".env", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            if not create:
+                return False
+            try:
+                publish_file(directory, ".env", content, 0o444, POLICY_OWNER)
+            except OSError:
+                try:
+                    os.stat(".env", dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    return False
+        with descriptor(".env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, directory) as source:
+            meta = os.fstat(source)
+            if (not stat.S_ISREG(meta.st_mode) or (meta.st_uid, meta.st_gid) != POLICY_OWNER or meta.st_nlink != 1
+                    or stat.S_IMODE(meta.st_mode) != 0o444 or mount_identity(source) != mount_identity(directory)
+                    or os.read(source, len(content) + 1) != content):
+                raise PermissionError("Review unexpected protected guidance.")
+            if remove:
+                os.unlink(".env", dir_fd=directory)
+                os.fsync(directory)
+        return True
 
 
 def provision_gateway_token(role):
@@ -531,6 +583,7 @@ def remove_managed(reviewed=None):
                 raise PermissionError("The reviewed Cloud network changed. Preserve it for administrator review.")
             managed_runtime.run_engine("network", "rm", previous_network)
         for role in managed_runtime.ROLES:
+            guidance(role, remove=True)
             (policy_paths()[role].with_name(managed_runtime.GATEWAY_TOKEN_FILE)).unlink(missing_ok=True)
         if MODEL_ROUTE.exists():
             managed_guard.durable_record(MODEL_ROUTE, {"role": "local", "enabled": False})
@@ -1304,6 +1357,9 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                                                             local_only=local_only)
             try:
                 evidence = target.approval()
+                if local_only:
+                    digest = managed_inference.live_llmster(config["owner"], pid, evidence["executable"], evidence["binary"])
+                    target.loopback.verify_binding()
                 if local_only and hashlib.sha256(evidence["instance"].encode()).hexdigest() != local_only_instance:
                     raise ValueError("The reviewed llmster instance changed. Review model access again.")
             finally:
@@ -1328,6 +1384,8 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
                   if source else {"role": role, "enabled": False})
+        if local_only:
+            record["executableSha256"] = digest
         if pairing:
             record["pairing"] = pairing
         if kept:
@@ -1375,7 +1433,8 @@ class RunningModel:
         self.work = ExitStack()
         self.role = None
         self.reconnect_required = False
-        self.reason = "Configure and verify a model route before starting this environment."
+        self.failures = {}
+        self.attempts = {}
         self.approval = None
         self.target = None
         self.desktop = None
@@ -1429,9 +1488,12 @@ class RunningModel:
         elif role == "local" and (not record or not record["enabled"] or record["role"] != "local"):
             notes = "Review the Local model connection before launching."
         elif (role == "local" and record["source"] not in managed_inference.WindowsVendorModel.SOURCES
-              and record["evidence"].get("boot") != managed_inference.BOOT_ID):
+              and record["evidence"].get("boot") != managed_inference.BOOT_ID
+              and not (record["evidence"].get("localOnly") is True and record.get("executableSha256"))):
             self.reconnect_required = True
-            notes = "The previous model process cannot be verified after restart. Reconnect Local Hermes."
+            notes = ("Reconnect once to verify the executable for future llmster restarts."
+                     if record["evidence"].get("localOnly") else
+                     "The previous model process cannot be verified after restart. Reconnect Local Hermes.")
         elif role == "cloud":
             if record and record["enabled"] and record["role"] == "cloud":
                 provider = "blocked"
@@ -1471,19 +1533,20 @@ class RunningModel:
         try:
             if role == "local":
                 self.open(record)
-                self.reason = "The approved Local model route is available."
+                self.failures.pop(role, None)
             else:
                 self.open_cloud(cloud_fingerprint)
-                self.reason = "The managed Cloud gateway is running."
+                self.failures.pop(role, None)
         except (OSError, RuntimeError, ValueError, KeyError):
             self.close()
-            self.reason = "Could not verify the selected Hermes workload. Rescan Agents and review the model or provider before retrying."
+            self.failures.setdefault(role, "The protected runtime could not start. Review the environment in Checks.")
             raise
 
     def open_cloud(self, fingerprint):
         runtime = self.guard.runtime
         if fingerprint is None or managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != fingerprint:
             raise PermissionError("Cloud provider settings changed after review.")
+        self.prepare_guidance("cloud")
         self.gateway_token = provision_gateway_token("cloud")
         identity = self.guard.expected["roles"]["cloud"]
         self.work.callback(self.halt, identity)
@@ -1505,7 +1568,32 @@ class RunningModel:
                 raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
             self.cloud_fingerprint = fingerprint
 
+    def model_failure(self, error):
+        changed = isinstance(error, managed_inference.ApprovalChanged)
+        self.reconnect_required = changed
+        if changed:
+            message = str(error)[:200]
+        elif isinstance(error, managed_inference.ModelRefused):
+            message = "The model listener or inventory could not be verified. Review source and check again."
+        elif isinstance(error, (TimeoutError, ConnectionError)):
+            message = "The model server did not respond. Check the source and retry."
+        elif isinstance(error, PermissionError):
+            message = "Local model access or policy could not be verified. Review source and Checks."
+        else:
+            message = "Cannot verify the approved model process. Check the source and retry."
+        self.failures["local"] = message
+
     def local_target(self, record):
+        try:
+            target = self.verify_target(record)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            self.model_failure(error)
+            raise
+        self.reconnect_required = False
+        self.failures.pop("local", None)
+        return target
+
+    def verify_target(self, record):
         if record["role"] != "local":
             raise PermissionError("The approved model channel is available to Local Hermes only.")
         guard = self.guard
@@ -1518,22 +1606,27 @@ class RunningModel:
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
             return managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
                                                         record["secret"], record["pairing"], expected=evidence)
+        if "executableSha256" in record and not isinstance(record["executableSha256"], str):
+            raise PermissionError("Review invalid executable evidence.")
         if evidence.get("localOnly") and (record["source"] != "llmster" or evidence["port"] != 1234):
             raise PermissionError("Review the approved local-only llmster listener again.")
         return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
-                                                           source=record["source"])
+                                                           source=record["source"], digest=record.get("executableSha256"))
+
+    def prepare_guidance(self, role):
+        try:
+            guidance(role, create=True)
+        except (OSError, RuntimeError):
+            self.failures[role] = "Unexpected protected folder guidance. Keep this environment stopped and review service recovery in Checks."
+            raise
 
     def open(self, record):
         role, guard = self.role, self.guard
         model = record["evidence"]["model"]
-        try:
-            self.target = self.local_target(record)
-        except (OSError, ValueError):
-            self.reconnect_required = True
-            raise
-        self.reconnect_required = False
+        self.target = self.local_target(record)
         self.work.callback(self.target.close)
         identity = guard.expected["roles"][role]
+        self.prepare_guidance(role)
         channel_path = policy_paths()[role].with_name("model.sock")
         if channel_path.is_socket():
             channel_path.unlink()
@@ -1568,9 +1661,24 @@ class RunningModel:
                 time.sleep(0.25)
         self.approval = (identity, state["Pid"], state["StartedAt"])
 
+    def remember_executable(self, record):
+        if self.target is None or not self.target.local_only or "executableSha256" in record:
+            return
+        try:
+            with descriptor(STATE, DIRECTORY) as directory:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if pending_maintenance() or managed_guard.private_record(MODEL_ROUTE) != record:
+                    return
+                self.target.loopback.verify_binding()
+                managed_guard.durable_record(MODEL_ROUTE, {**record, "executableSha256": self.target.digest})
+        except (OSError, ValueError):
+            self.failures["local"] = "Restart approval pending. Retry launch with the original llmster running."
+
     def desktop_gateway(self, role, *, start, reference=None, switch=None):
         with self.guard.lock:
             if start:
+                self.attempts[role] = secrets.token_hex(8)
+                self.failures.pop(role, None)
                 self.guard.check()
                 plan, record, fingerprint = self.plan(role)
                 running = self.role == role and self.approval is not None
@@ -1580,6 +1688,7 @@ class RunningModel:
                     raise PermissionError(plan["launchReason"] or "The observed role changed. Review the new launch or switch.")
                 if not running:
                     if self.approval is not None:
+                        self.prepare_guidance(role)
                         if role == "local":
                             self.local_target(record).close()
                         self.close()
@@ -1591,7 +1700,10 @@ class RunningModel:
                     if self.desktop is None:
                         self.desktop = managed_desktop.Gateway(self.approval, self.gateway_token)
                     self.desktop.start()
+                    if role == "local" and not running:
+                        self.remember_executable(record)
                 except (OSError, ValueError, RuntimeError) as error:
+                    self.failures[role] = "The protected gateway failed to start. Review Checks and reopen Desktop."
                     print("Desktop gateway readiness failed for " + role + " (" + type(error).__name__ + ").",
                           file=sys.stderr, flush=True)
                     if not running:
@@ -1605,6 +1717,7 @@ class RunningModel:
                 try:
                     self.verify_cloud_provider()
                 except (OSError, ValueError, RuntimeError) as error:
+                    self.failures["cloud"] = "Cloud settings changed. Review the provider in Agents."
                     print("Cloud settings reread failed (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
                     self.close()
                     raise
@@ -1696,16 +1809,19 @@ class RunningModel:
             except (OSError, ValueError, RuntimeError) as error:
                 print("Cloud supervision stopped the runtime (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
                 self.close()
-                self.reason = "Cloud settings could not be verified. Review the provider in Agents."
+                self.failures["cloud"] = "Cloud settings could not be verified. Review the provider in Agents."
         if self.target is not None:
             try:
                 role = self.guard.runtime.role(self.role, self.guard.expected["image"])
-                if not role["State"]["Running"] or not self.approved(role) or self.target.probe() != self.target.instance:
-                    raise managed_inference.ModelRefused("The contained runtime or selected model instance changed. Refresh Agents, check the current selection and approve a new plan.")
-            except (OSError, ValueError, KeyError):
+                if not role["State"]["Running"] or not self.approved(role):
+                    self.close()
+                    self.failures["local"] = "The Local runtime stopped or changed. Review the environment in Checks."
+                    return
+                if self.target.probe() != self.target.instance:
+                    raise managed_inference.ApprovalChanged("The loaded instance changed. Review source and reconnect.")
+            except (OSError, ValueError, KeyError, RuntimeError) as error:
                 self.close()
-                self.reconnect_required = True
-                self.reason = "The model process or loaded model changed. Review a new binding."
+                self.model_failure(error)
 
 
 def serve():
@@ -1785,6 +1901,9 @@ def serve():
         for row in evidence["environments"]:
             role = row["environment"]
             row.update(model.plan(role, observed)[0])
+            row["launchAttempt"] = model.attempts.get(role)
+            if role in model.failures:
+                row["launchFailure"] = model.failures[role]
             workers = row.pop("switchWorkers")
             if workers is not None:
                 prior = next(item for item in evidence["environments"] if item["environment"] == row["switchFrom"])
@@ -1794,10 +1913,20 @@ def serve():
             row["desktopConnected"] = bool(model.role == role and model.desktop is not None and
                                            model.desktop.client_status() == "connected")
             profiles, reference = dispatch_target(runtime, root, role, guard.expected)
+            row["assigned"] = [name for name, identity in profiles.items() if not folder_issue and
+                               assignments.get(f"{role}/{name}", {}).get("profile") == identity]
+            try:
+                row["guidance"] = "installed" if guidance(role) else "pending"
+            except (OSError, RuntimeError):
+                row["guidance"] = "recovery"
+            hints = {name: managed_profiles.personal_hint(runtime, root, role, profiles, name)
+                     if index < 64 else None for index, name in enumerate(profiles)}
+            row["personalHints"] = [name for name in hints if hints[name]]
+            row["unverifiedHints"] = [name for name in hints if hints[name] is None]
             if sorted(profiles) != row["profiles"]:
                 raise PermissionError("Profiles changed during the scan. Refresh Agents, check the current selection and approve a new plan.")
             if role == "local" and binding and binding["enabled"] and binding["role"] == role:
-                row["reason"] = model.reason
+                row["reason"] = model.failures.get(role, "")
                 row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
                 row["reconnectRequired"] = model.reconnect_required
                 row["modelConfigured"] = True

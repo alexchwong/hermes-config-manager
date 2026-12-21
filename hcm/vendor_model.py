@@ -17,7 +17,11 @@ class ModelRefused(ValueError):
     """A request or model service is outside the approved connection."""
 
 
-class ModelTokenRefused(ModelRefused):
+class ApprovalChanged(ModelRefused):
+    """A verified change requires a new owner review."""
+
+
+class ModelTokenRefused(ApprovalChanged):
     """The verified vendor endpoint refused the supplied credential."""
 
 
@@ -52,7 +56,7 @@ class VendorModel:
                         raise ModelRefused("API authentication could not be verified. Check both model APIs and review access again.")
                     return None
                 if self.local_only and response.status in {401, 403}:
-                    raise ModelRefused("API authentication changed. Reconnect the model and review access again.")
+                    raise ApprovalChanged("API authentication changed. Reconnect the model and review access again.")
                 if response.status in {401, 403}:
                     raise ModelTokenRefused("The authenticated native model API rejected the token.")
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
@@ -79,7 +83,7 @@ class VendorModel:
         native, exposed = (self.listing(path, authorized=not self.local_only) for path in paths)
         model, instance = self.loaded_instance(native.get("models"), exposed.get("data"), linux_llmster=self.linux_llmster)
         if model != self.model:
-            raise ModelRefused("The loaded model changed. Review model access again.")
+            raise ApprovalChanged("The loaded model changed. Review model access again.")
         return instance
 
     @staticmethod

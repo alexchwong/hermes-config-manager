@@ -96,6 +96,12 @@ The advanced inference fields save per-model presets. After choosing a verified 
 
 ### Managed Hermes Desktop on Linux
 
+Choose **Review service update** if Agents detects an older verifier. After an approved Linux local-only connection, use **Launch Local Hermes** again even after restarting llmster. HCM verifies the owner, executable, listener, authentication mode and model settings each time. A temporary failure keeps the approval. Check **Review source** and retry. If an older approval has no fingerprint, launch once with the original process still running to save it. If that process has gone, **Reconnect model** once.
+
+**Profiles and access** shows agent document paths. Cloud writes to `/library/files/<profile>/`. Local writes to `/safe/files/<profile>/` and can read the last published Library copy at `/copy/current/<profile>/`. Use the actual profile name, including `default`. Agents in one role share access. Give new folders about five seconds, then check assignment in HCM. Never put secrets in Library. A Desktop session's private home and temporary directories are separate from host document storage.
+
+Start a fresh chat after the service update. HCM supplies folder instructions ahead of any personal environment hint, leaving personal files intact. This instruction guides agents. The runtime mounts enforce access. Check the active role in Agents before sharing documents. Local is red and Cloud is blue. The private X11 title identifies the role. With Python Pillow and a compatible official package, HCM also colours a private copy of the Hermes icon. Some displays ignore window icons. The installed package stays unchanged.
+
 Use **Review Desktop installation** to inspect the official build. HCM checks the upstream release and updater feed before installing the AppImage. You can select a local copy that matches the same release evidence. The launcher needs `bubblewrap`. Use a Wayland session or install `xserver-xephyr` to open Desktop on a private X11 display.
 
 ```sh
@@ -104,7 +110,7 @@ Use **Review Desktop installation** to inspect the official build. HCM checks th
 
 Use **Launch Local Hermes** or **Launch Cloud Hermes** in Agents. Review a switch before the active gateway stops. A gateway remains authorised when HCM closes. `--desktop local` and `--desktop cloud` can reopen Desktop for an active gateway. The client connects with a fresh role-specific ticket and runs in a private Linux environment. The Linux client can run under WSLg.
 
-If Linux llmster is running with no model loaded and API authentication disabled, **Agents → Local Hermes** shows the active saved Linux preset. Check the model, context and GPU offload, then choose **Load saved model**. HCM runs `lms load` under your login and leaves the server running. Once it verifies a single matching model and context, choose **Approve access and launch**. If loading fails, review the error and choose **Retry loading** or **Edit settings**.
+If Linux llmster is running with no model loaded and API authentication disabled, **Agents → Local Hermes** shows the active saved Linux preset. Check the model, context and GPU offload, then choose **Load saved model**. HCM runs `lms load` under your login and leaves the server running. After verification choose **Launch Local Hermes** for an approved route or **Approve access and launch** for a new one. If loading fails, review the error and choose **Retry loading** or **Edit settings**.
 
 To use an already running Linux llmster, choose **Agents → Local Hermes → Review source**. Check the loaded model and context. HCM leaves independent servers under your control. You can approve one loaded language model without saving a preset or starting a second server. If Cloud is running, prepare the model first, then choose **Review stopping Cloud** and confirm only when its work can stop. Choose **Review model access**, check the server and model, then choose **Approve access and launch** to open Local Hermes after approval. If the connection changes, select **Review changes** to check the current model before approving again. A previously approved route can use the reviewed switch.
 

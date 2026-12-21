@@ -1316,3 +1316,10 @@ body {
   font-size: 1.15em;
   font-weight: 700;
 }
+
+#hcm-studio .hc-identity-cloud, #hcm-studio .hc-identity-cloud h2 {
+  color: light-dark(#2454b8, #b4d2ff);
+}
+#hcm-studio .hc-identity-local, #hcm-studio .hc-identity-local h2 {
+  color: light-dark(#a51943, #ffb1c4);
+}

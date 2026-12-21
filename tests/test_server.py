@@ -155,7 +155,10 @@ class LocalSessionTest(unittest.TestCase):
         def apply(body):
             return self.request("/api/managed/apply", "POST", body, **self.auth())
 
-        with (patch.object(managed_service, "CODE", Path(managed_service.__file__).parent.parent),
+        unit = self.home / "installed.service"
+        unit.write_text(managed_service.UNIT)
+        with (patch.object(managed_service, "UNIT_PATH", unit),
+              patch.object(managed_service, "CODE", Path(managed_service.__file__).parent.parent),
               patch.object(models, "listener_identity", return_value=identity) as listener,
               patch.object(models, "binding", return_value=["127.0.0.1:1234"]),
               patch.object(models, "cli", side_effect=ValueError),

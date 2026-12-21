@@ -1,5 +1,6 @@
 """Inspect stopped managed homes and edit only reviewed credential keys."""
 import hashlib
+import json
 import hmac
 import os
 import re
@@ -7,7 +8,7 @@ import secrets
 import stat
 
 from hcm import managed_guard
-from hcm.managed_runtime import AGENT
+from hcm.managed_runtime import AGENT, directory_identity as runtime_identity
 from hcm.publication import descriptor, mount_identity
 from hcm.store_files import DIRECTORY
 
@@ -42,9 +43,9 @@ def remove_keys(contents, names):
     return "".join(output)
 
 
-def read_credentials(directory):
+def read_credentials(directory, name=".env"):
     try:
-        with descriptor(".env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, directory) as source:
+        with descriptor(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, directory) as source:
             found = os.fstat(source)
             if (not stat.S_ISREG(found.st_mode) or found.st_uid != AGENT[0] or found.st_nlink != 1
                     or found.st_size > 262144 or mount_identity(source) != mount_identity(directory)):
@@ -65,6 +66,32 @@ def profile_directory(runtime, root, role, name, identities):
     if path.resolve(strict=True) != path:
         raise PermissionError("The selected profile path changed. Refresh Agents and review the current profile and key names before confirming a new change.")
     return path
+
+
+def personal_hint(runtime, root, role, identities, name):
+    """Inspect key names only. Unknown formats must not affect launch."""
+    try:
+        path = profile_directory(runtime, root, role, name, identities)
+        with descriptor(path, DIRECTORY) as directory:
+            if runtime_identity(directory) != identities[name]:
+                return None
+            env = read_credentials(directory)
+            config = read_credentials(directory, "config.yaml")
+            if "HERMES_ENVIRONMENT_HINT" in keys_in(env):
+                return True
+            if config.lstrip().startswith("{"):
+                return "environment_hint" in json.loads(config).get("agent", {})
+            section = False
+            for line in config.splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if not line.startswith(" "):
+                    section = bool(re.fullmatch(r"""["']?agent["']?:\s*(?:#.*)?""", line))
+                elif section and re.match(r""" +["']?environment_hint["']?\s*:""", line):
+                    return True
+            return None if "environment_hint" in config else False
+    except (OSError, ValueError, AttributeError, TypeError, RuntimeError):
+        return None
 
 
 def review(runtime, root, role, identities, name, key):

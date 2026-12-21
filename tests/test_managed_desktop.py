@@ -32,6 +32,31 @@ class DesktopEnvironmentTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fresh Desktop"):
                 managed_desktop_environment(path, "cloud", 9119, "synthetic-desktop-token-02", {})
 
+    def test_only_tinted_image_is_overlaid_in_private_session(self):
+        from hcm import desktop_client
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Optional Pillow unavailable")
+        with tempfile.TemporaryDirectory() as directory, patch.object(desktop_client, "package_name", return_value="test"):
+            root = Path(directory)
+            icon = root / "resources/app.asar.unpacked/dist/apple-touch-icon.png"
+            self.assertEqual(desktop_client.role_art(root, root, {}, "cloud", root), [])
+            icon.parent.mkdir(parents=True)
+            Image.new("RGB", (32, 32), "black").save(icon)
+            original = icon.read_bytes()
+            for role, rgb in (("cloud", (36, 84, 184)), ("local", (165, 25, 67))):
+                session = root / role
+                session.mkdir()
+                overlay = desktop_client.role_art(root, root, {}, role, session)
+                self.assertEqual(overlay, ["--ro-bind", str(session / "role.png"), "/client/" + str(icon.relative_to(root))])
+                with Image.open(overlay[1]) as image:
+                    self.assertEqual(image.getpixel((0, 0))[:3], rgb)
+                self.assertEqual(icon.read_bytes(), original)
+            icon.unlink()
+            icon.symlink_to(session / "role.png")
+            self.assertEqual(desktop_client.role_art(root, root, {}, "local", root), [])
+
     def test_gateway_selection_requires_valid_role_port_and_token(self):
         with tempfile.TemporaryDirectory() as directory:
             for role, port, token in (

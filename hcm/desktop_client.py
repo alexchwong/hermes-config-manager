@@ -119,7 +119,8 @@ def install_package(state, plan, record):
             extract = Path(temporary) / "verify"
             extract.mkdir(mode=0o700)
             progress(record, "Extracting and validating Desktop…")
-            unpack(staged, extract)
+            bundle = unpack(staged, extract)
+            role_art(directory.parent, bundle, release)
             progress(record, "Installing verified Desktop…")
             os.replace(staged, directory / filename)
             write_record(directory / "current.json", release)
@@ -378,7 +379,51 @@ def unpack(executable, directory):
     return bundle
 
 
-def launch_confined(state, role, bundle, directory, action=None, *, environment=None):
+def role_art(state, bundle, release, role=None, directory=None):
+    """Derive optional artwork locally from the verified, unpacked client."""
+    icon = Path("resources/app.asar.unpacked/dist/apple-touch-icon.png")
+    try:
+        from PIL import Image, ImageOps
+        path = bundle / icon
+        if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size > 4194304:
+            return []
+        with path.open("rb") as source:
+            header = source.read(24)
+        if len(header) != 24 or max(int.from_bytes(header[i:i + 4], "big") for i in (16, 20)) > 1024:
+            return []
+        with Image.open(path, formats=["PNG"]) as image:
+            if not 32 <= image.width == image.height <= 1024:
+                return []
+            rgba = image.convert("RGBA")
+        light = rgba.convert("L")
+        # Cache only a role-neutral silhouette for HCM. Never accept SVG markup.
+        mask = Image.new("L", light.size, 255)
+        mask.paste(light, mask=rgba.getchannel("A"))
+        bits = "".join("1" if n < 128 else "0" for n in mask.resize((32, 32)).tobytes())
+        write_record(state / "desktop-mark.json", [package_name(release), bits])
+        if role in ("cloud", "local"):
+            tint = ImageOps.colorize(light, "#2454b8" if role == "cloud" else "#a51943", "white")
+            tint.putalpha(rgba.getchannel("A"))
+            output = directory / "role.png"
+            with output.open("xb") as target:
+                tint.save(target, format="PNG")
+            return ["--ro-bind", str(output), str(Path("/client") / icon)]
+    except (ImportError, OSError, ValueError, RuntimeError, SyntaxError, AttributeError, TypeError, KeyError):
+        pass
+    return []
+
+
+def installed_mark(state):
+    try:
+        name, bits = json.loads(private_text(state / "desktop-mark.json", 2048))
+        if installed_package(state)[0].name == name and re.fullmatch("[01]{1024}", bits):
+            return bits
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def launch_confined(state, role, bundle, directory, action=None, *, environment=None, artwork=()):
     session = directory / "session"
     session.mkdir(mode=0o700)
     # Check the display before obtaining any authority or starting a runtime.
@@ -402,7 +447,7 @@ def launch_confined(state, role, bundle, directory, action=None, *, environment=
         "--ro-bind", code + "/hcm", "/hcm-launch/hcm",
         "--ro-bind", str(bundle), "/client", "--tmpfs", "/client/resources/agent-payload",
         "--bind", str(session), str(session), "--ro-bind", str(display_state), str(display_state),
-        *display, "--chdir", "/client",
+        *artwork, *display, "--chdir", "/client",
         "/usr/bin/python3", "-I", "-c",
         "import sys; sys.path.insert(0, '/hcm-launch'); from hcm.desktop_client import relay; "
         "raise SystemExit(relay(sys.argv[1], '/client/AppRun'))", role,
@@ -449,8 +494,9 @@ def launch(state, role, application, release=None, action=None):
             extracted = directory / "unpack"
             extracted.mkdir(mode=0o700)
             bundle = unpack(executable, extracted)
+            artwork = role_art(state, bundle, release, role, directory)
             with private_display(directory, role) as display:
-                return launch_confined(state, role, bundle, directory, action, environment=display)
+                return launch_confined(state, role, bundle, directory, action, environment=display, artwork=artwork)
 
 
 def entry():

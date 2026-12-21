@@ -277,9 +277,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
             from hcm.confinement import private_text
-            from hcm.desktop_client import BWRAP, display_state, installed_version
+            from hcm.desktop_client import BWRAP, display_state, installed_mark, installed_version
             state = self.server.workspace.state
             desktop_version = installed_version(state)
+            from hcm.managed_service import service_version
             managed_installation = inventory.managed_installation()
             retained = None
             try:
@@ -295,11 +296,13 @@ class Handler(BaseHTTPRequestHandler):
                 "hcmRestartRequired": self.server.restart_required,
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
+                "desktopMark": installed_mark(state) if desktop_version else None,
                 "clientIsolation": os.access(BWRAP, os.X_OK),
                 "desktopDisplay": desktop_display,
                 "x11IsolationRequired": desktop_display == "x11-needs-xephyr",
                 "managedServiceInstalled": managed_installation == "Installed",
                 "managedInstallation": managed_installation,
+                "serviceVersion": service_version() if managed_installation == "Installed" else None,
                 "managedRetained": retained,
                 "commands": {name: shutil.which(name) for name in ("hermes", "docker", "systemctl")},
                 "defaultPath": str(self.server.workspace.home / "hermes-work"),

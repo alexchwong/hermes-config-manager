@@ -484,7 +484,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     try:
                         installed = (CODE / "hcm/managed_service.py").read_bytes()
                         if installed == Path(__file__).with_name("managed_service.py").read_bytes():
-                            service = "current"
+                            from hcm.managed_service import service_version
+                            service = service_version()
                         elif b"Type the environment name to approve:" in installed and b"--reviewed-start" not in installed:
                             service = "legacy"
                         else:
@@ -513,7 +514,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         settings = [*observed, "Enter the dedicated API token only in the private terminal."] if observed else (
             ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else [])
         if authentication == "disabled":
-            settings = [*observed, "API authentication disabled. Other applications on this computer can access llmster."]
+            settings = [*observed, "API authentication disabled. Other applications on this computer can access llmster. Matching restarts will reconnect using the verified executable fingerprint."]
         if model_vendor == "lmstudio":
             settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]
         elif model_vendor in WindowsVendorModel.SOURCES:
@@ -575,7 +576,9 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         effect = "Pause file access, back up both environments and replace compatible protected service code."
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
                 "reference": reference, "nonce": nonce, "target": str(CODE), "sourceDigests": files,
-                "settings": ["Package " + digest, "Preserve the installed image, policies and five volumes"],
+                "settings": ["Package " + digest, "Preserve the installed image, policies and five volumes",
+                             "Reuse verified local-only llmster approvals after matching restarts.",
+                             "Apply folder guidance for each role, taking precedence over personal environment hints."],
                 "warnings": ["An incompatible or interrupted change can leave service access blocked for recovery."]}
     if operation == "recheck":
         if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):
@@ -647,7 +650,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     return {
         **with_sudo([action], effect),
         "kind": "managed", "nonce": nonce, "sourceDigests": fingerprints, "target": str(CODE),
-        "settings": ["Image " + IMAGE, "Service " + SERVICE, *VOLUMES.values()],
+        "settings": ["Image " + IMAGE, "Service " + SERVICE, *VOLUMES.values(),
+                     "Apply folder guidance for each role, taking precedence over personal environment hints."],
         "warnings": ["Both runtimes remain stopped until their model and client routes are verified.",
                      "Existing Hermes installations are preserved."],
     }

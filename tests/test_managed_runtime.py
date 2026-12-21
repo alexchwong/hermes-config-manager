@@ -177,3 +177,62 @@ class FolderAssignmentTest(unittest.TestCase):
             finally:
                 for handle in opened:
                     os.close(handle)
+
+
+class GuidanceTest(unittest.TestCase):
+    def test_fixed_guidance_restart_failure_and_reversal(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from hcm import managed_service as service
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                service, "POLICY_OWNER", (os.getuid(), os.getgid())), patch.object(
+                service.managed_runtime, "POLICY", Path(directory)):
+            for role in ROLES:
+                folder = Path(directory) / role
+                folder.mkdir()
+                env = folder / ".env"
+                with patch.object(service, "publish_file", side_effect=OSError()):
+                    self.assertFalse(service.guidance(role, create=True))
+                self.assertTrue(service.guidance(role, create=True))
+                self.assertEqual(env.read_text().count("\n"), 1)
+                self.assertIn("/library/files/" if role == "cloud" else "/safe/files/", env.read_text())
+                inode = env.stat().st_ino
+                service.guidance(role, create=True)
+                self.assertEqual(inode, env.stat().st_ino)
+                service.guidance(role, remove=True)
+                self.assertFalse(env.exists())
+                env.write_text("personal")
+                env.chmod(0o444)
+                with self.assertRaises(PermissionError):
+                    service.guidance(role, create=True)
+                self.assertEqual(env.read_text(), "personal")
+                env.rename(folder / "original")
+                env.symlink_to("original")
+                with self.assertRaises(OSError):
+                    service.guidance(role, remove=True)
+
+    def test_hint_detection_preserves_profiles(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from hcm import managed_profiles as profiles
+        with tempfile.TemporaryDirectory() as directory, patch.object(profiles, "AGENT", (os.getuid(), os.getgid())):
+            home = Path(directory)
+            runtime = unittest.mock.Mock()
+            runtime.volume.return_value = home
+            with profiles.descriptor(home, profiles.DIRECTORY) as fd:
+                identities = {"default": profiles.runtime_identity(fd)}
+            def inspect():
+                return profiles.personal_hint(runtime, home, "local", identities, "default")
+            self.assertFalse(inspect())
+            config = home / "config.yaml"
+            original = "agent:\n  environment_hint: personal\n"
+            config.write_text(original)
+            self.assertTrue(inspect())
+            self.assertEqual(config.read_text(), original)
+            config.unlink()
+            (home / ".env").write_text("HERMES_ENVIRONMENT_HINT=personal")
+            self.assertTrue(inspect())
+            config.symlink_to(".env")
+            self.assertIsNone(inspect())

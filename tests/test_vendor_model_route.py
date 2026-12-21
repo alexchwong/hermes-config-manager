@@ -43,7 +43,7 @@ class VendorRouteTest(unittest.TestCase):
                     env={**os.environ, "PYTHONHOME": sys.base_prefix}) as server:
                 try:
                     port, _ = map(int, server.stdout.readline().split())
-                    yield SimpleNamespace(home=root, binary=binary, settings=settings, received=received,
+                    yield SimpleNamespace(home=root, server=server, binary=binary, settings=settings, received=received,
                                           authority=(source, os.getuid(), server.pid, binary, port, MODEL, TOKEN))
                 finally:
                     server.terminate()
@@ -113,6 +113,79 @@ class VendorRouteTest(unittest.TestCase):
                 fixture.settings.write_text("4096")
                 self.assertEqual(ask(MODEL)[0], 403)
                 self.assertEqual(fixture.received.read_text(), "private marker\n")
+
+    def test_hidden_home_and_verified_successor(self):
+        from hcm import managed_inference as inference
+        from hcm.vendor_model import ApprovalChanged
+
+        # The ordinary vendor tests use ephemeral ports. Only restart reuse
+        # requires the exact production port. Never disturb an existing listener.
+        import socket
+        with socket.socket() as check:
+            check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                check.bind(("127.0.0.1", 1234))
+            except OSError:
+                self.skipTest("Port 1234 occupied")
+        script = VENDOR.replace("sys.argv[1], 0", "sys.argv[1], 1234")
+        with patch(__name__ + ".VENDOR", script), self.vendor("llmster") as fixture:
+            pid = fixture.authority[2]
+            Path(str(fixture.received) + "-anonymous").touch()
+            start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+            with closing(LinuxVendorModel(*fixture.authority[:-1], None, expected_start=start, local_only=True)) as target:
+                original = target.approval()
+            def resume(evidence, digest=None):
+                return LinuxVendorModel.resume(os.getuid(), evidence, None, source="llmster", digest=digest)
+            with patch.object(inference, "review_linux_vendor", side_effect=FileNotFoundError):
+                fixture.binary.parent.chmod(0)
+                try:
+                    if os.getuid():
+                        with self.assertRaises(PermissionError):
+                            fixture.binary.stat()
+                    with closing(resume(original)) as route:
+                        digest = route.digest
+                finally:
+                    fixture.binary.parent.chmod(0o700)
+                prior = {**original, "boot": "00000000-0000-0000-0000-000000000000", "pid": 2, "start": "1"}
+                with self.assertRaises(ApprovalChanged):
+                    resume(prior)
+                with closing(resume(prior, digest)) as current:
+                    self.assertEqual(current.approval(), original)
+                with patch.object(LinuxVendorModel, "probe") as probe:
+                    with self.assertRaises(ApprovalChanged):
+                        resume(prior, "0"*64)
+                    with self.assertRaises(ModelRefused):
+                        resume(prior, "invalid")
+                    probe.assert_not_called()
+                fixture.settings.write_text("4096")
+                with self.assertRaises(ApprovalChanged):
+                    resume(prior, digest)
+                fixture.settings.write_text("2048")
+                def successor():
+                    child = subprocess.Popen(fixture.server.args, stdout=subprocess.PIPE, text=True,
+                                             env={**os.environ, "PYTHONHOME": sys.base_prefix})
+                    self.assertTrue(child.stdout.readline())
+                    return child
+                fixture.server.terminate()
+                fixture.server.wait(timeout=5)
+                with successor() as child:
+                    try:
+                        with closing(resume(original, digest)) as route:
+                            self.assertEqual(route.approval()["pid"], child.pid)
+                        with self.assertRaises(ApprovalChanged):
+                            resume(original)
+                    finally:
+                        child.terminate()
+                with fixture.binary.open("ab") as file:
+                    file.write(b"changed in place")
+                with successor() as child:
+                    try:
+                        with self.assertRaises(ApprovalChanged), patch.object(LinuxVendorModel, "probe") as probe:
+                            resume(original, digest)
+                        probe.assert_not_called()
+                        self.assertFalse(fixture.received.exists())
+                    finally:
+                        child.terminate()
 
     def test_local_only_requires_explicit_review_and_linux_llmster(self):
         for source in ("lmstudio", "llmster"):

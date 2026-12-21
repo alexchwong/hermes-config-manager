@@ -67,8 +67,11 @@ record.write_text(json.dumps(dict(status="verified", message="Approved")))
 """
 
 
-def exercise(srv, state, folder, page, retry=False, cloud=False):
+def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False):
     events, errors = [], []
+    if approved:
+        state.mkdir(exist_ok=True)
+        (state/"approved").touch()
     before_review = ["stop"] if cloud else []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_default_timeout(10000)
@@ -83,7 +86,10 @@ def exercise(srv, state, folder, page, retry=False, cloud=False):
             local = dict(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")
             if (state/"approved").exists():
                 local.update(modelConfigured=True, modelSource="llmster", model=MODEL, modelLocalOnly=True,
-                             actionReference="f"*64, launchReason="", running="connected" in events,
+                             actionReference="f"*64, launchReason="",
+                             launchAttempt=str(events.count("launch")),
+                             launchFailure="Model inventory unavailable. Check again." if events[-1:] == ["failed"] else "",
+                             running="connected" in events,
                              desktopConnected="connected" in events)
             return route.fulfill(json=dict(reference="c"*64, modelReference="d"*64,
                                            environments=[local, dict(environment="cloud", profiles=[], stopReference="e"*64,
@@ -99,6 +105,9 @@ def exercise(srv, state, folder, page, retry=False, cloud=False):
             events.append("launch")
             return route.fulfill(json={"status": "launching"})
         if path == "managed/desktop/local":
+            if approved and events == ["launch"]:
+                events.append("failed")
+                return route.fulfill(json={"status": "failed"})
             events.append("connected")
             return route.fulfill(json={"status": "connected"})
         if path == "managed/apply":
@@ -139,6 +148,15 @@ def exercise(srv, state, folder, page, retry=False, cloud=False):
         else:
             card.get_by_text("Load saved model", exact=True).click()
         expect(page.get_by_role("heading", name="Loading saved model")).to_be_visible()
+        if approved:
+            button("Launch Local Hermes").click()
+            expect(card).to_contain_text("Model inventory unavailable.")
+            button("Launch Local Hermes").click()
+            expect(card).to_contain_text("Already open")
+            assert events == ["launch", "failed", "launch", "connected"], events
+            assert not errors, errors
+            print("PASS approved reload, specific refusal and retry", events)
+            return
         if cloud:
             button("Review stopping Cloud").click()
             button("Cancel").click()
@@ -169,6 +187,8 @@ def exercise(srv, state, folder, page, retry=False, cloud=False):
 
 with TemporaryDirectory() as directory, sync_playwright() as pw:
     home = Path(directory)
+    unit = home / "installed.service"
+    unit.write_text(managed_service.UNIT)
     state = home / "state"
     folder = home / ".lmstudio/bin"
     folder.mkdir(parents=True)
@@ -186,12 +206,12 @@ with TemporaryDirectory() as directory, sync_playwright() as pw:
             assert vendor.stdout.readline() == b"ready\n", "Requires free port 1234"
             (folder/"pid").write_text(str(vendor.pid))
             with LocalServer(home, state, "Ubuntu") as srv, patch("pwd.getpwuid", return_value=pwd.struct_passwd(user)), \
-                    patch.object(managed_service, "CODE", Path.cwd()), patch("hcm.server.sudo_terminal", return_value=str(folder/"terminal")):
+                    patch.object(managed_service, "CODE", Path.cwd()), patch.object(managed_service, "UNIT_PATH", unit), patch("hcm.server.sudo_terminal", return_value=str(folder/"terminal")):
                 models.write_record(state/"model-source.json", dict(source="native", model=MODEL, context=262144, gpu="max"))
                 Thread(target=srv.serve_forever, daemon=True).start()
                 browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
                 try:
-                    for scenario in ({"cloud": True}, {"retry": True}, {}):
+                    for scenario in ({"approved": True}, {"cloud": True}, {"retry": True}, {}):
                         page = browser.new_page(viewport={"width": 390 if not scenario else 1280, "height": 844})
                         exercise(srv, state, folder, page, **scenario)
                         page.close()
