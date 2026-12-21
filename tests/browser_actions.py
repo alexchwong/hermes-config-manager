@@ -498,6 +498,66 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             expect(card.get_by_role("button", name="Launch Local Hermes")).to_be_enabled()
             expect(card.get_by_role("button", name="Review source", exact=True)).to_be_visible()
             assert events == ["stop", "approve"]
+
+            # The user can continue with an older helper or update and review afresh.
+            local.clear()
+            local.update(environment="local", profiles=[], running=False)
+            events.clear()
+            flow = {"service": "legacy", "pending": True, "reference": "d" * 64}
+
+            def approval_plan(route):
+                body = route.request.post_data_json
+                actions.append(("managed", body))
+                plan = {**body, "code": body["operation"], "effect": "Review this operation"}
+                if body["operation"] == "model-bind":
+                    plan["approval"] = {"service": flow["service"], "vendor": "llmster"}
+                route.fulfill(json=plan)
+
+            def apply_choice(route):
+                code = route.request.post_data_json["code"]
+                events.append(code)
+                if code == "update":
+                    flow.update(service="current", reference="8" * 64)
+                    route.fulfill(json={"status": "verified", "message": "Updated"})
+                else:
+                    route.fulfill(json={"status": "pending"})
+
+            p.route("**/api/files/status?*", lambda route: route.fulfill(json={
+                "reference": "c" * 64, "modelReference": flow["reference"], "environments": [local, cloud]}))
+            p.route("**/api/managed/plan", approval_plan)
+            p.route("**/api/managed/apply", apply_choice)
+            p.route("**/api/managed/result", lambda route: route.fulfill(json={"status": "pending"} if flow["pending"]
+                    else {"status": "failed", "message": "Cancelled in terminal"}))
+            p.reload()
+            p.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async v => window.copied = v}})")
+            click("Review model access")
+            steps = p.get_by_role("region", name="Terminal instructions")
+            expect(steps.locator("li")).to_have_count(3)
+            expect(steps.locator("code")).to_have_text("local")
+            expect(p.locator(".hc-approval-notice")).to_contain_text("older confirmation")
+            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            click("Approve with existing service")
+            expect(p.get_by_role("heading", name="Approving Local model access")).to_be_visible()
+            expect(steps.locator("li")).to_have_count(3)
+            click("Copy local")
+            assert p.evaluate("window.copied") == "local"
+            flow["pending"] = False
+            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
+            flow["service"] = "unverified"
+            click("Review model access")
+            expect(p.locator(".hc-approval-notice")).to_contain_text("could not verify")
+            click("Review service update")
+            expect(p.get_by_role("button", name="Confirm", exact=True)).to_be_visible()
+            assert actions[-1] == ("managed", {"operation": "update", "reference": "c" * 64})
+            assert events == ["model-bind"]
+            click("Confirm")
+            expect(steps.locator("li")).to_have_count(2)
+            expect(steps.locator("code")).to_have_count(0)
+            expect(p.get_by_role("button", name="Approve model access")).to_be_enabled()
+            assert events == ["model-bind", "update"]
+            assert actions[-1][1]["reference"] == "8" * 64
+            click("Cancel")
+            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
             assert not errors, errors
             print("PASS", len(actions), "action mappings")
         except:

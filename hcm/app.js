@@ -503,7 +503,10 @@
       ["User rollback", "userRollback"],
     ]) {
       const args = plan[key] || (key === "argv" && Array.isArray(plan.actions?.[0]) ? plan.actions : null);
-      if (Array.isArray(args) && args.length) lines.push(grid(small(label), textblock(commands(args))));
+      if (Array.isArray(args) && args.length) {
+        const content = textblock(commands(args));
+        lines.push(plan.approval ? fold(label, content) : grid(small(label), content));
+      }
     }
     for (const child of ["installer", "repair"])
       if (typeof plan[child] === "object" && plan[child]) lines.push(planDetails(plan[child]));
@@ -511,6 +514,60 @@
     if (plan.windowsCommand) lines.push(grid(helper(), labelPath("Run in Windows PowerShell", plan.windowsCommand)));
     return lines.join("");
   }
+  function approvalSteps(plan) {
+    const {vendor, service} = plan.approval;
+    const windows = vendor?.startsWith("windows-");
+    const steps = ["Enter your <strong>Ubuntu password</strong> to save the protected connection."];
+    if (!vendor) steps.push("Choose your model server and enter the connection details requested in the terminal.");
+    if (windows) steps.push("Enter the Windows helper relay port.");
+    if (vendor === "lmstudio") steps.push("Enter the listener PID, port and reviewed executable SHA-256.");
+    if (!plan.model) steps.push("Enter the exact loaded model ID.");
+    if (service !== "current") steps.push(
+      'When asked for the environment, type <span><code>local</code>' +
+      '<button type="button" class="hc-btn" data-copy-local aria-label="Copy local">Copy</button></span> in lowercase and press Enter.');
+    steps.push("Enter your dedicated <strong>model API token</strong>.");
+    if (windows || !vendor) steps.push((windows ? "Enter" : "For a Windows server, enter") + " the Windows pairing code.");
+    return '<section class="hc-terminal-steps" aria-label="Terminal instructions">' +
+      '<strong>What to enter in the private terminal</strong><ol>' +
+      steps.map(step => "<li>" + step + "</li>").join("") + "</ol>" +
+      "Passwords and tokens stay hidden as you type. Keep the terminal open until it finishes.</section>";
+  }
+
+  async function reviewApprovalUpdate() {
+    const previous = review;
+    const evidence = await api(managedStatusRoute);
+    if (!evidence.reference || evidence.incident)
+      throw Error("Cannot verify the service for an update. Check the protected service in Agents and rescan.");
+    await preview("Review service update", "managed", {operation: "update", reference: evidence.reference}, async () => {
+      // An update invalidates all earlier plans. Never replay the previous confirmation.
+      await backToLaunch();
+      const current = detailCache[managedStatusRoute];
+      const local = current?.environments?.find(row => row.environment === "local");
+      if (!local || local.paused || current.incident || !current.modelReference ||
+          current.environments.some(row => row.running) || installationPending(current)) return;
+      const reconnect = previous.plan.operation === "model-reconnect";
+      if (!!local.modelConfigured !== reconnect) return;
+      const {listener} = await api("models");
+      if (!["independent", "managed"].includes(listener?.state) || listener.model !== previous.plan.model)
+        return reviewSource({modelSource: "llmster"});
+      await preview(reconnect ? "Reconnect model" : "Review model access", "managed", {
+        operation: previous.plan.operation, environment: "local", reference: current.modelReference,
+        modelVendor: "llmster", model: listener.model,
+      });
+    });
+    review.opened = previous.opened;
+  }
+
+  function approvalNotice(service) {
+    const message = {
+      legacy: "Your installed service uses the older confirmation prompt. Update it to skip typing local for fully reviewed connections.",
+      different: "The installed service differs from this HCM build. Review the update or continue with manual confirmation.",
+      unverified: "HCM could not verify the installed service version. You can review the update or continue with manual confirmation.",
+    }[service];
+    return message ? '<section class="hc-approval-notice"><strong>Local model approval</strong><p>' +
+      esc(message) + "</p>" + actions(btn("Review service update", reviewApprovalUpdate, "shield")) + "</section>" : "";
+  }
+
   function previewPanel() {
     const { label, plan, confirmation, setup } = review;
     if (plan.action === "apply-reload") return reloadPanel(plan);
@@ -530,6 +587,13 @@
         actions(primary("Open terminal", apply, "terminal"), btn("Back to Agents", () => choose("", false)));
     }
     const modelAccess = ["model-bind", "model-reconnect"].includes(plan.operation);
+    if (modelAccess && plan.approval) {
+      const notice = approvalNotice(plan.approval.service);
+      return back("Back", cancelReview) + heading(label, "Only Local Hermes receives model access.") +
+        notice + '<div class="hc-review">' + planDetails(plan) + "</div>" + approvalSteps(plan) +
+        actions(primary(notice ? "Approve with existing service" : "Approve model access", apply, "shield"),
+          btn("Cancel", cancelReview));
+    }
     const guidance = modelAccess
       ? "Ubuntu needs your password to save the protected Local connection. Enter your password and dedicated model API token only in the private terminal."
       : plan.windowsCommand
@@ -573,7 +637,7 @@
   }
   function operationPanel(route, plan, setup) {
     const panel = view.querySelector(setup ? ".hc-setup-review" : ".hc-detail");
-    const title = { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
+    const title = plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
       prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
       "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
       (route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
@@ -584,9 +648,9 @@
     panel.innerHTML = `<h2 tabindex="-1">${title}</h2>
       <div class="hc-progress" role="status"></div>
       <progress aria-label="Current step" class="hc-install-meter"></progress>
-      <div class="hc-elapsed"></div>` + desc(plan.diagnostics ?
+      <div class="hc-elapsed"></div>` + (plan.approval ? approvalSteps(plan) : desc(plan.diagnostics ?
       "Follow the popup terminal. Enter your password only there and keep it open until setup finishes." :
-      "Keep HCM open until this step finishes.");
+      "Keep HCM open until this step finishes."));
     panel.querySelector("h2").focus();
     panel.scrollIntoView({ block: "nearest" });
     const meter = panel.querySelector("progress"), status = panel.querySelector(".hc-progress");
@@ -3677,6 +3741,9 @@
     showSwitchDialog();
   }
   view.addEventListener("click", (event) => {
+    // Copy only the literal environment name, even while other jobs are locked.
+    const localCopy = event.target.closest("button[data-copy-local]");
+    if (localCopy) return void copy(localCopy, "local");
     const el = event.target.closest("button[data-job]");
     if (!el || el.disabled) return;
     const fn = jobs[Number(el.dataset.job)];

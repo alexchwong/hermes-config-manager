@@ -1283,3 +1283,36 @@ body {
     display: none;
   }
 }
+
+#hcm-studio .hc-terminal-steps,
+#hcm-studio .hc-approval-notice {
+  margin-block: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+#hcm-studio .hc-approval-notice {
+  border-inline-start: 4px solid var(--warn);
+}
+#hcm-studio .hc-terminal-steps ol {
+  padding-inline-start: 1.5em;
+  margin-block: 10px;
+}
+#hcm-studio .hc-terminal-steps li {
+  margin-block: 8px;
+}
+#hcm-studio .hc-terminal-steps span {
+  white-space: nowrap;
+}
+#hcm-studio .hc-terminal-steps code {
+  padding: 3px 7px;
+  margin-inline-end: 6px;
+  color: var(--accent);
+  background: var(--wash);
+  font-size: 1.15em;
+  font-weight: 700;
+}

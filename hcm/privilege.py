@@ -428,6 +428,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
         observed = []
+        service = None
         if model_vendor and model_vendor != "llmster":
             action.extend(("--source", model_vendor))
         elif connect:
@@ -451,13 +452,16 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     # Older installed helpers do not accept the process start argument.
                     try:
                         installed = (CODE / "hcm/managed_service.py").read_bytes()
-                        current = installed == Path(__file__).with_name("managed_service.py").read_bytes()
+                        if installed == Path(__file__).with_name("managed_service.py").read_bytes():
+                            service = "current"
+                        elif b"Type the environment name to approve:" in installed and b"--reviewed-start" not in installed:
+                            service = "legacy"
+                        else:
+                            service = "different"
                     except OSError:
-                        current = False
-                    if current:
+                        service = "unverified"
+                    if service == "current":
                         action.extend(("--reviewed-start", started))
-                    else:
-                        observed.append("If prompted for the environment, type local. To remove that prompt, review the service update in Agents → Manage → Versions and updates.")
         if connect and model is not None:
             from hcm.managed_inference import MODEL
             if not isinstance(model, str) or not MODEL.fullmatch(model) or ".." in model:
@@ -484,6 +488,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
                 "modelVendor": model_vendor,
+                **({"approval": {"service": service, "vendor": "llmster" if observed else model_vendor}}
+                   if connect else {}),
                 "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}
     if operation in DATA_OPERATIONS:
         from hcm.managed_runtime import platform_image

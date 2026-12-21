@@ -60,12 +60,13 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None, *, mod
     try:
         transcript = b""
         deadline = time.monotonic() + 220
-        prompts = [(b"Exact loaded model ID: ", model), (b"to approve: ", "local"),
+        prompts = [(b"Exact loaded model ID: ", model), ((b"Your confirmation: ", b"to approve: "), "local"),
                    (b"Dedicated vendor API token: ", token)]
         if pairing:
             prompts.append((b"Windows model pairing code: ", pairing))
         for prompt, answer in prompts:
-            while prompt not in transcript:
+            choices = prompt if isinstance(prompt, tuple) else (prompt,)
+            while not any(choice in transcript for choice in choices):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
                     raise AssertionError("The reviewed model binding did not prompt in time.")

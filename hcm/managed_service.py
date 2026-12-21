@@ -1174,7 +1174,9 @@ print(json.dumps(raw))
 
 def confirm_local_model(reviewed_start, pid):
     if reviewed_start is None:
-        if input("Type local to approve: ").strip() != "local":
+        print("\nConfirm access for Local Hermes\n"
+              "Type the word below in lowercase and press Enter.\n\n    local\n")
+        if input("Your confirmation: ").strip() != "local":
             raise PermissionError("Model approval cancelled. Review model access in Agents to try again.")
         return
     # Reject a recycled PID before prompting for a credential. The pinned

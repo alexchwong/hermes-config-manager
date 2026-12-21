@@ -89,16 +89,31 @@ class LocalLaunch(unittest.TestCase):
             privilege.managed_plan(*args, "cloud", model_vendor="llmster")
         self.call.assert_not_called()
 
+    def test_approval_distinguishes_legacy_different_and_unreadable_services(self):
+        helper = self.home / "hcm/managed_service.py"
+        helper.parent.mkdir()
+        with patch.object(managed_service, "CODE", self.home):
+            for contents, status in [(None, "unverified"), ("other version", "different"),
+                                     ("Type the environment name to approve: ", "legacy")]:
+                if contents:
+                    helper.write_text(contents)
+                plan = privilege.managed_plan(self.home, "nonce", "model-bind", "a" * 64, "local",
+                                              model_vendor="llmster", model="sample")
+                self.assertEqual(plan["approval"], {"vendor": "llmster", "service": status})
+                self.assertNotIn("--reviewed-start", plan["actions"][0])
+
     def test_only_complete_reviews_on_a_current_helper_pin_the_listener(self):
         with patch.object(managed_service, "CODE", Path(managed_service.__file__).parent.parent):
             for operation in ("model-bind", "model-reconnect"):
                 args = (self.home, "nonce", operation, "a" * 64, "local")
                 plan = privilege.managed_plan(*args, model_vendor="llmster", model="sample")
+                self.assertEqual(plan["approval"], {"vendor": "llmster", "service": "current"})
                 action = plan["actions"][0]
                 self.assertEqual(action[action.index("--reviewed-start") + 1], "10")
                 self.assertEqual(privilege.current_plan(self.home, plan), plan)
                 for vendor in ("llmster", "lmstudio", "windows-llmster"):
                     incomplete = privilege.managed_plan(*args, model_vendor=vendor)
+                    self.assertIsNone(incomplete["approval"]["service"])
                     self.assertNotIn("--reviewed-start", incomplete["actions"][0])
 
     def test_complete_approval_skips_typing_and_rejects_stale_process(self):
@@ -110,10 +125,12 @@ class LocalLaunch(unittest.TestCase):
                 managed_service.confirm_local_model("0", pid)
 
     def test_manual_review_still_requires_explicit_local_approval(self):
-        with patch("builtins.input", return_value="cloud") as prompt:
+        with patch("builtins.input", return_value="cloud") as prompt, patch("builtins.print") as output:
             with self.assertRaisesRegex(PermissionError, "cancelled"):
                 managed_service.confirm_local_model(None, None)
-            prompt.assert_called_once_with("Type local to approve: ")
+            prompt.assert_called_once_with("Your confirmation: ")
+            self.assertIn("    local", output.call_args.args[0])
+            self.assertIn("press Enter", output.call_args.args[0])
             prompt.return_value = "local"
             managed_service.confirm_local_model(None, None)
 
