@@ -51,8 +51,13 @@ class LocalLaunch(unittest.TestCase):
             helper.write_text("stale verifier")
             self.assertEqual(managed_service.service_version(), "different")
             helper.write_bytes(raw)
-            managed_service.UNIT_PATH.write_text("stale unit")
-            self.assertEqual(managed_service.service_version(), "different")
+            for unit in (managed_service.PREVIOUS_UNIT, managed_service.UNIT_WITH_LOOPBACK):
+                managed_service.UNIT_PATH.write_text(unit)
+                self.assertEqual(managed_service.service_version(), "different")
+            managed_service.UNIT_PATH.write_text("# Future package\n" + managed_service.UNIT)
+            self.assertEqual(managed_service.service_version(), "incompatible")
+            with self.assertRaisesRegex(ValueError, "newer or incompatible"):
+                privilege.managed_plan(self.home, "nonce", "update", "a" * 64)
 
     def test_launch_failure_preserves_cloud_and_excludes_exception_details(self):
         model = managed_service.RunningModel(None)
@@ -68,6 +73,13 @@ class LocalLaunch(unittest.TestCase):
         with patch.object(model, "verify_target", return_value=object()):
             model.local_target({})
         self.assertNotIn("local", model.failures)
+
+    def test_malformed_restart_digest_offers_reconnect(self):
+        model = managed_service.RunningModel(None)
+        with self.assertRaises(managed_service.managed_inference.ApprovalChanged):
+            model.local_target({"role": "local", "source": "llmster", "executableSha256": None})
+        self.assertTrue(model.reconnect_required)
+        self.assertIn("Reconnect", model.failures["local"])
 
     def test_legacy_upgrade_preserves_replacement_and_revocation(self):
         model = managed_service.RunningModel(None)
@@ -87,7 +99,11 @@ class LocalLaunch(unittest.TestCase):
             read.return_value = old
             save.side_effect = OSError()
             model.remember_executable(old)
-            self.assertIn("pending", model.failures["local"])
+            self.assertTrue(model.restart_reuse_pending)
+            self.assertNotIn("local", model.failures)
+            save.side_effect = None
+            model.remember_executable(old)
+            self.assertFalse(model.restart_reuse_pending)
 
     def test_load_refuses_changed_daemon_preset_port_or_inventory(self):
         row, plan = self.empty_server()

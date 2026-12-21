@@ -25,7 +25,7 @@ class StoreFilesTest(unittest.TestCase):
 
     def test_folder_identity_matches_existing_protected_records(self):
         created = subprocess.check_output(["/usr/bin/stat", "--format=%w", self.root],
-                                          text=True, env={"LC_ALL": "C"})
+                                          text=True, env={**os.environ, "LC_ALL": "C"})
         info = self.root.stat()
         self.assertEqual(directory_identity(self.files.root), [info.st_dev, info.st_ino, created])
 

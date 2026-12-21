@@ -154,8 +154,10 @@ class VendorRouteTest(unittest.TestCase):
                 with patch.object(LinuxVendorModel, "probe") as probe:
                     with self.assertRaises(ApprovalChanged):
                         resume(prior, "0"*64)
-                    with self.assertRaises(ModelRefused):
+                    with self.assertRaises(ApprovalChanged):
                         resume(prior, "invalid")
+                    with self.assertRaises(ApprovalChanged):
+                        resume({**prior, "start": None}, digest)
                     probe.assert_not_called()
                 fixture.settings.write_text("4096")
                 with self.assertRaises(ApprovalChanged):
@@ -167,7 +169,10 @@ class VendorRouteTest(unittest.TestCase):
                     self.assertTrue(child.stdout.readline())
                     return child
                 fixture.server.terminate()
-                fixture.server.wait(timeout=5)
+                os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+                self.assertIsNone(inference.process_start(pid))
+                with self.assertRaises(ApprovalChanged):
+                    resume(original)
                 with successor() as child:
                     try:
                         with closing(resume(original, digest)) as route:
@@ -176,6 +181,7 @@ class VendorRouteTest(unittest.TestCase):
                             resume(original)
                     finally:
                         child.terminate()
+                fixture.server.wait(timeout=5)
                 with fixture.binary.open("ab") as file:
                     file.write(b"changed in place")
                 with successor() as child:
@@ -211,6 +217,22 @@ class VendorRouteTest(unittest.TestCase):
                     with self.assertRaises(ModelRefused):
                         LinuxVendorModel.resume(os.getuid(), {**evidence, **change}, TOKEN)
                 probe.assert_not_called()
+
+    def test_authenticated_exit_and_recycled_pid_require_reconnect_before_probe(self):
+        from hcm.vendor_model import ApprovalChanged
+        for source in ("llmster", "lmstudio"):
+            with self.subTest(source=source), self.vendor(source) as fixture:
+                digest = self.desktop_digest(fixture) if source == "lmstudio" else None
+                with closing(LinuxVendorModel(*fixture.authority, desktop_digest=digest)) as route:
+                    evidence = route.approval()
+                with patch.object(LinuxVendorModel, "probe") as probe:
+                    with self.assertRaises(ApprovalChanged):
+                        LinuxVendorModel.resume(os.getuid(), {**evidence, "start": "0"}, TOKEN, source=source)
+                    fixture.server.terminate()
+                    fixture.server.wait(timeout=5)
+                    with self.assertRaises(ApprovalChanged):
+                        LinuxVendorModel.resume(os.getuid(), evidence, TOKEN, source=source)
+                    probe.assert_not_called()
 
     def test_wrong_token_and_desktop_binary_receive_no_private_content(self):
         with self.vendor("lmstudio") as fixture:

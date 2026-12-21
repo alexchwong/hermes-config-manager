@@ -96,7 +96,9 @@ The advanced inference fields save per-model presets. After choosing a verified 
 
 ### Managed Hermes Desktop on Linux
 
-Choose **Review service update** if Agents detects an older verifier. After an approved Linux local-only connection, use **Launch Local Hermes** again even after restarting llmster. HCM verifies the owner, executable, listener, authentication mode and model settings each time. A temporary failure keeps the approval. Check **Review source** and retry. If an older approval has no fingerprint, launch once with the original process still running to save it. If that process has gone, **Reconnect model** once.
+When upgrading HCM, use **Review service update** with the intended ZIP. If Checks reports an incompatible service, use the matching HCM build. You can still launch an eligible environment. A pending restart fingerprint does not block the current session.
+
+After restarting a token-protected Linux server, choose **Reconnect model** (llmster) or **Reconnect Local Hermes** (LM Studio). After an approved Linux local-only connection, use **Launch Local Hermes** again even after restarting llmster. HCM verifies the owner, executable, listener, authentication mode and model settings each time. A temporary failure keeps the approval. Check **Review source** and retry. If an older approval has no fingerprint, launch once with the original process still running to save it. If that process has gone, **Reconnect model** once.
 
 **Profiles and access** shows agent document paths. Cloud writes to `/library/files/<profile>/`. Local writes to `/safe/files/<profile>/` and can read the last published Library copy at `/copy/current/<profile>/`. Use the actual profile name, including `default`. Agents in one role share access. Give new folders about five seconds, then check assignment in HCM. Never put secrets in Library. A Desktop session's private home and temporary directories are separate from host document storage.
 

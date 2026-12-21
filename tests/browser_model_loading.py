@@ -67,9 +67,11 @@ record.write_text(json.dumps(dict(status="verified", message="Approved")))
 """
 
 
-def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False):
+def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False, recovery=None):
     events, errors = [], []
-    if approved:
+    if recovery:
+        (folder/"loaded").touch()
+    if approved or recovery:
         state.mkdir(exist_ok=True)
         (state/"approved").touch()
     before_review = ["stop"] if cloud else []
@@ -81,7 +83,8 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False)
         path = request.url.split("/api/")[1]
         if path == "overview":
             return route.fulfill(json={**route.fetch().json(), "managedDesktop": True, "clientIsolation": True,
-                                       "desktopDisplay": "wayland", "managedServiceInstalled": True})
+                                       "desktopDisplay": "wayland", "managedServiceInstalled": True,
+                                       "serviceVersion": recovery if recovery in ("different", "incompatible") else "current"})
         if path.startswith("files/status?"):
             local = dict(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")
             if (state/"approved").exists():
@@ -91,6 +94,10 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False)
                              launchFailure="Model inventory unavailable. Check again." if events[-1:] == ["failed"] else "",
                              running="connected" in events,
                              desktopConnected="connected" in events)
+            if recovery == "reconnect":
+                local.update(reconnectRequired=True, launchFailure="The model server restarted. Reconnect the model.")
+            if recovery == "pending":
+                local.update(restartReuse="pending", running=True)
             return route.fulfill(json=dict(reference="c"*64, modelReference="d"*64,
                                            environments=[local, dict(environment="cloud", profiles=[], stopReference="e"*64,
                                                                      running=cloud and "stop" not in events)]))
@@ -124,6 +131,28 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False)
     try:
         page.goto("http://" + srv.authority + "/#" + srv.token)
         button("Agents").click()
+        if recovery:
+            if recovery == "reconnect":
+                card.get_by_role("button", name="Reconnect model", exact=True).click()
+                expect(button("Approve access and launch")).to_be_enabled()
+                button("Cancel").click()
+                assert events == ["review"]
+            else:
+                if recovery == "pending":
+                    expect(card).to_contain_text("Restart reuse pending")
+                    expect(card).not_to_contain_text("Launch blocked")
+                    launch = "Open Local Hermes"
+                else:
+                    expect(button("Review service update")).to_have_count(int(recovery == "different"))
+                    if recovery == "incompatible":
+                        expect(card).to_contain_text("newer or incompatible")
+                    launch = "Launch Local Hermes"
+                card.get_by_role("button", name=launch, exact=True).click()
+                expect(card).to_contain_text("Already open")
+                assert events == ["launch", "connected"]
+            assert not errors, errors
+            print("PASS recovery", recovery, events)
+            return
         expect(card).to_contain_text("262,144 tokens")
         expect(card).to_contain_text(MODEL)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -211,6 +240,12 @@ with TemporaryDirectory() as directory, sync_playwright() as pw:
                 Thread(target=srv.serve_forever, daemon=True).start()
                 browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
                 try:
+                    for recovery in ("incompatible", "different", "pending", "reconnect"):
+                        page = browser.new_page(viewport={"width": 390, "height": 844})
+                        exercise(srv, state, folder, page, recovery=recovery)
+                        page.close()
+                        (folder/"loaded").unlink()
+                        (state/"approved").unlink()
                     for scenario in ({"approved": True}, {"cloud": True}, {"retry": True}, {}):
                         page = browser.new_page(viewport={"width": 390 if not scenario else 1280, "height": 844})
                         exercise(srv, state, folder, page, **scenario)

@@ -565,6 +565,9 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "kind": "managed", "operation": operation, "nonce": nonce, "target": str(CODE), "sourceDigests": files,
                 "settings": ["Package " + digest, "Preserve all homes, stores and backups."]}
     if operation == "update":
+        from hcm.managed_service import service_version
+        if service_version() == "incompatible":
+            raise ValueError("The installed service is newer or incompatible. Review Checks and use a matching HCM package.")
         from hcm.managed_guard import reference as package_reference
         from hcm.managed_service import digests, payload
         if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):
@@ -579,7 +582,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "settings": ["Package " + digest, "Preserve the installed image, policies and five volumes",
                              "Reuse verified local-only llmster approvals after matching restarts.",
                              "Apply folder guidance for each role, taking precedence over personal environment hints."],
-                "warnings": ["An incompatible or interrupted change can leave service access blocked for recovery."]}
+                "warnings": ["This replaces the installed service with this ZIP’s code. Confirm you have the intended build.",
+                             "An incompatible or interrupted change can leave service access blocked for recovery."]}
     if operation == "recheck":
         if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):
             raise ValueError("Review the protected incident before rechecking.")

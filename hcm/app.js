@@ -675,7 +675,17 @@
     if (previous) review.opened = previous.opened;
   }
 
+  function incompatibleService() {
+    return data.serviceVersion === "incompatible";
+  }
+
+  function serviceNotice() {
+    return msg("The installed service may be newer or incompatible. Review Checks and use a matching HCM package.", "note") +
+      actions(btn("View Checks", go(3), "shield"));
+  }
+
   function approvalNotice(service) {
+    if (incompatibleService() || service === "incompatible") return serviceNotice();
     const message = {
       legacy: "Your installed service uses the older confirmation prompt. Update it to skip typing local for fully reviewed connections.",
       different: "The installed service differs from this HCM build. Review the update or continue with manual confirmation.",
@@ -709,7 +719,7 @@
         (update ? msg("Update the protected service for online sign-in and verified setup results.", "note") : "") +
         desc("Read the result in the terminal, then press Enter to close it.") +
         actions(online ? primary("Open online terminal", apply, "terminal") :
-          update && current.reference ? primary("Review service update", () =>
+          update && current.reference && !incompatibleService() ? primary("Review service update", () =>
             preview("Review service update", "managed", {operation: "update", reference: current.reference}, retryProvider), "shield") :
           !repair && !update ? primary("Review online sign-in", onlineReview, "terminal") : "",
           online ? btn("Back to provider setup", retryProvider) : btn("Open offline terminal", apply, "terminal"),
@@ -725,7 +735,8 @@
       const guide = vendor === "llmster" ? llmsterAuthentication(localOnly) : "";
       if (localOnly && service !== "current")
         return back("Back", cancelReview) + heading(label, "Update the protected service to approve local-only access.") +
-          guide + actions(primary("Review service update", reviewApprovalUpdate, "shield"), btn("Cancel", cancelReview));
+          guide + (incompatibleService() || service === "incompatible" ? serviceNotice() + actions(btn("Cancel", cancelReview)) :
+            actions(primary("Review service update", reviewApprovalUpdate, "shield"), btn("Cancel", cancelReview)));
       return back("Back", cancelReview) + heading(label, "Only Local Hermes receives model access.") +
         (plan.approval.listener ? info(["Linux llmster", plan.approval.listener === "managed" ? "Managed by HCM" : "Running independently"],
           ["Address", "127.0.0.1:1234"], ["Model", esc(plan.model || "Verify in terminal")]) : "") +
@@ -1816,7 +1827,8 @@
         source?.settings?.source === modelSource();
       const load = prepare && canLoadSaved(source);
       const start = prepare && source.listener?.state === "stopped";
-      const update = local && !incident && !record.paused && !record.running && evidence.reference && data.serviceVersion === "different";
+      const offerUpdate = local && !incident && !record.paused && !record.running && evidence.reference && data.serviceVersion === "different";
+      const update = offerUpdate && !ready;
       const label = update ? "Review service update" : load ? "Load saved model" : start ? "Start source" : approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
         sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
         record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? (record.modelSource === "llmster" ? "Reconnect model" : "Reconnect Local Hermes") : record.desktopConnected ? "Show session" :
@@ -1849,6 +1861,10 @@
           status(state, ready && !load && !start ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
         (record.launchFailure && !incident ? msg(record.launchFailure, "note") : "") +
+        (local && !incident && !record.paused && record.restartReuse === "pending" ?
+          desc("Restart reuse pending. You can keep using this llmster process. HCM will retry saving its fingerprint on the next Local start.") : "") +
+        (local && !incident && !record.paused && incompatibleService() ? serviceNotice() : "") +
+        (offerUpdate && ready ? actions(reviewBtn("Review service update", "managed", {operation: "update", reference: evidence.reference}, "shield")) : "") +
         (local && data.serviceVersion === "unverified" ? msg("Service files could not be checked. Review Checks and rescan.", "note") : "") +
         (local && ready && !update && !record.launchFailure && !load && !start && record.modelConfigured ? msg("Model access approved. Local inference route configured.") : "") +
         (firstApproval && !evidence.modelReference ? msg("Model approval is unavailable. Check the protected service and rescan.", "note") : "") +
@@ -2052,7 +2068,7 @@
         actions(
           evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "") +
         actions(evidence.reference && evidence.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: evidence.reference }, "shield") : "") +
-        actions(evidence.reference ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "") +
+        actions(evidence.reference && !incompatibleService() ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "") +
         actions(btn("Review Desktop versions", go(0, 0, "desktop"), "monitor"),
           btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update"),
           btn("Model updates", go(0, 0, "llm"), "sliders"));
@@ -2289,7 +2305,7 @@
     if (incident || local?.paused) {
       note = "Resolve the protection or recovery requirement in Agents first.";
       next = primary("Review recovery", backToLaunch, "shield");
-    } else if (data.serviceVersion === "different") {
+    } else if (data.serviceVersion === "different" && !approved) {
       note = "Update the protected service before reviewing or launching Local.";
       next = primary("Review service update", reviewApprovalUpdate, "shield");
     } else if (state === "stopped") {
@@ -3620,7 +3636,7 @@
         'Upload to root<input name="hcmFile" type="file" multiple aria-label="Upload to root"></label>' :
         fileButton("Upload to root", "upload-disabled", "up", "disabled", "hc-primary")) +
       (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
-      ((limited || waitForDownload) && !fileOperation ? fileButton("Review service update", "service-update", "shield") : "");
+      ((limited || waitForDownload) && !fileOperation && !incompatibleService() ? fileButton("Review service update", "service-update", "shield") : "");
     const role = currentStore === "library" ? "cloud" : "local";
     const evidence = detailCache[managedStatusRoute];
     const profile = (selected[0]?.path || state.active || "").split("/")[0];

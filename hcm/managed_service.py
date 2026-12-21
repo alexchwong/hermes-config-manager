@@ -70,10 +70,14 @@ RestartSec=5
 WantedBy=multi-user.target
 """
 
-UNIT = PREVIOUS_UNIT.replace(
+UNIT_WITH_LOOPBACK = PREVIOUS_UNIT.replace(
     "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
     "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET\nIPAddressDeny=any\nIPAddressAllow=localhost",
 )
+# Older installers reject unknown units. Bump this marker for incompatible
+# service changes and list only reviewed predecessors here.
+UNIT = "# HCM service revision 3\n" + UNIT_WITH_LOOPBACK
+SUPPORTED_UNITS = (UNIT.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
 MODEL_ROUTE = STATE / "model-route.json"
 
 
@@ -284,9 +288,12 @@ def installed_payload_matches(files):
 def service_version():
     """Compare public installed files without reading the private boundary."""
     try:
+        unit = UNIT_PATH.read_bytes()
+        if unit not in SUPPORTED_UNITS:
+            return "incompatible"
         installed = {name + ".py": (CODE / "hcm" / (name + ".py")).read_bytes() for name in MODULES}
         expected = payload()
-        installed[SERVICE] = UNIT_PATH.read_bytes()
+        installed[SERVICE] = unit
         return "current" if digests(installed) == digests(expected) else "different"
     except OSError:
         return "unverified"
@@ -297,7 +304,7 @@ def update_service(guard, saved, reviewed):
     contents = payload()
     hashes = digests(contents)
     previous_unit = UNIT_PATH.read_bytes()
-    if managed_guard.reference(hashes) != reviewed or previous_unit not in (UNIT.encode(), PREVIOUS_UNIT.encode()):
+    if managed_guard.reference(hashes) != reviewed or previous_unit not in SUPPORTED_UNITS:
         raise PermissionError("Review the changed package or incompatible system unit.")
     previous = guard.expected
     changed = {str(CODE / "hcm" / name): digest for name, digest in hashes.items() if name != SERVICE}
@@ -936,7 +943,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
         if update:
             proposed = digests(payload())
             if (managed_guard.reference(proposed) != update
-                    or UNIT_PATH.read_bytes() not in (UNIT.encode(), PREVIOUS_UNIT.encode())
+                    or UNIT_PATH.read_bytes() not in SUPPORTED_UNITS
                     or all(guard.expected["files"].get(str(UNIT_PATH if name == SERVICE else CODE / "hcm" / name)) == digest
                            for name, digest in proposed.items())):
                 raise ValueError("Package unchanged, incompatible or outside the approved review. Review the installed service version and choose a compatible approved HCM update.")
@@ -1434,6 +1441,7 @@ class RunningModel:
         self.role = None
         self.reconnect_required = False
         self.failures = {}
+        self.restart_reuse_pending = False
         self.attempts = {}
         self.approval = None
         self.target = None
@@ -1572,6 +1580,7 @@ class RunningModel:
         changed = isinstance(error, managed_inference.ApprovalChanged)
         self.reconnect_required = changed
         if changed:
+            self.restart_reuse_pending = False
             message = str(error)[:200]
         elif isinstance(error, managed_inference.ModelRefused):
             message = "The model listener or inventory could not be verified. Review source and check again."
@@ -1596,6 +1605,8 @@ class RunningModel:
     def verify_target(self, record):
         if record["role"] != "local":
             raise PermissionError("The approved model channel is available to Local Hermes only.")
+        if "executableSha256" in record and not isinstance(record["executableSha256"], str):
+            raise managed_inference.ApprovalChanged("Invalid executable fingerprint. Reconnect the model.")
         guard = self.guard
         policy = json.loads(policy_paths()["local"].read_bytes())
         evidence = record["evidence"]
@@ -1606,10 +1617,8 @@ class RunningModel:
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
             return managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
                                                         record["secret"], record["pairing"], expected=evidence)
-        if "executableSha256" in record and not isinstance(record["executableSha256"], str):
-            raise PermissionError("Review invalid executable evidence.")
-        if evidence.get("localOnly") and (record["source"] != "llmster" or evidence["port"] != 1234):
-            raise PermissionError("Review the approved local-only llmster listener again.")
+        if evidence.get("localOnly") and (record["source"] != "llmster" or evidence.get("port") != 1234):
+            raise managed_inference.ApprovalChanged("Invalid local-only listener approval. Reconnect the model.")
         return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
                                                            source=record["source"], digest=record.get("executableSha256"))
 
@@ -1662,6 +1671,7 @@ class RunningModel:
         self.approval = (identity, state["Pid"], state["StartedAt"])
 
     def remember_executable(self, record):
+        self.restart_reuse_pending = False
         if self.target is None or not self.target.local_only or "executableSha256" in record:
             return
         try:
@@ -1672,7 +1682,7 @@ class RunningModel:
                 self.target.loopback.verify_binding()
                 managed_guard.durable_record(MODEL_ROUTE, {**record, "executableSha256": self.target.digest})
         except (OSError, ValueError):
-            self.failures["local"] = "Restart approval pending. Retry launch with the original llmster running."
+            self.restart_reuse_pending = True
 
     def desktop_gateway(self, role, *, start, reference=None, switch=None):
         with self.guard.lock:
@@ -1929,6 +1939,8 @@ def serve():
                 row["reason"] = model.failures.get(role, "")
                 row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
                 row["reconnectRequired"] = model.reconnect_required
+                if model.restart_reuse_pending and "executableSha256" not in binding:
+                    row["restartReuse"] = "pending"
                 row["modelConfigured"] = True
                 row["modelSource"] = binding["source"]
                 row["modelLocalOnly"] = binding["evidence"].get("localOnly") is True

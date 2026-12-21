@@ -1,5 +1,9 @@
 # Development
 
+- Reconnect an authenticated Linux model after restart and recover from an invalid restart approval.
+- Launch eligible Local sessions even when a service update is unavailable.
+- Keep using llmster while HCM retries saving its restart fingerprint on the next Local start.
+
 - Retry Local launch without repeat approval when the verified Linux llmster executable and model settings still match.
 - See profile document paths, folder guidance and colour-coded roles in Agents.
 

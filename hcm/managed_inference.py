@@ -187,7 +187,8 @@ def live_llmster(owner, pid, executable, binary):
 
 def process_start(pid):
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else fields[19]
     except (FileNotFoundError, ProcessLookupError):
         return None
 
@@ -259,13 +260,13 @@ class LinuxVendorModel(VendorModel):
     def resume(cls, owner, evidence, secret, *, source=None, digest=None):
         local = evidence.get("localOnly") is True
         if digest is not None:
-            if (not local or source != "llmster" or secret is not None or evidence["port"] != 1234
+            if (not local or source != "llmster" or secret is not None or evidence.get("port") != 1234
                     or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
                     or type(evidence.get("pid")) is not int or evidence["pid"] < 2
                     or not isinstance(evidence.get("boot"), str)
                     or not re.fullmatch("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", evidence["boot"])
                     or not isinstance(evidence.get("start"), str) or not evidence["start"].isdecimal()):
-                raise ModelRefused("Invalid restart approval. Review model access.")
+                raise ApprovalChanged("Invalid restart approval. Reconnect the model.")
             pid = listener_process(owner, 1234)
             if evidence["boot"] == BOOT_ID and pid != evidence["pid"] and process_start(evidence["pid"]) == evidence["start"]:
                 raise ModelRefused("The original llmster process is still running. Check the listener.")
@@ -273,15 +274,15 @@ class LinuxVendorModel(VendorModel):
             if not start:
                 raise ModelRefused("The llmster process stopped. Retry launch.")
             evidence = {**evidence, "boot": BOOT_ID, "pid": pid, "start": start}
-        elif local:
-            pid = evidence["pid"]
+        else:
+            pid = evidence.get("pid")
             if type(pid) is not int or pid < 2:
-                raise ModelRefused("Invalid approved process.")
+                raise ApprovalChanged("Invalid approved process. Reconnect the model.")
             start = process_start(pid)
             if evidence.get("boot") != BOOT_ID or not start or start != evidence.get("start"):
-                raise ApprovalChanged("Reconnect once to verify the executable for future llmster restarts.")
-        if evidence.get("boot") != BOOT_ID or not evidence.get("start"):
-            raise ModelRefused("The original model process cannot be verified. Reconnect Local Hermes.")
+                if local:
+                    raise ApprovalChanged("Reconnect once to verify the executable for future llmster restarts.")
+                raise ApprovalChanged("The model server restarted. Reconnect the model.")
         if evidence.get("localOnly") is True:
             actual = live_llmster(owner, evidence["pid"], evidence["executable"], evidence["binary"])
             if digest is not None and actual != digest:

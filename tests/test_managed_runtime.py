@@ -191,6 +191,7 @@ class GuidanceTest(unittest.TestCase):
             for role in ROLES:
                 folder = Path(directory) / role
                 folder.mkdir()
+                folder.chmod(0o755)
                 env = folder / ".env"
                 with patch.object(service, "publish_file", side_effect=OSError()):
                     self.assertFalse(service.guidance(role, create=True))
