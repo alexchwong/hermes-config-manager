@@ -189,6 +189,17 @@ class MaintenanceTest(unittest.TestCase):
             self.assertFalse(guard.Guard(None, self.state, []).blocked)
             self.assertTrue((self.state / ("incident-" + reviewed + ".json")).exists())
 
+    @unittest.skipUnless(os.getuid() == 0, "Protected service directories require root.")
+    def test_new_service_directory_ignores_a_strict_umask_but_existing_modes_are_refused(self):
+        from hcm import managed_service as service
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        service.root_directory(self.state / "created", 0o755)
+        self.assertEqual((self.state / "created").stat().st_mode & 0o777, 0o755)
+        (self.state / "existing").mkdir(mode=0o700)
+        with self.assertRaises(PermissionError):
+            service.root_directory(self.state / "existing", 0o755)
+
     def test_service_package_swaps_atomically_and_returns_to_the_exact_previous_files(self):
         import base64
         from hcm import managed_service as service

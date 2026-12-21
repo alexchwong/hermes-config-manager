@@ -97,7 +97,13 @@ def owner_configuration():
 
 
 def root_directory(path, mode):
-    path.mkdir(mode=mode, exist_ok=True)
+    try:
+        path.mkdir(mode=mode)
+    except FileExistsError:
+        pass
+    else:
+        # A strict owner umask must not narrow a directory created here.
+        path.chmod(mode)
     found = path.lstat()
     if (not stat.S_ISDIR(found.st_mode) or found.st_uid != 0
             or stat.S_IMODE(found.st_mode) != mode):
