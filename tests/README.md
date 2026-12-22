@@ -1,0 +1,55 @@
+# Test guide
+
+Run commands from the checkout root. Use Python 3.12 or later on Ubuntu. Run focused checks while editing; before committing or pushing run `./tests/offline.sh` with PowerShell 7 on `PATH` as `pwsh` or set `HCM_TEST_PWSH`. The offline tests use disposable directories and loopback listeners. They do not need a real model or credentials.
+
+## CI selection
+
+A `devel` push or PR targeting `devel` or `main` runs focused CI. No long tests run by default. For an authorized qualification, put one line in the **tip commit** of a `devel` push, after a blank line, for example:
+
+```text
+Long-Tests: installed-ubuntu, installed-wsl
+```
+
+Use only the exact names below. An empty list, unknown name or multiple selector lines fails selection. PR text never selects jobs. Once the workflow is on the default branch, use **Actions → CI → Run workflow**, select `devel` and tick the requested groups instead. A dispatch ignores the commit trailer. Do not use both triggers. Diagnostic branches (`diag/*`) are excluded.
+
+Every long job needs selection and **all** focused jobs to pass on that run. A newer run on the same ref cancels the superseded run. Failed long jobs retain status-only diagnostics as `diagnostics-*` artifacts. Inspect the first failed step and evidence before requesting a rerun. Do not repeat unaffected long tests.
+
+## Short — every CI run
+
+| Job | Coverage and command | Host |
+| --- | --- | --- |
+| `selection` | `python3 .github/select-tests.py` reads the Actions event and validates explicit choices | Ubuntu |
+| `offline` | `python3 -m unittest discover -s tests -v` — HTTP, persistence, security boundaries, model and filesystem fixtures | Ubuntu |
+| `syntax` | `node --check hcm/app.js` and `sh -n` on the launcher and each `tests/*.sh` | Ubuntu |
+| `windows-helper` | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
+| `owner-checkers` | `python tests/owner-checkers-ci.py` — validate checker reports against **historical pinned source**, not current app acceptance | Ubuntu and Windows Server, full Git history |
+| `sudo-policy` | `./tests/sudo-policies-ubuntu.sh 24.04` and `./tests/sudo-policies-ubuntu.sh 26.04` — sudo and sudo-rs tickets, prompts and policies | Disposable Docker containers |
+| `ubuntu-popup` | `./tests/run-ubuntu-popup.sh` — actual xterm password prompt and Docker package install | Disposable Docker container, Xvfb |
+| `ssh-activation` | `./tests/ssh-ubuntu.sh` — OpenSSH installation, configuration and listeners | Disposable hosted Ubuntu only; replaces SSH |
+| `legacy-gateway-removal` | `./tests/slice4-maintenance.sh` — approved selective removal through the packaged GUI | Disposable hosted Ubuntu only; provisions an account and unit |
+
+## Long — explicitly selected hosted qualification only
+
+Use the selectors, **not** the underlying commands on a workstation. The [CI workflow](../.github/workflows/checks.yml) supplies the disposable hosts and prerequisites. Vendor jobs download real software and public model weights. They do not authorize paid services or personal credentials.
+
+| Selector (job unless noted) | Behaviour and entry points | Host |
+| --- | --- | --- |
+| `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry | Chromium/Playwright, free loopback port 1234 |
+| `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
+| `desktop` | `tests/pinned_cloud_policy.py`, `tests/official_desktop_inputs.py --verify-linux`, `tests/pinned_gateway_probe.py` and `tests/official_desktop_linux.sh` — Cloud policy and real gateway/client interoperability | Ubuntu, Docker, Xvfb and Bubblewrap |
+| `installed-ubuntu` | `tests/run-installed-browser.sh --disposable` and `tests/installed-progress.sh` — packaged UI, stores, maintenance, lifecycle, mixed versions, rollback, model routing, writer timing and installer interruption | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
+| `installed-wsl` (`installed-wsl` / desktop) | Same installed harness under WSLg, then `--after-reboot`, `tests/windows_model_route.py --installed-wsl` and installation progress | Windows Server with real Ubuntu WSL2 |
+| `linux-llmster` | `bash tests/qualify-real-llmster.sh` — actual HCM installer and CPU generation | Ubuntu |
+| `linux-studio` | `tests/qualify_real_studio.py --headless` with pinned vendor enabled — Studio, headless transition, authentication and installed routing | Ubuntu, Docker and Xvfb |
+| `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
+| `windows-vendors-wsl` (`installed-wsl` / vendors) | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
+
+## Additional manual probes
+
+These do not run on an ordinary push. Use only authorized disposable environments. Physical Windows 11, interactive owner checks and real credentials remain separate; see [owner validation](../docs/owner-validation.md).
+
+The optional `tests/contained_routes.py` probe runs inside a disposable Hermes container as UID 10000. It expects a disconnected network namespace, managed settings with dispatch disabled, the loopback model channel on port 1123, and an authenticated gateway on 8675. Pass the IPv4 address of the independent fixture receiver listening on 8080. Check the receiver from a connected control before and after the probe. Keep test credentials and model files outside this repository.
+
+A live Linux vendor test is also available as `PYTHONPATH=. python3 tests/vendor_inference_live.py --help`. Configure the vendor to require authentication and listen on IPv4 loopback, then load a single model. Use a dedicated API token. Linux LM Studio process review takes the SHA-256 of its running executable. The Windows helper has a separate transport test in `tests/windows_model_route.py`. Use `--powershell` for a specific PowerShell executable. Linux uses the same SslStream relay with a fixture for Windows process inspection. Windows uses native listener inspection. The installed WSL2 CI job uses a loopback-only SSH forward over WSL NAT to exercise the native endpoint through the protected service on hosted Windows Server. The test forward carries the existing TLS pairing and inference traffic to the native helper.
+
+The native Desktop chat check uses the actual upstream Hermes Light renderer with a separately authenticated, contained gateway and a synthetic inference receiver. For a disposable native client launched with Chromium debugging on loopback, run `node tests/native_desktop_chat.cjs http://127.0.0.1:9223 http://127.0.0.1:9120`. Set `HCM_DESKTOP_PLAYWRIGHT` to a Playwright module path if it lives in the upstream checkout. The disposable dev renderer must have an exact origin explicitly allowed by its fixture gateway. Keep Chromium debugging off in an ordinary client. The installed-service test also launches a deterministic client through HCM's ordinary Linux Desktop launcher and its isolated network. It exercises dashboard authentication and WebSocket upgrade through the selected contained runtime. Install bubblewrap, Xvfb and xauth for this check. On the disposable Ubuntu GitHub runner, CI loads `tests/apparmor/bwrap` for the system Bubblewrap binary so it can bring up loopback inside its private network namespace.

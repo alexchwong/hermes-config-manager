@@ -410,6 +410,12 @@ class LocalSessionTest(unittest.TestCase):
 
     def test_retired_setup_endpoints_refuse_old_plans(self):
         state = self.server.workspace.state
+        launcher = self.home / ".local/bin/hermes-agent-setup"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_bytes(b"# owner modified helper\n")
+        profiles = self.home / ".hermes/profiles"
+        profiles.mkdir(parents=True)
+        before = profiles.stat().st_mtime_ns
         for kind in ("create", "tooling"):
             self.server.plans[kind] = ("old-approval", {"name": "retired-fixture"})
             path = f"/api/agents/{kind}"
@@ -417,7 +423,21 @@ class LocalSessionTest(unittest.TestCase):
             self.assertNotIn(kind, self.server.plans)
             self.assertEqual(self.request(path + "/plan", "POST", {}, **self.auth())[0], 410)
         self.assertEqual(list(state.glob("agent-operation-*")), [])
+        self.assertEqual(profiles.stat().st_mtime_ns, before)
+        self.assertEqual(launcher.read_bytes(), b"# owner modified helper\n")
         self.assertEqual(self.request("/api/prerequisite/plan", "POST", {"kind": "group"}, **self.auth())[0], 410)
+
+    def test_retired_host_installers_and_services_leave_home_untouched(self):
+        for action in ("hermes", "hermes-upgrade"):
+            for operation in ("plan", "apply"):
+                path = f"/api/{action}/{operation}"
+                body = {"code": "a" * 64} if operation == "apply" else {}
+                self.assertEqual(self.request(path, "POST", body, **self.auth())[0], 410)
+        for kind in ("engine", "gateway-install", "gateway-start", "desktop"):
+            self.assertEqual(self.request("/api/service/plan", "POST", {"kind": kind}, **self.auth())[0], 409)
+        self.assertEqual(self.request("/api/service/apply", "POST", {"code": "a" * 64}, **self.auth())[0], 409)
+        self.assertFalse((self.home / ".hermes").exists())
+        self.assertFalse((self.home / ".local/bin/hermes").exists())
 
     def test_retired_gateway_migration_and_repair_leave_independent_gateway_alone(self):
         for path, payload, result in [

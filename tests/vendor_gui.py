@@ -1,7 +1,6 @@
 """Exercise product routes through a disposable non-root GUI session."""
 import http.client
 import json
-import os
 from pathlib import Path
 import subprocess
 from urllib.parse import urlsplit
@@ -29,14 +28,6 @@ def main():
                 finally:
                     connection.close()
 
-            if os.environ.get("HCM_QUALIFY_AGENTS") == "1":
-                from slice2_gui import qualify_agents
-                qualify_agents(call)
-            if os.environ.get("HCM_QUALIFY_PROFILE_REMOVAL") == "1":
-                from slice2_gui import qualify_profile_removal
-                qualify_profile_removal(call)
-            if any(os.environ.get(key) == "1" for key in ("HCM_QUALIFY_AGENTS", "HCM_QUALIFY_PROFILE_REMOVAL")):
-                return
             # Use the real HTTP endpoints and confirm that legacy install
             # actions cannot start an independent host runtime through HCM.
             home = Path.home()

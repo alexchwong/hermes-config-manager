@@ -261,12 +261,12 @@ If `undefine` reports a missing inactive firmware or an unsupported TPM flag, ch
 
 ## GitHub Actions owner validation
 
-The **Owner validation automation** workflow checks the pinned Git revision directly from source. It performs no ZIP build, package installation, vendor install or model inference.
+The **CI → owner-checkers** jobs use the pinned Git revision as a historical fixture for the checker tools, not as evidence for the current application. See the [test guide](../tests/README.md) for current application checks.
 
 | Runner | Automated part of the guide |
 | --- | --- |
-| Ubuntu 24.04 | Launch the source app, verify loopback and token boundaries, exercise workspace preview, apply and replay rejection, and export diagnostics. Run offline fixtures for sudo policy, SSH and WSL config, confinement, and maintenance recovery. |
-| Windows Server 2025 | Run the Windows owner checker against the same source revision, inventory WSL where available, and exercise the PowerShell helper's preserving configuration merge. Windows Server is expected to be flagged outside the Windows 11 target. |
+| Ubuntu 24.04 | Launch the source app, verify loopback and token boundaries, exercise workspace preview, apply and replay rejection, and export diagnostics. |
+| Windows Server 2025 | Run the Windows owner checker against the same source revision and inventory WSL where available. Windows Server is expected to be flagged outside the Windows 11 target. |
 
 The run uploads the normal owner reports and a hosted coverage report for each runner. WSLg, real sign-in and reboot, vendor installs, Desktop, credentials and inference stay in the owner pass. The Windows Server workflow does not enable WSL or modify its host settings.
 

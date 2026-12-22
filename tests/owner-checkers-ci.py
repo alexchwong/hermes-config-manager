@@ -68,33 +68,6 @@ def exercise_workspace(address, home):
     (REPORT / "app-diagnostics.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
-def offline_fixtures(source, record):
-    settings = {**os.environ, "HCM_SKIP_MODEL_TESTS": "1", "PYTHONDONTWRITEBYTECODE": "1"}
-    suites = (
-        ("AC1.1–1.3, AC4.3", "Confirmation, backup privacy and diagnostic fixtures", "test_server.py"),
-        ("AC1.2", "Sudo policy and command ordering fixtures", "test_privilege.py"),
-        ("AC1.5", "Preserving WSL configuration fixtures", "test_ini.py"),
-        ("AC1.8", "Alternate SSH port and key rules", "test_ssh_setup.py"),
-        ("AC2.1–2.10", "Confinement, agent files and credential fixtures", "test_agent_files.py"),
-        ("AC2.1–2.3", "Managed container and profile confinement fixtures", "test_confinement.py"),
-        ("AC4.2–4.5", "Recovery and selective maintenance fixtures", "test_maintenance.py"),
-        ("AC4.2–4.5", "Gateway unit recognition and backup fixtures", "test_services.py"),
-    )
-    for criterion, label, pattern in suites:
-        test = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", pattern],
-                              cwd=source, env=settings, text=True, capture_output=True, timeout=30)
-        count = re.search(r"Ran (\d+) tests?", test.stderr)
-        if test.returncode or count is None or int(count[1]) == 0:
-            record(criterion, label, "FAIL", "See runner output.")
-            print(test.stdout + test.stderr, flush=True)
-            raise AssertionError(f"Offline fixture suite failed: {pattern}.")
-        skipped = re.search(r"skipped=(\d+)", test.stderr)
-        excluded = int(skipped[1]) if skipped else 0
-        passed = int(count[1]) - excluded
-        record(criterion, label, "PASS" if passed else "NOT RUN",
-               f"{passed} offline fixture checks passed. {excluded} skipped.")
-
-
 def check_ubuntu(work, source, revision, record):
     import select
 
@@ -133,7 +106,6 @@ def check_ubuntu(work, source, revision, record):
     for path in REPORT.rglob("*"):
         if path.is_file() and token in path.read_text(encoding="utf-8-sig"):
             raise AssertionError("The owner report disclosed the loopback token.")
-    offline_fixtures(source, record)
 
 
 def check_windows(source, revision, record):
@@ -147,9 +119,6 @@ def check_windows(source, revision, record):
         raise AssertionError("Windows Desktop or WSLg unexpectedly counted as validated.")
     record("AC1.1, AC1.5", "Windows owner checker on Server", "PASS",
            "Pinned source verified and reports written. Windows Server rejection was expected.")
-    subprocess.run([*powershell, source / "tests/windows-offline.ps1"], check=True, timeout=20)
-    record("AC1.5, AC1.8", "Windows helper parsing and preserving configuration merge", "PASS",
-           "Windows PowerShell checked parsing, preserving merge, repeat and duplicate-key refusal.")
 
 
 def main():

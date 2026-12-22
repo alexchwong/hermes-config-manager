@@ -1,141 +1,239 @@
-name: Foundation checks
+name: CI
 
 on:
   push:
-    branches: [devel, 'qualify/wsl-*']
+    branches: [devel]
   pull_request:
+    branches: [devel, main]
   workflow_dispatch:
-
-concurrency:
-  group: >-
-    foundation-${{ github.ref }}-${{
-      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-       contains(github.event.head_commit.message, '[qualify native boundary]') ||
-       contains(github.event.head_commit.message, '[qualify Windows studio]') ||
-       contains(github.event.head_commit.message, '[qualify Windows vendors]') ||
-       contains(github.event.head_commit.message, '[qualify real WSL vendors]') ||
-       contains(github.event.head_commit.message, '[qualify wsl browser]') ||
-       contains(github.event.head_commit.message, '[qualify ubuntu browser]') ||
-       contains(github.event.head_commit.message, '[qualify installed browser]') ||
-       contains(github.event.head_commit.message, '[qualify gateway]') ||
-       contains(github.event.head_commit.message, '[qualify real headless]') ||
-       contains(github.event.head_commit.message, '[qualify Windows 11]')) && format('qualification-{0}', github.run_id) ||
-      (github.event_name == 'push' &&
-       (contains(github.event.head_commit.message, '[qualify slice 1]') ||
-        contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]') ||
-        contains(github.event.head_commit.message, '[qualify slice 4]'))) &&
-       'qualification' || 'offline' }}
-  cancel-in-progress: true
-
-env:
-  HCM_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') }}
+    inputs:
+      browser: {description: Browser journeys, type: boolean, default: false}
+      worker: {description: Contained worker and isolation, type: boolean, default: false}
+      desktop: {description: Official Linux Desktop and pinned gateway, type: boolean, default: false}
+      installed-ubuntu: {description: Installed Ubuntu, type: boolean, default: false}
+      installed-wsl: {description: Installed WSL2, type: boolean, default: false}
+      linux-llmster: {description: Linux llmster, type: boolean, default: false}
+      linux-studio: {description: Linux Studio and installed models, type: boolean, default: false}
+      windows-llmster: {description: Standalone Windows llmster, type: boolean, default: false}
+      windows-vendors-wsl: {description: Windows providers through WSL2, type: boolean, default: false}
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  owner-checkers:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]')
-    uses: ./.github/workflows/owner-checkers.yml
-  windows-11-arm-inputs:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify Windows 11]')
-    runs-on: windows-11-arm
-    timeout-minutes: 12
+  selection:
+    if: &regular "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
+    runs-on: ubuntu-24.04
+    outputs:
+      selected: ${{ steps.select.outputs.selected }}
+      routes: ${{ steps.select.outputs.routes }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify native Windows 11 and the ARM64 release receipt
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
-          PYTHONPATH: .
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $os = Get-CimInstance Win32_OperatingSystem
-          Write-Output "$($os.Caption) build $($os.BuildNumber) $($os.OSArchitecture)"
-          if ($os.Caption -notmatch 'Windows 11' -or $env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
-            throw 'The runner is not native Windows 11 ARM64.'
-          }
-          python tests/official_desktop_inputs.py --verify-windows
-      - name: Check whether the Windows 11 runner can boot WSL2 Ubuntu
+      - id: select
+        run: python3 .github/select-tests.py
+
+  offline:
+    if: *regular
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -v
+
+  syntax:
+    if: *regular
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --check hcm/app.js
+      - name: Shell syntax
         if: ${{ !cancelled() }}
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          wsl.exe --version
-          $installed = $LASTEXITCODE -eq 0
-          $PSNativeCommandUseErrorActionPreference = $true
-          $wsl = 'wsl.exe'
-          if (!$installed) {
-            $headers = @{ Authorization = "Bearer $env:HCM_RELEASE_API_TOKEN" }
-            $release = Invoke-RestMethod 'https://api.github.com/repos/microsoft/WSL/releases/latest' -Headers $headers
-            $msi = @($release.assets | Where-Object {
-              $_.name -match '^wsl\.[0-9.]+\.arm64\.msi$' -and
-              $_.browser_download_url -match '^https://github\.com/microsoft/WSL/releases/download/[0-9.]+/wsl\.[0-9.]+\.arm64\.msi$'
-            })
-            if ($msi.Count -ne 1) { throw 'The Microsoft release did not identify exactly one ARM64 WSL installer.' }
-            $package = Join-Path $env:RUNNER_TEMP $msi[0].name
-            Invoke-WebRequest $msi[0].browser_download_url -OutFile $package
-            $signature = Get-AuthenticodeSignature -LiteralPath $package
-            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '\bO=Microsoft Corporation\b') {
-              throw 'The WSL installer did not have a valid Microsoft signature.'
-            }
-            $feature = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart
-            $install = Start-Process msiexec.exe -ArgumentList @('/i', "`"$package`"", '/quiet', '/norestart') -PassThru -Wait
-            Write-Output "VirtualMachinePlatform restart needed: $($feature.RestartNeeded). Windows Installer exit: $($install.ExitCode)."
-            if ($feature.RestartNeeded -or $install.ExitCode -eq 3010) { throw 'This Windows 11 runner needs a reboot to activate WSL2.' }
-            if ($install.ExitCode -ne 0) { throw 'The verified Microsoft WSL installer failed.' }
-            $wsl = Join-Path $env:ProgramFiles 'WSL/wsl.exe'
-          }
-          & $wsl --version
-          & $wsl --set-default-version 2
-          & $wsl --install --distribution Ubuntu-24.04 --web-download --no-launch
-          & $wsl --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r; uname -m; uname -r | grep -qi wsl2; test -d /mnt/wslg'
-  official-desktop-inputs:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify desktop inputs]'))
+          status=0
+          for script in hermes-config-manager tests/*.sh; do
+            sh -n "$script" || status=1
+          done
+          exit "$status"
+
+  windows-helper:
+    if: *regular
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: ./tests/windows-offline.ps1
+      - name: Native listener and paired transport
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: python tests/windows_model_route.py
+
+  owner-checkers:
+    if: *regular
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate checker tools against their pinned fixture
+        run: python tests/owner-checkers-ci.py
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: owner-checker-fixture-${{ matrix.os }}
+          path: report/owner-ci/
+          if-no-files-found: error
+
+  sudo-policy:
+    if: *regular
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/sudo-policies-ubuntu.sh ${{ matrix.ubuntu }}
+
+  ubuntu-popup:
+    if: *regular
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/run-ubuntu-popup.sh
+
+  ssh-activation:
+    if: *regular
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/ssh-ubuntu.sh
+
+  legacy-gateway-removal:
+    if: *regular
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/slice4-maintenance.sh
+
+  # All long jobs depend directly on all focused jobs, including both matrices.
+  browser:
+    needs: &focused [selection, offline, syntax, windows-helper, owner-checkers, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal]
+    if: contains(fromJSON(needs.selection.outputs.selected), 'browser')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Chromium
+        id: chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ui"
+          . "$RUNNER_TEMP/ui/bin/activate"
+          pip install playwright==1.57.0 PyYAML
+          python -m playwright install --with-deps chromium
+      - name: Exercise UI, actions, transfers and model loading
+        id: journeys
+        run: |
+          export PYTHONPATH=.
+          status=0
+          for suite in ui actions files model_loading; do
+            "$RUNNER_TEMP/ui/bin/python" "tests/browser_$suite.py" || status=1
+          done
+          exit "$status"
+      - &diagnostics
+        name: Collect allowlisted failure diagnostics
+        if: failure()
+        timeout-minutes: 2
+        env:
+          STEP_RESULTS: ${{ toJSON(steps.*.conclusion) }}
+        run: python .github/diagnostics.py
+      - &evidence
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: diagnostics-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: report/ci/diagnostics.json
+          if-no-files-found: warn
+
+  worker:
+    needs: *focused
+    if: contains(fromJSON(needs.selection.outputs.selected), 'worker')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+      - id: trace
+        run: ./tests/qualify-vendor-installer.sh
+      - id: mounts
+        run: PYTHONPATH=. python3 tests/workspace_mounts.py
+      - id: worker
+        run: ./tests/run-contained-kanban.sh
+      - *diagnostics
+      - *evidence
+
+  linux-llmster:
+    needs: *focused
+    if: contains(fromJSON(needs.selection.outputs.selected), 'linux-llmster')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: llmster
+        run: bash tests/qualify-real-llmster.sh
+      - *diagnostics
+      - *evidence
+
+  windows-llmster:
+    needs: *focused
+    if: contains(fromJSON(needs.selection.outputs.selected), 'windows-llmster')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: llmster
+        run: ./tests/windows-vendor.ps1 -Vendor llmster
+      - *diagnostics
+      - *evidence
+
+  desktop:
+    needs: *focused
+    if: contains(fromJSON(needs.selection.outputs.selected), 'desktop')
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - name: Check the pinned gateway image's installed entry points
-        if: runner.os == 'Linux'
+        id: entrypoints
         run: |
-          df -h /var/lib/docker
           image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
           docker pull "$image"
           docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" --version
           docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --help
           docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" model --help
-          docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
-            cd /opt/hermes
-            for source in gateway/run_api.py gateway/platforms/api_server.py gateway/run.py gateway/config.py hermes_cli/__init__.py; do
-              if test -f "$source"; then
-                printf "\n--- %s ---\n" "$source"
-                grep -E -n "start_gateway_api|webapp|HERMES_.*API|API_SERVER_|/api/ws|/api/profiles|__version__" "$source" || true
-              fi
-            done
-          '
-      - name: Check the official Windows package against the release receipt
-        if: runner.os == 'Windows' && !cancelled()
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
-          PYTHONPATH: .
-        run: python tests/official_desktop_inputs.py --verify-windows
       - name: Check effective Cloud routing in the pinned Agent
-        if: runner.os == 'Linux'
+        id: policy
         run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Verify the Linux package against the official stable feed
-        if: runner.os == 'Linux' && !cancelled()
+        id: package
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/Hermes.AppImage"
       - name: Exercise the pinned gateway's own HTTP listener
-        if: runner.os == 'Linux' && !cancelled()
+        id: gateway
         run: |
           image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
           export HERMES_DASHBOARD_SESSION_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
@@ -146,56 +244,25 @@ jobs:
             --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --listen 127.0.0.1:19120)
           trap 'docker stop "$gateway" >/dev/null || true' EXIT
           docker exec -i "$gateway" /opt/hermes/.venv/bin/python - < tests/pinned_gateway_probe.py
-          if test -f "$RUNNER_TEMP/Hermes.AppImage"; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq apparmor bubblewrap xvfb xauth libgtk-3-0t64 libnss3
-            sudo apparmor_parser --replace tests/apparmor/bwrap
-            docker exec -i "$gateway" /opt/hermes/.venv/bin/python - --observe-desktop \
-              < tests/pinned_gateway_probe.py > "$RUNNER_TEMP/hcm-desktop-observer.log" &
-            target=$(docker inspect --format '{{.State.Pid}}' "$gateway")
-            timeout 120s xvfb-run -a bash tests/official_desktop_linux.sh "$RUNNER_TEMP" "$target"
-          fi
-  loopback:
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apparmor bubblewrap xvfb xauth libgtk-3-0t64 libnss3
+          sudo apparmor_parser --replace tests/apparmor/bwrap
+          docker exec -i "$gateway" /opt/hermes/.venv/bin/python - --observe-desktop \
+            < tests/pinned_gateway_probe.py > "$RUNNER_TEMP/hcm-desktop-observer.log" &
+          target=$(docker inspect --format '{{.State.Pid}}' "$gateway")
+          timeout 120s xvfb-run -a bash tests/official_desktop_linux.sh "$RUNNER_TEMP" "$target"
+      - *diagnostics
+      - *evidence
+
+  linux-studio:
+    needs: *focused
+    if: contains(fromJSON(needs.selection.outputs.selected), 'linux-studio')
     runs-on: ubuntu-24.04
-    env:
-      HCM_SKIP_MODEL_TESTS: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s tests -v
-      - run: node --check hcm/app.js
-      - name: Exercise the UI, action mappings and transfers in Chromium
-        if: env.HCM_FULL == 'true'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/ui"
-          . "$RUNNER_TEMP/ui/bin/activate"
-          pip install playwright==1.57.0 PyYAML
-          python -m playwright install --with-deps chromium
-          export PYTHONPATH=.
-          python tests/browser_ui.py
-          python tests/browser_actions.py
-          python tests/browser_files.py
-  real-llmster:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify real vendor]'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash tests/qualify-real-llmster.sh
-  real-lm-studio:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify real studio]') || contains(github.event.head_commit.message, '[qualify real headless]')))
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        route: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') || contains(github.event.head_commit.message, '[qualify pinned vendor]')) && '["native", "installed"]' || '["native"]') }}
     timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
       - name: Verify and open the official Linux LM Studio AppImage
+        id: studio
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xauth xclip libatomic1 libfuse2t64 libgtk-3-0t64
@@ -203,109 +270,33 @@ jobs:
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          if [ '${{ matrix.route }}' = installed ]; then
-            sudo systemctl is-active --quiet docker
-            sudo chmod 0600 /run/docker.sock
-            if /usr/bin/docker --host unix:///run/docker.sock info >/dev/null 2>&1; then
-              echo 'The owner unexpectedly has direct access to the system Docker socket.' >&2
-              exit 1
-            fi
-            state_dir="$HOME/.local/state/hermes-config-manager"
-            test ! -e "$state_dir" && install -d -m 0700 "$state_dir"
-            python3 tools/build-zip.py "$RUNNER_TEMP/hcm-live.zip"
-            python3 -m zipfile -e "$RUNNER_TEMP/hcm-live.zip" "$RUNNER_TEMP/hcm-live"
-            sudo /usr/bin/python3 -I "$RUNNER_TEMP/hcm-live/hcm/managed_service.py" install "$state_dir"
-            export HCM_QUALIFY_PINNED_VENDOR=1
+          sudo systemctl is-active --quiet docker
+          sudo chmod 0600 /run/docker.sock
+          if /usr/bin/docker --host unix:///run/docker.sock info >/dev/null 2>&1; then
+            echo 'The owner unexpectedly has direct access to the system Docker socket.' >&2
+            exit 1
           fi
+          state_dir="$HOME/.local/state/hermes-config-manager"
+          test ! -e "$state_dir" && install -d -m 0700 "$state_dir"
+          python3 tools/build-zip.py "$RUNNER_TEMP/hcm-live.zip"
+          python3 -m zipfile -e "$RUNNER_TEMP/hcm-live.zip" "$RUNNER_TEMP/hcm-live"
+          sudo /usr/bin/python3 -I "$RUNNER_TEMP/hcm-live/hcm/managed_service.py" install "$state_dir"
+          export HCM_QUALIFY_PINNED_VENDOR=1
           python3 -m venv "$RUNNER_TEMP/hcm-studio-browser"
           "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
-          PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" ${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify real headless]')) && '--headless' || '' }}
-  ubuntu-popup:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
+          PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" --headless
+      - *diagnostics
+      - *evidence
+
+  installed-ubuntu:
+    needs: *focused
+    if: contains(fromJSON(needs.selection.outputs.selected), 'installed-ubuntu')
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/run-ubuntu-popup.sh
-  hermes-contained-qualification:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify gateway]')))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 32
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/qualify-vendor-installer.sh
-      - run: ./tests/run-contained-kanban.sh
-  windows-helper:
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v4
-      - shell: powershell
-        run: ./tests/windows-offline.ps1
-      - name: Exercise native Windows model listener and paired transport
-        shell: powershell
-        run: python tests/windows_model_route.py
-  ssh-activation:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/ssh-ubuntu.sh
-  engine-sandbox:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 1]'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 14
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/engine-ubuntu.sh
-  sudo-policy:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 1]') || contains(github.event.head_commit.message, '[qualify sudo]')))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/sudo-policies-ubuntu.sh
-      - run: ./tests/sudo-policies-ubuntu.sh 26.04
-  agent-confinement:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify slice 2]') || contains(github.event.head_commit.message, '[qualify profile removal]')))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/qualify-vendor-installer.sh
-        env:
-          HCM_QUALIFY_AGENTS: ${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify slice 2]')) && '1' || '0' }}
-          HCM_QUALIFY_PROFILE_REMOVAL: ${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify profile removal]')) && '1' || '0' }}
-  slice-4-maintenance:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify slice 4]'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/slice4-maintenance.sh
-  installed-browser-ubuntu:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify ubuntu browser]')))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Install Chromium test dependencies
+        id: dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq apparmor bubblewrap xterm libatomic1 curl xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
@@ -313,9 +304,10 @@ jobs:
           "$RUNNER_TEMP/hcm-browser/bin/pip" install 'playwright==1.57.0'
           sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium
       - name: Allow Bubblewrap to create its private network on Ubuntu
+        id: apparmor
         run: sudo apparmor_parser --replace tests/apparmor/bwrap
       - name: Stage the official release for the installed Desktop test
-        if: env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]')
+        id: package
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
@@ -323,7 +315,7 @@ jobs:
           echo "HCM_TEST_OFFICIAL_DESKTOP=$RUNNER_TEMP/official.AppImage" >> "$GITHUB_ENV"
           echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
       - name: Stage the approved compatibility baseline
-        if: env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify mixed versions]')
+        id: baseline
         run: |
           baseline=a149b653ca734f23740b86af090bfa6c9d1b3308
           git fetch --depth=1 origin "$baseline"
@@ -331,52 +323,52 @@ jobs:
           git archive "$baseline" | tar -x -C "$RUNNER_TEMP/hcm-baseline"
           echo "HCM_TEST_COMPAT_SOURCE=$RUNNER_TEMP/hcm-baseline" >> "$GITHUB_ENV"
       - name: Fetch the pinned image before timing provider checks
+        id: image
         run: docker pull "$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')"
-      - name: Check the pinned Cloud endpoint from the contained user
-        run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Test the packaged File Browser with the pinned managed image
-        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify writer timing]')) && '1' || '0' }} bash tests/run-installed-browser.sh --disposable
+        id: installed
+        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=1 bash tests/run-installed-browser.sh --disposable
       - name: Interrupt and reinstall Desktop and install llmster in xterm
-        if: "!cancelled() && contains(github.event.head_commit.message, '[qualify installers]')"
+        id: progress
         run: sudo sh tests/installed-progress.sh
       - name: Retain the disposable Desktop chat image
-        if: (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]')) && !cancelled()
+        id: screenshot
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: installed-desktop-chat
           path: ${{ runner.temp }}/hcm-official-*.png
           if-no-files-found: ignore
       - name: Keep the installed development archive
-        if: env.HCM_FULL == 'true'
+        id: archive
         run: |
           sudo cat /var/tmp/hcm-installed-browser/candidate.zip > candidate.zip
           sha256sum candidate.zip > candidate.zip.sha256
       - uses: actions/upload-artifact@v4
-        if: env.HCM_FULL == 'true'
         with:
           name: installed-candidate
           path: |
             candidate.zip
             candidate.zip.sha256
-  installed-browser-wsl:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify installed browser]') || contains(github.event.head_commit.message, '[qualify wsl browser]') || contains(github.event.head_commit.message, '[qualify real WSL vendors]')))
+      - *diagnostics
+      - *evidence
+
+  installed-wsl:
+    needs: *focused
+    if: contains(fromJSON(needs.selection.outputs.selected), 'installed-wsl') || contains(fromJSON(needs.selection.outputs.selected), 'windows-vendors-wsl')
     runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
-        route: >-
-          ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]')) &&
-              '["desktop", "vendors"]' || contains(github.event.head_commit.message, '[qualify real WSL vendors]') &&
-              '["vendors"]' || '["desktop"]') }}
-    timeout-minutes: 50
+        route: ${{ fromJSON(needs.selection.outputs.routes) }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
       - name: Boot real Ubuntu with WSL2 and systemd
+        id: boot
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --version
@@ -407,7 +399,8 @@ jobs:
           '@
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
       - name: Stage the official Linux package under WSL2
-        if: matrix.route == 'desktop' && (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]'))
+        id: package
+        if: matrix.route == 'desktop'
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
@@ -415,6 +408,7 @@ jobs:
           $env:WSLENV = (@($env:WSLENV, 'HCM_RELEASE_API_TOKEN/u') | Where-Object { $_ }) -join ':'
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
       - name: Exercise real Windows models through the packaged WSL2 service
+        id: vendors
         if: matrix.route == 'vendors'
         env:
           HCM_REAL_WINDOWS_WSL: '1'
@@ -423,24 +417,22 @@ jobs:
           wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec bash tests/run-installed-browser.sh --disposable --install-only
           ./tests/windows-vendor.ps1 -Vendor studio
       - name: Test the packaged File Browser and Desktop inside WSL2 Ubuntu
+        id: installed
         if: ${{ matrix.route == 'desktop' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $desktop = @()
-          if ('${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify mixed versions]')) }}' -eq 'true') {
-            $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
-            git fetch --depth=1 origin $baseline
-            git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
-            $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\hcm-baseline.tar").Trim()
-            wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
-            wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
-            $desktop += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline'
-          }
-          if ('${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify production desktop]')) }}' -eq 'true') {
-            $desktop += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
-          }
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_QUALIFY_WRITER_TIMING=${{ (env.HCM_FULL == 'true' || contains(github.event.head_commit.message, '[qualify writer timing]')) && '1' || '0' }} HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
+          $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
+          git fetch --depth=1 origin $baseline
+          git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
+          $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\hcm-baseline.tar").Trim()
+          wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
+          wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
+          $desktop += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline'
+          $desktop += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_QUALIFY_WRITER_TIMING=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
       - name: Stop the WSL2 distro and shut down its VM
+        id: shutdown
         if: ${{ matrix.route == 'desktop' }}
         timeout-minutes: 2
         run: |
@@ -448,72 +440,21 @@ jobs:
           wsl.exe --terminate Ubuntu-24.04
           wsl.exe --shutdown
       - name: Check stores and reconnect Local after a new WSL2 boot
+        id: reboot
         if: ${{ matrix.route == 'desktop' }}
         timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
       - name: Route contained WSL inference to a paired native Windows fixture
+        id: relay
         if: ${{ !cancelled() && steps.wsl-setup.outcome == 'success' && matrix.route == 'desktop' }}
         timeout-minutes: 9
         shell: powershell
         run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
       - name: Interrupt and reinstall Desktop and install llmster in WSL2 xterm
-        if: "!cancelled() && matrix.route == 'desktop' && contains(github.event.head_commit.message, '[qualify installers]')"
+        id: progress
+        if: matrix.route == 'desktop'
         run: wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec sh tests/installed-progress.sh
-  native-boundary:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify native boundary]')
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Stage the verified official Windows client without the bundled Agent
-        if: contains(github.event.head_commit.message, '[qualify Windows client]')
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
-          PYTHONPATH: .
-        run: |
-          python tests/official_desktop_inputs.py --verify-windows --stage-windows C:\hcm-client
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          mkdir C:\hcm-session
-          icacls C:\hcm-client /grant '*S-1-15-2-1:(OI)(CI)RX'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # Expose only the staged tree as a drive root. Never change host drive permissions.
-          subst S: C:\hcm-session
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          subst R: C:\hcm-client
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $exe = Get-Content C:\hcm-client\entry.txt -Raw
-          $mapped = $exe.Replace('C:\hcm-client\', 'R:\')
-          if ($mapped -eq $exe -or !(Test-Path -LiteralPath $mapped)) { throw 'Invalid staged executable' }
-          [IO.File]::WriteAllText('C:\hcm-client\entry.txt', $mapped)
-      - name: Prepare a disposable WSL2 network
-        run: |
-          wsl.exe --set-default-version 2
-          wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
-          wsl.exe -d Ubuntu-24.04 -u root --exec uname -r
-          Get-NetConnectionProfile | Format-Table InterfaceAlias, NetworkCategory
-      - name: Verify native Windows client isolation prerequisites
-        shell: cmd
-        run: |
-          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "HCM_VS=%%I"
-          call "%HCM_VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          mkdir C:\hcm-probe
-          cl /std:c++17 /EHsc tests\windows_desktop_boundary.cpp /Fe:C:\hcm-probe\probe.exe || exit /b 1
-          icacls C:\hcm-probe /grant "*S-1-15-2-1:(OI)(CI)RX" /T || exit /b 1
-          echo marker > "%USERPROFILE%\hcm-host-marker.txt"
-      - name: Check the restricted client and selected WSL2 endpoint
-        run: python tests/windows_desktop_network.py C:\hcm-probe\probe.exe "$env:USERPROFILE\hcm-host-marker.txt"
-  windows-vendor:
-    if: >-
-      github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/qualify/wsl-full-') || contains(github.event.head_commit.message, '[qualify full]') ||
-      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[qualify Windows vendors]') || contains(github.event.head_commit.message, '[qualify Windows studio]')))
-    runs-on: windows-2025
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        vendor: ${{ fromJSON(contains(github.event.head_commit.message, '[qualify Windows studio]') && '["studio"]' || '["studio","llmster"]') }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/windows-vendor.ps1 -Vendor ${{ matrix.vendor }}
+      - *diagnostics
+      - *evidence
