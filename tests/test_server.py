@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -7,6 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from hcm import desktop_client as desk, privilege as priv
 from hcm.server import LocalServer
 
 
@@ -33,6 +36,98 @@ class LocalSessionTest(unittest.TestCase):
 
     def auth(self, **extra):
         return {"X-HCM-Token": self.server.token, **extra}
+
+    @staticmethod
+    def release(v, bs):
+        architecture = "arm64" if os.uname().machine == "aarch64" else "x86_64"
+        return dict(
+            version=v,
+            architecture=architecture,
+            sha512=base64.b64encode(hashlib.sha512(bs).digest()).decode(),
+            size=len(bs),
+            url=f"https://{desk.HERMES_ASSETS}/releases/tag/v{v}/HermesBundled-{v}-linux-{architecture}.AppImage",
+        )
+
+    def test_desktop_overview_evidence(self):
+        state = self.server.workspace.state
+        directory = state / "desktop-packages"
+        directory.mkdir(mode=0o700)
+        receipt = directory / "current.json"
+        meta = self.release("1.9.0", b"old")
+        package = directory / desk.package_name(meta)
+
+        def check(expected):
+            code, body = self.request("/api/overview", **self.auth())
+            self.assertEqual(code, 200)
+            pair = ("1.9.0", str(package)) if expected == "installed" else (None, None)
+            self.assertEqual(
+                (body["desktopPackageStatus"], body["desktopVersion"], body["desktopPath"]), (expected, *pair)
+            )
+
+        check("absent")
+        with patch.object(self.server, "desktop", object()):
+            check("absent")
+        receipt.write_text("{")
+        receipt.chmod(0o600)
+        check("unverified")
+        priv.write_record(receipt, meta)
+        check("unverified")
+        package.write_bytes(b"old")
+        check("installed")
+        real = Path.lstat
+
+        def foreign_package(path):
+            info = real(path)
+            return os.stat_result((*info[:4], info.st_uid + 1, *info[5:])) if path == package else info
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=foreign_package):
+            check("unverified")
+        priv.write_record(receipt, dict(meta, architecture="wrong"))
+        check("unverified")
+        priv.write_record(receipt, meta)
+        package.write_bytes(b"size mismatch")
+        check("unverified")
+        package.write_bytes(b"old")
+        for item in (package, receipt):
+            saved = item.rename(item.with_suffix(".saved"))
+            item.symlink_to(saved)
+            check("unverified")
+            item.unlink()
+            saved.rename(item)
+        with patch("hcm.server.versions.linux_desktop_release", return_value=self.release("1.10.0", b"new")):
+            code, body = self.request("/api/desktop/plan", "POST", {"operation": "repair"}, **self.auth())
+            self.assertEqual(code, 409)
+            self.assertIn("Check official Linux release", body["error"])
+        with patch("hcm.server.versions.linux_desktop_release", side_effect=OSError):
+            self.assertEqual(self.request("/api/desktop/plan", "POST", {}, **self.auth())[0], 409)
+
+    def test_receipt_changed_during_staging(self):
+        state = self.server.workspace.state
+        old, new, changed = (
+            self.release(v, bs) for v, bs in [("1.9.0", b"old"), ("1.10.0", b"new"), ("1.11.0", b"newer")]
+        )
+        directory = state / "desktop-packages"
+        directory.mkdir(mode=0o700)
+        receipt = directory / "current.json"
+        (directory / desk.package_name(old)).write_bytes(b"old")
+        (directory / desk.package_name(changed)).write_bytes(b"newer")
+        priv.write_record(receipt, old)
+        src = state / "source"
+        src.write_bytes(b"new")
+        pen = state / "result"
+        plan = {"release": new, "source": str(src), "installedPackage": desk.installed_package_evidence(state)}
+        assert plan["installedPackage"]["version"] == "1.9.0"
+        desk.check_install_receipt(state, plan)
+        with (
+            patch.object(desk, "linux_desktop_release", return_value=new),
+            patch.object(desk, "BWRAP", str(src)),
+            patch.object(desk, "unpack", return_value=None),
+            patch.object(desk, "cache_mark", side_effect=lambda *args: priv.write_record(receipt, changed)),
+            patch.object(desk, "register_desktop_entries", side_effect=AssertionError("no registration")),
+        ):
+            desk.install_package(state, plan, pen)
+        assert not (directory / desk.package_name(new)).exists() and json.loads(receipt.read_text()) == changed
+        self.assertIn("changed after review", json.loads(pen.read_text())["message"])
 
     def test_retired_docker_removal_preserves_other_approval(self):
         self.server.plans["ssh"] = ("fixture-code", {})

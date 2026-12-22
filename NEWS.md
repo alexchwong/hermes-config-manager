@@ -1,5 +1,9 @@
 # Development
 
+- Removal reviews list selected files, and SSH authorization shows the key fingerprint.
+- Setup identifies failed Docker checks and distinguishes a standalone command from an installed engine.
+- Desktop reviews warn about downgrades. Service updates wait for interrupted work to be resolved.
+- Finishing an older removal now explains the terminal confirmation.
 - HCM keeps Docker installed, reports local container counts and guides recovery when only its saved configuration remains.
 - Setup and update reviews show eligible actions, verified locations and the inputs needed before confirmation.
 

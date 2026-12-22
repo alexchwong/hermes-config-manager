@@ -315,7 +315,7 @@ def docker_snap_state():
         return "absent"
     header, *rows = catalog.splitlines()
     if header.split()[:1] != ["Name"]:
-        return "unknown"
+        return "invalid"
     return "installed" if any(line.split()[:1] == ["docker"] for line in rows) else "absent"
 
 
@@ -328,7 +328,7 @@ def docker_evidence():
         fields = line.split()
         if fields and fields[0] in package_states:
             name = fields[0]
-            package_states[name] = fields[1] if len(fields) == 2 and name not in observed else "unknown"
+            package_states[name] = fields[1] if len(fields) == 2 and name not in observed else "invalid"
             observed.add(name)
     paths = []
     snap = socket_state = "unknown"
@@ -343,14 +343,21 @@ def docker_evidence():
             "valid" if stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 else "invalid")
     except OSError:
         socket_state = "unknown"
-    return {"packageStates": package_states, "snapState": snap,
+    # Only failed queries can be disregarded for a responding local engine.
+    # Duplicate rows, unfinished transactions and malformed output still block.
+    query_failure_only = (
+        socket_state == "valid" and snap in {"installed", "absent", "unknown"}
+        and (listing is None or snap == "unknown")
+        and (listing is None or set(package_states.values()) <= {"absent", "not-installed", "installed"})
+    )
+    return {"packageStates": package_states, "snapState": snap, "inspectionFailureOnly": query_failure_only,
             "paths": paths, "socketState": socket_state}
 
 
 def docker_absence(evidence):
     packages = evidence["packageStates"]
     states = set(packages.values())
-    if (evidence["snapState"] == "unknown" or evidence["socketState"] in {"unknown", "invalid"}
+    if (evidence["snapState"] not in {"installed", "absent"} or evidence["socketState"] in {"unknown", "invalid"}
             or states - {"absent", "not-installed", "installed", "config-files"}):
         return "unverified"
     if evidence["paths"] or evidence["snapState"] != "absent" or "installed" in states:

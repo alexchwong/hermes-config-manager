@@ -13,6 +13,7 @@ from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
 
+from browser_decisions import check_decisions
 from hcm.server import LocalServer
 
 os.environ["WSL_DISTRO_NAME"] = "Ubuntu"
@@ -653,6 +654,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Cancel")
             click("Start fresh")
             assert actions[-1][1]["choice"] == "fresh"
+            expect(p.locator(".hc-review")).not_to_contain_text("REINSTALL")
             click("Cancel")
             records.clear()
             records.update(state="update", reference="9" * 64, saved=True, created=1700000000, size=1000, **inventory)
@@ -947,3 +949,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
         finally:
             b.close()
             srv.shutdown()
+
+# Exercise real plan responses separately from the intercepted action mappings.
+
+check_decisions()

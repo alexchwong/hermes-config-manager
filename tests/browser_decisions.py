@@ -1,0 +1,557 @@
+"""Exercise confirmation and eligibility through the loopback UI with disposable records."""
+
+import base64
+import copy
+import hashlib
+import json
+import os
+import shutil
+import threading
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from hcm import (
+    desktop_client,
+    discovery,
+    inventory,
+    versions,
+)
+from hcm.server import LocalServer
+
+
+def check_decisions():
+
+    def release(v):
+        bs = b"fake package"
+        arch = "arm64" if os.uname().machine == "aarch64" else "x86_64"
+        return dict(
+            version=v,
+            architecture=arch,
+            sha512=base64.b64encode(hashlib.sha512(bs).digest()).decode(),
+            size=len(bs),
+            url=f"https://{versions.HERMES_ASSETS}/releases/tag/v{v}/HermesBundled-{v}-linux-{arch}.AppImage",
+        )
+
+    with ExitStack() as stack, TemporaryDirectory() as t, sync_playwright() as pw:
+        home = Path(t)
+        state = home / "state"
+        checkout = home / "demo"
+        launcher = home / ".local/bin/hermes"
+        command = checkout / ".venv/bin/hermes"
+        launcher.parent.mkdir(parents=True)
+        command.parent.mkdir(parents=True)
+        command.touch()
+        launcher.symlink_to(command)
+        with (
+            patch.dict(os.environ, WSL_DISTRO_NAME="Ubuntu"),
+            LocalServer(home, state, "WSL2 Ubuntu") as server,
+            patch("hcm.hermes_assets.query", return_value="https://github.com/nousresearch/hermes-agent.git"),
+            patch("hcm.hermes_assets.require_paused"),
+            patch("hcm.ssh_setup.managed_port", return_value=2222),
+            patch("hcm.server.sudo_terminal"),
+            patch("hcm.versions.linux_desktop_release", return_value=release("1.10.0")),
+        ):
+            (checkout / ".git").mkdir()
+            names = ["legacy-unit-" + v * 32 + ".service" for v in "abc"]
+            for name in names:
+                path = state / name
+                path.touch(mode=0o600)
+            from hcm import maintenance, models
+
+            units = home / ".config/systemd/user"
+            units.mkdir(parents=True)
+            gateway = units / "hermes-gateway.service"
+            gateway.write_text("ExecStart=hermes gateway run")
+            gateway.chmod(0o600)
+            for key, content in models.unit_files(state).items():
+                path = models.unit_path(home, key)
+                path.write_text(content)
+                path.chmod(0o600)
+
+            def system(args):
+                if "FragmentPath" in args:
+                    return str(gateway)
+                if "DropInPaths" in args:
+                    return ""
+                if "ActiveState" in args:
+                    return "inactive"
+                if "is-enabled" in args:
+                    return "disabled"
+
+            stack.enter_context(patch.object(maintenance, "query", side_effect=system))
+            stack.enter_context(
+                patch.object(
+                    maintenance, "gateway_names", side_effect=lambda user=False: [gateway.name] if user else []
+                )
+            )
+
+            url = "http://" + server.authority + "/#" + server.token
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
+            p = browser.new_page()
+            p.set_default_timeout(12000)
+            errors = []
+            p.on("pageerror", lambda err: errors.append(str(err)))
+            calls = []
+            overview = dict(clientIsolation=True, desktopDisplay="wayland", x11IsolationRequired=False)
+            status = dict(environments=[])
+            extra = {}
+            record = outcome = None
+            cached_inventory = None
+
+            def intercept(route):
+                nonlocal cached_inventory
+                req = route.request
+                endpoint = req.url.split("/api/")[1]
+                if endpoint == "overview":
+                    return route.fulfill(json=dict(route.fetch().json(), **overview))
+                if endpoint == "inventory":
+                    if cached_inventory is None:
+                        cached_inventory = route.fetch().json()
+                    data = copy.deepcopy(cached_inventory)
+                    if extra:
+                        data["parts"]["docker"] = extra
+                    return route.fulfill(json=data)
+                if endpoint.startswith("files/status"):
+                    return route.fulfill(json=status)
+                if endpoint == "models":
+                    return route.fulfill(
+                        json={"settings": {"source": "wsl", "context": 2048, "model": "test", "gpu": "off"}}
+                    )
+                if endpoint == "maintenance/plan":
+                    plan = route.fetch().json()
+                    if plan.get("action") == "backups":
+                        plan["files"] = dict.fromkeys(plan["files"], "private-metadata-sentinel")
+                    return route.fulfill(json=plan)
+                if req.method == "POST":
+                    payload = req.post_data_json
+                    calls.append((endpoint, payload.get("operation")))
+                    if endpoint.endswith("/apply"):
+                        if endpoint == "managed/apply" and record and calls[-2][1] == "inspect-recovery":
+                            return route.fulfill(
+                                json=dict(status="verified", recovery=record, message="Checked fixture.")
+                            )
+                        if endpoint == "managed/apply" and outcome and calls[-2][1] == "update":
+                            if outcome != "failed":
+                                overview["serviceVersion"] = "current"
+                                if outcome == "verified":
+                                    status["uninstall"] = {
+                                        "reference": "b" * 64,
+                                        "running": [],
+                                        "snapshots": [],
+                                        "archives": [],
+                                    }
+                                    status["capabilities"] = ["uninstall-v1"]
+                                if outcome == "failed-refresh":
+                                    p.route(
+                                        "**/api/overview",
+                                        lambda r: r.fulfill(status=409, json=dict(error="Synthetic refresh failure.")),
+                                        times=1,
+                                    )
+                            return route.fulfill(
+                                json=dict(
+                                    status="failed" if outcome == "failed" else "verified",
+                                    message="Simulated update outcome.",
+                                )
+                            )
+                        errors.append("Unexpected apply.")
+                        return route.abort()
+                    if not endpoint.endswith("/plan") and endpoint != "versions/check":
+                        errors.append("Unexpected request " + endpoint)
+                        return route.abort()
+                return route.continue_()
+
+            p.route("**/api/**", intercept)
+
+            def click(s):
+                p.get_by_role("button", name=s, exact=True).or_(
+                    p.locator(".hc-detail button").filter(has=p.get_by_text(s, exact=True))
+                ).first.click()
+
+            def select(s):
+                p.locator(".hc-list button").filter(has_text=s).first.click()
+
+            def goto():
+                p.goto("about:blank")
+                p.goto(url)
+                p.get_by_role("button", name="Components", exact=True).wait_for()
+
+            def review():
+                view = p.locator(".hc-review").first
+                view.wait_for()
+                return view.inner_text(), view.text_content()
+
+            def backups():
+                click("Checks")
+                click("Recovery")
+                select("Private backups")
+                for x in ("file0", "file1"):
+                    p.locator("[name=" + x + "]").check()
+                click("Review removal")
+                text, alltext = review()
+                plan = server.plans["maintenance"][1]
+                assert "private-metadata-sentinel" not in alltext
+                assert len(plan["files"]) == 2 and "REMOVE BACKUPS" in text
+                assert all(name in text for name in plan["files"])
+                assert all(name not in alltext for name in set(names) - plan["files"].keys())
+                click("Cancel")
+
+            def hermes(include_checkout):
+                click("Components")
+                select("Independent Hermes")
+                click("Manage")
+                click("Uninstall")
+                if include_checkout:
+                    p.locator("[name=checkout]").check()
+                click("Review removal")
+                text, alltext = review()
+                paths = server.plans["maintenance"][1]["files"]
+                assert len(paths) == 1 + include_checkout and all(path in text for path in paths)
+                click("Cancel")
+                click("Back")
+
+            def ssh():
+                click("Components")
+                click("Support")
+                select("Desktop keys")
+                pub = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0 " + b"x" * 32).decode()
+                p.locator("[name=key]").fill(pub)
+                click("Authorize key")
+                text, alltext = review()
+                plan = server.plans["ssh-key"][1]
+                assert plan["target"] in text and plan["fingerprint"] in text and pub not in alltext
+                click("Cancel")
+
+            def installed():
+                overview.update(
+                    managedDesktop=True,
+                    managedServiceInstalled=True,
+                    managedInstallation="Installed",
+                    serviceVersion="different",
+                    managedRetained=None,
+                    managedRemovalMode=None,
+                )
+                status.update(
+                    reference="a" * 64,
+                    environments=[
+                        dict(environment=e, profiles=[], assigned=[], dispatch=[]) for e in ("cloud", "local")
+                    ],
+                )
+
+            def review_targets():
+                goto()
+                backups()
+                hermes(False)
+                hermes(True)
+                ssh()
+                click("Components")
+                select("Independent Hermes")
+                click("Gateway")
+                click("Manage")
+                click("Uninstall")
+                click("Review removal")
+                text, alltext = review()
+                paths = server.plans["maintenance"][1]["files"]
+                assert paths and all(path in text for path in paths)
+                click("Cancel")
+                click("Back")
+                select("LM Studio & llmster")
+                click("Model services")
+                click("Manage")
+                click("Uninstall")
+                text, alltext = review()
+                paths = server.plans["maintenance"][1]["files"]
+                assert paths and all(path in text for path in paths)
+                click("Cancel")
+
+            def docker(
+                *, api=None, package="absent", snap="absent", socket=None, cli=False, restricted=False, ce="absent"
+            ):
+                packages = dict.fromkeys(discovery.DOCKER_PACKAGES, "absent")
+                packages.update({"docker.io": package, "docker-ce": ce})
+                paths = ["/usr/bin/docker"] if api or package == "installed" else []
+                evidence = dict(
+                    paths=["/usr/local/bin/docker"] if cli else paths,
+                    socketState=socket or ("valid" if api or restricted else "absent"),
+                    packageStates=packages,
+                    snapState=snap,
+                    inspectionFailureOnly=(package == "unknown" or snap == "unknown") and bool(api),
+                    containerCounts={"active": 3, "inactive": 2} if api else None,
+                    version="25.0" if api else None,
+                    engineApi=api,
+                    compatibility=inventory.docker_compatibility(api),
+                    connection="restricted" if restricted else None if api else "unreachable",
+                )
+                evidence["absence"] = discovery.docker_absence(evidence)
+                evidence["status"] = (
+                    "Not detected" if evidence["absence"] == "absent" else "Installed" if api else "Unknown"
+                )
+                return evidence
+
+            def check_docker():
+                nonlocal extra
+                managed = "Review installation"
+                install = "Review Docker installation"
+                for width in (1340, 420):
+                    p.set_viewport_size(dict(width=width, height=800))
+                    for case, extra, expected, button in [
+                        ("cli", docker(cli=True), "/usr/local/bin/docker", None),
+                        ("engine", docker(package="installed"), "Engine is unreachable", None),
+                        ("snap", docker(api="1.44", package="installed", snap="unknown"), "snap list", managed),
+                        ("dpkg", docker(api="1.44", package="unknown"), "dpkg", managed),
+                        ("both", docker(api="1.45", package="unknown", snap="unknown"), "dpkg", managed),
+                        ("old", docker(api="1.43"), "below the minimum", None),
+                        ("old-snap", docker(api="1.43", snap="unknown"), "snap list", None),
+                        ("supported", docker(api="1.44"), "Meets API baseline", managed),
+                        ("unknown", docker(package="config-files", snap="unknown"), "snap list", None),
+                        ("invalid", docker(api="1.44", socket="invalid"), "Check Docker package", None),
+                        ("unfinished", docker(api="1.44", package="half-installed"), "Check Docker package", None),
+                        ("socket", docker(socket="valid"), "systemctl status docker", None),
+                        ("other", docker(ce="config-files"), "docker-ce", None),
+                        ("residue", docker(package="config-files"), "Purging can delete Docker", None),
+                        ("clean", docker(), "Install Docker", install),
+                        (
+                            "restricted",
+                            docker(package="installed", restricted=True),
+                            "Unverified from this account",
+                            managed,
+                        ),
+                    ]:
+                        count = len(calls)
+                        goto()
+                        panel = p.get_by_role("region", name="Setup step")
+                        assert expected in panel.inner_text(), (case, panel.inner_text())
+                        for name in ("Review installation", "Review Docker installation"):
+                            assert panel.get_by_role("button", name=name, exact=True).count() == int(button == name), (
+                                case
+                            )
+                        if case == "both":
+                            assert "snap list" in panel.inner_text()
+                            p.route(
+                                "**/api/inventory",
+                                lambda route: route.fulfill(status=409, json={"error": "Rescan failed"}),
+                                times=1,
+                            )
+                            click("Rescan")
+                            expect(panel.get_by_role("button", name="Review installation", exact=True)).to_have_count(0)
+                            goto()
+                        click("Components")
+                        select("Docker & sandbox")
+                        detail = p.locator(".hc-detail").inner_text()
+                        assert expected in detail, (case, detail)
+                        assert ("purge docker.io" in detail) == (case == "residue")
+                        counts = p.locator(".hc-kv").filter(has_text="containers · local engine").locator("dd")
+                        expect(counts).to_have_text(
+                            ["3", "2"] if extra["containerCounts"] else ["Unavailable", "Unavailable"]
+                        )
+                        if case == "residue":
+                            p.evaluate(
+                                "Object.defineProperty(navigator, 'clipboard', {value:{writeText: async v => window.copied = v}})"
+                            )
+                            click("Copy Run manually in Ubuntu")
+                            assert p.evaluate("window.copied") == "sudo apt-get purge docker.io"
+                        if case in ("engine", "cli"):
+                            click("Manage")
+                            assert expected in p.locator(".hc-detail").inner_text()
+                        assert len(calls) == count
+                extra = {}
+                p.set_viewport_size(dict(width=1340, height=800))
+
+            def check_desktop():
+                directory = state / "desktop-packages"
+                directory.mkdir(mode=0o700, exist_ok=True)
+                for v, label, effect in [
+                    ("1.11.0", "Review Desktop downgrade", "Downgrade Desktop from 1.11.0 to 1.10.0"),
+                    ("1.10.0", "Review same-version Desktop repair", "same Desktop version"),
+                    ("1.9.0", "Review Desktop update", "1.10.0"),
+                    (None, "Review Desktop repair (version comparison unknown)", "comparison unknown"),
+                ]:
+                    meta = release(v or "1.9.0")
+                    (directory / desktop_client.package_name(meta)).write_bytes(b"fake package")
+                    path = directory / "current.json"
+                    path.write_text(json.dumps(meta) if v else "invalid")
+                    path.chmod(0o600)
+                    goto()
+                    click("Components")
+                    select("Managed Hermes")
+                    click("Linux Desktop")
+                    click("Check official Linux release")
+                    click(label)
+                    click(label)
+                    assert effect in review()[0]
+                    click("Cancel")
+
+            def check_prompts():
+                overview.update(
+                    managedDesktop=False,
+                    managedRetained="removing",
+                    managedServiceInstalled=False,
+                    managedRemovalMode=None,
+                )
+                goto()
+                click("Review remaining items")
+                text, alltext = review()
+                assert "REMOVE" in text
+                click("Cancel")
+                overview.update(managedRetained="retained")
+                goto()
+                click("Review reinstall")
+                assert "REINSTALL" in review()[0]
+                click("Cancel")
+                installed()
+                status.pop("reference")
+                goto()
+                click("Agents")
+                click("Manage")
+                click("Backup and recovery")
+                for button, phrase in [
+                    ("Review compatible service repair", "REPAIR"),
+                    ("Review interrupted maintenance", "ROLLBACK"),
+                ]:
+                    click(button)
+                    assert phrase in review()[0]
+                    click("Cancel")
+
+            def check_updates():
+                nonlocal record
+
+                def versions_view():
+                    goto()
+                    click("Agents")
+                    click("Manage")
+                    click("Versions and updates")
+                    return p.locator(".hc-detail").get_by_role("button", name="Review service update", exact=True)
+
+                for comparison in ("current", "unverified", "incompatible", "different"):
+                    installed()
+                    overview["serviceVersion"] = comparison
+                    for reference in (None, "a" * 64):
+                        status["reference"] = reference
+                        enabled = comparison == "different" and bool(reference)
+                        assert bool(versions_view().count()) == enabled
+                for blocker in ("incident", "updateCleanup", "updateVerification"):
+                    status[blocker] = True
+                    assert not versions_view().count()
+                    del status[blocker]
+                status["environments"][0]["paused"] = True
+                assert not versions_view().count()
+                installed()
+                overview["managedUpdatePending"] = True
+                assert not versions_view().count()
+                overview["managedUpdatePending"] = False
+                update = versions_view()
+                count = len(calls)
+                status["reference"] = "c" * 64
+                update.click()
+                expect(p.get_by_text("The protected service changed.", exact=False).first).to_be_visible()
+                assert len(calls) == count
+                installed()
+                for label in [
+                    "installed",
+                    "maintenance",
+                    "incident",
+                    "unstarted",
+                    "removed",
+                    "legacy-removing",
+                    "update",
+                    "cleanup",
+                    "removing",
+                    "incomplete",
+                    "absent",
+                    "legacy-removed",
+                    "folderIssue",
+                    "review-required",
+                ]:
+                    count = len(calls)
+                    status["folderIssue"] = label == "folderIssue"
+                    if label in ("folderIssue", "review-required"):
+                        if label == "review-required":
+                            overview.update(
+                                managedInstallation="Review required",
+                                managedServiceInstalled=False,
+                                serviceVersion=None,
+                            )
+                        goto()
+                    else:
+                        record = {
+                            "state": label,
+                            "archives": [],
+                            "snapshots": [],
+                            "mode": "backup",
+                            "reference": "b" * 64,
+                            "remaining": [],
+                        }
+                        overview.update(
+                            managedRetained="retained",
+                            managedRemovalMode="backup",
+                            managedServiceInstalled=False,
+                            managedInstallation="Missing",
+                            serviceVersion=None,
+                        )
+                        goto()
+                        click("Check recovery records")
+                        installed()
+                        click("Continue in terminal")
+                        p.get_by_text("Protected backup and recovery", exact=False).first.wait_for()
+                    click("Agents")
+                    click("Manage")
+                    click("Versions and updates")
+                    view = p.locator(".hc-detail")
+                    offered = view.get_by_role("button", name="Review service update", exact=True).count()
+                    assert bool(offered) == (label in ("installed", "folderIssue")), label
+                    if offered:
+                        click("Review service update")
+                        text, alltext = review()
+                        click("Cancel")
+                    assert (("managed/plan", "update") in calls[count:]) == bool(offered)
+
+            def check_legacy_uninstall():
+                nonlocal outcome
+                for outcome in ("verified", "failed", "incapable", "failed-refresh"):
+                    count = len(calls)
+                    installed()
+                    status["capabilities"] = []
+                    status.pop("uninstall", None)
+                    goto()
+                    click("Components")
+                    select("Managed Hermes")
+                    click("Uninstall")
+                    text, alltext = review()
+                    assert "older service" in p.locator(".hc-detail").inner_text()
+                    click("Confirm")
+                    if outcome == "verified":
+                        p.get_by_role("button", name="Uninstall and back up data").wait_for()
+                        assert server.plans["managed"][1]["reference"] == "b" * 64
+                    else:
+                        reason = {
+                            "failed": "Simulated update outcome",
+                            "incapable": "could not verify removal",
+                            "failed-refresh": "Inventory refresh failed",
+                        }[outcome]
+                        expect(p.get_by_text(reason, exact=False).first).to_be_visible()
+                        assert not p.get_by_role("button", name="Uninstall and back up data").count()
+                    expected_calls = [("managed/plan", "update"), ("managed/apply", None)]
+                    if outcome == "verified":
+                        expected_calls.append(("managed/plan", "remove-managed"))
+                    assert calls[count:] == expected_calls, calls[count:]
+
+            try:
+                review_targets()
+                check_docker()
+                check_desktop()
+                check_prompts()
+                check_updates()
+                check_legacy_uninstall()
+                assert not errors, errors
+                print("PASS review targets, setup, prompts, Desktop and service recovery")
+            finally:
+                browser.close()
+                server.shutdown()
+
+
+if __name__ == "__main__":
+    check_decisions()

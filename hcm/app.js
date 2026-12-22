@@ -283,8 +283,9 @@
       [overview, inventory] = await Promise.all([api("overview"), api("inventory")]);
     } catch (error) {
       if (data?.parts?.docker) {
-        Object.assign(data.parts.docker, {absence: "unverified", containerCounts: null});
-        if (review?.route === "docker") review = null;
+        Object.assign(data.parts.docker, {absence: "unverified", version: null, engineApi: null,
+          compatibility: "Cannot verify", containerCounts: null, inspectionFailureOnly: false});
+        if (review?.route === "docker" || (review?.route === "managed" && review.setup)) review = null;
         render();
       }
       throw error;
@@ -467,6 +468,7 @@
         summary.push(msg(value.join(" "), "note"));
     }
     for (const [key, label] of [
+      ["fingerprint", "SSH key fingerprint"], ["folder", "Folder"], ["workspacePath", "Workspace path"],
       ["target", "Target"], ["path", "Path"], ["workspace", "Workspace"], ["profile", "Profile"],
       ["backup", "Backup"], ["source", "Source"], ["output", "Destination"], ["role", "Role"],
       ["package", "Package"], ["unit", "Service"], ["model", "Model"], ["name", "Name"], ["port", "Port"],
@@ -475,6 +477,13 @@
       if (typeof plan[key] === "string" || typeof plan[key] === "number")
         summary.push(info([label, esc(plan[key])]));
     }
+    const targets = new Set();
+    for (const group of [plan.files, plan.paths]) {
+      if (!group || typeof group !== "object") continue;
+      for (const item of Array.isArray(group) ? group : Object.keys(group))
+        if (typeof item === "string" && item) targets.add(item);
+    }
+    for (const item of targets) summary.push(info(["Selected target", esc(item)]));
     if (plan.entry && typeof plan.entry === "object") {
       for (const [key, label] of [["source", "Model source"], ["model", "Model"],
           ["context", "Context tokens"], ["gpu", "GPU offload"], ["parallel", "Parallel predictions"]]) {
@@ -490,7 +499,7 @@
       }
     }
     for (const setting of Array.isArray(plan.settings) ? plan.settings : []) {
-      if (typeof setting !== "string") continue;
+      if (typeof setting !== "string" || targets.has(setting)) continue;
       const digest = /(?:SHA[- ]?(?:256|512)\s*[:=]?\s*|\bsha256:)?\b(?:[\da-f]{128}|[\da-f]{64})\b|\b[A-Za-z0-9+/]{86}==/ig;
       for (const match of setting.matchAll(digest)) details.push(textblock(match[0]));
       const visible = setting.replace(digest, "").trim();
@@ -673,9 +682,10 @@
 
   function serviceUpdateDecision(evidence = {}, overview = data) {
     if (overview.hcmRestartRequired) return "Relaunch HCM before reviewing changes.";
-    if (overview.managedRetained || overview.managedUpdatePending || evidence.incident ||
+    if (overview.managedInstallation === "Review required" || overview.managedRetained ||
+        overview.managedUpdatePending || evidence.incident ||
         evidence.updateCleanup || evidence.updateVerification || evidence.environments?.some(row => row.paused) ||
-        ["update", "cleanup", "removing"].includes(recoveryRecords?.state))
+        (recoveryRecords && recoveryRecords.state !== "installed"))
       return "Open Backup and recovery to check the protected records before updating.";
     if (!overview.managedServiceInstalled) return "Check Setup or resume the protected installation first.";
     if (overview.serviceVersion === "incompatible") return "Review Checks and use a matching HCM build.";
@@ -969,7 +979,7 @@
     const terminalWords = plan.operation === "repair-service" ? "REPAIR" :
       plan.operation === "recover-transaction" ? "ROLLBACK" :
       plan.operation === "reinstall" && !plan.choice ? "REINSTALL" :
-      plan.operation === "remove-managed" && !plan.removalMode ? "REMOVE" : "";
+      plan.operation === "resume-removal" && !plan.removalMode ? "REMOVE" : "";
     const terminalPrompt = terminalWords ? msg("If the terminal asks for confirmation, type " + terminalWords + " there.", "note") : "";
     const dockerReview = restrictedSetup ? msg("Ubuntu needs your password for protected verification. Docker Engine 25 / Server API 1.44 or later is required. To check independently, run the command and read the Server API version.", "note") +
       labelPath("Check Docker Server API", "sudo docker --host unix:///run/docker.sock version") : "";
@@ -1061,7 +1071,6 @@
     const active = review;
     if (!active) return;
     const { route, plan, confirmation, setup } = active;
-    if (route === "managed") recoveryRecords = null;
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     review = null;
@@ -1096,6 +1105,10 @@
       if (response.recovery) {
         recoveryRecords = response.recovery;
         archivePage = 0;
+      } else if (route === "managed" && response.status === "verified" &&
+          [undefined, "install", "reinstall", "resume-removal", "remove-managed", "recover-update",
+            "repair-service", "recover-transaction", "uninstall-update"].includes(plan.operation)) {
+        recoveryRecords = null;
       }
     } catch (e) {
       result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
@@ -1259,11 +1272,20 @@
   }
   function dockerSetupDecision() {
     const docker = data.parts.docker || {};
-    const invalid = docker.absence === "unverified" || docker.socketState === "invalid";
-    if (invalid) return ["blocked", "Check Docker package, socket and integration status, then scan again."];
+    const failed = [];
+    if (["unknown", "invalid"].includes(docker.snapState)) failed.push("Snap (snap list)");
+    if (Object.values(docker.packageStates || {}).some(state => ["unknown", "invalid"].includes(state))) failed.push("Ubuntu packages (dpkg --audit)");
+    if (failed.length) {
+      const ready = docker.inspectionFailureOnly === true && docker.socketState === "valid" &&
+        docker.version && docker.compatibility === "Meets API baseline";
+      return [ready ? "ready" : "blocked", "Could not verify " + failed.join(" and ") +
+        ". Check the listed tools and scan again."];
+    }
+    if (docker.absence === "unverified" || docker.socketState === "invalid")
+      return ["blocked", "Check Docker package, socket and integration status, then scan again."];
     if (docker.version && docker.compatibility === "Below API baseline")
       return ["blocked", "Docker Server API " + (docker.engineApi || "unknown") + " is below the minimum of 1.44. Check Docker before continuing."];
-    if (docker.version && docker.compatibility === "Meets API baseline") return ["ready", ""];
+    if (docker.version && docker.socketState === "valid" && docker.compatibility === "Meets API baseline") return ["ready", ""];
     if (docker.absence === "absent" && ["Not installed", "Not detected"].includes(docker.status))
       return ["install", "Install Docker before setting up managed Hermes."];
     if (docker.absence === "docker-io-residue") return ["residue", "Ubuntu still lists saved configuration for docker.io."];
@@ -1272,11 +1294,16 @@
       const packages = Object.entries(docker.packageStates || {}).filter(([, state]) => state === "config-files").map(([name]) => name);
       return ["blocked", "Check the saved package configuration for " + packages.join(", ") + " and any Docker integration, then scan again."];
     }
+    const installed = docker.snapState === "installed" || ["docker.io", "docker-ce"].some(
+      name => docker.packageStates?.[name] === "installed");
     if (docker.connection === "restricted" && docker.socketState === "valid" &&
         docker.paths?.some(path => path.endsWith("/docker")) &&
         Object.values(docker.packageStates || {}).includes("installed"))
       return ["restricted", "Unverified from this account. Protected setup checks the local Docker service before making changes."];
-    if (docker.absence === "present" && docker.connection === "unreachable")
+    if (!installed && docker.paths?.length)
+      return ["blocked", "Docker Engine is unverified. Check the installation or integration providing " +
+        docker.paths.join(", ") + " and scan again."];
+    if (installed && docker.socketState === "absent" && docker.connection === "unreachable")
       return ["blocked", "Docker Engine is unreachable. Check systemctl status docker and scan again."];
     return ["blocked", "Docker presence or Server API could not be verified. Check the package and service status and scan again."];
   }
@@ -1424,11 +1451,19 @@
           toast(`${name} Desktop settings reset`);
         }, "remove", "hc-btn hc-danger"), btn("Cancel", () => show("")));
     }
+    const desktopLabel = () => {
+      const comparison = p.officialRelease?.comparison;
+      if (data.desktopPackageStatus === "absent") return "Review Desktop installation";
+      if (comparison === "Newer version available") return "Review Desktop update";
+      if (comparison === "Installed version is newer") return "Review Desktop downgrade";
+      if (comparison === "Up to date") return "Review same-version Desktop repair";
+      return p.officialRelease ? "Review Desktop repair (version comparison unknown)" : "Review Desktop package";
+    };
     if (id === "desktop" && mode === "desktop-package") {
       const comparison = p.officialRelease?.comparison;
       const operation = comparison === "Newer version available" ? "update" :
         data.desktopPackageStatus === "absent" ? "install" : "repair";
-      const label = {update: "Review Desktop update", install: "Review Desktop installation", repair: "Review Desktop repair"}[operation];
+      const label = desktopLabel();
       return back("Desktop", () => show()) + formHead("Official Hermes Agent Desktop",
         "Download the verified Linux package or use a matching local copy.") +
         info(["Installed", esc(managedDesktopVersion())],
@@ -1450,8 +1485,7 @@
       main = primary(p.officialRelease ? "Check Linux release again" : "Check official Linux release", async () => {
         p.officialRelease = await api("versions/check", { app: "desktop-linux" });
         render();
-      }, "scan") + btn(p.officialRelease?.comparison === "Newer version available" ? "Review Desktop update" :
-        data.desktopPackageStatus === "absent" ? "Review Desktop installation" : "Review Desktop repair",
+      }, "scan") + btn(desktopLabel(),
         () => show("desktop-package"), "shield") +
         btn("Reset Local Desktop settings", () => show("reset-local"), "sliders") +
         btn("Reset Cloud Desktop settings", () => show("reset-cloud"), "sliders");
@@ -3058,14 +3092,14 @@
         actions(reviewInterrupted, btn("Operation details", go(3, 2), "clock"),
           reviewBtn("Review compatible service repair", "managed", { operation: "repair-service" }, "shield")));
     }
-    const lifecycle = recoveryRecords ? section(recordsPanel(recoveryRecords)) :
+    const lifecycle = recoveryRecords ? section(recordsPanel(recoveryRecords) + actions(checkRecords(btn))) :
       data.managedUpdatePending || evidence.updateCleanup || evidence.updateVerification || data.managedRemovalMode || !evidence.reference
         ? section(heading(data.managedUpdatePending || evidence.updateCleanup || evidence.updateVerification ? "Service update needs attention" :
           data.managedRetained === "retained" ? "Hermes is uninstalled" : data.managedRetained ? "Uninstall interrupted" : "Protected recovery records",
           "Check the protected records to see saved backups and the safe next step. Ubuntu asks for your password. Nothing changes.") + actions(checkRecords())) : "";
     if (data.managedRemovalMode || (recoveryRecords && !["installed", "maintenance"].includes(recoveryRecords.state)))
       return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle +
-        actions(recoveryRecords ? checkRecords(btn) : "", btn("Rescan environments", scan, "scan"));
+        actions(btn("Rescan environments", scan, "scan"));
     return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle + issue +
       (evidence.reference ? section(heading("Back up both environments", "Keep a protected copy of both homes, three stores and their policies.") +
         actions(reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "archive"))) : "") +

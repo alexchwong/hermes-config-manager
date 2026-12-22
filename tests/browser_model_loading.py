@@ -84,7 +84,7 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
         path = request.url.split("/api/")[1]
         if path == "overview":
             return route.fulfill(json={**route.fetch().json(), "managedDesktop": True, "clientIsolation": True,
-                                       "desktopDisplay": "wayland", "managedServiceInstalled": True,
+                                       "desktopDisplay": "wayland", "managedServiceInstalled": True, "managedInstallation": "Installed",
                                        "serviceVersion": recovery if recovery in ("different", "incompatible") else "current"})
         if path.startswith("files/status?"):
             local = dict(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")

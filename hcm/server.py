@@ -523,12 +523,20 @@ class Handler(BaseHTTPRequestHandler):
                     operation = ("install" if desktop["status"] == "absent" else
                                  "update" if comparison == "Newer version available" else "repair")
                     if request.get("operation", operation) != operation:
-                        raise ValueError("The Desktop package or update eligibility changed. Check the installed and official versions and review again.")
+                        raise ValueError("This operation does not match the current versions. Select Check official Linux release and review again.")
+                    effect = "Verify and install the packaged Desktop."
+                    if operation == "repair":
+                        if comparison == "Installed version is newer":
+                            effect = f"Downgrade Desktop from {desktop['version']} to {release['version']}."
+                        elif comparison == "Up to date":
+                            effect = f"Repair the same Desktop version ({release['version']})."
+                        else:
+                            effect = "Version comparison unknown. Check the installed version before replacing Desktop."
                     plan = {"release": release, "source": source or None, "targetVersion": release["version"],
                             "operation": operation, "comparison": comparison, "installedPackage": desktop,
                             "installedVersion": desktop["version"], "sha512": release["sha512"],
                             "url": release["url"], "settings": [f"{release['architecture']} · {release['size']:,} bytes"],
-                            "effect": "Verify and install the packaged Desktop. Keep the previous package and both Hermes environments."}
+                            "effect": effect + " Keep the previous package and both Hermes environments."}
                     code = code_for(plan)
                     self.server.plans.clear()
                     self.server.plans["desktop"] = (code, plan)

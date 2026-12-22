@@ -55,6 +55,8 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 
 Actions marked **Guided steps** open instructions for software managed outside HCM. Examples include the LM Studio AppImage, removing a vendor runtime and removing a Docker image tag. Keep your model files. HCM can remove its own model service definitions separately. The Ubuntu refresh actions use the current package lists and refuse transactions involving other packages.
 
+Before confirming removal, check the selected paths and any required terminal phrase. For SSH authorization compare the displayed fingerprint with your public key. Use **Check official Linux release** to distinguish Desktop updates from same-version repairs and downgrades. If a recovery check blocks a service update, open **Backup and recovery**, resolve the interrupted work and check the records again.
+
 Start in **Agents → Get Hermes running**. Review the prerequisites and installation, then review the official Desktop package. The system service uses Docker to prepare two containers and keeps independent software and data in place. Both gateways start stopped and neither starts at boot.
 
 ### Files and models
@@ -238,3 +240,5 @@ See [DEVEL.md](DEVEL.md) for local offline tests, CI qualification and the candi
 ### Docker in Setup and Components
 
 HCM installs Docker only after verifying clean absence. Docker details show the active and inactive container counts for the local engine when the owner can query it. **Unavailable** means the counts could not be verified. Docker uninstallation and replacement are outside HCM. If Ubuntu retains only the saved docker.io configuration, HCM shows the backup warning and a command the owner can copy for manual cleanup, then check again.
+
+If only Ubuntu package or Snap inspection fails, Setup names the check. You can still review managed Hermes installation when the local engine answers with Server API 1.44 or later. Protected setup verifies the engine again. A Docker command alone cannot establish that an engine is installed.

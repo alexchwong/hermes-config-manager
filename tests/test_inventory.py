@@ -22,6 +22,84 @@ class InventoryTest(unittest.TestCase):
         self.state = self.home / "state"
         self.ws = Workspace(self.home, self.state)
 
+    @unittest.skipIf(os.getuid() == 0, "Ordinary terminal owner required")
+    def test_dependency_drift_before_and_after_final_package_check(self):
+        from unittest.mock import mock_open
+
+        for kind, package in privilege.REMOVAL_TARGETS.items():
+            for stage in ("after preview", "last preflight", "late"):
+                with tempfile.TemporaryDirectory() as d:
+                    state = Path(d)
+                    target = state / "test-ssh-configuration"
+                    target.touch()
+
+                    def response(rc=0, text=""):
+                        return SimpleNamespace(returncode=rc, stdout=text, stderr="")
+
+                    actions = []
+                    sim = []
+
+                    def invoke(args, **kwargs):
+                        if args[0] == privilege.DPKG:
+                            return response(
+                                0, "install installed amd64\n" if "Architecture" in args[2] else "deinstall installed"
+                            )
+                        if args[0] == privilege.APT:
+                            sim.append(args)
+                            changed = (stage == "after preview" and len(sim) > 1) or (
+                                stage == "last preflight" and len(sim) > 2
+                            )
+                            return response(
+                                0, f"Remv {package} [test]\n" + ("Remv inert-dependent [test]\n" if changed else "")
+                            )
+                        if args[:3] == [privilege.SUDO, "-n", "--"]:
+                            actions.append(args[3:])
+                            return response(int(args[3] == privilege.DPKG_REMOVE[0]))
+                        if args == [privilege.SUDO, "-k"]:
+                            return response()
+                        raise AssertionError(args)
+
+                    with (
+                        patch.object(privilege, "invoke", side_effect=invoke),
+                        patch.object(privilege, "verify_policy") as policy,
+                        patch.object(privilege.ssh_setup, "DROP_IN", target),
+                        patch.object(privilege.ssh_setup, "managed_port", return_value=2222),
+                        patch.object(privilege.os, "uname", return_value=SimpleNamespace(release="WSL2")),
+                        patch("signal.signal"),
+                        patch("shutil.which", return_value=None),
+                        patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=str(state), pw_name="fixture")),
+                        patch("subprocess.run", side_effect=AssertionError("no commands")),
+                    ):
+                        assert len(privilege.ssh_remove_plan(False, "fixture")["actions"]) == 2
+                        plan = (
+                            privilege.ssh_remove_plan(True, "fixture")
+                            if kind == "ssh-remove"
+                            else dict(privilege.prerequisite_plan(kind), nonce="fixture")
+                        )
+                        code = privilege.code_for(plan)
+                        record = state / f"privilege-{code}.json"
+                        privilege.write_record(record, {"status": "pending", "plan": plan})
+                        with (
+                            patch("sys.stdin") as stdin,
+                            patch("sys.stdout") as stdout,
+                            patch("builtins.open", mock_open()),
+                            patch("builtins.input"),
+                        ):
+                            stdin.isatty.return_value = stdout.isatty.return_value = True
+                            rc = privilege.run(state, code)
+                    saved = json.loads(record.read_text())
+                    self.assertNotEqual(rc, 0)
+                    self.assertTrue(target.exists())
+                    if stage != "late":
+                        self.assertFalse(actions)
+                        continue
+                    self.assertEqual(policy.call_count, 2 if kind == "ssh-remove" else 1)
+                    self.assertEqual(actions[-1], [*privilege.DPKG_REMOVE, package + ":amd64"])
+                    self.assertEqual(len(saved["completed"]), 2 if kind == "ssh-remove" else 0)
+                    self.assertIn("Installed state: installed. Selection: deinstall.", saved["message"])
+                    if kind == "ssh-remove":
+                        self.assertIn("Reopen SSH setup", saved["message"])
+
     def test_docker_install_uses_same_absence_checks_as_inventory(self):
         evidence = {"packageStates": dict.fromkeys(discovery.DOCKER_PACKAGES, "absent"),
                     "paths": [], "socketState": "absent", "snapState": "absent"}
@@ -48,7 +126,7 @@ class InventoryTest(unittest.TestCase):
             ("", "absent"),
             ("Name Version Rev Tracking Publisher Notes\ncore 1 1 stable canonical -", "absent"),
             ("Name Version Rev Tracking Publisher Notes\ndocker 1 1 stable canonical -", "installed"),
-            ("unexpected output", "unknown"),
+            ("unexpected output", "invalid"),
             (None, "unknown"),
         ):
             with self.subTest(output=output):
@@ -56,6 +134,24 @@ class InventoryTest(unittest.TestCase):
                 self.assertEqual(discovery.docker_snap_state(), state)
         self.assertEqual(query.call_args.args[0], ["/usr/bin/snap", "list"])
         self.assertEqual(query.call_args.kwargs["env"]["LC_ALL"], "C")
+
+    def test_docker_inspection_failures_are_distinct_from_invalid_records(self):
+        import stat
+        socket = SimpleNamespace(st_mode=stat.S_IFSOCK, st_uid=0)
+        for listing, snap, allowed in [
+            (None, None, True), (None, "", True), ("docker.io installed", None, True),
+            ("docker.io installed\ndocker.io installed", None, False),
+            ("docker.io half-installed", None, False), ("docker.io config-files", None, False),
+            ("docker.io", None, False), (None, "invalid", False),
+        ]:
+            with (self.subTest(listing=listing, snap=snap),
+                  patch.object(discovery, "path_state", return_value=socket),
+                  patch.object(discovery, "query", side_effect=[listing, snap])):
+                evidence = discovery.docker_evidence()
+                self.assertEqual(discovery.docker_absence(evidence), "unverified")
+                self.assertEqual(evidence["inspectionFailureOnly"], allowed)
+                with patch.object(discovery, "docker_evidence", return_value=evidence), self.assertRaises(ValueError):
+                    privilege.docker_plan()
 
     def test_container_states_preserve_unknown_counts(self):
         self.assertEqual(discovery.docker_container_counts(""), {"active": 0, "inactive": 0})
