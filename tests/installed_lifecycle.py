@@ -604,9 +604,14 @@ class Lifecycle:
         """Interrupt activation and restore the actual older package and unit."""
         assert self.installed(baseline) and not self.installed(self.package)
         self.seed()
+        # The older status API does not report bindings. Let startup assign the seeded profiles.
+        self.restart()
         original = self.status(require_assignments=False)
         assert not original["folderIssue"]
-        assert all(set(row["profiles"]) == {"default", "writer"} for row in original["environments"])
+        profiles = {row["environment"]: set(row["profiles"]) for row in original["environments"]}
+        assert profiles == {"cloud": {"default", "writer"}, "local": {"default", "writer"}}, profiles
+        bindings = self.guard.private_record(PROTECTED / "profile-folders.json")
+        assert all(f"{role}/{name}" in bindings for role, names in profiles.items() for name in names)
         homes, documents, policies, backups = self.homes(), self.documents(), self.policies(), self.backups()
         boundary = self.guard.private_record(PROTECTED / "boundary.json")
         files = [Path(name) for name in boundary["files"]]
@@ -617,7 +622,10 @@ class Lifecycle:
         found = self.records()
         assert found["state"] == "update" and found["saved"], found
         subprocess.run(["systemctl", "start", SERVICE], check=True, timeout=190)
-        assert self.status()["updateVerification"]
+        activated = self.status(require_assignments=False)
+        assert activated["updateVerification"]
+        assigned = {row["environment"]: set(row["assigned"]) for row in activated["environments"]}
+        assert assigned == profiles, assigned
         subprocess.run(["runuser", "-u", self.owner.pw_name, "--", PYTHON, "-I", "-c", VERIFY_GATE,
                         str(self.package), str(self.state)], check=True, timeout=60)
         assert self.homes() == homes
