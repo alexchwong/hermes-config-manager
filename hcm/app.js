@@ -278,7 +278,17 @@
   }
 
   async function readInventory() {
-    const [overview, inventory] = await Promise.all([api("overview"), api("inventory")]);
+    let overview, inventory;
+    try {
+      [overview, inventory] = await Promise.all([api("overview"), api("inventory")]);
+    } catch (error) {
+      if (data?.parts?.docker) {
+        Object.assign(data.parts.docker, {absence: "unverified", containerCounts: null});
+        if (review?.route === "docker") review = null;
+        render();
+      }
+      throw error;
+    }
     data = {
       ...overview,
       ...inventory,
@@ -376,14 +386,15 @@
     if (route === "managed" && plan.operation === "restore") return "RESTORE";
     if (route === "managed" && plan.operation === "remove-managed" && !plan.removalMode) return "REMOVE";
     if (route === "managed" && ["migrate-storage", "migrate-image"].includes(plan.operation)) return "MIGRATE";
-    if (route === "docker-remove") return plan.package;
     if (route === "ssh-remove" && plan.package) return "openssh-server";
     if (route === "maintenance" && plan.action === "backups") return "REMOVE BACKUPS";
     return "";
   }
   const reviewFields = ":is(.hc-detail, .hc-setup-review) [name]";
   function captureFields() {
-    return [...view.querySelectorAll(reviewFields)].map(el => [el.name, el.value, el.checked]);
+    return [...view.querySelectorAll(reviewFields)]
+      .filter(el => el.type !== "password" && !/password|token|secret|confirmation/i.test(el.name))
+      .map(el => [el.name, el.value, el.checked]);
   }
   function restoreFields(draft) {
     for (const el of view.querySelectorAll(reviewFields)) {
@@ -400,6 +411,12 @@
   async function preview(label, route, body = {}, afterVerified = null) {
     const setup = tab === 1 && !opened && setupStep === "install";
     const draft = captureFields();
+    const active = document.activeElement;
+    const returnFocus = active instanceof HTMLButtonElement ? active.textContent.trim() : "";
+    if (route === "managed" && ["model-bind", "model-reconnect", "cloud-provider", "cloud-provider-online"].includes(body.operation)
+        && !detailCache[managedStatusRoute]) {
+      detailCache[managedStatusRoute] = await api(managedStatusRoute).catch(error => ({error: error.message}));
+    }
     const plan = await api(route + "/plan", body);
     result = null;
     review = {
@@ -407,6 +424,7 @@
       route,
       plan,
       draft,
+      returnFocus,
       opened,
       setup,
       afterVerified,
@@ -424,12 +442,14 @@
 
   function cancelReview() {
     const reload = review.plan.action === "apply-reload";
-    const draft = review.draft;
+    const {draft, returnFocus} = review;
     opened = review.opened;
     review = null;
     render();
     restoreFields(draft);
     if (reload) view.querySelector("[data-review-reload]")?.focus();
+    else if (returnFocus) Array.from(view.querySelectorAll("button:not([disabled])"))
+      .find(button => button.textContent.trim() === returnFocus)?.focus();
   }
   const shellArg = (word) =>
     /^[a-z0-9./:=_+@-]+$/i.test(word) ? word : "'" + String(word).replaceAll("'", "'\\''") + "'";
@@ -437,92 +457,65 @@
     if (!arr?.length) return "";
     return (Array.isArray(arr[0]) ? arr : [arr]).map((row) => row.map(shellArg).join(" ")).join("\n");
   }
-  function planDetails(plan) {
-    const lines = [];
-    for (const k of ["effect", "exposure", "warning", "warnings", "changes"]) {
-      const v = plan[k];
-      if (v?.length) lines.push(k === "effect" || k === "exposure" ? desc(v) : msg([v].flat().join(" "), "note"));
+  function planDetails(plan, nested = false) {
+    const details = [];
+    const summary = [];
+    for (const key of ["effect", "exposure", "warning", "warnings", "changes"]) {
+      const value = plan[key];
+      if (typeof value === "string" && value) summary.push(msg(value, key === "effect" ? "info" : "note"));
+      if (Array.isArray(value) && value.every(item => typeof item === "string"))
+        summary.push(msg(value.join(" "), "note"));
     }
-    if (Array.isArray(plan.settings)) lines.push(textblock(plan.settings.join("\n")));
-    const targets = [
-      ...new Set(
-        [
-          plan.path,
-          plan.target,
-          plan.workspace,
-          plan.folder,
-          plan.profile,
-          plan.backup,
-          plan.workspacePath,
-          plan.sandbox,
-          plan.source,
-          ...(plan.paths || []),
-          ...(Array.isArray(plan.files) ? plan.files : Object.keys(plan.files || {})),
-        ].filter((v) => typeof v === "string"),
-      ),
-    ];
-    if (targets.length) lines.push(textblock(targets.join("\n")));
-    for (const k of [
-      "configuration",
-      "transaction",
-      "name",
-      "mode",
-      "role",
-      "rules",
-      "model",
-      "terminal",
-      "input",
-      "output",
-      "entry",
-      "names",
-      "keys",
-      "defaultKeysPresent",
-      "ids",
-      "images",
-      "fingerprint",
-      "port",
-      "unit",
-      "sourceUnit",
-      "userUnit",
-      "package",
-      "url",
-      "sha256",
-      "sha512",
-      "installedVersion",
-      "targetVersion",
-      "stableReleaseSeen",
-      "disabled",
-      "containers",
-      "units",
+    for (const [key, label] of [
+      ["target", "Target"], ["path", "Path"], ["workspace", "Workspace"], ["profile", "Profile"],
+      ["backup", "Backup"], ["source", "Source"], ["output", "Destination"], ["role", "Role"],
+      ["package", "Package"], ["unit", "Service"], ["model", "Model"], ["name", "Name"], ["port", "Port"],
+      ["installedVersion", "Installed version"], ["targetVersion", "Target version"], ["url", "Official source"],
     ]) {
-      const v = plan[k];
-      if (v != null && v !== "" && (!Array.isArray(v) || v.length || k === "names"))
-        lines.push(info([k, esc(typeof v === "object" ? JSON.stringify(v, null, 2) : v)]));
+      if (typeof plan[key] === "string" || typeof plan[key] === "number")
+        summary.push(info([label, esc(plan[key])]));
     }
-    if (plan.actions?.length && !Array.isArray(plan.actions[0])) lines.push(textblock(plan.actions.join("\n")));
-    for (const [label, key] of [
-      ["Policy checks", "diagnostics"],
-      ["Commands", "argv"],
-      ["User commands", "userActions"],
-      ["Model commands", "lms"],
-      ["Gateway", "gateway"],
-      ["Gateway actions", "gatewayActions"],
-      ["Recovery", "recovery"],
-      ["Cleanup", "cleanup"],
-      ["Rollback", "rollback"],
-      ["User rollback", "userRollback"],
-    ]) {
-      const args = plan[key] || (key === "argv" && Array.isArray(plan.actions?.[0]) ? plan.actions : null);
-      if (Array.isArray(args) && args.length) {
-        const content = textblock(commands(args));
-        lines.push(plan.approval ? fold(label, content) : grid(small(label), content));
+    if (plan.entry && typeof plan.entry === "object") {
+      for (const [key, label] of [["source", "Model source"], ["model", "Model"],
+          ["context", "Context tokens"], ["gpu", "GPU offload"], ["parallel", "Parallel predictions"]]) {
+        const value = plan.entry[key];
+        if (typeof value === "string" || typeof value === "number") summary.push(info([label, esc(value)]));
+      }
+      if (plan.entry.generation && typeof plan.entry.generation === "object") {
+        for (const [key, label] of [["temperature", "Temperature"], ["top_p", "Top P"],
+            ["top_k", "Top K"], ["repeat_penalty", "Repeat penalty"], ["seed", "Seed"]]) {
+          const value = plan.entry.generation[key];
+          if (typeof value === "number") summary.push(info([label, esc(value)]));
+        }
       }
     }
-    for (const child of ["installer", "repair"])
-      if (typeof plan[child] === "object" && plan[child]) lines.push(planDetails(plan[child]));
-    if (plan.userUnitContent) lines.push(fold("Replacement service definition", textblock(plan.userUnitContent)));
-    if (plan.windowsCommand) lines.push(grid(helper(), labelPath("Run in Windows PowerShell", plan.windowsCommand)));
-    return lines.join("");
+    for (const setting of Array.isArray(plan.settings) ? plan.settings : []) {
+      if (typeof setting !== "string") continue;
+      const digest = /(?:SHA[- ]?(?:256|512)\s*[:=]?\s*|\bsha256:)?\b(?:[\da-f]{128}|[\da-f]{64})\b|\b[A-Za-z0-9+/]{86}==/ig;
+      for (const match of setting.matchAll(digest)) details.push(textblock(match[0]));
+      const visible = setting.replace(digest, "").trim();
+      if (visible) summary.push(desc(visible));
+    }
+    for (const [label, key] of [
+      ["Policy checks", "diagnostics"], ["Commands", "argv"], ["User commands", "userActions"],
+      ["Model commands", "lms"], ["Gateway actions", "gatewayActions"], ["Recovery", "recovery"],
+      ["Cleanup", "cleanup"], ["Rollback", "rollback"], ["User rollback", "userRollback"],
+    ]) {
+      const args = plan[key] || (key === "argv" && Array.isArray(plan.actions?.[0]) ? plan.actions : null);
+      if (Array.isArray(args) && args.length && args.flat().every(value => typeof value === "string"))
+        details.push(grid(small(label), textblock(commands(args))));
+    }
+    for (const [label, key] of [["SHA-256", "sha256"], ["SHA-512", "sha512"], ["Service definition", "userUnitContent"]])
+      if (typeof plan[key] === "string") details.push(grid(small(label), textblock(plan[key])));
+    for (const name of ["installer", "repair"]) {
+      if (!plan[name] || typeof plan[name] !== "object") continue;
+      const child = planDetails(plan[name], true);
+      summary.push(child.summary);
+      details.push(child.details);
+    }
+    if (plan.windowsCommand) summary.push(grid(helper(), labelPath("Run in Windows PowerShell", plan.windowsCommand)));
+    if (nested) return {summary: summary.join(""), details: details.join("")};
+    return summary.join("") + (details.length ? fold("Technical details", details.join("")) : "");
   }
   function llmsterAuthentication(disabled) {
     const guide = "If you need a new token, stop llmster using its own controls. Open LM Studio under the same Linux login. " +
@@ -678,12 +671,37 @@
     finishSetupLaunch("local", local);
   }
 
+  function serviceUpdateDecision(evidence = {}, overview = data) {
+    if (overview.hcmRestartRequired) return "Relaunch HCM before reviewing changes.";
+    if (overview.managedRetained || overview.managedUpdatePending || evidence.incident ||
+        evidence.updateCleanup || evidence.updateVerification || evidence.environments?.some(row => row.paused) ||
+        ["update", "cleanup", "removing"].includes(recoveryRecords?.state))
+      return "Open Backup and recovery to check the protected records before updating.";
+    if (!overview.managedServiceInstalled) return "Check Setup or resume the protected installation first.";
+    if (overview.serviceVersion === "incompatible") return "Review Checks and use a matching HCM build.";
+    if (overview.serviceVersion === "current") return "Service files are current.";
+    if (evidence.error || overview.serviceVersion !== "different" || !/^[a-f0-9]{64}$/.test(evidence.reference || ""))
+      return "Service update eligibility could not be verified. Rescan and check the protected service.";
+    return "";
+  }
+  async function reviewServiceUpdate(evidence, afterVerified = null) {
+    const [overview, fresh] = await Promise.all([api("overview"), api(managedStatusRoute)]);
+    Object.assign(data, overview);
+    detailCache[managedStatusRoute] = fresh;
+    const refusal = serviceUpdateDecision(fresh, overview);
+    if (refusal || (evidence?.reference && fresh.reference !== evidence.reference))
+      throw Error(refusal || "The protected service changed. Rescan and review the current installation.");
+    await preview("Review service update", "managed", {operation: "update", reference: fresh.reference}, afterVerified);
+  }
+  function serviceUpdateAction(evidence, afterVerified = null) {
+    const reason = serviceUpdateDecision(evidence);
+    return reason ? msg(reason, "note") : actions(btn("Review service update",
+      () => reviewServiceUpdate(evidence, afterVerified), "shield"));
+  }
   async function reviewApprovalUpdate() {
     const previous = review;
-    const evidence = await api(managedStatusRoute);
-    if (!evidence.reference || evidence.incident)
-      throw Error("Cannot verify the service for an update. Check the protected service in Agents and rescan.");
-    await preview("Review service update", "managed", {operation: "update", reference: evidence.reference}, async () => {
+    const evidence = detailCache[managedStatusRoute];
+    await reviewServiceUpdate(evidence, async () => {
       // An update invalidates all earlier plans. Never replay the previous confirmation.
       await backToLaunch();
       const current = detailCache[managedStatusRoute];
@@ -717,10 +735,12 @@
     const message = {
       legacy: "Your installed service uses the older confirmation prompt. Update it to skip typing local for fully reviewed connections.",
       different: "The installed service differs from this HCM build. Review the update or continue with manual confirmation.",
-      unverified: "HCM could not verify the installed service version. You can review the update or continue with manual confirmation.",
+      unverified: "HCM could not verify the model approval capability. Check the service or continue with supported manual confirmation.",
     }[service];
     return message ? '<section class="hc-approval-notice"><strong>Local model approval</strong><p>' +
-      esc(message) + "</p>" + actions(btn("Review service update", reviewApprovalUpdate, "shield")) + "</section>" : "";
+      esc(message) + "</p>" + (serviceUpdateDecision(detailCache[managedStatusRoute]) ?
+        msg(serviceUpdateDecision(detailCache[managedStatusRoute]), "note") :
+        actions(btn("Review service update", reviewApprovalUpdate, "shield"))) + "</section>" : "";
   }
 
   // Uninstall, reinstall and update recovery. Protected records come from the
@@ -735,8 +755,12 @@
     if (!evidence.reference)
       throw Error("The protected service could not be verified. Open Backup and recovery and check the recovery records.");
     if (!evidence.capabilities?.includes("uninstall-v1")) {
-      if (incompatibleService()) throw Error("The installed service is newer or incompatible. Use a matching HCM package.");
-      await preview("Review service update", "managed", { operation: "update", reference: evidence.reference }, reviewUninstall);
+      await reviewServiceUpdate(evidence, async () => {
+        const current = detailCache[managedStatusRoute] = await api(managedStatusRoute);
+        if (!current.capabilities?.includes("uninstall-v1") || !current.uninstall?.reference)
+          throw Error("The updated service could not verify removal. Rescan and check Backup and recovery.");
+        await reviewUninstall();
+      });
       review.note = "This older service cannot uninstall with a verified backup. Update it first, then review the uninstall again.";
       return render();
     }
@@ -860,7 +884,7 @@
     if (state === "legacy-removing") return actions(reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield"));
     if (state === "legacy-removed") return actions(reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield"));
     if (state === "installed") return msg("No interrupted uninstall or update was found.");
-    return msg("No managed installation was found.") + actions(reviewBtn("Review protected setup", "managed", {}, "shield"));
+    return msg("No managed installation was found.") + dockerGuidance() + actions(protectedSetupAction());
   }
 
   function previewPanel() {
@@ -901,8 +925,8 @@
         (update ? msg("Update the protected service for online sign-in and verified setup results.", "note") : "") +
         desc("Read the result in the terminal, then press Enter to close it.") +
         actions(online ? primary("Open online terminal", apply, "terminal") :
-          update && current.reference && !incompatibleService() ? primary("Review service update", () =>
-            preview("Review service update", "managed", {operation: "update", reference: current.reference}, retryProvider), "shield") :
+          update && !serviceUpdateDecision(current) ? primary("Review service update", () =>
+            reviewServiceUpdate(current, retryProvider), "shield") :
           !repair && !update ? primary("Review online sign-in", onlineReview, "terminal") : "",
           online ? btn("Back to provider setup", retryProvider) : btn("Open offline terminal", apply, "terminal"),
           btn("Back to Agents", () => choose("", false)));
@@ -918,7 +942,8 @@
       if (localOnly && service !== "current")
         return back("Back", cancelReview) + heading(label, "Update the protected service to approve local-only access.") +
           guide + (incompatibleService() || service === "incompatible" ? serviceNotice() + actions(btn("Cancel", cancelReview)) :
-            actions(primary("Review service update", reviewApprovalUpdate, "shield"), btn("Cancel", cancelReview)));
+            (serviceUpdateDecision(detailCache[managedStatusRoute]) ? msg(serviceUpdateDecision(detailCache[managedStatusRoute]), "note") :
+              actions(primary("Review service update", reviewApprovalUpdate, "shield"))) + actions(btn("Cancel", cancelReview)));
       return back("Back", cancelReview) + heading(label, "Only Local Hermes receives model access.") +
         (plan.approval.listener ? info(["Linux llmster", plan.approval.listener === "managed" ? "Managed by HCM" : "Running independently"],
           ["Address", "127.0.0.1:1234"], ["Model", esc(plan.model || "Verify in terminal")]) : "") +
@@ -939,6 +964,15 @@
       : plan.diagnostics
         ? "Enter your password only in the separate terminal window. Keep it open until the operation finishes."
         : "Only the reviewed operation will run.";
+    const restrictedSetup = review.route === "managed" && (plan.operation === "install" || !plan.operation) &&
+      dockerSetupDecision()[0] === "restricted";
+    const terminalWords = plan.operation === "repair-service" ? "REPAIR" :
+      plan.operation === "recover-transaction" ? "ROLLBACK" :
+      plan.operation === "reinstall" && !plan.choice ? "REINSTALL" :
+      plan.operation === "remove-managed" && !plan.removalMode ? "REMOVE" : "";
+    const terminalPrompt = terminalWords ? msg("If the terminal asks for confirmation, type " + terminalWords + " there.", "note") : "";
+    const dockerReview = restrictedSetup ? msg("Ubuntu needs your password for protected verification. Docker Engine 25 / Server API 1.44 or later is required. To check independently, run the command and read the Server API version.", "note") +
+      labelPath("Check Docker Server API", "sudo docker --host unix:///run/docker.sock version") : "";
     const recoveryScope = {
       "recover-transaction": [["Recovery", "Interrupted maintenance"], ["Service and data", "Verify before resuming"]],
       "recover-writer": [["Writer", "Paused · Identity check required"], ["File changes", "Blocked until recovery"]],
@@ -952,7 +986,7 @@
     return (
       back("Back", cancelReview) +
       heading(label, "Review changes") + (review.note ? msg(review.note, "note") : "") +
-      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
+      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${dockerReview}${terminalPrompt}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
       actions(
         btn(modelAccess ? "Approve model access" : setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
         btn("Cancel", cancelReview),
@@ -993,7 +1027,8 @@
       <div class="hc-elapsed"></div>` + (plan.operation === "cloud-provider-online" ? deviceSignIn(detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud")?.providerDetail) : "") +
       (plan.approval ? approvalSteps(plan) : desc(plan.diagnostics ?
       "Follow the popup terminal. Enter your password only there and keep it open until setup finishes." :
-      "Keep HCM open until this step finishes."));
+      "Keep HCM open until this step finishes.")) +
+      (plan.windowsCommand ? labelPath("Run in Windows PowerShell", plan.windowsCommand) : "");
     panel.querySelector("h2").focus();
     panel.scrollIntoView({ block: "nearest" });
     const meter = panel.querySelector("progress"), status = panel.querySelector(".hc-progress");
@@ -1024,6 +1059,7 @@
 
   async function apply() {
     const active = review;
+    if (!active) return;
     const { route, plan, confirmation, setup } = active;
     if (route === "managed") recoveryRecords = null;
     const typed = val("confirmation");
@@ -1112,6 +1148,7 @@
         result.status = "review required";
         result.retryProvider = true;
       }
+      if (result.status === "verified" && afterVerified) result.status = "review required";
       result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
     }
     render();
@@ -1220,8 +1257,53 @@
       componentDetail(focus),
     ];
   }
+  function dockerSetupDecision() {
+    const docker = data.parts.docker || {};
+    const invalid = docker.absence === "unverified" || docker.socketState === "invalid";
+    if (invalid) return ["blocked", "Check Docker package, socket and integration status, then scan again."];
+    if (docker.version && docker.compatibility === "Below API baseline")
+      return ["blocked", "Docker Server API " + (docker.engineApi || "unknown") + " is below the minimum of 1.44. Check Docker before continuing."];
+    if (docker.version && docker.compatibility === "Meets API baseline") return ["ready", ""];
+    if (docker.absence === "absent" && ["Not installed", "Not detected"].includes(docker.status))
+      return ["install", "Install Docker before setting up managed Hermes."];
+    if (docker.absence === "docker-io-residue") return ["residue", "Ubuntu still lists saved configuration for docker.io."];
+    if (docker.absence === "socket") return ["blocked", "Check systemctl status docker and Docker Desktop integration. If the socket is a confirmed remnant, restart Ubuntu and check again."];
+    if (docker.absence === "residue") {
+      const packages = Object.entries(docker.packageStates || {}).filter(([, state]) => state === "config-files").map(([name]) => name);
+      return ["blocked", "Check the saved package configuration for " + packages.join(", ") + " and any Docker integration, then scan again."];
+    }
+    if (docker.connection === "restricted" && docker.socketState === "valid" &&
+        docker.paths?.some(path => path.endsWith("/docker")) &&
+        Object.values(docker.packageStates || {}).includes("installed"))
+      return ["restricted", "Unverified from this account. Protected setup checks the local Docker service before making changes."];
+    if (docker.absence === "present" && docker.connection === "unreachable")
+      return ["blocked", "Docker Engine is unreachable. Check systemctl status docker and scan again."];
+    return ["blocked", "Docker presence or Server API could not be verified. Check the package and service status and scan again."];
+  }
+  function dockerGuidance(decision = dockerSetupDecision()) {
+    const [state, reason] = decision;
+    return (reason ? msg(reason, state === "ready" ? "info" : "note") : "") +
+      (state === "residue" ? msg("Purging can delete Docker configuration and data. Back up anything you need first. Check again before running this yourself in Ubuntu. Stop if Docker has been installed again, APT proposes other changes or you are unsure your data is safe. Check again after manual cleanup.", "note") +
+        labelPath("Run manually in Ubuntu", "sudo apt-get purge docker.io") : "");
+  }
+  function freshDockerAction() {
+    const [state] = dockerSetupDecision();
+    if (state === "install") return reviewBtn("Review Docker installation", "docker", {}, "shield");
+    if (state === "ready" || state === "restricted")
+      return reviewBtn("Review installation", "managed", {}, "shield");
+    return btn("Check again", scan, "scan");
+  }
+  function protectedSetupAction() {
+    if (data.managedInstallation === "Review required") return checkRecords();
+    if (data.managedServiceInstalled || data.managedInstallation === "Incomplete")
+      return reviewBtn("Review protected setup", "managed", {}, "shield");
+    if (!data.clientIsolation || data.x11IsolationRequired || (data.wsl && data.desktopDisplay === "unavailable"))
+      return btn("Review Setup prerequisites", go(1), "shield");
+    return freshDockerAction();
+  }
   function installEligibility(id) {
     if (["desktop", "windesktop", "hermes", "gateway", "image"].includes(id)) return "none";
+    if (id === "docker") return dockerSetupDecision()[0] === "install" ? "install" : "none";
     const presence = data.parts[id].status;
     if (presence === "Unknown") return "rescan";
     if (!["Not detected", "Not installed"].includes(presence)) return "none";
@@ -1297,6 +1379,17 @@
     return Object.hasOwn(guides, id) ? `<p>${link(...guides[id])}</p>` : "";
   }
 
+  function hcmUpdateButton() {
+    return data.hcmRestartRequired ? msg("Relaunch HCM to finish the update.", "note") :
+      btn("Check for HCM update", () => preview("Review HCM update", "hcm-update"), "update");
+  }
+  function managedDesktopVersion() {
+    if (data.desktopPackageStatus === "unverified") return "Unverified · Review Desktop repair";
+    return data.desktopVersion || (data.desktopPackageStatus === "absent" ? "Not installed" : "Unknown");
+  }
+  function managedDesktopLocation() {
+    return data.desktopPath ? labelPath("Managed Desktop location", data.desktopPath) : desc("Managed Desktop location is unverified.");
+  }
   function componentDetail(id) {
     if (id === "managed") {
       const observed = detailCache[managedStatusRoute] || {};
@@ -1305,12 +1398,13 @@
         return row?.paused ? "Paused" : row?.running === true ? "Running" : row?.running === false ? "Stopped" : "Unknown";
       }).join(" / ");
       return heading("Managed Hermes", "One protected installation for Local and Cloud.") +
-        info(["Local / Cloud", runtime], ["Official Linux Desktop", esc(data.desktopVersion || "Not verified")],
+        info(["Local / Cloud", runtime], ["Official Linux Desktop", esc(managedDesktopVersion())],
           ["Protected service", esc(data.managedInstallation || (data.managedServiceInstalled ? "Installed" : "Missing"))],
           ["Hermes Agent", esc(observed.agentVersion || "Unknown")], ["HCM", esc(data.appVersion || "Unknown")]) +
+        managedDesktopLocation() +
         (data.hcmRestartRequired ? msg("Relaunch HCM to finish the package update.") : "") +
         actions(primary("Versions and updates", go(1, 2, "cloud"), "sliders"),
-          !data.hcmRestartRequired ? btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update") : "",
+          hcmUpdateButton(),
           btn("Checks", go(3), "shield"),
           data.managedServiceInstalled && !data.managedRetained ? btn("Uninstall", reviewUninstall, "remove", "hc-btn hc-danger") :
             data.managedRetained ? btn("Backup and recovery", go(3, 1, "protected-recovery"), "shield") : "");
@@ -1331,10 +1425,16 @@
         }, "remove", "hc-btn hc-danger"), btn("Cancel", () => show("")));
     }
     if (id === "desktop" && mode === "desktop-package") {
+      const comparison = p.officialRelease?.comparison;
+      const operation = comparison === "Newer version available" ? "update" :
+        data.desktopPackageStatus === "absent" ? "install" : "repair";
+      const label = {update: "Review Desktop update", install: "Review Desktop installation", repair: "Review Desktop repair"}[operation];
       return back("Desktop", () => show()) + formHead("Official Hermes Agent Desktop",
         "Download the verified Linux package or use a matching local copy.") +
-        actions(primary("Review download", () => preview("Install official Desktop", "desktop"), "download"),
-          localAppImageButton());
+        info(["Installed", esc(managedDesktopVersion())],
+          ["Available", esc(p.officialRelease?.latest || "Check official Linux release")]) +
+        (operation === "repair" ? msg("Review the exact version effect before approving a repair.", "note") : "") +
+        actions(primary(label, () => preview(label, "desktop", {operation}), "download"), localAppImageButton());
     }
     if (mode === "manage") return lifecycle(id);
     if (mode === "remove") return retirement(id);
@@ -1350,7 +1450,8 @@
       main = primary(p.officialRelease ? "Check Linux release again" : "Check official Linux release", async () => {
         p.officialRelease = await api("versions/check", { app: "desktop-linux" });
         render();
-      }, "scan") + btn(data.desktopVersion ? "Review Desktop repair or update" : "Review Desktop installation",
+      }, "scan") + btn(p.officialRelease?.comparison === "Newer version available" ? "Review Desktop update" :
+        data.desktopPackageStatus === "absent" ? "Review Desktop installation" : "Review Desktop repair",
         () => show("desktop-package"), "shield") +
         btn("Reset Local Desktop settings", () => show("reset-local"), "sliders") +
         btn("Reset Cloud Desktop settings", () => show("reset-cloud"), "sliders");
@@ -1389,7 +1490,7 @@
       showManage = false;
     }
     const rows = [
-      ["Installation", status(p.status)],
+      ["Installation", status(id === "desktop" && data.desktopPackageStatus === "installed" ? "Installed" : p.status)],
       ["Host", esc(isWindows(id) ? "Windows" : data.wsl ? "Ubuntu on WSL2" : "Ubuntu")],
     ];
     if (id === "gateway" || (id === "units" && !p.scopes)) rows.push(["Service", status(runtime(p))]);
@@ -1427,11 +1528,11 @@
       }, "scan");
     }
     if (id === "desktop") {
-      rows.push(["Managed Desktop version", esc(data.desktopVersion || "Not verified")]);
+      rows.push(["Managed Desktop version", esc(managedDesktopVersion())]);
       rows.push(["Official Linux release", esc(p.officialRelease ? p.officialRelease.latest || "Unavailable" : "Not checked")]);
       if (p.officialRelease?.architecture) rows.push(["Architecture", esc(p.officialRelease.architecture)]);
-      if (p.officialRelease?.latest && data.desktopVersion && p.officialRelease.latest !== data.desktopVersion)
-        rows.push(["Installed → available", esc(data.desktopVersion + " → " + p.officialRelease.latest)]);
+      if (p.officialRelease?.comparison)
+        rows.push(["Version comparison", esc(p.officialRelease.comparison)]);
       rows.push(["Managed client", esc(p.officialRelease?.status || "Package verification required.")]);
     } else if (id === "windesktop") {
       rows.push(["Observed Windows package", p.desktopPackages?.map(item => esc(item.version) + " · " + esc(item.architecture)).join(", ") || "Not verified"]);
@@ -1444,8 +1545,12 @@
         ["Server API", esc(p.engineApi || "Unknown")],
         ["HCM compatibility (API 1.44+)", esc(p.compatibility || "Cannot verify")]);
       if (data.assets.docker.length) rows.push(["Packages", esc(data.assets.docker.join(", "))]);
+      const counts = p.containerCounts;
+      rows.push(["Active containers · local engine", Number.isInteger(counts?.active) && counts.active >= 0 ? String(counts.active) : "Unavailable"],
+        ["Inactive containers · local engine", Number.isInteger(counts?.inactive) && counts.inactive >= 0 ? String(counts.inactive) : "Unavailable"]);
+      main += btn("Check again", scan, "scan");
     }
-    let note = "";
+    let note = id === "docker" ? dockerGuidance() : "";
     if (p.sharedOnly)
       note = msg("Only the shared lms command was found. Check the LM Studio or llmster installation, then rescan.", "note");
     else if (eligibility === "rescan" && !isWindows(id))
@@ -1508,6 +1613,7 @@
             (v.checkout ? labelPath("Source checkout", v.checkout) : small("Source checkout unverified")),
         )
         .join("");
+    if (id === "desktop") locations = managedDesktopLocation() + (locations ? small("Independent installations") + locations : "");
     if (!p.installations && p.paths.length > 4) locations = fold("View all " + p.paths.length + " paths", locations);
     return (
       heading(name, sub) +
@@ -1551,7 +1657,7 @@
     } else if (id === "desktop") {
       menu.push(guide());
     } else if (id === "docker") {
-      menu.push(uninstall(), option("Group membership", go(0, 0, "group"), "people"));
+      menu.push(option("Group membership", go(0, 0, "group"), "people"));
     } else if (id === "image") {
       menu.push(guide());
     } else if (["libatomic", "compiler"].includes(id)) {
@@ -1576,6 +1682,7 @@
       );
     } else menu.push(guide());
     const versions = packageRows(data.parts[id]);
+    if (id === "docker") intro += dockerGuidance() + actions(btn("Check again", scan, "scan"));
     if (versions.length) intro += section(info(["Version", esc(data.parts[id].version || "Unknown")], ...versions) +
       small("Local package lists may be stale. Rescan does not refresh them."));
     const upgrade = releaseAction(id);
@@ -1610,17 +1717,7 @@
         : msg("No user gateway was detected.");
       if (data.assets.gateways.length) body += actions(btn("System gateways", go(0, 1, "legacy"), "gateway"));
     } else {
-      const pkgs = data.assets.docker;
-      body = pkgs.length
-        ? grid(
-            select("Package", "package", pkgs, pkgs[0]),
-            check("Replace Docker CE or Snap with docker.io", "replace", false),
-            reviewBtn("Review change", "docker-remove", () => ({
-              package: val("package"),
-              replace: checked("replace"),
-            })),
-          )
-        : msg("No supported in-distro package was detected. Check Docker Desktop integration or your installer.");
+      return heading("Docker", "Manage installed components.") + actions(btn("Docker details", () => show(), "box"));
     }
     return formHead("Uninstall " + catalog[id][0], "Only explicitly selected assets are affected.") + stack(body);
   }
@@ -1651,9 +1748,7 @@
           " xterm",
       );
     } else if (id === "docker") {
-      text =
-        "Use the package source that installed Docker. Keep volumes and images. Docker Desktop integration is managed from Windows.";
-      url = "https://docs.docker.com/engine/install/ubuntu/";
+      return heading("Docker", "Manage installed components.") + actions(btn("Docker details", () => show(), "box"));
     } else if (id === "llm" || id === "winllm") {
       text = remove
         ? "Stop the daemon and any managed services. Follow the vendor’s removal steps for the runtime. Keep the shared .lmstudio folder and downloaded models."
@@ -1991,9 +2086,9 @@
           ? reviewBtn("Review private X11 display installation", "prerequisite", { kind: "xephyr" }, "shield")
         : verified
             ? primary("Continue to model", () => showSetup("model"), "right")
-          : docker?.status === "Not installed"
-            ? reviewBtn("Review Docker installation", "docker", {}, "shield")
-            : reviewBtn(incomplete ? "Resume installation" : data.managedServiceInstalled ? "Check installation" : "Review installation", "managed", {}, "shield");
+          : incomplete || data.managedServiceInstalled
+            ? reviewBtn(incomplete ? "Resume installation" : "Check installation", "managed", {}, "shield")
+            : freshDockerAction();
       const retained = data.managedRetained;
       if (retained && data.managedRemovalMode && !wslDisplayMissing) {
         return `<h2 tabindex="-1">${retained === "retained" ? "Hermes is uninstalled" : "Uninstall interrupted"}</h2>` +
@@ -2012,13 +2107,17 @@
       return `<h2 tabindex="-1">${wslDisplayMissing ? "Restore the Ubuntu display" : incomplete ? "Finish installing Hermes" : "Review installation"}</h2>` +
         info(["Docker Engine", esc(docker?.compatibility || docker?.status || "Unknown")],
           ["Managed Hermes", verified ? "Verified" : incomplete ? "Incomplete" : data.managedServiceInstalled ? "Check required" : "Missing"],
-          ["Hermes Desktop", esc(data.desktopVersion || "Official package required")],
+          ["Hermes Desktop", esc(managedDesktopVersion())],
           ["Client isolation", !data.clientIsolation ? "Install bubblewrap" : data.x11IsolationRequired ? "Install Xephyr" : "Ready"]) +
+        (data.desktopPath ? managedDesktopLocation() : "") +
         msg(wslDisplayMissing
           ? "Restore WSLg in this Ubuntu distribution to open managed Desktop and private terminals."
           : incomplete ? "Setup started but the protected service is missing. Resume with the original account. HCM checks existing resources before reusing them. Independent Hermes stays in place."
           : "Existing independent software will stay in place.") +
-        actions(next, incomplete ? btn("Review recovery", go(1, 3, "cloud"), "shield") : "");
+        (!wslDisplayMissing && !incomplete && !verified && !data.managedServiceInstalled &&
+          data.clientIsolation && !data.x11IsolationRequired ? dockerGuidance() : "") +
+        actions(next, incomplete ? btn("Review recovery", go(1, 3, "cloud"), "shield") :
+          btn("Docker details", go(0, 0, "docker"), "box"));
   }
   function agentsHome(evidence) {
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
@@ -2065,8 +2164,8 @@
         source?.settings?.source === modelSource();
       const load = prepare && canLoadSaved(source);
       const start = prepare && source.listener?.state === "stopped";
-      const offerUpdate = local && !incident && !record.paused && !record.running && evidence.reference && data.serviceVersion === "different";
-      const update = offerUpdate && !ready;
+      const offerUpdate = local && !record.running && !serviceUpdateDecision(evidence);
+      const update = offerUpdate && !ready && !approve && !reconnect && !stopCloud && !load && !start;
       const label = update ? "Review service update" : load ? "Load saved model" : start ? "Start source" : approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
         sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
         record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? (record.modelSource === "llmster" ? "Reconnect model" : "Reconnect Local Hermes") : record.desktopConnected ? "Show session" :
@@ -2087,8 +2186,7 @@
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
       const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !reopen && ready &&
         record.providerState === "absent" && record.providerReference && record.onlineProviderSetup;
-      const activate = setupLaunch ? () => configureAndLaunch(record) : update ? () => preview("Review service update", "managed",
-        {operation: "update", reference: evidence.reference}, backToLaunch) : load ? () => loadSavedModel(source) : start ?
+      const activate = setupLaunch ? () => configureAndLaunch(record) : update ? () => reviewServiceUpdate(evidence, backToLaunch) : load ? () => loadSavedModel(source) : start ?
         () => preview("Start source", "models", {action: "start"}, () => reviewModelChanges()) : approve ? () => reviewCardAccess(evidence) : stopCloud ? () => reviewCloudStop(backToLaunch) :
         sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
@@ -2104,7 +2202,7 @@
         (local && !incident && !record.paused && record.restartReuse === "pending" ?
           desc("Restart reuse pending. You can keep using this llmster process. HCM will retry saving its fingerprint on the next Local start.") : "") +
         (local && !incident && !record.paused && incompatibleService() ? serviceNotice() : "") +
-        (offerUpdate && ready ? actions(reviewBtn("Review service update", "managed", {operation: "update", reference: evidence.reference}, "shield")) : "") +
+        (offerUpdate && !update ? actions(btn("Review service update", () => reviewServiceUpdate(evidence), "shield")) : "") +
         (local && data.serviceVersion === "unverified" ? msg("Service files could not be checked. Review Checks and rescan.", "note") : "") +
         (local && ready && !update && !record.launchFailure && !load && !start && record.modelConfigured ? msg("Model access approved. Local inference route configured.") : "") +
         (firstApproval && !evidence.modelReference ? msg("Model approval is unavailable. Check the protected service and rescan.", "note") : "") +
@@ -2154,7 +2252,7 @@
       return setupShell(evidence, '<h2 tabindex="-1">Launch Hermes</h2>' +
         info(["Local model", esc(local?.model || (local?.actionReference ? "Selected" : "Review on launch"))],
           ["Cloud provider", esc(cloudProviderLabel(cloud?.providerState))],
-          ["Desktop", esc(data.desktopVersion || "Installed")]) +
+          ["Desktop", esc(managedDesktopVersion())]) +
         `<div class="hc-role-cards">${cards.join("")}</div>` + recovery + (switchReview ? switchConfirmation() : ""));
     }
     return split("<h1>Agents</h1>", manage, "hc-head") +
@@ -2312,9 +2410,9 @@
         actions(
           evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "") +
         actions(evidence.reference && evidence.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: evidence.reference }, "shield") : "") +
-        actions(evidence.reference && !incompatibleService() ? reviewBtn("Review service update", "managed", { operation: "update", reference: evidence.reference }, "shield") : "") +
+        serviceUpdateAction(evidence) +
         actions(btn("Review Desktop versions", go(0, 0, "desktop"), "monitor"),
-          btn("Review HCM update", () => preview("Review HCM update", "hcm-update"), "update"),
+          hcmUpdateButton(),
           btn("Model updates", go(0, 0, "llm"), "sliders"));
     const recoveryPanel = protectedRecovery(evidence);
 
@@ -2549,7 +2647,7 @@
     if (incident || local?.paused) {
       note = "Resolve the protection or recovery requirement in Agents first.";
       next = primary("Review recovery", backToLaunch, "shield");
-    } else if (data.serviceVersion === "different" && !approved) {
+    } else if (!serviceUpdateDecision(detailCache[managedStatusRoute]) && !approved) {
       note = "Update the protected service before reviewing or launching Local.";
       next = primary("Review service update", reviewApprovalUpdate, "shield");
     } else if (state === "stopped") {
@@ -2979,7 +3077,7 @@
       actions(
         data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") :
           data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") :
-            reviewBtn("Review protected setup", "managed", {}, "shield"),
+            protectedSetupAction(),
         evidence.reference ? btn("Review removal", reviewUninstall, "remove", "hc-btn hc-danger") : "",
         btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan"));
   }
@@ -4144,7 +4242,7 @@
         'Upload here<input name="hcmFile" type="file" multiple data-destination="' + esc(uploadFolder) + '" aria-label="' + esc(uploadLabel) + '"></label>' :
         fileButton("Upload here", "upload-disabled", "up", "disabled", "hc-primary")) : "") +
       (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
-      ((limited || waitForDownload || needsUpdate) && !fileOperation && !incompatibleService() ? fileButton("Review service update", "service-update", "shield") : "");
+      ((limited || waitForDownload || needsUpdate) && !fileOperation && !serviceUpdateDecision(detailCache[managedStatusRoute]) ? fileButton("Review service update", "service-update", "shield") : "");
     // Keep the file input while its chooser is open. A replaced input loses the selection.
     const toolbarElement = explorer.querySelector(".hc-explorer-actions");
     if (toolbarElement.dataset.content !== toolbar) {
@@ -4255,9 +4353,9 @@
         view.querySelector('[data-restore-points] button')?.focus();
       });
       if (kind === "service-update") void task(async () => {
+        const evidence = detailCache[managedStatusRoute];
         await move(1, 0, "cloud");
-        const reference = detailCache[managedStatusRoute]?.reference;
-        if (reference) await preview("Review service update", "managed", { operation: "update", reference });
+        await reviewServiceUpdate(evidence);
       });
       if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {

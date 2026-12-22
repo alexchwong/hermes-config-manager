@@ -291,6 +291,86 @@ def gateway_names(user=False):
                    and re.fullmatch(r"hermes[-a-z0-9]{0,46}\.service", fields[0])})[:32]
 
 
+DOCKER_PACKAGES = ("docker.io", "docker-ce", "docker-desktop")
+DOCKER_SOCKET = Path("/run/docker.sock")
+
+
+def path_state(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def docker_evidence():
+    """Read ordinary-account evidence shared by the scanner and planner."""
+    listing = query(["/usr/bin/dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\\n"])
+    package_states = {name: "absent" if listing is not None else "unknown" for name in DOCKER_PACKAGES}
+    observed = set()
+    for line in (listing or "").splitlines():
+        fields = line.split()
+        if fields and fields[0] in package_states:
+            name = fields[0]
+            package_states[name] = fields[1] if len(fields) == 2 and name not in observed else "unknown"
+            observed.add(name)
+    paths = []
+    snap = socket_state = "unknown"
+    try:
+        snap_cli = Path("/usr/bin/snap")
+        if path_state(snap_cli) is None:
+            snap = "absent"
+        else:
+            listing = query([str(snap_cli), "list", "docker"])
+            if listing and any(line.split()[:1] == ["docker"] for line in listing.splitlines()):
+                snap = "installed"
+            elif listing is None:
+                # The full catalog distinguishes a missing named snap from a failed snapd inspection.
+                catalog = query([str(snap_cli), "list"])
+                if catalog is not None and catalog.splitlines() and catalog.splitlines()[0].split()[:1] == ["Name"]:
+                    snap = "installed" if any(line.split()[:1] == ["docker"] for line in catalog.splitlines()[1:]) else "absent"
+        candidates = [shutil.which(name) for name in ("docker", "dockerd")]
+        candidates += ["/usr/bin/docker", "/usr/sbin/dockerd", "/snap/bin/docker", "/snap/docker",
+                       "/usr/local/bin/docker", "/mnt/wsl/docker-desktop"]
+        paths = list(dict.fromkeys(path for path in candidates if path and path_state(Path(path)) is not None))
+        info = path_state(DOCKER_SOCKET)
+        socket_state = "absent" if info is None else (
+            "valid" if stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 else "invalid")
+    except OSError:
+        socket_state = "unknown"
+    return {"packageStates": package_states, "snapState": snap,
+            "paths": paths, "socketState": socket_state}
+
+
+def docker_absence(evidence):
+    packages = evidence["packageStates"]
+    states = set(packages.values())
+    if (evidence["snapState"] == "unknown" or evidence["socketState"] in {"unknown", "invalid"}
+            or states - {"absent", "not-installed", "installed", "config-files"}):
+        return "unverified"
+    if evidence["paths"] or evidence["snapState"] != "absent" or "installed" in states:
+        return "present"
+    if evidence["socketState"] == "valid":
+        return "socket"
+    remaining = [name for name, state in packages.items() if state == "config-files"]
+    if remaining == ["docker.io"]:
+        return "docker-io-residue"
+    return "residue" if remaining else "absent"
+
+
+def docker_container_counts(output):
+    if output is None:
+        return None
+    counts = {"active": 0, "inactive": 0}
+    for line in output.splitlines():
+        if line in {"state:running", "state:paused", "state:restarting"}:
+            counts["active"] += 1
+        elif line in {"state:created", "state:exited", "state:dead"}:
+            counts["inactive"] += 1
+        else:
+            return None
+    return counts
+
+
 def docker_packages():
     sources = []
     for name in ("docker.io", "docker-ce"):

@@ -59,6 +59,28 @@ class LocalLaunch(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "newer or incompatible"):
                 privilege.managed_plan(self.home, "nonce", "update", "a" * 64)
 
+    def test_public_version_accepts_only_supported_legacy_omissions(self):
+        code = self.home / "hcm"
+        code.mkdir()
+        with patch.object(managed_service, "CODE", self.home):
+            payload = managed_service.payload()
+            for name, data in payload.items():
+                if name != managed_service.SERVICE:
+                    (code / name).write_bytes(data)
+            for name in managed_service.LEGACY_UPDATE_OMISSIONS:
+                with self.subTest(name=name):
+                    (code / name).unlink()
+                    self.assertEqual(managed_service.service_version(), "different")
+                    (code / name).write_bytes(payload[name])
+            for name in managed_service.LEGACY_UPDATE_OMISSIONS:
+                (code / name).unlink()
+            self.assertEqual(managed_service.service_version(), "different")
+            (code / "managed_folders.py").symlink_to(code / "missing")
+            self.assertEqual(managed_service.service_version(), "unverified")
+            (code / "managed_folders.py").unlink()
+            (code / "managed_inference.py").unlink()
+            self.assertEqual(managed_service.service_version(), "unverified")
+
     def test_launch_failure_preserves_cloud_and_excludes_exception_details(self):
         model = managed_service.RunningModel(None)
         model.role = "cloud"

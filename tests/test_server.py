@@ -34,6 +34,34 @@ class LocalSessionTest(unittest.TestCase):
     def auth(self, **extra):
         return {"X-HCM-Token": self.server.token, **extra}
 
+    def test_retired_docker_removal_preserves_other_approval(self):
+        self.server.plans["ssh"] = ("fixture-code", {})
+        for endpoint in ("plan", "apply"):
+            for package in ("docker.io", "docker-ce", "snap-docker"):
+                with self.subTest(endpoint=endpoint, package=package), patch("hcm.server.sudo_terminal") as terminal:
+                    status, result = self.request("/api/docker-remove/" + endpoint, "POST",
+                                                  {"package": package, "replace": True}, **self.auth())
+                    self.assertEqual(status, 409)
+                    self.assertIn("no longer removes or replaces Docker", result["error"])
+                    self.assertEqual(set(self.server.plans), {"ssh"})
+                    terminal.assert_not_called()
+
+    def test_desktop_apply_refuses_changed_installed_receipt(self):
+        original = {"status": "installed", "version": "1.9.0", "path": "/fixture/old.AppImage"}
+        changed = {"status": "installed", "version": "1.11.0", "path": "/fixture/new.AppImage"}
+        release = {"version": "1.10.0", "sha512": "fixture", "architecture": "x86_64",
+                   "url": "https://example.invalid/fixture", "size": 10}
+        with (patch("hcm.desktop_client.installed_package_evidence", side_effect=[original, changed]),
+              patch("hcm.server.versions.linux_desktop_release", return_value=release),
+              patch("hcm.desktop_client.install_package") as install):
+            status, plan = self.request("/api/desktop/plan", "POST", {"operation": "update"}, **self.auth())
+            self.assertEqual(status, 200)
+            self.assertEqual(plan["comparison"], "Newer version available")
+            status, result = self.request("/api/desktop/apply", "POST", {"code": plan["code"]}, **self.auth())
+            self.assertEqual(status, 409)
+            self.assertIn("changed after review", result["error"])
+            install.assert_not_called()
+
     def test_local_appimage_chooser(self):
         route = "/api/desktop/choose"
         package = self.home / "Hermes Desktop.AppImage"

@@ -86,7 +86,7 @@ def plan_parts(state, nonce, port=PORT):
         [SYSTEMCTL, "mask", "--runtime", "ssh.service", "ssh.socket"],
         ["/usr/bin/install", "-d", "-m", "0755", str(DROP_IN.parent)],
         ["/usr/bin/install", "-m", "0644", "--", str(source), str(DROP_IN)],
-        ["/usr/bin/apt-get", "install", "-y", "openssh-server"],
+        ["/usr/bin/apt-get", "install", "-y", "--no-remove", "openssh-server"],
         [SYSTEMCTL, "disable", "--now", "ssh.socket"],
         ["/usr/bin/install", "-d", "-m", "0755", "/run/sshd"],
         [SSHD, "-t"], check,

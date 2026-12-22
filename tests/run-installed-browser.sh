@@ -108,6 +108,15 @@ else
         installer="$fixture/baseline"
     fi
     if [ "$part" = files ]; then
+        (
+            umask 077
+            if [ "${HCM_TEST_DESKTOP_WSLG:-}" = 1 ]; then
+                export WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir
+            fi
+            start_browser
+            trap stop_browser EXIT
+            browser_test --fresh-review
+        )
         SUDO_UID=$(id -u "$owner") python3 tests/interrupt_install.py --disposable "$installer" "$state"
         # Use the packaged UI as the owner. Review only, never grant the browser root.
         (

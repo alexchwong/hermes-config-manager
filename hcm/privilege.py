@@ -24,12 +24,10 @@ UNINSTALL_OPERATIONS = {"remove-managed", "resume-removal", "uninstall-update"}
 UNCHANGED_REMOVALS = {"removal-unstarted", "removal-changed", "removal-blocked", "removal-holder", "storage-full", "setup-busy"}
 PROVIDER_OPERATIONS = {"cloud-provider", "cloud-provider-online"}
 APT = "/usr/bin/apt-get"
-DOCKER_REPLACEMENT_CHECKS = [
-    ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "pull", "nousresearch/hermes-sandbox:desktop"],
-    ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "image", "inspect",
-     "--format", "{{.Id}}", "nousresearch/hermes-sandbox:desktop"],
-]
 DPKG = "/usr/bin/dpkg-query"
+DPKG_REMOVE = ["/usr/bin/dpkg", "--remove", "--refuse-depends,depends-version,hold,remove-essential,remove-protected,remove-reinstreq"]
+REMOVAL_TARGETS = {"remove-libatomic": "libatomic1", "remove-compiler": "build-essential", "ssh-remove": "openssh-server"}
+DOCKER_REMOVAL_RETIRED = "HCM no longer removes or replaces Docker. Reload HCM and rescan Docker in Components."
 DEFAULTS = (
     "env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin"
     "\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty"
@@ -85,7 +83,7 @@ def code_for(plan):
 
 def destructive_step(action):
     return (action[0] in {"/usr/bin/rm", "/usr/bin/mv"}
-            or action[:2] in ([APT, "remove"], ["/usr/bin/snap", "remove"],
+            or action[:2] in (DPKG_REMOVE[:2], ["/usr/bin/snap", "remove"],
                               ["/usr/bin/loginctl", "disable-linger"]))
 
 
@@ -107,20 +105,12 @@ def with_sudo(actions, effect):
 
 
 def docker_plan():
-    command = [DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=5, env=ENV)
-    if result.returncode == 0 and result.stdout == "installed":
-        raise ValueError("docker.io is already installed. Rescan Docker instead of installing it again.")
-    if result.returncode not in (0, 1) or (result.returncode == 0 and result.stdout != "not-installed"):
-        raise ValueError("Docker package state requires inspection before installation. Run dpkg --audit in Ubuntu and resolve unfinished package operations before rescanning.")
-    for package in ("docker-ce", "docker-desktop"):
-        installed = subprocess.run(command[:-1] + [package], capture_output=True, text=True,
-                                   timeout=5, env=ENV)
-        if installed.returncode == 0 and installed.stdout != "not-installed":
-            raise ValueError("A different Docker package is present. Review it before proceeding. Check for Docker Desktop integration or another engine. Back up containers and volumes before considering replacement.")
-    if any(Path(path).exists() for path in ("/snap/docker", "/var/run/docker.sock", "/usr/local/bin/docker")):
-        raise ValueError("An existing Docker engine or integration requires inspection. Check for Docker Desktop integration or another engine. Back up containers and volumes before considering replacement.")
-    result = with_sudo([[APT, "install", "-y", "docker.io"]],
+    from hcm.discovery import docker_absence, docker_evidence
+
+    evidence = docker_evidence()
+    if docker_absence(evidence) != "absent":
+        raise ValueError("Clean Docker absence could not be verified. Check Docker package, Snap and integration status in Components, then rescan.")
+    result = with_sudo([[APT, "install", "-y", "--no-remove", "docker.io"]],
                        "Install Ubuntu’s docker.io package. Group membership and engine checks are separate.")
     return {**result, "kind": "docker"}
 
@@ -149,23 +139,14 @@ def prerequisite_plan(kind):
         effect = f"{verb.capitalize()} {package} from Ubuntu package lists. Dependent services may restart."
         return {**with_sudo([[APT, *args]], effect), "kind": kind, "target": package, "changes": changes}
 
-    removal = {
-        "remove-libatomic": "libatomic1",
-        "remove-compiler": "build-essential",
-    }
-    if kind in removal:
-        package = removal[kind]
+    if kind in {"remove-libatomic", "remove-compiler"}:
+        package = REMOVAL_TARGETS[kind]
         owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
         if kind == "remove-libatomic" and ((owner_home / ".local/bin/hermes").exists() or shutil.which("hermes")):
             raise ValueError("Remove the Hermes runtime before its libatomic prerequisite.")
-        args = ["remove", "-y", package]
-        simulation = invoke([APT, "-s", *args], capture=True)
-        changes = [line.split()[:2] for line in simulation.stdout.splitlines()
-                   if line.startswith(("Remv ", "Purg ", "Inst "))]
-        if simulation.returncode or changes != [["Remv", package]]:
-            raise ValueError("The package solver did not find an isolated removal of the selected prerequisite. Review dependencies in Ubuntu’s package manager before considering a manual change.")
-        return {**with_sudo([[APT, *args]], f"Remove only the selected {package} package."),
-                "kind": kind, "target": package}
+        action = isolated_package_removal(package)
+        return {**with_sudo([action], f"Remove only the selected {package} package."),
+                "kind": kind, "target": action[-1]}
     names = {"libatomic": "libatomic1", "compiler": "build-essential", "bubblewrap": "bubblewrap", "xephyr": "xserver-xephyr"}
     if kind in names:
         name = names[kind]
@@ -377,8 +358,6 @@ def current_plan(state, plan):
         return legacy_model_plan(state, plan.get("nonce"))
     if plan.get("kind") == "ssh-remove":
         return ssh_remove_plan(plan.get("package"), plan.get("nonce"))
-    if plan.get("kind") == "docker-remove":
-        return docker_remove_plan(plan.get("package"), plan.get("nonce"), plan.get("replace", False))
     if plan.get("kind") == "agent-sandbox":
         return agent_sandbox_plan(state, plan.get("name"), plan.get("nonce"))
 
@@ -879,114 +858,37 @@ def ssh_remove_plan(remove_package, nonce):
     actions = [[ssh_setup.SYSTEMCTL, "disable", "--now", "ssh.service", "ssh.socket"],
                ["/usr/bin/rm", "--", str(target)]]
     if remove_package:
-        package = "openssh-server"
-        simulation = invoke([APT, "-s", "remove", "-y", package], capture=True)
-        actions_planned = [line.split()[:2] for line in simulation.stdout.splitlines()
-                           if line.startswith(("Remv ", "Inst ", "Purg "))]
-        if simulation.returncode or actions_planned != [["Remv", package]]:
-            raise ValueError("Removing OpenSSH would change other packages. Review dependencies in Ubuntu’s package manager before considering a manual change.")
-        actions.append([APT, "remove", "-y", package])
+        actions.append(isolated_package_removal(REMOVAL_TARGETS["ssh-remove"]))
     return {**with_sudo(actions, "Disable both SSH activation paths before removing the managed drop-in."),
             "kind": "ssh-remove", "package": remove_package, "nonce": nonce, "port": port,
             "identity": [metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns]}
 
 
-def docker_snapshots():
-    saved = invoke(["/usr/bin/snap", "saved"], capture=True)
-    if saved.returncode and "no snapshots" not in (saved.stdout + saved.stderr).lower():
-        raise ValueError("Could not inspect existing snap recovery snapshots. Run snap saved and check Snap’s automatic backup settings before removal.")
-    return sorted({fields[0] for line in saved.stdout.splitlines() if len(fields := line.split()) >= 2
-                   and fields[0].isdecimal() and fields[1] == "docker"})
+def isolated_package_removal(package):
+    if package not in REMOVAL_TARGETS.values():
+        raise ValueError("This package cannot be removed in HCM. Review the selected component.")
+    status = invoke([DPKG, "--show", "--showformat=${db:Status-Want} ${db:Status-Status} ${Architecture}\n",
+                     package], capture=True)
+    rows = status.stdout.splitlines()
+    fields = rows[0].split() if len(rows) == 1 else []
+    if (status.returncode or len(fields) != 3 or fields[:2] != ["install", "installed"]
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", fields[2])):
+        raise ValueError(f"An unheld installed {package} package could not be identified. Check package status in Ubuntu and rescan.")
+    target = f"{package}:{fields[2]}"
+    simulation = invoke([APT, "-s", "remove", "-y", target], capture=True)
+    changes = [line.split()[:2] for line in simulation.stdout.splitlines()
+               if line.startswith(("Remv ", "Purg ", "Inst "))]
+    if simulation.returncode or changes not in ([["Remv", package]], [["Remv", target]]):
+        raise ValueError(f"APT could not isolate removal of {package}. Check dependent packages in Ubuntu and rescan.")
+    return [*DPKG_REMOVE, target]
 
 
-def snap_docker_plan(nonce, replace):
-    snap = "/usr/bin/snap"
-    engine = ["/snap/bin/docker", "--host", "unix:///var/run/docker.sock"]
-    installed = invoke([snap, "list", "docker"], capture=True)
-    if installed.returncode or not any(line.split()[:1] == ["docker"] for line in installed.stdout.splitlines()):
-        raise ValueError("An installed Docker snap could not be verified. Run snap list docker and resolve Snap errors before rescanning.")
-    data = invoke(engine + ["info", "--format", "{{.DockerRootDir}}"], capture=True)
-    if data.returncode or data.stdout.strip() != "/var/snap/docker/common/var-lib-docker":
-        raise ValueError("The local engine did not identify the standard Docker snap data directory. Identify which Docker installation is running before changing packages.")
-    paused = invoke(engine + ["ps", "--no-trunc", "--format", "{{.ID}}"], capture=True)
-    if paused.returncode or paused.stdout.strip():
-        raise ValueError("Confirm that all Docker snap containers are stopped.")
-    snapshots = invoke([snap, "get", "system", "snapshots.automatic.retention"], capture=True)
-    if snapshots.returncode and "has no" not in snapshots.stderr:
-        raise ValueError("Could not verify automatic snap snapshots. Run snap saved and check Snap’s automatic backup settings before removal.")
-    if snapshots.stdout.strip() == "no":
-        raise ValueError("Enable automatic snap snapshots or remove the Docker snap outside the app after backing up its data.")
-    counts = []
-    for subject in (["ps", "-a"], ["image", "ls"]):
-        response = invoke(engine + subject + ["--no-trunc", "--format", "{{.ID}}"], capture=True)
-        if response.returncode:
-            raise ValueError("Could not inspect the Docker snap containers and images. Check the local engine status and rescan before approving removal.")
-        counts.append(len(set(response.stdout.splitlines())))
-    actions = [[snap, "remove", "docker"]]
-    transaction = []
-    if replace:
-        args = ["install", "-y", "docker.io"]
-        simulation = invoke([APT, "-s", *args], capture=True)
-        transaction = [line for line in simulation.stdout.splitlines() if line.startswith(("Remv ", "Purg ", "Inst "))]
-        if (simulation.returncode or not any(line.startswith("Inst docker.io ") for line in transaction)
-                or any(line.startswith(("Remv ", "Purg ")) for line in transaction)):
-            raise ValueError("The replacement requires a package transaction outside the supported scope. Review dependencies in Ubuntu’s package manager before considering a manual change.")
-        actions.append([APT, *args])
-    effect = (f"Remove the Docker snap with an automatic recovery snapshot. The snap data contains "
-              f"{counts[0]} containers and {counts[1]} images."
-              + (" Install Ubuntu docker.io with a separate data directory. The old containers and images will not be migrated."
-                 if replace else ""))
-    return {**with_sudo(actions, effect), "kind": "docker-remove", "package": "snap-docker", "nonce": nonce,
-            "replace": replace, "transaction": transaction, "counts": counts, "snapshots": docker_snapshots(),
-            "userActions": DOCKER_REPLACEMENT_CHECKS if replace else []}
-
-
-def docker_remove_plan(package, nonce, replace=False):
-    if package not in ("docker.io", "docker-ce", "snap-docker") or type(replace) is not bool or (replace and package == "docker.io"):
-        raise ValueError("Choose an installed Docker engine package or replacement.")
-    if package == "snap-docker":
-        return snap_docker_plan(nonce, replace)
-    status = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
-    if status.returncode or status.stdout != "installed":
-        raise ValueError("That Docker engine package is not installed. Rescan Docker and select an installed package.")
-    engine = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
-    provider = invoke(engine + ["info", "--format", "{{.OperatingSystem}}"], capture=True)
-    if provider.returncode or not provider.stdout.startswith("Ubuntu"):
-        raise ValueError("The running engine is not a verified in-distro Ubuntu engine. Identify which Docker installation is running before changing packages.")
-    inventory = {}
-    for name, args in {
-        "containers": ["ps", "--all", "--no-trunc", "--format", "{{.ID}}"],
-        "running": ["ps", "--no-trunc", "--format", "{{.ID}}"],
-        "images": ["image", "ls", "--no-trunc", "--format", "{{.ID}}"],
-    }.items():
-        evidence = invoke(engine + args, capture=True)
-        if evidence.returncode:
-            raise ValueError("A readable local engine is needed to determine the removal impact. Check the local engine status and rescan before approving removal.")
-        inventory[name] = sorted(set(evidence.stdout.splitlines()))
-    if inventory["running"]:
-        raise ValueError("Pause running containers before removing the engine.")
-    if replace:
-        root = invoke(engine + ["info", "--format", "{{.DockerRootDir}}"], capture=True)
-        if root.returncode or root.stdout.strip() != "/var/lib/docker" or not Path("/var/lib/docker").is_dir():
-            raise ValueError("This engine uses an unverified Docker data directory. Back up volumes and have the storage location reviewed before removal.")
-        args = ["install", "-y", "docker.io"]
-    else:
-        args = ["remove", "-y", package]
-    simulation = invoke([APT, "-s", *args], capture=True)
-    transaction = [line for line in simulation.stdout.splitlines() if line.startswith(("Remv ", "Purg ", "Inst "))]
-    removed = {line.split()[1].partition(":")[0] for line in transaction if line.startswith("Remv ")}
-    installed = {line.split()[1].partition(":")[0] for line in transaction if line.startswith("Inst ")}
-    allowed = {"docker-ce", "docker-ce-cli", "docker-ce-rootless-extras", "containerd.io"}
-    valid = (package in removed and removed <= allowed and "docker.io" in installed
-             if replace else removed == {package} and not installed)
-    if simulation.returncode or not valid or any(line.startswith("Purg ") for line in transaction):
-        raise ValueError("The package solver did not return an eligible Docker transaction. Review dependencies in Ubuntu’s package manager before considering a manual change.")
-    retained = f"Keep /var/lib/docker data containing {len(inventory['containers'])} containers and {len(inventory['images'])} images."
-    effect = ("Replace docker-ce with Ubuntu docker.io. " if replace else f"Remove {package}. ") + retained
-    plan = with_sudo([[APT, *args]], effect)
-    return {**plan, "kind": "docker-remove", "package": package, "replace": replace,
-            "inventory": inventory, "transaction": transaction, "nonce": nonce,
-            "userActions": DOCKER_REPLACEMENT_CHECKS if replace else []}
+def verify_package_removed(target):
+    response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", target], capture=True)
+    absent = (response.returncode == 0 and response.stdout.strip() in {"config-files", "not-installed"}
+              or response.returncode == 1 and "no packages found matching" in response.stderr)
+    if not absent:
+        raise ValueError(f"Removal of {target} could not be verified. Check its installed and selection status with dpkg-query and rescan.")
 
 
 def agent_sandbox_plan(state, name, nonce):
@@ -1087,6 +989,13 @@ def run(state, code):
     saved = json.loads(record.read_text())
     reviewed = saved.get("plan", {})
     if saved != {"status": "pending", "plan": reviewed} or code_for(reviewed) != code:
+        return 1
+    if reviewed.get("kind") == "docker-remove":
+        print(DOCKER_REMOVAL_RETIRED, flush=True)
+        try:
+            input("Press Enter to close this window.")
+        except (EOFError, OSError, KeyboardInterrupt):
+            pass
         return 1
     try:
         plan = current_plan(state, reviewed)
@@ -1201,6 +1110,16 @@ def run(state, code):
             if operation in PROVIDER_OPERATIONS and process.returncode in protected_engine.PROVIDER_RESULTS:
                 raise ProviderOutcome(process.returncode)
             outstanding = operation in {"update", "recover-update", "repair-service"} and process.returncode == UPDATE_CLEANUP_EXIT
+            if process.returncode and action[:2] == DPKG_REMOVE[:2]:
+                target = action[-1]
+                status = invoke([DPKG, "--show", "--showformat=${db:Status-Want} ${db:Status-Status}", target], capture=True)
+                fields = status.stdout.split()
+                observed = (f" Installed state: {fields[1]}. Selection: {fields[0]}."
+                            if status.returncode == 0 and len(fields) == 2 else " Package state is unverified.")
+                recovery = (" Reopen SSH setup to restore the managed connection if needed."
+                            if plan["kind"] == "ssh-remove" else "")
+                raise ValueError(f"Ubuntu refused or could not complete isolated removal of {target}."
+                                 f"{observed} Check dependencies and rescan before retrying.{recovery}")
             if process.returncode and not outstanding:
                 failure = "administrator-step"
                 if plan["kind"] == "managed":
@@ -1321,9 +1240,7 @@ def run(state, code):
             result.update(status="verified", message="User linger is disabled.")
         elif plan["kind"] in {"remove-libatomic", "remove-compiler"}:
             package = plan["target"]
-            response = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
-            if response.returncode not in (0, 1) or response.stdout.strip() == "installed":
-                raise ValueError("Could not verify the selected prerequisite removal. Check the selected package with dpkg -s <package> and rescan prerequisites.")
+            verify_package_removed(package)
             result.update(status="verified", message=f"{package} was removed.")
         elif plan["kind"] == "linger":
             response = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", plan["owner"]], capture=True)
@@ -1347,38 +1264,9 @@ def run(state, code):
                 status = invoke([ssh_setup.SYSTEMCTL, "show", "-p", "ActiveState", "--value", unit], capture=True)
                 if status.stdout.strip() != "inactive":
                     raise ValueError("SSH activation was not verified as inactive. Check systemctl status ssh.service ssh.socket and sudo ss -ltnp before assuming SSH is off.")
+            if plan["package"]:
+                verify_package_removed(plan["actions"][-1][-1])
             result.update(status="verified", message="Managed SSH activation and configuration were removed.")
-        elif plan["kind"] == "docker-remove":
-            package = plan["package"]
-            if package == "snap-docker":
-                verification = invoke(["/usr/bin/snap", "list", "docker"], capture=True)
-                if verification.returncode != 1 or "no matching snaps" not in verification.stderr:
-                    raise ValueError("Removal of the Docker snap could not be verified. Run snap list docker before repeating removal.")
-                if not set(docker_snapshots()).difference(plan["snapshots"]):
-                    raise ValueError("The Docker snap was removed but its automatic data snapshot could not be verified. Run snap saved and verify recovery data before replacing Docker.")
-                message = "Docker snap removed. A Docker recovery snapshot is available."
-            else:
-                verification = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", package], capture=True)
-                if verification.returncode not in (0, 1) or verification.stdout.startswith("installed"):
-                    raise ValueError("Removal of the selected Docker package could not be verified. Check the package with dpkg -s <package> and rescan Docker.")
-                message = "The Docker engine package was removed. Docker data was retained."
-            if plan["replace"]:
-                replacement = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", "docker.io"], capture=True)
-                if replacement.returncode or replacement.stdout != "installed":
-                    raise ValueError("The replacement Docker package could not be verified. Check the package with dpkg -s <package> and rescan Docker.")
-                message += " Ubuntu docker.io installed."
-                try:
-                    pull, inspect = plan["userActions"]
-                    downloaded = invoke(pull, capture=True, timeout=600)
-                    image = invoke(inspect, capture=True)
-                    if downloaded.returncode or image.returncode or not re.fullmatch(r"sha256:[a-f0-9]{64}", image.stdout.strip()):
-                        raise ValueError("The sandbox image could not be verified. Check Docker and registry access, then prepare the approved sandbox image again.")
-                    message += " The sandbox image was pulled and verified."
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    result.update(status="restart required", message=message +
-                                  " Verify Docker group access in a fresh login, then run the engine check to finish the sandbox setup.")
-            if result["status"] != "restart required":
-                result.update(status="verified", message=message)
         elif plan["kind"] == "agent-sandbox":
             if os.path.lexists(plan["target"]):
                 raise ValueError("The profile sandbox still exists. Refresh the parked profile and review its container before removing the profile.")

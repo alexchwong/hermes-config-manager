@@ -316,17 +316,27 @@ def installed_payload_matches(files):
                for name, digest in digests(payload()).items())
 
 
+LEGACY_UPDATE_OMISSIONS = {"managed_desktop.py", "vendor_model.py", "managed_folders.py"}
+
+
 def service_version():
     """Compare public installed files without reading the private boundary."""
     try:
         unit = UNIT_PATH.read_bytes()
         if unit not in SUPPORTED_UNITS:
             return "incompatible"
-        installed = {name + ".py": (CODE / "hcm" / (name + ".py")).read_bytes() for name in MODULES
-                     if name != "managed_folders" or (CODE / "hcm/managed_folders.py").exists()}
-        expected = payload()
-        installed[SERVICE] = unit
-        return "current" if digests(installed) == digests(expected) else "different"
+        installed = {SERVICE: unit}
+        for module in MODULES:
+            name = f"{module}.py"
+            path = CODE / "hcm" / name
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                if name in LEGACY_UPDATE_OMISSIONS:
+                    continue
+                raise
+            installed[name] = path.read_bytes()
+        return "current" if digests(installed) == digests(payload()) else "different"
     except OSError:
         return "unverified"
 
@@ -1826,7 +1836,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
         files = installed_files()
         if update:
             previous = managed_guard.private_record(STATE / "boundary.json")["files"]
-            for name in ("managed_desktop.py", "vendor_model.py", "managed_folders.py"):
+            for name in sorted(LEGACY_UPDATE_OMISSIONS):
                 module = CODE / "hcm" / name
                 if str(module) not in previous:
                     files.remove(module)

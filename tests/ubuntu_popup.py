@@ -45,7 +45,7 @@ def main():
                 finally:
                     connection.close()
             plan = api("/api/docker/plan", {})
-            assert plan["actions"] == [["/usr/bin/apt-get", "install", "-y", "docker.io"]]
+            assert plan["actions"] == [["/usr/bin/apt-get", "install", "-y", "--no-remove", "docker.io"]]
             api("/api/docker/apply", {"code": plan["code"]})
             def terminal_window():
                 result = invoke(["xdotool", "search", "--name", "^Hermes Config Manager$"], check=False)

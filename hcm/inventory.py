@@ -445,16 +445,26 @@ def scan(home, state, platform):
             "system": model_unit_pair(SYSTEM_MODEL_UNITS, system, system_loads, system_known),
             "user": model_unit_pair((models.SERVICE, models.TIMER), user, user_loads, known),
         }
-    docker = binaries(
-        ["docker", "dockerd"], [Path("/usr/bin/docker"), Path("/usr/sbin/dockerd"), Path("/snap/bin/docker")]
-    )
+    docker = discovery.docker_evidence()
+    absence = discovery.docker_absence(docker)
     engine_info = discovery.query([*services.ENGINE, "version", "--format",
-                                   "{{.Server.Version}} {{.Server.APIVersion}}"]) if docker else None
+                                   "{{.Server.Version}} {{.Server.APIVersion}}"]) if docker["socketState"] == "valid" else None
     engine, _, api = (engine_info or "").partition(" ")
+    connection = None
+    if not engine:
+        if docker["socketState"] == "valid" and not os.access(discovery.DOCKER_SOCKET, os.W_OK):
+            connection = "restricted"
+        elif docker["socketState"] in {"valid", "absent"}:
+            connection = "unreachable"
+        else:
+            connection = "unverified"
+    counts = discovery.docker_container_counts(discovery.query(
+        [*services.ENGINE, "ps", "--all", "--format", "state:{{.State}}"])) if engine else None
     parts["docker"] = component(
-        docker,
-        "Installed" if assets["docker"] or engine else "Unknown" if docker else "Not detected",
+        docker.pop("paths"),
+        "Installed" if assets["docker"] or engine else "Not detected" if absence == "absent" else "Unknown",
         version=engine or None, compatibility=docker_compatibility(api), engineApi=api or None,
+        absence=absence, connection=connection, containerCounts=counts, **docker,
     )
     image = (
         discovery.query([*services.ENGINE, "image", "inspect", "--format", "{{.Id}}", confinement.IMAGE])

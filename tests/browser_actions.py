@@ -60,7 +60,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j["parts"]["gateway"]["runtime"] = "active"
                 j["parts"]["gateway"]["status"] = "Installed"
                 j["parts"]["hermes"]["status"] = "Installed"
-                j["parts"]["docker"]["status"] = "Installed"
+                j["parts"]["docker"].update(status="Installed", absence="present",
+                                               containerCounts={"active": 3, "inactive": 2})
                 j["parts"]["image"]["status"] = "Installed"
                 j["parts"]["llm"].update(status="Unknown", sharedOnly=True)
                 j["parts"]["units"]["status"] = "Installed"
@@ -75,7 +76,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             if path == "overview":
                 response = route.fetch()
                 return route.fulfill(json={**response.json(), "managedDesktop": True, "clientIsolation": True,
-                                           "desktopDisplay": desktop_display})
+                                           "desktopDisplay": desktop_display, "managedServiceInstalled": True,
+                                           "serviceVersion": "different", "managedInstallation": "Installed"})
             if path == "managed/desktop":
                 assert req.post_data_json == {"environment": "local"}
                 actions.append((path, req.post_data_json))
@@ -207,11 +209,11 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             select("Docker & sandbox")
             click("Manage")
             no_replacement()
-            click("Uninstall")
-            p.locator("[name=package]").select_option("docker-ce")
-            p.locator("[name=replace]").check()
-            test("Review change", "docker-remove", package="docker-ce", replace=True)
+            expect(p.get_by_role("button", name="Uninstall", exact=True)).to_have_count(0)
+            expect(p.get_by_role("button", name="Group membership", exact=False)).to_be_visible()
+            assert not any(route == "docker-remove" for route, _ in actions)
             click("Back")
+            expect(p.locator(".hc-detail")).to_contain_text("Active containers")
             click("Hermes sandbox")
             no_replacement()
             expect(p.get_by_role("button", name="Refresh images", exact=True)).to_have_count(0)
@@ -555,7 +557,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
 
             def overview_route(route):
                 route.fulfill(json={**route.fetch().json(), "managedDesktop": True, "clientIsolation": True,
-                                    "desktopDisplay": "wayland", "managedServiceInstalled": True, **overview})
+                                    "desktopDisplay": "wayland", "managedServiceInstalled": True,
+                                    "serviceVersion": "different", **overview})
 
             confirmations, removals = [], []
 
@@ -656,9 +659,11 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Check recovery records")
             click("Confirm")
             click("Restore previous version and data")
+            expect(p.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
             assert actions[-1][1] == {"operation": "recover-update", "reference": "9" * 64}
             click("Cancel")
             click("Cancel update and delete data")
+            expect(p.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
             assert actions[-1][1] == {"operation": "uninstall-update", "reference": "9" * 64, "removalMode": "delete"}
             click("Cancel")
             assert len(removals) == 3 and all("confirmation" not in item or not item["confirmation"] for item in removals[1:])
@@ -787,6 +792,12 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             local.update(environment="local", profiles=[], running=False)
             events.clear()
             flow = {"service": "legacy", "pending": True, "reference": "d" * 64}
+            def approval_overview(route):
+                route.fulfill(json={**route.fetch().json(), "managedDesktop": True, "clientIsolation": True,
+                                    "desktopDisplay": "wayland", "managedServiceInstalled": True,
+                                    "managedInstallation": "Installed", "serviceVersion": flow.get("comparison", "different")})
+
+            p.route("**/api/overview", approval_overview)
 
             def approval_plan(route):
                 body = route.request.post_data_json
@@ -804,6 +815,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 events.append(code)
                 if code == "update":
                     flow.update(service="current", reference="8" * 64)
+                    flow["comparison"] = "current"
                     route.fulfill(json={"status": "verified", "message": "Updated"})
                 else:
                     route.fulfill(json={"status": "pending"})
@@ -850,7 +862,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             listener["authentication"] = "disabled"
             flow["service"] = "legacy"
             click("Review model access")
-            expect(p.get_by_role("button", name="Review service update")).to_be_visible()
+            expect(p.get_by_role("button", name="Review service update")).to_have_count(0)
+            expect(p.locator(".hc-detail")).to_contain_text("Service files are current.")
             expect(p.get_by_role("button", name="Approve local-only access")).to_have_count(0)
             click("Cancel")
             flow["service"] = "current"
@@ -886,6 +899,46 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
             assert events[-2:] == ["approved", "launch"]
             assert not errors, errors
+            # Exercise the Docker decision and copy control through the real Setup view.
+            p.unroute("**/api/overview", approval_overview)
+            observed = {"absence": "docker-io-residue", "status": "Unknown", "paths": [],
+                        "snapState": "absent", "socketState": "absent",
+                        "packageStates": {"docker.io": "config-files"}, "containerCounts": None}
+
+            def fresh_overview(route):
+                route.fulfill(json={**route.fetch().json(), "managedDesktop": False, "clientIsolation": True,
+                                    "desktopDisplay": "wayland", "x11IsolationRequired": False,
+                                    "managedServiceInstalled": False, "managedInstallation": "Missing"})
+
+            def docker_inventory(route):
+                response = route.fetch()
+                contents = response.json()
+                contents["parts"]["docker"] = dict(observed)
+                route.fulfill(json=contents)
+
+            def no_service(route):
+                route.fulfill(json={"environments": []})
+
+            p.route("**/api/overview", fresh_overview)
+            p.route("**/api/inventory", docker_inventory)
+            p.route("**/api/files/status?*", no_service)
+            p.set_viewport_size({"width": 420, "height": 800})
+            p.reload()
+            p.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async v => window.copied = v}})")
+            count = len(actions)
+            panel = p.get_by_role("region", name="Setup step")
+            expect(panel.get_by_text("Purging can delete Docker", exact=False)).to_be_visible()
+            panel.get_by_role("button", name="Copy", exact=False).click()
+            assert p.evaluate("window.copied") == "sudo apt-get purge docker.io"
+            assert len(actions) == count
+            observed.update(absence="unverified", snapState="unknown")
+            panel.get_by_role("button", name="Check again", exact=True).click()
+            expect(panel.get_by_text("Purging can delete Docker", exact=False)).to_have_count(0)
+            assert len(actions) == count
+            observed.update(absence="absent", snapState="absent", status="Not detected")
+            panel.get_by_role("button", name="Check again", exact=True).click()
+            test("Review Docker installation", "docker")
+            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
             print("PASS", len(actions), "action mappings")
         except:
             print("Last action", actions[-1] if actions else None, "errors", errors)

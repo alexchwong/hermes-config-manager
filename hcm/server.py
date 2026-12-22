@@ -23,7 +23,7 @@ from hcm import inventory, versions
 from hcm import managed_files
 from hcm import maintenance, models, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
-from hcm.privilege import agent_sandbox_plan, code_for, current_plan, docker_plan, docker_remove_plan, legacy_gateway_plan, legacy_model_plan, managed_plan, plan_change, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
+from hcm.privilege import DOCKER_REMOVAL_RETIRED, agent_sandbox_plan, code_for, current_plan, docker_plan, legacy_gateway_plan, legacy_model_plan, managed_plan, plan_change, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
 
 
@@ -194,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/hermes-config-manager-windows.ps1" and self.server.windows_helper is not None:
             self.reply(200, self.server.windows_helper, "application/octet-stream")
         elif self.path in ("/api/managed/result", "/api/docker/result", "/api/wsl/result", "/api/wsl-restore/result",
-                           "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result", "/api/docker-remove/result", "/api/ssh-remove/result", "/api/legacy-model-migrate/result", "/api/legacy-gateway-migrate/result"):
+                           "/api/ssh/result", "/api/prerequisite/result", "/api/agent-sandbox/result", "/api/ssh-remove/result", "/api/legacy-model-migrate/result", "/api/legacy-gateway-migrate/result"):
             job = self.server.popup
             if job is None:
                 self.reply(404, {"error": "No installation started in this session. Rescan the affected components before repeating the operation."})
@@ -309,9 +309,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(410, {"error": "Host profiles are independent. Select a protected environment in Agents."})
         elif self.path == "/api/overview":
             from hcm.confinement import private_text
-            from hcm.desktop_client import BWRAP, display_state, installed_mark, installed_version
+            from hcm.desktop_client import BWRAP, display_state, installed_mark, installed_package_evidence
             state = self.server.workspace.state
-            desktop_version = installed_version(state)
+            desktop = installed_package_evidence(state)
+            desktop_version = desktop["version"]
             from hcm.managed_service import service_version
             managed_installation = inventory.managed_installation()
             retained = removal_mode = None
@@ -329,6 +330,8 @@ class Handler(BaseHTTPRequestHandler):
                 "hcmRestartRequired": self.server.restart_required,
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
+                "desktopPath": desktop["path"],
+                "desktopPackageStatus": desktop["status"],
                 "desktopMark": installed_mark(state) if desktop_version else None,
                 "clientIsolation": os.access(BWRAP, os.X_OK),
                 "desktopDisplay": desktop_display,
@@ -349,6 +352,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed(api=True):
             self.reply(403, {"error": "Request refused. Reopen the private launch URL from the running HCM terminal."})
+            return
+        if self.path in {"/api/docker-remove/plan", "/api/docker-remove/apply"}:
+            self.reply(409, {"error": DOCKER_REMOVAL_RETIRED})
             return
         if self.server.restart_required:
             self.reply(409, {"error": "HCM was updated. Relaunch it from its standard installation path before making changes."})
@@ -501,19 +507,26 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/desktop/choose":
                 self.reply(200, {"source": choose_desktop_appimage()})
             elif self.path in ("/api/desktop/plan", "/api/desktop/apply"):
-                from hcm.desktop_client import install_package, installed_version
+                from hcm.desktop_client import check_install_receipt, install_package, installed_package_evidence
                 state = self.server.workspace.state
                 if self.path.endswith("/plan"):
                     source = request.get("source")
-                    if request.keys() - {"source"} or (source and (not isinstance(source, str) or
+                    if request.keys() - {"source", "operation"} or (source and (not isinstance(source, str) or
                             len(source) > 4096 or not Path(source).is_absolute())):
                         raise ValueError("Supply an absolute path to a matching official AppImage, or leave it empty to download.")
                     try:
                         release = versions.linux_desktop_release()
                     except (ValueError, OSError, HTTPException):
                         raise ValueError("The official Linux release metadata could not be verified. Check your connection and retry.") from None
+                    desktop = installed_package_evidence(state)
+                    comparison = versions.comparison("hermes", desktop["version"], release["version"])
+                    operation = ("install" if desktop["status"] == "absent" else
+                                 "update" if comparison == "Newer version available" else "repair")
+                    if request.get("operation", operation) != operation:
+                        raise ValueError("The Desktop package or update eligibility changed. Check the installed and official versions and review again.")
                     plan = {"release": release, "source": source or None, "targetVersion": release["version"],
-                            "installedVersion": installed_version(state), "sha512": release["sha512"],
+                            "operation": operation, "comparison": comparison, "installedPackage": desktop,
+                            "installedVersion": desktop["version"], "sha512": release["sha512"],
                             "url": release["url"], "settings": [f"{release['architecture']} · {release['size']:,} bytes"],
                             "effect": "Verify and install the packaged Desktop. Keep the previous package and both Hermes environments."}
                     code = code_for(plan)
@@ -525,6 +538,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not approved or request.get("code") != approved[0]:
                         raise ValueError("Review the exact Desktop package before installing.")
                     code, plan = self.server.plans.pop("desktop")
+                    check_install_receipt(state, plan)
                     record = state / f"desktop-{code}.json"
                     write_record(record, {"status": "pending", "message": "Checking the official Desktop release."})
                     worker = threading.Thread(target=install_package, args=(state, plan, record))
@@ -559,7 +573,11 @@ class Handler(BaseHTTPRequestHandler):
                     except (OSError, ValueError, HTTPException):
                         self.reply(200, {"latest": None, "status": "Official Linux release metadata unavailable."})
                     else:
+                        from hcm.desktop_client import installed_version
+
+                        current = installed_version(self.server.workspace.state)
                         self.reply(200, {"latest": package["version"], "architecture": package["architecture"],
+                                         "comparison": versions.comparison("hermes", current, package["version"]),
                                          "status": "Official Linux package identified. Verify package bytes before installation."})
                 elif app == "desktop-windows":
                     if set(request) != {"app"} or "WSL2" not in self.server.platform:
@@ -810,7 +828,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.deletion = (token, approved[0], time.monotonic() + DELETE_CONFIRMATION_SECONDS)
                 self.reply(200, {"confirmation": token})
             elif self.path in ("/api/managed/plan", "/api/docker/plan", "/api/wsl/plan", "/api/wsl-restore/plan",
-                               "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan", "/api/docker-remove/plan", "/api/ssh-remove/plan", "/api/legacy-model-migrate/plan", "/api/legacy-gateway-migrate/plan"):
+                               "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan", "/api/ssh-remove/plan", "/api/legacy-model-migrate/plan", "/api/legacy-gateway-migrate/plan"):
                 sudo_terminal()
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
@@ -838,8 +856,6 @@ class Handler(BaseHTTPRequestHandler):
                     plan = legacy_model_plan(self.server.workspace.state, nonce)
                 elif kind == "ssh-remove":
                     plan = ssh_remove_plan(request.get("package"), nonce)
-                elif kind == "docker-remove":
-                    plan = docker_remove_plan(request.get("package"), nonce, request.get("replace", False))
                 elif kind == "agent-sandbox":
                     plan = agent_sandbox_plan(self.server.workspace.state, request.get("name"), nonce)
                 else:
@@ -852,7 +868,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans[kind] = (code, plan)
                 self.reply(200, {"code": code, **plan})
             elif self.path in ("/api/managed/apply", "/api/docker/apply", "/api/wsl/apply", "/api/wsl-restore/apply",
-                               "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply", "/api/docker-remove/apply", "/api/ssh-remove/apply", "/api/legacy-model-migrate/apply", "/api/legacy-gateway-migrate/apply"):
+                               "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply", "/api/ssh-remove/apply", "/api/legacy-model-migrate/apply", "/api/legacy-gateway-migrate/apply"):
                 kind = self.path.split("/")[2]
                 approved = self.server.plans.get(kind)
                 if approved is None or request.get("code") != approved[0]:
@@ -879,8 +895,6 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Type the exact maintenance confirmation.")
                 if kind == "managed" and plan.get("operation") == "remove-managed" and plan.get("removalMode") is None and request.get("confirmation") != "REMOVE":
                     raise ValueError("Type REMOVE to confirm removal of the reviewed managed software.")
-                if kind == "docker-remove" and request.get("confirmation") != plan["package"]:
-                    raise ValueError("Type the package name exactly to confirm removal.")
                 if kind == "ssh-remove" and plan["package"] and request.get("confirmation") != "openssh-server":
                     raise ValueError("Type openssh-server exactly to confirm package removal.")
                 if kind == "agent-sandbox" and request.get("confirmation") != plan["name"]:

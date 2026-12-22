@@ -270,6 +270,7 @@ if __name__ == "__main__":
                         help="File containing the disposable launcher's loopback session URL")
     data = parser.add_mutually_exclusive_group()
     data.add_argument("--resume", action="store_true")
+    data.add_argument("--fresh-review", action="store_true")
     data.add_argument("--queue", action="store_true")
     data.add_argument("--record", type=Path, help="Write the generated fixture filename")
     data.add_argument("--verify", type=Path, help="Verify the existing fixture rather than creating another")
@@ -288,6 +289,22 @@ if __name__ == "__main__":
             with browser.new_context(accept_downloads=True) as context:
                 page = context.new_page()
                 page.set_default_timeout(30000)
+                if args.fresh_review:
+                    page.goto(address)
+                    with page.expect_response("**/api/managed/plan") as response:
+                        page.get_by_role("button", name="Review installation", exact=True).click()
+                    assert response.value.ok
+                    panel = page.get_by_role("region", name="Review setup change")
+                    expect(panel.get_by_text("Docker Engine 25", exact=False)).to_be_visible()
+                    expect(panel.get_by_text("Server API 1.44", exact=False)).to_be_visible()
+                    expect(panel.get_by_text("Ubuntu needs your password", exact=False)).to_be_visible()
+                    expect(panel.locator("details[open]")).to_have_count(0)
+                    panel.get_by_role("button", name="Cancel", exact=True).click()
+                    page.get_by_role("button", name="Docker details", exact=True).click()
+                    expect(page.get_by_text("Active containers · local engine", exact=True)).to_be_visible()
+                    expect(page.get_by_text("Unavailable", exact=True).first).to_be_visible()
+                    print("PASS fresh restricted Docker review was cancelled before apply")
+                    raise SystemExit(0)
                 if args.resume:
                     page.goto(address)
                     status = page.request.get(address.split("/#")[0] + "/api/overview",

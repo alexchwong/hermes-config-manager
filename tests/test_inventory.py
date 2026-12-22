@@ -1,6 +1,9 @@
 import json
 import os
 from pathlib import Path
+import shlex
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -18,6 +21,98 @@ class InventoryTest(unittest.TestCase):
         self.home = Path(root.name).resolve()
         self.state = self.home / "state"
         self.ws = Workspace(self.home, self.state)
+
+    def test_docker_install_uses_same_absence_checks_as_inventory(self):
+        evidence = {"packageStates": dict.fromkeys(discovery.DOCKER_PACKAGES, "absent"),
+                    "paths": [], "socketState": "absent", "snapState": "absent"}
+        with patch.object(discovery, "docker_evidence", return_value=evidence):
+            self.assertEqual(privilege.docker_plan()["actions"], [
+                ["/usr/bin/apt-get", "install", "-y", "--no-remove", "docker.io"]])
+            evidence["packageStates"]["docker.io"] = "config-files"
+            self.assertEqual(discovery.docker_absence(evidence), "docker-io-residue")
+            with self.assertRaises(ValueError):
+                privilege.docker_plan()
+            evidence["snapState"] = "unknown"
+            self.assertEqual(discovery.docker_absence(evidence), "unverified")
+            evidence["snapState"] = "absent"
+            evidence["packageStates"]["docker.io"] = "absent"
+            evidence["paths"] = ["/usr/local/bin/docker"]
+            with self.assertRaises(ValueError):
+                privilege.docker_plan()
+
+    def test_container_states_preserve_unknown_counts(self):
+        self.assertEqual(discovery.docker_container_counts(""), {"active": 0, "inactive": 0})
+        self.assertEqual(discovery.docker_container_counts("state:running\nstate:paused\nstate:exited"),
+                         {"active": 2, "inactive": 1})
+        for value in (None, "state:", "state:\nstate:running", "state:running\nstate:"):
+            with self.subTest(value=value):
+                self.assertIsNone(discovery.docker_container_counts(value))
+
+    @patch("hcm.privilege.invoke")
+    def test_explicit_package_removal_binds_architecture_and_declines_other_changes(self, invoke):
+        for package in privilege.REMOVAL_TARGETS.values():
+            with self.subTest(package=package):
+                installed = Mock(returncode=0, stdout="install installed amd64\n")
+                invoke.side_effect = [installed, Mock(returncode=0, stdout=f"Remv {package} [1]\n")]
+                action = privilege.isolated_package_removal(package)
+                self.assertEqual(action[:-1], privilege.DPKG_REMOVE)
+                self.assertEqual(action[-1], package + ":amd64")
+                self.assertTrue(privilege.destructive_step(action))
+                invoke.side_effect = [installed, Mock(returncode=0, stdout=f"Remv {package} [1]\nRemv unrelated [1]\n")]
+                with self.assertRaises(ValueError):
+                    privilege.isolated_package_removal(package)
+        with self.assertRaises(ValueError):
+            privilege.isolated_package_removal("docker.io")
+
+    @unittest.skipIf(os.getuid() == 0, "The privileged launcher requires an ordinary user")
+    def test_saved_docker_removal_refuses_in_terminal(self):
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                reviewed = {"kind": "docker-remove", "package": "docker-ce", "replace": replace}
+                code = privilege.code_for(reviewed)
+                path = self.state / f"privilege-{code}.json"
+                original = {"status": "pending", "plan": reviewed}
+                privilege.write_record(path, original)
+                # This gives the real launcher a controlling terminal. The inert saved plan has no actions.
+                command = shlex.join([sys.executable, "-m", "hcm.privilege", str(self.state), code])
+                result = subprocess.run(["/usr/bin/script", "-q", "-e", "-c", command, "/dev/null"],
+                                        input="\n", text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(privilege.DOCKER_REMOVAL_RETIRED, result.stdout)
+                self.assertEqual(json.loads(path.read_text()), original)
+                self.assertFalse((self.state / f"claim-{code}").exists())
+
+    def test_package_manager_limits_removal_to_one_reviewed_target(self):
+        architecture = subprocess.check_output(["/usr/bin/dpkg", "--print-architecture"], text=True).strip()
+        database, root = self.home / "dpkg-fixture", self.home / "root-fixture"
+        for directory in (database / "updates", database / "info", database / "triggers", root):
+            directory.mkdir(parents=True)
+        command = [privilege.DPKG_REMOVE[0], f"--admindir={database}", f"--instdir={root}",
+                   f"--log={self.home / 'dpkg.log'}", "--force-not-root", *privilege.DPKG_REMOVE[1:]]
+
+        def record(name, dependency=""):
+            return (f"Package: {name}\nStatus: install ok installed\nArchitecture: {architecture}\nVersion: 1\n"
+                    f"Maintainer: Fixture <fixture@example.invalid>\nDescription: inert test data\n{dependency}\n")
+
+        def state(name):
+            return subprocess.check_output([privilege.DPKG, f"--admindir={database}", "--show",
+                                            "--showformat=${db:Status-Status}", name], text=True)
+
+        for package in privilege.REMOVAL_TARGETS.values():
+            with self.subTest(package=package):
+                for name in (package, "hcm-unrelated-fixture"):
+                    (database / "info" / (name + ".list")).touch()
+                status = database / "status"
+                status.write_text(record(package) + record("hcm-unrelated-fixture", f"Depends: {package}\n"))
+                refused = subprocess.run([*command, package + ":" + architecture], capture_output=True, text=True)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("dependency problems", refused.stderr)
+                self.assertEqual(state(package), "installed")
+                self.assertEqual(state("hcm-unrelated-fixture"), "installed")
+                status.write_text(record(package) + record("hcm-unrelated-fixture"))
+                removed = subprocess.run([*command, package + ":" + architecture], capture_output=True, text=True)
+                self.assertEqual(removed.returncode, 0, removed.stderr)
+                self.assertEqual(state("hcm-unrelated-fixture"), "installed")
 
     def test_partial_install_requires_safe_directory_and_absent_unit(self):
         from hcm import managed_service

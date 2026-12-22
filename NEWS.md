@@ -1,5 +1,8 @@
 # Development
 
+- HCM keeps Docker installed, reports local container counts and guides recovery when only its saved configuration remains.
+- Setup and update reviews show eligible actions, verified locations and the inputs needed before confirmation.
+
 - Local agent tests accept any completed model reply, and failures explain whether it was slow, empty or missing.
 
 - See active, retained, unassigned and unverified folders in File Browser. Review a retained folder to download, reassign, archive or delete it. Restore protected folder ZIPs in their original store.

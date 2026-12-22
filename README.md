@@ -233,3 +233,8 @@ Ubuntu package installs and the protected Hermes image download show their live 
 ## Development
 
 See [DEVEL.md](DEVEL.md) for local offline tests, CI qualification and the candidate ZIP.
+
+
+### Docker in Setup and Components
+
+HCM installs Docker only after verifying clean absence. Docker details show the active and inactive container counts for the local engine when the owner can query it. **Unavailable** means the counts could not be verified. Docker uninstallation and replacement are outside HCM. If Ubuntu retains only the saved docker.io configuration, HCM shows the backup warning and a command the owner can copy for manual cleanup, then check again.

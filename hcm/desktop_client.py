@@ -135,15 +135,39 @@ def installed_package(state):
     return directory / package_name(release), release
 
 
-def installed_version(state):
+def installed_package_evidence(state):
+    """Describe the receipt and its matching file without reading AppImage bytes."""
+    directory = state / "desktop-packages"
     try:
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            if directory.resolve() == directory:
+                return {"status": "absent", "version": None, "path": None}
+            raise ValueError("Linked package location.") from None
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or directory.resolve() != directory):
+            raise ValueError("Invalid package directory.")
+        try:
+            (directory / "current.json").lstat()
+        except FileNotFoundError:
+            return {"status": "absent", "version": None, "path": None}
         file, release = installed_package(state)
         info = file.lstat()
         if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size == release["size"]:
-            return release["version"]
+            return {"status": "installed", "version": release["version"], "path": str(file)}
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return None
+    return {"status": "unverified", "version": None, "path": None}
+
+
+def installed_version(state):
+    return installed_package_evidence(state)["version"]
+
+
+def check_install_receipt(state, plan):
+    if "installedPackage" in plan and installed_package_evidence(state) != plan["installedPackage"]:
+        raise ValueError("The installed Desktop changed after review. Check its version and review the package again.")
 
 
 def verify_package_bytes(source, destination, release, record=None, message='Copying Desktop'):
@@ -198,6 +222,7 @@ def install_package(state, plan, record):
             bundle = unpack(staged, extract)
             cache_mark(directory.parent, bundle, release)
             progress(record, "Installing verified Desktop…")
+            check_install_receipt(state, plan)
             os.replace(staged, directory / filename)
             write_record(directory / "current.json", release)
         register_desktop_entries()

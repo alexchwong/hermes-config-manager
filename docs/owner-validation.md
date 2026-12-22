@@ -187,7 +187,7 @@ Record these owner observations against the same candidate separately. The scrip
 - **AC1.2–1.8.** Observe popup authentication and cancellation, retained config and backup, discovery on existing layouts, core vendor installation, reboot or sign-in persistence, and the independent restricted SSH connection where configured.
 - **AC2.1–2.10.** Exercise local, Docker and cloud agents, the locked skill, explicit dispatch, mount drift, unchanged unselected credentials, and safe profile removal. Use synthetic data and enter any owner credentials in vendor prompts.
 - **AC3.1–3.4 and AC4.1.** If included in the owner pass, record the default-agent result, actual context, execution device, service recovery, update and legacy migration separately.
-- **AC4.2–4.5.** Validate older Hermes and gateway replacement, Docker replacement and image checks, selective removal, failed recovery, and repair. Verify preserved profiles, settings and credentials from disposable fixtures.
+- **AC4.2–4.5.** Validate older Hermes and gateway replacement, Docker replacement refusal and image checks, selective removal, failed recovery, and repair. Verify preserved profiles, settings and credentials from disposable fixtures.
 
 Each run writes timestamped `results.json` and `results.txt` in `report/owner/` and prints the directory. The reports contain candidate identity, phase, check ID, result and sanitized evidence. Exit code 0 means the automated checks had no failure or blocker, 1 means at least one failure, and 2 means a blocker. **NOT RUN** remains an unresolved result. Use the app’s **Download diagnostic report** for failure details and keep tokens, private keys and credentials out of owner notes.
 
