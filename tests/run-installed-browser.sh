@@ -147,23 +147,7 @@ fi
 if [ -n "$baseline_source" ]; then
     browser_test --compatibility older-service
     stop_browser
-    read -r boundary package <<EOF
-$(python3 - <<'PYTEST'
-from hcm.managed_service import STATE, digests, payload
-from hcm.managed_guard import private_record, reference
-print(reference(private_record(STATE / "boundary.json")), reference(digests(payload())))
-PYTEST
-)
-EOF
-    homes() {
-        python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from hcm.managed_backup import home_digest; print([home_digest(Path(p)) for p in sys.argv[2:]])' \
-            "$fixture/candidate" "$(docker volume inspect --format '{{.Mountpoint}}' hcm-cloud-home)" \
-            "$(docker volume inspect --format '{{.Mountpoint}}' hcm-local-home)"
-    }
-    before=$(homes)
-    SUDO_UID=$(id -u "$owner") python3 -I "$fixture/candidate/hcm/managed_service.py" update "$boundary" --digest "$package"
-    test "$(homes)" = "$before"
-    echo "PASS both homes are unchanged after updating the older service"
+    "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" --baseline "$fixture/baseline"
     start_browser "$fixture/baseline/hermes-config-manager"
     browser_test --compatibility older-ui
     stop_browser

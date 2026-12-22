@@ -26,21 +26,24 @@ import os, sys
 sys.path.insert(0, sys.argv[1])
 from hcm import managed_backup, managed_guard, managed_service
 from pathlib import Path
-limit, count = int(sys.argv[2]), 0
-def interrupt(module, name):
-    original = getattr(module, name)
-    def replacement(*args, **kwargs):
-        global count
-        count += 1
-        if count == limit:
-            os._exit(73)
-        return original(*args, **kwargs)
-    setattr(module, name, replacement)
-interrupt(managed_guard, "durable_record")
-managed_backup.durable_record = managed_guard.durable_record
-interrupt(managed_backup, "exchange_generation")
-for name in ("move_record", "exchange", "sync_state"):
-    interrupt(managed_service, name)
+if sys.argv[2] == "activation":
+    managed_service.start_after_review = lambda: os._exit(73)
+else:
+    limit, count = int(sys.argv[2]), 0
+    def interrupt(module, name):
+        original = getattr(module, name)
+        def replacement(*args, **kwargs):
+            global count
+            count += 1
+            if count == limit:
+                os._exit(73)
+            return original(*args, **kwargs)
+        setattr(module, name, replacement)
+    interrupt(managed_guard, "durable_record")
+    managed_backup.durable_record = managed_guard.durable_record
+    interrupt(managed_backup, "exchange_generation")
+    for name in ("move_record", "exchange", "sync_state"):
+        interrupt(managed_service, name)
 managed_service.maintain(sys.argv[3], update=sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] not in {"backup", "delete"} \\
     else managed_service.uninstall(sys.argv[3], sys.argv[4])
 """
@@ -89,6 +92,21 @@ from hcm.managed_files import FileClient
 with FileClient(Path(sys.argv[2])).request("GET", "/status?store=library&path=", secrets.token_urlsafe(32)) as response:
     print(json.dumps(json.load(response)))
 """
+VERIFY_GATE = """
+import socket, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from hcm.managed_desktop import SOCKET, line, reply
+from hcm.managed_files import owner_token
+key = owner_token(Path(sys.argv[2]))
+for operation in ("open", "test-local", "restart"):
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(10)
+        connection.connect(str(SOCKET))
+        reply(connection, {"role": "local", "operation": operation, "key": key, "actionReference": "0" * 64})
+        result = line(connection)
+        assert "service update" in result.get("error", ""), (operation, result)
+"""
 
 
 class Lifecycle:
@@ -99,12 +117,6 @@ class Lifecycle:
         self.state = Path(self.owner.pw_dir) / ".local/state/hermes-config-manager"
         self.env = {**os.environ, "SUDO_UID": str(self.owner.pw_uid)}
         self.volumes = Path(self.docker("info", "--format", "{{.DockerRootDir}}").strip()) / "volumes"
-        # A second compatible build makes every service update a real package change.
-        self.other = package.with_name(package.name + "-other")
-        shutil.rmtree(self.other, ignore_errors=True)
-        shutil.copytree(package, self.other)
-        with (self.other / "hcm/managed_guard.py").open("a") as module:
-            module.write("\n# disposable alternative build\n")
         sys.path.insert(0, str(package))
         from hcm import managed_backup, managed_guard, managed_runtime, managed_service
         self.backup, self.guard, self.runtime, self.service = managed_backup, managed_guard, managed_runtime, managed_service
@@ -128,13 +140,15 @@ class Lifecycle:
         assert result.returncode in (0, 73), result.stderr
         return result.returncode == 73
 
-    def status(self):
+    def status(self, *, require_assignments=True):
         for _ in range(60):
             result = subprocess.run(["runuser", "-u", self.owner.pw_name, "--", PYTHON, "-I", "-c", STATUS,
                                      str(self.package), str(self.state)], text=True, capture_output=True, timeout=60)
             if result.returncode == 0:
                 value = json.loads(result.stdout)
-                if value.get("reference") and all(set(row["profiles"]) == set(row["assigned"]) for row in value["environments"]):
+                assigned = not require_assignments or all(
+                    set(row["profiles"]) == set(row.get("assigned", [])) for row in value["environments"])
+                if value.get("reference") and assigned:
                     return value
             subprocess.run(["sleep", "1"], check=True)
         raise AssertionError("The service did not report verified, assigned profiles.")
@@ -210,10 +224,13 @@ class Lifecycle:
 
     def update_target(self):
         target = self.other if self.installed(self.package) else self.package
+        return target, *self.update_review(target)
+
+    def update_review(self, target):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from hcm import managed_guard as g, managed_service as s; "
                 "print(g.reference(s.digests(s.payload())))")
         digest = subprocess.run([PYTHON, "-I", "-c", code, str(target)], check=True, text=True, capture_output=True).stdout.strip()
-        return target, digest, self.guard.reference(self.guard.private_record(PROTECTED / "boundary.json"))
+        return digest, self.guard.reference(self.guard.private_record(PROTECTED / "boundary.json"))
 
     def policies(self):
         return {str(path.relative_to(PROTECTED)): path.read_bytes()
@@ -583,8 +600,52 @@ class Lifecycle:
         assert len(self.status()["uninstall"]["archives"]) == len(found["archives"])
         print("PASS restored the chosen older ZIP exactly, kept newer documents and refused damaged or foreign ZIPs", flush=True)
 
+    def mixed_version_update(self, baseline):
+        """Interrupt activation and restore the actual older package and unit."""
+        assert self.installed(baseline) and not self.installed(self.package)
+        self.seed()
+        original = self.status(require_assignments=False)
+        assert not original["folderIssue"]
+        assert all(set(row["profiles"]) == {"default", "writer"} for row in original["environments"])
+        homes, documents, policies, backups = self.homes(), self.documents(), self.policies(), self.backups()
+        boundary = self.guard.private_record(PROTECTED / "boundary.json")
+        files = [Path(name) for name in boundary["files"]]
+        unit = UNIT.read_bytes()
+        digest, reference = self.update_review(self.package)
+        assert self.crash("activation", reference, digest, self.package)
+        assert self.installed(self.package) and not self.active()
+        found = self.records()
+        assert found["state"] == "update" and found["saved"], found
+        subprocess.run(["systemctl", "start", SERVICE], check=True, timeout=190)
+        assert self.status()["updateVerification"]
+        subprocess.run(["runuser", "-u", self.owner.pw_name, "--", PYTHON, "-I", "-c", VERIFY_GATE,
+                        str(self.package), str(self.state)], check=True, timeout=60)
+        assert self.homes() == homes
+        self.call("recover-update", found["reference"])
+        assert self.installed(baseline) and self.active()
+        assert self.guard.fingerprint(files) == boundary["files"] and UNIT.read_bytes() == unit
+        assert self.homes() == homes and self.documents() == documents and self.policies() == policies
+        restored = self.status(require_assignments=False)
+        assert not restored["folderIssue"] and self.backups() == backups
+        assert [row["profiles"] for row in restored["environments"]] == [row["profiles"] for row in original["environments"]]
+        self.no_update_remains()
+        print("PASS activation gated Local tests and restarts, and rollback restored the older service, unit and data", flush=True)
+
+        digest, reference = self.update_review(self.package)
+        self.call("update", reference, "--digest", digest)
+        assert self.installed(self.package) and self.active() and self.homes() == homes
+        assert self.documents() == documents and self.policies() == policies and self.backups() == backups
+        self.no_update_remains()
+        print("PASS both homes are unchanged after updating the older service", flush=True)
+
     def updates(self):
         """R7-R8: automatic restore, rollback, retained recovery data and cleanup."""
+        # A second compatible build makes every service update a real package change.
+        self.other = self.package.with_name(self.package.name + "-other")
+        shutil.rmtree(self.other, ignore_errors=True)
+        shutil.copytree(self.package, self.other)
+        with (self.other / "hcm/managed_guard.py").open("a") as module:
+            module.write("\n# disposable alternative build\n")
         self.seed()
         self.status()
         homes, documents = self.homes(), self.documents()
@@ -673,8 +734,12 @@ if __name__ == "__main__":
     parser.add_argument("--disposable", action="store_true", required=True)
     parser.add_argument("owner")
     parser.add_argument("package", type=Path)
+    parser.add_argument("--baseline", type=Path)
     arguments = parser.parse_args()
     lifecycle = Lifecycle(arguments.owner, arguments.package.resolve(strict=True))
+    if arguments.baseline:
+        lifecycle.mixed_version_update(arguments.baseline.resolve(strict=True))
+        sys.exit(0)
     lifecycle.interface()
     lifecycle.refusals()
     lifecycle.profiles()

@@ -95,6 +95,10 @@ class RuntimeRefused(RuntimeError):
     """Docker resources could not be proven safe to use."""
 
 
+class RetainedFolderRefused(RuntimeRefused):
+    """A preserved profile folder requires review before it can be adopted."""
+
+
 def platform_image():
     digest = PLATFORM_MANIFESTS.get(os.uname().machine)
     if digest is None:
@@ -208,10 +212,10 @@ def open_below(directories):
     return False
 
 
-def private_folder(folder, parent):
-    """Check that an existing profile folder is safe to hand to its environment."""
+def agent_folder(folder, parent):
+    """Check ownership and the store mount of an open profile directory."""
     found = os.fstat(folder)
-    return ((found.st_uid, found.st_gid, stat.S_IMODE(found.st_mode)) == (*AGENT, 0o700)
+    return ((found.st_uid, found.st_gid) == AGENT
             and mount_identity(folder) == mount_identity(parent)
             and not mounts_below(Path(os.readlink(f"/proc/self/fd/{folder}"))))
 
@@ -555,7 +559,7 @@ class ManagedDocker:
                         continue
                     try:
                         with descriptor(name, DIRECTORY, directory) as folder:
-                            if private_folder(folder, directory):
+                            if agent_folder(folder, directory):
                                 found[role + "/" + name] = directory_identity(folder)
                     except OSError:
                         continue
@@ -848,10 +852,15 @@ class ManagedDocker:
                         except FileExistsError as exc:
                             if candidate is not None:
                                 with descriptor(name, DIRECTORY, directory) as folder:
-                                    if directory_identity(folder) == candidate and private_folder(folder, directory):
+                                    if (directory_identity(folder) == candidate and agent_folder(folder, directory)
+                                            and stat.S_IMODE(os.fstat(folder).st_mode) == 0o700):
                                         remember(key, {"profile": identity, "folder": candidate})
                                         continue
-                                raise RuntimeRefused("A folder kept by uninstall changed. Preserve it and check its owner, permissions and mounts in Agents.") from exc
+                                label = "Cloud Library" if role == "cloud" else "Local Safe"
+                                raise RetainedFolderRefused(
+                                    f"A folder kept by uninstall changed at {label}/{name}. Preserve it. Have your administrator "
+                                    "verify that it is the original agent-owned folder with no mounts, restore mode 0700, "
+                                    "then rescan Agents.") from exc
                             raise RuntimeRefused("A profile folder exists without a verified assignment. Preserve the folder and review the original profile assignment in Agents.") from exc
                     with descriptor(name, DIRECTORY, directory) as folder:
                         folder_id = directory_identity(folder)

@@ -3,6 +3,7 @@
 - Uninstall Local and Cloud together, with a verified private ZIP by default or deletion after a second warning.
 - Reinstall fresh or restore one saved ZIP. Profiles reuse matching folders and dispatch starts off.
 - Service updates restore both homes automatically and offer the previous version and data if interrupted.
+- Service updates reserve rollback space and resume cleanup if interrupted after verification.
 - Upload or drop files directly into a selected Library or Safe folder.
 - Open HCM from the Ubuntu menu or Windows Start menu and return to a running session.
 - Configure a Cloud provider and launch Cloud in one reviewed flow.

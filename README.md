@@ -151,7 +151,7 @@ To reinstall, choose **Check recovery records**, then **Start fresh** or one sav
 
 ### Service updates and recovery
 
-**Review service update** saves a temporary private ZIP of both homes, installs the new service and restores the homes automatically. Library and Safe are not changed. HCM deletes the temporary ZIP after the update verifies. Allow free space of about twice the size of both homes.
+**Review service update** saves a temporary private ZIP of both homes, installs the new service and restores the homes automatically. Library and Safe are not changed. HCM deletes the temporary ZIP after the update verifies. Allow free space of about three times the combined size of both homes for the backup, update and rollback.
 
 If an update or uninstall is interrupted, Hermes stays blocked. Open **Backup and recovery → Check recovery records** and enter your password. The check changes nothing and shows the safe next step.
 

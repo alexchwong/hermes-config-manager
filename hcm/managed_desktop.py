@@ -204,13 +204,14 @@ class Gateway:
 class Broker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, owner, key, gateway, stop, test_local, *, restart, status, check_cloud=None):
+    def __init__(self, path, owner, key, gateway, stop, test_local, *, restart, status, check_cloud=None, gated=None):
         self.path, self.owner, self.key, self.gateway = path, owner, key, gateway
         self.stop = stop
         self.test_local = test_local
         self.check_cloud = check_cloud
         self.restart = restart
         self.status = status
+        self.gated = gated or (lambda: False)
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(str(path), Handler)
         path.chmod(0o666)
@@ -250,6 +251,9 @@ class Handler(BaseRequestHandler):
                        if request.get("operation") in {"open", "stop", "restart", "test-local", "check-cloud"} else keys)
             if role not in ("cloud", "local") or not keys <= request.keys() <= allowed:
                 raise ValueError("Choose one Desktop environment.")
+            if request["operation"] in {"open", "connect", "restart", "test-local"} and self.server.gated():
+                reply(self.request, {"error": "A service update is still being verified. Wait for it to finish, or check the recovery records in Agents."})
+                return
             if request["operation"] == "open" and token_matches(request["key"], self.server.key):
                 gateway = self.server.gateway(role, start=True, reference=request.get("actionReference"),
                                               switch=request.get("switchReference"))

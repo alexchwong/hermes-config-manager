@@ -1,10 +1,13 @@
 """Keep a native remote-only client on a fresh, environment-specific route."""
 import json
+import os
+import socket
 import stat
 import unittest
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
+from threading import Thread
+from unittest.mock import Mock, patch
 
 from hcm.services import managed_desktop_environment
 
@@ -77,6 +80,43 @@ class DesktopEnvironmentTest(unittest.TestCase):
                 desktop_client.open_gateway("cloud", "open", "synthetic-owner-token")
             self.assertEqual(reply.call_args.args[1], {"role": "cloud", "operation": "open",
                                                      "key": "synthetic-owner-token", "actionReference": None})
+
+    def test_desktop_broker_gates_gateway_start_and_local_test_until_verification_finishes(self):
+        from hcm import managed_desktop
+
+        key = "fixture-owner-key"
+        gate = Mock(return_value=True)
+        gateway, restart, test_local = Mock(), Mock(), Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "desktop.sock"
+            with managed_desktop.Broker(path, os.getuid(), key, gateway, Mock(), test_local,
+                                        restart=restart, status=Mock(return_value="waiting"), gated=gate) as broker:
+                worker = Thread(target=broker.serve_forever)
+                worker.start()
+
+                def request(operation):
+                    with socket.socket(socket.AF_UNIX) as connection:
+                        connection.settimeout(3)
+                        connection.connect(str(path))
+                        managed_desktop.reply(connection, {"role": "local", "operation": operation, "key": key})
+                        return managed_desktop.line(connection)
+
+                try:
+                    for operation in ("open", "test-local", "restart"):
+                        with self.subTest(operation=operation):
+                            self.assertIn("service update", request(operation)["error"])
+                    gateway.assert_not_called()
+                    test_local.assert_not_called()
+                    restart.assert_not_called()
+                    self.assertEqual(request("status"), {"status": "waiting"})
+                    gate.return_value = False
+                    self.assertEqual(request("test-local"), {"status": "verified"})
+                    self.assertEqual(request("restart"), {"status": "verified"})
+                    test_local.assert_called_once()
+                    restart.assert_called_once()
+                finally:
+                    broker.shutdown()
+                    worker.join()
 
 class LocalModelAuthorityTest(unittest.TestCase):
     def test_switch_rechecks_the_reviewed_tasks_even_when_count_is_unchanged(self):

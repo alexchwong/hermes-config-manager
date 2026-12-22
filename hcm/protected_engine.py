@@ -49,6 +49,7 @@ FAILURES = {
     "recovery-changed": "The recovery records changed after review. Check them again before continuing.",
     "reinstall-choice": "An earlier reinstall already restored a different choice. Finish that reinstall first, using the choice shown in the recovery records.",
     "update-interrupted": "The service update did not finish. Both environments are stopped and recovery data is kept. Check the recovery records to restore the previous version and data.",
+    "update-storage-full": "The service update or recovery ran out of disk space. Check df -h in Ubuntu, free space, then check the recovery records in Agents and retry.",
     "update-drift": "Files or stored data changed outside the update. Nothing further was switched. Keep the recovery data and have your administrator review the installation.",
     "update-cleanup": "The service and data are verified, but temporary recovery data remains. Check the recovery records to retry cleanup only.",
     "model-token": "The Local model API rejected the token before generation. Review Local access and enter a valid dedicated token in the private terminal.",

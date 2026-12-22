@@ -1,4 +1,5 @@
 """CI tests of the real filesystem exchanges and maintenance review binding."""
+import errno
 import hashlib
 import json
 import os
@@ -8,9 +9,9 @@ import shutil
 import tempfile
 import unittest
 import zipfile
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
-from hcm import managed_backup, managed_runtime, managed_service
+from hcm import managed_backup, managed_guard, managed_runtime, managed_service, protected_engine
 from hcm.privilege import current_plan, managed_plan
 
 
@@ -114,6 +115,73 @@ class GenerationTest(unittest.TestCase):
             equivalent["RootFS"] = {"Type": "layers", "Layers": ["different-layer"]}
             with self.assertRaises(managed_runtime.RuntimeRefused):
                 runtime.compatible_platform_image(image["Id"], {})
+
+
+class ServiceUpdateTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = Path(directory.name)
+        self.runtime = Mock(owner=os.getuid(), installation="test-installation")
+        self.enterContext(patch.object(managed_service, "STATE", self.state))
+        self.enterContext(patch.object(managed_service, "owner_configuration", return_value={"owner": self.runtime.owner}))
+        self.enterContext(patch.object(managed_service, "owner_runtime", return_value=({}, self.runtime)))
+        self.enterContext(patch.object(managed_service, "RETAINED", self.state / "retained.json"))
+        self.enterContext(patch.object(managed_service, "recovery_guard", return_value=Mock()))
+
+    def test_update_reserves_archive_and_two_staged_home_pairs_before_stopping(self):
+        roots = {}
+        for home in managed_backup.HOMES:
+            root = self.state / home
+            root.mkdir()
+            (root / "data").write_bytes(b"x" * 8192)
+            roots[home] = root
+        unit = self.state / "service"
+        previous = b"fixture unit"
+        unit.write_bytes(previous)
+        payload = {managed_service.SERVICE: b"updated fixture unit"}
+        review = managed_guard.reference(managed_service.digests(payload))
+        twice = 2 * sum(managed_backup.tree_bytes(root) for root in roots.values())
+        with (patch.object(managed_service, "UNIT_PATH", unit),
+              patch.object(managed_service, "SUPPORTED_UNITS", {previous}),
+              patch.object(managed_service, "payload", return_value=payload),
+              patch.object(managed_runtime, "verify_daemon", return_value=self.state),
+              patch.object(managed_service, "home_roots", return_value=roots),
+              patch.object(managed_backup.shutil, "disk_usage", return_value=Mock(free=twice + managed_backup.SPACE_MARGIN)),
+              patch.object(managed_service, "quiesce", side_effect=AssertionError("update stopped work before checking rollback space"))):
+            with self.assertRaises(OSError) as error:
+                managed_service.update_service(Mock(expected={"files": {}}, runtime=self.runtime), review)
+            self.assertEqual(error.exception.errno, errno.ENOSPC)
+
+    def test_disk_full_recovery_explains_how_to_retry(self):
+        record = {"operation": managed_service.UPDATE_OPERATION, "phase": "saved", "archive": {}}
+        journal = self.state / "pending-policy.json"
+        managed_guard.durable_record(journal, record)
+        reference = managed_guard.reference(["update", record])
+        with (patch.object(managed_service, "quiesce"), patch.object(managed_service, "check_archive"),
+              patch.object(managed_service, "select_package"), patch.object(managed_service, "restore_update",
+                           side_effect=OSError(errno.ENOSPC, "fixture full disk"))):
+            with self.assertRaisesRegex(protected_engine.EngineRefused, "free space.*retry"):
+                managed_service.recover_update(reference)
+        self.assertEqual(managed_guard.private_record(journal), record)
+
+    def test_verified_activation_is_only_eligible_for_cleanup(self):
+        record = {"operation": managed_service.UPDATE_OPERATION, "phase": "verified", "side": "after", "archive": {}}
+        activation = self.state / managed_service.ACTIVATION
+        cleanup = self.state / managed_service.CLEANUP
+        managed_guard.durable_record(activation, record)
+        with (patch.object(managed_backup, "archive_inventory", return_value={}),
+              patch.object(managed_service, "finish_update") as finish,
+              patch.object(managed_service, "quiesce") as quiesce):
+            found = managed_service.recovery_records()
+            self.assertEqual(found["state"], "cleanup")
+            with self.assertRaisesRegex(protected_engine.EngineRefused, "changed after review"):
+                managed_service.uninstall_cancelled_update(found["reference"])
+            managed_service.recover_update(found["reference"])
+        quiesce.assert_not_called()
+        finish.assert_called_once_with(self.runtime, record)
+        self.assertFalse(activation.exists())
+        self.assertEqual(managed_guard.private_record(cleanup), record)
 
 
 class HomeArchiveTest(unittest.TestCase):

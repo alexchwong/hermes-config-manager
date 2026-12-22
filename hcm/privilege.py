@@ -589,7 +589,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                              "Apply folder guidance for each role, taking precedence over personal environment hints."],
                 "warnings": ["This replaces the installed service with this ZIP’s code. Confirm you have the intended build.",
                              "HCM saves a temporary private ZIP of both homes, including credentials. It is deleted after the update verifies.",
-                             "Allow free space of about twice the size of both homes. HCM checks before stopping work.",
+                             "Allow free space of about three times the combined size of both homes for the backup, update and rollback. HCM checks before stopping work.",
                              "If the update stops, Hermes stays blocked and HCM offers to restore the previous version and data."]}
     if operation == "recheck":
         if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):

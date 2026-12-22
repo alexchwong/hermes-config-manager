@@ -178,17 +178,25 @@ class FolderAssignmentTest(unittest.TestCase):
                     # After an uninstall, only an unchanged candidate may be adopted.
                     from hcm.managed_backup import identity
                     from hcm.managed_runtime import CANDIDATES
-                    kept = {f"{role}/{name}": identity(root / store / name)
-                            for role, store in (("cloud", "library"), ("local", "safe")) for name in ("default", "one", "two")}
                     (old.parent / "retired").rename(root / "retired")
+                    relaxed = root / "safe/one"
+                    relaxed.chmod(0o755)
+                    kept = runtime.folder_candidates()
+                    self.assertEqual(kept["local/one"], identity(relaxed))
                     adopted = {CANDIDATES: dict(kept)}
 
                     def remember(key, record):
                         adopted[CANDIDATES].pop(key, None)
                         adopted[key] = record
 
+                    with self.assertRaisesRegex(RuntimeRefused, "Local Safe.*one.*0700"):
+                        runtime.assign_folders(remember, adopted)
+                    self.assertNotIn("local/one", adopted)
+                    relaxed.chmod(0o700)
                     runtime.assign_folders(remember, adopted)
-                    self.assertEqual(adopted[CANDIDATES], {})
+                    self.assertTrue(all(f"{role}/{name}" in adopted
+                                        for role in ROLES for name in ("default", "one", "two")))
+                    self.assertEqual(adopted[CANDIDATES], {key: value for key, value in kept.items() if key not in adopted})
                     self.assertEqual(adopted["cloud/one"]["folder"], kept["cloud/one"])
                     self.assertEqual(one.read_text(), "owner edit")
                     self.assertFalse(two.exists())

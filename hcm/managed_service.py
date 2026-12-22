@@ -1036,8 +1036,10 @@ def recovery_records():
                 "remaining": [] if record["removed"] else remaining, "cancelledUpdate": bool(record.get("update")),
                 "reinstallChoice": restored.get("choice") if restored.get("restore") in {"switching", "restored"} else None,
                 "archive": (record["archive"] or {}).get("id")}
-    _, record = pending_update()
+    name, record = pending_update()
     if record:
+        if name == ACTIVATION and record["phase"] == "verified":
+            return {**result, "state": "cleanup", "reference": managed_guard.reference(["update", record])}
         archive = record["archive"]
         return {**result, "state": "update", "reference": managed_guard.reference(["update", record]),
                 "saved": record["phase"] != "backup", "created": archive.get("created"), "size": archive.get("size")}
@@ -1239,7 +1241,8 @@ def update_service(guard, reviewed):
     root = managed_runtime.verify_daemon(runtime.owner)
     roots = home_roots(runtime, root)
     sizes = {home: managed_backup.tree_bytes(path) for home, path in roots.items()}
-    managed_backup.require_space([(STATE, sum(sizes.values())), *((roots[home], size) for home, size in sizes.items())])
+    # Keep space for the temporary archive, the update pair and a rollback pair.
+    managed_backup.require_space([(STATE, sum(sizes.values())), *((roots[home], 2 * size) for home, size in sizes.items())])
     print("Stopping managed Hermes for the update.", flush=True)
     quiesce(guard)
     discard_sockets(roots)
@@ -1274,6 +1277,8 @@ def update_service(guard, reviewed):
         restore_update(guard, record, "after")
         activate_update(guard, record, "after")
     except (OSError, RuntimeError, ValueError, KeyError, SyntaxError, subprocess.SubprocessError) as error:
+        if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+            protected_engine.refuse("update-storage-full")
         print("Service update stopped (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
         protected_engine.refuse("update-interrupted")
     finish_update(runtime, record)
@@ -1299,6 +1304,9 @@ def recover_update(reviewed):
             return finish_update(runtime, record)
         if managed_guard.reference(["update", record]) != reviewed or RETAINED.exists():
             protected_engine.refuse("recovery-changed")
+        if name == ACTIVATION and record["phase"] == "verified":
+            move_record(ACTIVATION, CLEANUP)
+            return finish_update(runtime, record)
         guard = recovery_guard(runtime, record)
         if name == ACTIVATION and record["side"] == "before":
             # The older service has no access gate, so later owner work is expected.
@@ -1321,6 +1329,8 @@ def recover_update(reviewed):
             restore_update(guard, record, "before")
             activate_update(guard, record, "before")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError, managed_runtime.RuntimeRefused) as error:
+            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                protected_engine.refuse("update-storage-full")
             print("Update recovery stopped (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
             protected_engine.refuse("update-interrupted")
         finish_update(runtime, record)
@@ -1346,7 +1356,8 @@ def uninstall_cancelled_update(reviewed):
     config, runtime = owner_runtime()
     with state_lock():
         name, record = pending_update()
-        if (record is None or managed_guard.reference(["update", record]) != reviewed or RETAINED.exists()
+        if (record is None or record["phase"] == "verified"
+                or managed_guard.reference(["update", record]) != reviewed or RETAINED.exists()
                 or os.path.lexists(STATE / DATA_JOURNAL)):
             protected_engine.refuse("recovery-changed")
         if record["phase"] == "backup":
@@ -2713,7 +2724,7 @@ def serve():
                 raise ValueError("The protected profile journal is invalid. Stop changes. Preserve the protected records and review service recovery with your administrator.")
     except FileNotFoundError:
         assignments = {}
-    folder_issue = False
+    folder_issue = None
 
     def unverified():
         return os.path.lexists(STATE / ACTIVATION)
@@ -2744,9 +2755,11 @@ def serve():
             guard.copier(CODE)
             try:
                 runtime.assign_folders(remember, assignments)
-                folder_issue = False
+                folder_issue = None
+            except managed_runtime.RetainedFolderRefused as error:
+                folder_issue = str(error)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-                folder_issue = True
+                folder_issue = "The profile folder assignment is unresolved. Review the original profile assignment in Agents."
 
     def status():
         with guard.lock:
@@ -2763,7 +2776,9 @@ def serve():
         observed = model.observed()
         evidence["checkedAt"] = guard.checked
         evidence["reference"] = managed_guard.reference(guard.expected)
-        evidence["folderIssue"] = folder_issue
+        evidence["folderIssue"] = bool(folder_issue)
+        if folder_issue:
+            evidence["folderRecovery"] = folder_issue
         binding = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
         evidence["modelReference"] = model_reference(guard.expected, binding)
         if binding and binding["enabled"]:
@@ -2872,14 +2887,10 @@ def serve():
                     if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
                         raise managed_runtime.RuntimeRefused("The protected store identity changed. Stop changes. Preserve the protected records and review service recovery with your administrator.")
 
-        def desktop_gateway(*args, **kwargs):
-            if unverified():
-                raise PermissionError("Finish the service update before opening Desktop.")
-            return model.desktop_gateway(*args, **kwargs)
-
         desktop = session.enter_context(managed_desktop.Broker(
-            managed_desktop.SOCKET, configuration["owner"], configuration["key"], desktop_gateway, model.stop,
-            model.test_local, check_cloud=model.check_cloud, restart=model.restart, status=model.desktop_status))
+            managed_desktop.SOCKET, configuration["owner"], configuration["key"], model.desktop_gateway, model.stop,
+            model.test_local, check_cloud=model.check_cloud, restart=model.restart, status=model.desktop_status,
+            gated=unverified))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)
         desktop_thread.start()
         session.callback(desktop_thread.join)
@@ -2893,7 +2904,7 @@ def serve():
             profiles = runtime.profiles(managed_runtime.verify_daemon(configuration["owner"]), role)
             recorded = (name.partition("/")[2] for name in assignments if name.startswith(role + "/"))
             if folder_issue:
-                raise PermissionError("The profile folder assignment is unresolved. Review it in Agents before writing.")
+                raise PermissionError(folder_issue)
             return {name.casefold() for name in (*profiles, *recorded)}
 
         with managed_files.FileBroker(

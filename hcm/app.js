@@ -2225,7 +2225,7 @@
         heading("Profiles and access", "Choose an authorised profile in the selected environment.") +
         section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +
         section(desc("Owner credentials and administrator access can override ordinary access controls. Windows owners retain control of WSL. Local can act on misleading material published to the Library.")) +
-        (evidence.folderIssue ? msg("A profile folder requires review. Its original files were preserved.", "note") : "") +
+        (evidence.folderIssue ? msg(evidence.folderRecovery || "A profile folder requires review. Its original files were preserved.", "note") : "") +
         (selected[0] === "cloud" || record ? section(info(["Library copy", esc(evidence.publication?.status || "Unverified")],
           ["Last verified", evidence.publication?.lastVerified ? esc(new Date(evidence.publication.lastVerified * 1000).toLocaleString()) : "Unknown"])) : "") +
         section(desc("Use agent runtime folders for documents. Desktop session, home and temporary files are private runtime paths. Allow about five seconds for new folders. Check again before saving.")) +
