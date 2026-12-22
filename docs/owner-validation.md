@@ -296,3 +296,24 @@ Use an authorised Ubuntu host, disposable documents, the candidate ZIP and the o
 4. Ask default, existing, new and cloned agents to explain access, save and reopen a unique document without supplying a path. Include same-name profiles across roles. Verify assignment after about five seconds and compare File Browser bytes. Never substitute an unassigned path.
 5. Check fresh chats and settings save with personal YAML and environment hints. Verify names only in HCM and unchanged personal files. Test an unexpected policy link in disposable storage. Leave that role stopped for administrator recovery. To reverse guidance, use reviewed removal with both roles stopped. Verify only matching managed notes disappear and personal hints take effect on a compatible prior runtime. Reinstalling the current service regenerates guidance on next start.
 6. Check each connected role in Agents and an open Desktop chat. Compare red Local and blue Cloud against File Browser. Verify switching, disconnect, failed launch and missing artwork fallback. Record unsupported window titles or icons and compare the official package digest before and after.
+
+## Live privacy isolation check — 22 December 2026 (AEDT)
+
+**PASS for the tested paths only. Full privacy qualification remains incomplete.** The owner ran these checks in the managed Cloud and Local Hermes gateway and Linux Desktop terminals. The review compared the results with `devel` at [`5edf09b`](https://github.com/alexchwong/hermes-config-manager/commit/5edf09bfc69692b65073a1d6a3273c39fc196769). That revision identifies the reviewed source, not the installed package, whose commit and digest were not independently verified.
+
+| Check | Owner-reported evidence |
+| --- | --- |
+| Cloud gateway and Desktop · Local Safe | `/safe`, `/safe/files` and `/safe/files/default` were absent. No Safe mounts appeared. |
+| Cloud Desktop · personal folders | Documents, Desktop and Downloads were absent. The session root used tmpfs. |
+| Local · Safe writes | The owner created and removed an empty file in `/safe/files/default`. |
+| Local · published Library | Listing succeeded, but writing failed with `EROFS`. The `/copy` mount was read-only. |
+| Local · original Cloud Library | `/library` was absent. |
+| Local gateway and Desktop · direct internet access | Only loopback was available, with no default route. DNS failed and TCP returned `ENETUNREACH` for the tested external endpoints. |
+| Local · web search and hosted connectors | Search DNS lookups failed and the connector service was unreachable. Hermes reported no configured remote MCP servers. |
+| Local · inference (functionality only) | Hermes responded using the reported model `qwen4-35b-a3b`. The owner observed a Unix model socket but did not test the inference server’s outbound traffic. |
+
+The results matched the role mounts in `hcm/managed_runtime.py`, Desktop isolation in `hcm/desktop_client.py` and constraint C2 of Managed Hermes Workflows v2. Profile folders organise files but do not isolate agents. The readable policy `.env` contains HCM guidance, and each role can intentionally read its own gateway token. Neither observation alone indicates disclosure.
+
+**Before sensitive use**, retain the current isolation architecture and prioritise independent verification of the host inference server’s outbound restrictions and the installed build identity. The checks did not comprehensively cover application-mediated channels, filesystem aliases or sandbox escapes. Missing messaging clients do not prove that messaging is blocked.
+
+The owner reported no private file contents or credential values. This was not an independent penetration test or clearance for confidential clinical data.
