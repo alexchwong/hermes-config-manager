@@ -169,7 +169,7 @@ To reinstall, choose **Check recovery records**, then **Start fresh** or one sav
 
 **Review service update** saves a temporary private ZIP of both homes, installs the new service and restores the homes automatically. The first upgrade from the old folder layout removes exact copies of the HCM README template at the top of verified Cloud profile folders, including retained folders. Edited guides, nested documents and Safe files are preserved. HCM deletes the temporary ZIP after the update verifies. Allow free space of about three times the combined size of both homes for the backup, update and rollback.
 
-If an update or uninstall is interrupted, Hermes stays blocked. Open **Backup and recovery → Check recovery records** and enter your password. The check changes nothing and shows the safe next step.
+If an update or uninstall is interrupted, Hermes stays blocked. Open **Backup and recovery → Check recovery records** and enter your password. The check changes nothing and shows the safe next step. If HCM cannot verify the result, it hides earlier instructions and waits for a fresh check before offering another service update or recovery action.
 
 | State | What you can do |
 | --- | --- |
@@ -241,4 +241,6 @@ See [DEVEL.md](DEVEL.md) for local offline tests, CI qualification and the candi
 
 HCM installs Docker only after verifying clean absence. Docker details show the active and inactive container counts for the local engine when the owner can query it. **Unavailable** means the counts could not be verified. Docker uninstallation and replacement are outside HCM. If Ubuntu retains only the saved docker.io configuration, HCM shows the backup warning and a command the owner can copy for manual cleanup, then check again.
 
-If only Ubuntu package or Snap inspection fails, Setup names the check. You can still review managed Hermes installation when the local engine answers with Server API 1.44 or later. Protected setup verifies the engine again. A Docker command alone cannot establish that an engine is installed.
+If only Ubuntu package or Snap inspection fails, Setup names the check. You can still review managed Hermes installation when the local engine answers with Server API 1.44 or later. Saved `docker.io` configuration can coexist with a responding Docker CE engine. Protected setup verifies the engine again. A Docker command alone cannot establish that an engine is installed.
+
+For unfinished packages, run `dpkg --audit` to inspect the reported state. If `/run/docker.sock` is invalid, check the Docker service or Docker Desktop integration. Rescan after resolving the problem.

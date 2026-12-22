@@ -141,7 +141,8 @@ class InventoryTest(unittest.TestCase):
         for listing, snap, allowed in [
             (None, None, True), (None, "", True), ("docker.io installed", None, True),
             ("docker.io installed\ndocker.io installed", None, False),
-            ("docker.io half-installed", None, False), ("docker.io config-files", None, False),
+            ("docker.io half-installed", None, False), ("docker.io config-files", None, True),
+            ("docker.io config-files\ndocker-ce installed", None, True),
             ("docker.io", None, False), (None, "invalid", False),
         ]:
             with (self.subTest(listing=listing, snap=snap),

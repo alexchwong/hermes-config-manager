@@ -756,6 +756,7 @@
   // Uninstall, reinstall and update recovery. Protected records come from the
   // running service, or from an owner-approved terminal check when it is absent.
   let recoveryRecords = null, archivePage = 0;
+  const needsRecoveryCheck = () => recoveryRecords?.state === "needs-check";
   const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString() : "Date unknown";
   const megabytes = bytes => Number.isFinite(bytes) ? (bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : "Size unknown";
 
@@ -1084,6 +1085,9 @@
   }
 
   async function execute(panel, { route, plan, setup, afterVerified, token: deletion }, typed) {
+    const changesLifecycle = route === "managed" &&
+      [undefined, "install", "reinstall", "resume-removal", "remove-managed", "update", "recover-update",
+        "repair-service", "recover-transaction", "uninstall-update", "recheck"].includes(plan.operation);
     const command = plan.windowsCommand;
     const backup = plan.operation === "restore" &&
       detailCache[managedStatusRoute]?.backups?.find(entry => entry.backup === plan.backup);
@@ -1091,6 +1095,8 @@
     try {
       panel.show({message: plan.approval ? "Checking the reviewed model connection…" :
         plan.diagnostics ? "Opening the terminal…" : "Starting…"});
+      // After dispatch even a lost reply can mean the protected records changed.
+      if (changesLifecycle) recoveryRecords = { state: "needs-check" };
       response = await api(route + "/apply", {
         code: plan.code,
         id: plan.id,
@@ -1102,13 +1108,9 @@
         if (response.status === "pending")
           panel.show(response);
       }
-      if (response.recovery) {
+      if (response.status === "verified" && response.recovery) {
         recoveryRecords = response.recovery;
         archivePage = 0;
-      } else if (route === "managed" && response.status === "verified" &&
-          [undefined, "install", "reinstall", "resume-removal", "remove-managed", "recover-update",
-            "repair-service", "recover-transaction", "uninstall-update"].includes(plan.operation)) {
-        recoveryRecords = null;
       }
     } catch (e) {
       result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
@@ -1147,6 +1149,7 @@
     try {
       await readInventory();
       await loadSection();
+      if (changesLifecycle && response.status === "verified" && !response.recovery) recoveryRecords = null;
       if (setup && !installationPending(detailCache[managedStatusRoute] || {})) await showSetup("model", false);
       if (providerPlan(plan) && response.status === "verified") {
         const observed = detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud");
@@ -1275,13 +1278,20 @@
     const failed = [];
     if (["unknown", "invalid"].includes(docker.snapState)) failed.push("Snap (snap list)");
     if (Object.values(docker.packageStates || {}).some(state => ["unknown", "invalid"].includes(state))) failed.push("Ubuntu packages (dpkg --audit)");
-    if (failed.length) {
-      const ready = docker.inspectionFailureOnly === true && docker.socketState === "valid" &&
-        docker.version && docker.compatibility === "Meets API baseline";
-      return [ready ? "ready" : "blocked", "Could not verify " + failed.join(" and ") +
-        ". Check the listed tools and scan again."];
+    const remedies = [];
+    for (const [name, state] of Object.entries(docker.packageStates || {})) {
+      if (["half-installed", "half-configured", "unpacked", "triggers-awaited", "triggers-pending"].includes(state))
+        remedies.push(name + " is " + state + ". Inspect unfinished packages with dpkg --audit.");
     }
-    if (docker.absence === "unverified" || docker.socketState === "invalid")
+    if (docker.socketState === "invalid")
+      remedies.push("The local socket /run/docker.sock is invalid. Check the Docker service or integration.");
+    if (failed.length || remedies.length) {
+      const ready = !remedies.length && docker.inspectionFailureOnly === true && docker.socketState === "valid" &&
+        docker.version && docker.compatibility === "Meets API baseline";
+      if (failed.length) remedies.unshift("Could not verify " + failed.join(" and ") + ". Check the listed tools.");
+      return [ready ? "ready" : "blocked", remedies.join(" ") + " Scan again."];
+    }
+    if (docker.absence === "unverified")
       return ["blocked", "Check Docker package, socket and integration status, then scan again."];
     if (docker.version && docker.compatibility === "Below API baseline")
       return ["blocked", "Docker Server API " + (docker.engineApi || "unknown") + " is below the minimum of 1.44. Check Docker before continuing."];
@@ -1433,6 +1443,7 @@
         actions(primary("Versions and updates", go(1, 2, "cloud"), "sliders"),
           hcmUpdateButton(),
           btn("Checks", go(3), "shield"),
+          needsRecoveryCheck() ? checkRecords(btn) :
           data.managedServiceInstalled && !data.managedRetained ? btn("Uninstall", reviewUninstall, "remove", "hc-btn hc-danger") :
             data.managedRetained ? btn("Backup and recovery", go(3, 1, "protected-recovery"), "shield") : "");
     }
@@ -2085,6 +2096,7 @@
         btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
   }
   function setupInstallation(evidence) {
+      if (needsRecoveryCheck()) return recoveryCheckPrompt();
       const wslDisplayMissing = data.wsl && data.desktopDisplay === "unavailable";
       const verified = !!evidence.reference && !!evidence.environments?.length;
       const docker = data.parts.docker;
@@ -3061,7 +3073,12 @@
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
+  function recoveryCheckPrompt() {
+    return heading("Check protected recovery records", "Check what changed before continuing. Ubuntu asks for your password.") +
+      actions(checkRecords());
+  }
   function protectedRecovery(evidence) {
+    if (needsRecoveryCheck()) return recoveryCheckPrompt();
     const reviewInterrupted = reviewBtn("Review interrupted maintenance", "managed",
       { operation: "recover-transaction" }, "shield");
     const restoreInterrupted = result?.operation === "restore" && result.status === "interrupted";
@@ -3169,7 +3186,7 @@
         right += heading("Protection stopped Hermes", "Both environments require review.") +
           info(["Launch", "Blocked"], ["Affected stores", "Local Safe, Cloud Library and the published copy"]) +
           msg("Review possible exposure and revoke affected credentials before restoring protection.", "note") +
-          actions(reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield"));
+          actions(needsRecoveryCheck() ? checkRecords() : reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield"));
       } else if (paused) {
         right += msg("A writer is paused. Review recovery before changing files in the affected store.", "note") +
           actions(reviewBtn("Review paused writer", "managed", { operation: "recover-writer",

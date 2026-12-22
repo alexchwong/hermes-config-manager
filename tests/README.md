@@ -42,7 +42,7 @@ Run long jobs through their selectors, **not** the underlying commands on a work
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
-| `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry. The actions suite includes browser_decisions.py for exact removal targets, terminal prompts, Docker readiness at both widths, Desktop comparisons and service recovery | Chromium/Playwright, free loopback port 1234 |
+| `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry. The actions suite includes browser_decisions.py for exact removal targets, terminal prompts, Docker readiness and package or socket remedies at both widths, Desktop comparisons, incident resolution and rechecking interrupted updates and removals | Chromium/Playwright, free loopback port 1234 |
 | `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
 | `installed-ubuntu` | `tests/run-installed-browser.sh --disposable <part>` for each part below, each on its own host | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
 | `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `recovery` adds `tests/windows_model_route.py --installed-wsl` | Windows Server with real Ubuntu WSL2 |

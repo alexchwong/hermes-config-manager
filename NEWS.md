@@ -1,5 +1,8 @@
 # Development
 
+- Recovery drops outdated instructions after changes and requests a fresh check when the outcome is uncertain.
+- Setup recognises compatible engines alongside saved docker.io configuration and identifies unfinished packages or an invalid socket.
+
 - Removal reviews list selected files, and SSH authorization shows the key fingerprint.
 - Setup identifies failed Docker checks and distinguishes a standalone command from an installed engine.
 - Desktop reviews warn about downgrades. Service updates wait for interrupted work to be resolved.

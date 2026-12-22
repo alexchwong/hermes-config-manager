@@ -348,7 +348,7 @@ def docker_evidence():
     query_failure_only = (
         socket_state == "valid" and snap in {"installed", "absent", "unknown"}
         and (listing is None or snap == "unknown")
-        and (listing is None or set(package_states.values()) <= {"absent", "not-installed", "installed"})
+        and (listing is None or set(package_states.values()) <= {"absent", "not-installed", "installed", "config-files"})
     )
     return {"packageStates": package_states, "snapState": snap, "inspectionFailureOnly": query_failure_only,
             "paths": paths, "socketState": socket_state}

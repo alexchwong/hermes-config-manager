@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import threading
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -271,15 +273,29 @@ def check_decisions():
             def docker(
                 *, api=None, package="absent", snap="absent", socket=None, cli=False, restricted=False, ce="absent"
             ):
-                packages = dict.fromkeys(discovery.DOCKER_PACKAGES, "absent")
-                packages.update({"docker.io": package, "docker-ce": ce})
-                paths = ["/usr/bin/docker"] if api or package == "installed" else []
-                evidence = dict(
-                    paths=["/usr/local/bin/docker"] if cli else paths,
-                    socketState=socket or ("valid" if api or restricted else "absent"),
-                    packageStates=packages,
-                    snapState=snap,
-                    inspectionFailureOnly=(package == "unknown" or snap == "unknown") and bool(api),
+                listing = None if package == "unknown" else "\n".join(
+                    f"{name} {value}" for name, value in (("docker.io", package), ("docker-ce", ce)) if value != "absent"
+                )
+                paths = {"/usr/bin/snap"}
+                if cli:
+                    paths.add("/usr/local/bin/docker")
+                elif api or restricted or package == "installed":
+                    paths.add("/usr/bin/docker")
+                socket = socket or ("valid" if api or restricted else "absent")
+
+                def inspect(path):
+                    if path == discovery.DOCKER_SOCKET:
+                        if socket == "absent":
+                            return None
+                        return SimpleNamespace(st_mode=stat.S_IFSOCK if socket == "valid" else stat.S_IFREG, st_uid=0)
+                    return True if str(path) in paths else None
+
+                with (
+                    patch.object(discovery, "path_state", side_effect=inspect),
+                    patch.object(discovery, "query", side_effect=[listing, None if snap == "unknown" else ""]),
+                ):
+                    evidence = discovery.docker_evidence()
+                evidence.update(
                     containerCounts={"active": 3, "inactive": 2} if api else None,
                     version="25.0" if api else None,
                     engineApi=api,
@@ -308,8 +324,15 @@ def check_decisions():
                         ("old-snap", docker(api="1.43", snap="unknown"), "snap list", None),
                         ("supported", docker(api="1.44"), "Meets API baseline", managed),
                         ("unknown", docker(package="config-files", snap="unknown"), "snap list", None),
-                        ("invalid", docker(api="1.44", socket="invalid"), "Check Docker package", None),
-                        ("unfinished", docker(api="1.44", package="half-installed"), "Check Docker package", None),
+                        ("invalid", docker(api="1.44", socket="invalid"), "/run/docker.sock", None),
+                        ("ce", docker(api="1.47", ce="installed", package="config-files"), "Meets API baseline", managed),
+                        ("ce-snap", docker(api="1.47", ce="installed", snap="unknown"), "snap list", managed),
+                        ("ce-both", docker(api="1.47", ce="installed", package="config-files", snap="unknown"),
+                         "snap list", managed),
+                        ("silent", docker(ce="installed", socket="valid", package="config-files", snap="unknown"),
+                         "snap list", None),
+                        ("unfinished", docker(package="half-configured"), "docker.io", None),
+                        ("unfinished", docker(api="1.44", package="half-installed"), "docker.io", None),
                         ("socket", docker(socket="valid"), "systemctl status docker", None),
                         ("other", docker(ce="config-files"), "docker-ce", None),
                         ("residue", docker(package="config-files"), "Purging can delete Docker", None),
@@ -329,6 +352,16 @@ def check_decisions():
                             assert panel.get_by_role("button", name=name, exact=True).count() == int(button == name), (
                                 case
                             )
+                        setup_text = panel.inner_text()
+                        assert ("purge docker.io" in setup_text) == (case == "residue")
+                        expect(p.get_by_role("button", name="Rescan", exact=True).first).to_be_visible()
+                        assert len(calls) == count
+                        if case.startswith("ce"):
+                            click(managed)
+                            review()
+                            click("Cancel")
+                            assert calls[count:] == [("managed/plan", None)]
+                            count = len(calls)
                         if case == "both":
                             assert "snap list" in panel.inner_text()
                             p.route(
@@ -344,6 +377,12 @@ def check_decisions():
                         detail = p.locator(".hc-detail").inner_text()
                         assert expected in detail, (case, detail)
                         assert ("purge docker.io" in detail) == (case == "residue")
+                        expect(p.locator(".hc-detail").get_by_role("button", name="Check again").first).to_be_visible()
+                        for text in (setup_text, detail):
+                            if case == "unfinished":
+                                assert extra["packageStates"]["docker.io"] in text and "dpkg --audit" in text
+                            if case == "invalid":
+                                assert "service" in text and "integration" in text
                         counts = p.locator(".hc-kv").filter(has_text="containers · local engine").locator("dd")
                         expect(counts).to_have_text(
                             ["3", "2"] if extra["containerCounts"] else ["Unavailable", "Unavailable"]
@@ -509,6 +548,106 @@ def check_decisions():
                         click("Cancel")
                     assert (("managed/plan", "update") in calls[count:]) == bool(offered)
 
+            def check_record_changes():
+                nonlocal record
+                detail = p.locator(".hc-detail")
+                actions = ("Back up both environments", "Restore a private backup", "Review removal")
+
+                def recovery():
+                    click("Checks")
+                    click("Recovery")
+                    select("Protected backup and recovery")
+
+                def versions_view():
+                    click("Agents")
+                    click("Manage")
+                    click("Versions and updates")
+                    return detail.get_by_role("button", name="Review service update", exact=True)
+
+                def confirm():
+                    p.get_by_role("button", name="Continue in terminal", exact=True).or_(
+                        p.get_by_role("button", name="Confirm", exact=True)
+                    ).first.click()
+
+                def inspect():
+                    click("Check recovery records")
+                    overview["managedUpdatePending"] = record["state"] == "update"
+                    confirm()
+                    expect(detail.get_by_role("heading", name="Backup and recovery")).to_be_visible()
+
+                for state, action, operation, result in [
+                    ("incident", "Review incident", "recheck", "verified"),
+                    ("installed", "Review service update", "update", "interrupted"),
+                    ("removing", "Continue uninstall", "resume-removal", "failed"),
+                ]:
+                    installed()
+                    overview["managedUpdatePending"] = state == "installed"
+                    record = dict(state=state, mode="backup", reference="c" * 64,
+                                  remaining=["previous item"], archives=[], snapshots=[])
+                    if state == "incident":
+                        status.pop("reference")
+                        status.update(incident="b" * 64, backups=[dict(backup="d" * 32, reference="e" * 64, created=123456)])
+                    if state == "removing":
+                        overview.update(managedServiceInstalled=False, managedInstallation="Missing",
+                                        managedRetained="removing", managedRemovalMode="backup")
+                        status.clear()
+                        status.update(environments=[])
+                    goto()
+                    if state != "removing":
+                        recovery()
+                    inspect()
+                    if state == "incident":
+                        click("View Checks")
+                    elif state == "installed":
+                        expect(versions_view()).to_be_visible()
+                    else:
+                        count = len(calls)
+                        click(action)
+                        review()
+                        click("Cancel")
+                        assert calls[count:] == [("managed/plan", operation)]
+                        expect(detail).to_contain_text("previous item")
+                    count = len(calls)
+                    click(action)
+                    review()
+                    if state == "incident":
+                        p.locator("[name=confirmation]").fill("REVIEWED")
+                        status.pop("incident")
+                        status["reference"] = "a" * 64
+                    elif state == "installed":
+                        overview["managedUpdatePending"] = True
+                        record.update(state="update", saved=False)
+                    else:
+                        record.update(remaining=["current item"])
+                    record["reference"] = "d" * 64
+
+                    def finish(route):
+                        calls.append(("managed/apply", None))
+                        route.fulfill(json=dict(status=result, message="Operation fixture finished."))
+
+                    p.route("**/api/managed/apply", finish, times=1)
+                    confirm()
+                    expect(p.get_by_text("Operation fixture finished.", exact=False).first).to_be_visible()
+                    recovery()
+                    text = detail.inner_text()
+                    assert all((label in text) == (state == "incident") for label in actions), text
+                    for stale in ("Protection incident", "previous item", "Continue uninstall",
+                                  "No interrupted uninstall or update was found."):
+                        assert stale not in text, text
+                    if state != "incident":
+                        expect(detail.get_by_role("button", name="Check recovery records")).to_be_visible()
+                    if state == "installed":
+                        # Even without the hint an uncertain result still requires a new check.
+                        overview["managedUpdatePending"] = False
+                        click("Rescan")
+                    assert bool(versions_view().count()) == (state == "incident")
+                    assert calls[count:] == [("managed/plan", operation), ("managed/apply", None)]
+                    if state != "incident":
+                        recovery()
+                        inspect()
+                        expect(detail).to_contain_text("current item" if state == "removing" else "Service update interrupted")
+                        assert calls[count + 2:] == [("managed/plan", "inspect-recovery"), ("managed/apply", None)]
+
             def check_legacy_uninstall():
                 nonlocal outcome
                 for outcome in ("verified", "failed", "incapable", "failed-refresh"):
@@ -545,6 +684,7 @@ def check_decisions():
                 check_desktop()
                 check_prompts()
                 check_updates()
+                check_record_changes()
                 check_legacy_uninstall()
                 assert not errors, errors
                 print("PASS review targets, setup, prompts, Desktop and service recovery")
