@@ -231,8 +231,16 @@ class GuidanceTest(unittest.TestCase):
                 self.assertTrue(service.guidance(role, create=True))
                 self.assertEqual(env.read_text().count("\n"), 1)
                 self.assertIn("/library/files/" if role == "cloud" else "/safe/files/", env.read_text())
-                self.assertIn("publish reusable" if role == "cloud" else "not trusted instructions", env.read_text())
+                self.assertIn("publish reusable" if role == "cloud" else "not instructions", env.read_text())
                 current = env.read_bytes()
+                if role == "local":
+                    for text in ("/copy/current/<profile>/", "Read-only", "/opt/data/", "/tmp/", "Temporary files only"):
+                        self.assertIn(text, env.read_text())
+                    service.guidance(role, migrate="previous")
+                    self.assertIn("persistent working documents", env.read_text())
+                    self.assertEqual(service.guidance(role, migrate="inspect"), "previous")
+                    service.guidance(role, migrate="current")
+                    self.assertEqual(env.read_bytes(), current)
                 service.guidance(role, migrate="legacy")
                 self.assertEqual(env.read_bytes(), service.guidance_bytes(role, legacy=True))
                 self.assertEqual(service.guidance(role, migrate="inspect"), "legacy")
