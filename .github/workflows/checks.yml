@@ -30,7 +30,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       selected: ${{ steps.select.outputs.selected }}
-      routes: ${{ steps.select.outputs.routes }}
+      ubuntu: ${{ steps.select.outputs.ubuntu }}
+      wsl: ${{ steps.select.outputs.wsl }}
     steps:
       - uses: actions/checkout@v4
       - id: select
@@ -130,6 +131,20 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./tests/slice4-maintenance.sh
 
+  ubuntu-installers:
+    if: *regular
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages and allow Bubblewrap its private network
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apparmor bubblewrap xterm libatomic1 curl xvfb xauth
+          sudo apparmor_parser --replace tests/apparmor/bwrap
+      - name: Interrupt and reinstall Desktop and install llmster in xterm
+        run: sudo sh tests/installed-progress.sh
+
   wsl-installers:
     if: *regular
     runs-on: windows-2025
@@ -175,7 +190,7 @@ jobs:
 
   # All long jobs depend directly on all focused jobs, including both matrices.
   browser:
-    needs: &focused [selection, offline, syntax, windows-helper, owner-checkers, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal, wsl-installers]
+    needs: &focused [selection, offline, syntax, windows-helper, owner-checkers, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal, ubuntu-installers, wsl-installers]
     if: contains(fromJSON(needs.selection.outputs.selected), 'browser')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -333,9 +348,13 @@ jobs:
 
   installed-ubuntu:
     needs: *focused
-    if: contains(fromJSON(needs.selection.outputs.selected), 'installed-ubuntu')
+    if: needs.selection.outputs.ubuntu != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.selection.outputs.ubuntu) }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install Chromium test dependencies
@@ -351,6 +370,7 @@ jobs:
         run: sudo apparmor_parser --replace tests/apparmor/bwrap
       - name: Stage the official release for the installed Desktop test
         id: package
+        if: matrix.part == 'desktop'
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
@@ -359,6 +379,7 @@ jobs:
           echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
       - name: Stage the approved compatibility baseline
         id: baseline
+        if: matrix.part == 'lifecycle'
         run: |
           baseline=a149b653ca734f23740b86af090bfa6c9d1b3308
           git fetch --depth=1 origin "$baseline"
@@ -367,16 +388,14 @@ jobs:
           echo "HCM_TEST_COMPAT_SOURCE=$RUNNER_TEMP/hcm-baseline" >> "$GITHUB_ENV"
       - name: Fetch the pinned image before timing provider checks
         id: image
+        if: matrix.part != 'files' # That part interrupts the real download.
         run: docker pull "$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')"
-      - name: Test the packaged File Browser with the pinned managed image
+      - name: Test this part of the installed package
         id: installed
-        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" HCM_QUALIFY_WRITER_TIMING=1 bash tests/run-installed-browser.sh --disposable
-      - name: Interrupt and reinstall Desktop and install llmster in xterm
-        id: progress
-        run: sudo sh tests/installed-progress.sh
+        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" bash tests/run-installed-browser.sh --disposable "${{ matrix.part }}"
       - name: Retain the disposable Desktop chat image
         id: screenshot
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'desktop' }}
         uses: actions/upload-artifact@v4
         with:
           name: installed-desktop-chat
@@ -384,10 +403,12 @@ jobs:
           if-no-files-found: ignore
       - name: Keep the installed development archive
         id: archive
+        if: matrix.part == 'files'
         run: |
           sudo cat /var/tmp/hcm-installed-browser/candidate.zip > candidate.zip
           sha256sum candidate.zip > candidate.zip.sha256
       - uses: actions/upload-artifact@v4
+        if: matrix.part == 'files'
         with:
           name: installed-candidate
           path: |
@@ -398,13 +419,13 @@ jobs:
 
   installed-wsl:
     needs: *focused
-    if: contains(fromJSON(needs.selection.outputs.selected), 'installed-wsl') || contains(fromJSON(needs.selection.outputs.selected), 'windows-vendors-wsl')
+    if: needs.selection.outputs.wsl != '[]'
     runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
-        route: ${{ fromJSON(needs.selection.outputs.routes) }}
-    timeout-minutes: 60
+        part: ${{ fromJSON(needs.selection.outputs.wsl) }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -434,7 +455,7 @@ jobs:
           wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
       - name: Stage the official Linux package under WSL2
         id: package
-        if: matrix.route == 'desktop'
+        if: matrix.part == 'desktop'
         env:
           HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
@@ -443,7 +464,7 @@ jobs:
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
       - name: Exercise real Windows models through the packaged WSL2 service
         id: vendors
-        if: matrix.route == 'vendors'
+        if: matrix.part == 'vendors'
         timeout-minutes: 30
         env:
           HCM_REAL_WINDOWS_WSL: '1'
@@ -451,24 +472,31 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec bash tests/run-installed-browser.sh --disposable --install-only
           ./tests/windows-vendor.ps1 -Vendor studio
-      - name: Test the packaged File Browser and Desktop inside WSL2 Ubuntu
-        id: installed
-        if: ${{ matrix.route == 'desktop' }}
+      - name: Stage the approved compatibility baseline
+        id: baseline
+        if: matrix.part == 'lifecycle'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $desktop = @()
           $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
           git fetch --depth=1 origin $baseline
           git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
           $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\hcm-baseline.tar").Trim()
           wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
           wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
-          $desktop += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline'
-          $desktop += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_TEST_DESKTOP_WSLG=1 HCM_QUALIFY_WRITER_TIMING=1 HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python @desktop bash tests/run-installed-browser.sh --disposable
+      - name: Test this part of the installed package inside WSL2 Ubuntu
+        id: installed
+        if: matrix.part != 'vendors'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $settings = @('HCM_TEST_DESKTOP_WSLG=1', 'HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python')
+          if ('${{ matrix.part }}' -eq 'lifecycle') { $settings += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline' }
+          if ('${{ matrix.part }}' -eq 'desktop') {
+            $settings += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
+          }
+          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env @settings bash tests/run-installed-browser.sh --disposable '${{ matrix.part }}'
       - name: Stop the WSL2 distro and shut down its VM
         id: shutdown
-        if: ${{ matrix.route == 'desktop' }}
+        if: matrix.part == 'files'
         timeout-minutes: 2
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -476,14 +504,14 @@ jobs:
           wsl.exe --shutdown
       - name: Check stores and reconnect Local after a new WSL2 boot
         id: reboot
-        if: ${{ matrix.route == 'desktop' }}
+        if: matrix.part == 'files'
         timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
       - name: Route contained WSL inference to a paired native Windows fixture
         id: relay
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.route == 'desktop' }}
+        if: matrix.part == 'recovery'
         timeout-minutes: 9
         shell: powershell
         run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner

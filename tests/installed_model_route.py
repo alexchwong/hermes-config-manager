@@ -21,8 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hcm import managed_guard, managed_runtime
 from hcm.managed_desktop import LOCAL_TEST_TIMEOUT
 from hcm.managed_service import (
-    CODE, MODEL_ROUTE, SERVICE, STATE, dispatch_target, installed_files, model_reference, owner_configuration, paused_writer_reference,
-    replace_private,
+    CODE, MODEL_ROUTE, SERVICE, STATE, discard_sockets, dispatch_target, home_roots, installed_files, model_reference,
+    owner_configuration, paused_writer_reference, replace_private,
 )
 from hcm.vendor_model import TOKEN_REFUSED_EXIT
 
@@ -564,7 +564,18 @@ def report_desktop_failure(role, error):
           file=sys.stderr, flush=True)
 
 
-def exercise(owner, identity, source, desktop=False, reboot=None):
+def wait_for_profiles(owner):
+    """A new service assigns the default profiles shortly after it starts."""
+    for _ in range(60):
+        with suppress(subprocess.SubprocessError):
+            if all("default" in role_status(owner, role)["assigned"] for role in managed_runtime.ROLES):
+                return
+        time.sleep(1)
+    raise AssertionError("The service did not assign both default profiles.")
+
+
+def exercise(owner, identity, source, part, reboot=None):
+    desktop = part == "--desktop"
     home = Path(owner.pw_dir)
     target = home / (".lmstudio/bin/llmster" if source == "llmster" else "lm-studio")
     if target.parent != home:
@@ -620,6 +631,8 @@ def exercise(owner, identity, source, desktop=False, reboot=None):
                 control = managed_guard.private_record(STATE / "model-route.json")
                 assert control["source"] == source and control["role"] == "local"
                 assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
+                if part == "--recovery":
+                    measure_installed_writer_pauses(owner, identity)
                 if desktop:
                     from managed_desktop_e2e import exercise as verify_desktop
                     try:
@@ -658,8 +671,6 @@ def exercise(owner, identity, source, desktop=False, reboot=None):
                     assert not managed_runtime.inspect("container", cloud)["State"]["Running"]
                     assert managed_runtime.inspect("container", identity)["State"]["Running"]
                     print("PASS confirmed switch Local → providerless Cloud → Local with only one running gateway", flush=True)
-                    if os.environ.get("HCM_QUALIFY_WRITER_TIMING") == "1":
-                        measure_installed_writer_pauses(owner, identity)
                     verify_read_only_copy(identity)
                     verify_local_defaults(owner, identity, received)
                     before = managed_runtime.inspect("container", identity)["State"]["StartedAt"]
@@ -689,7 +700,7 @@ def exercise(owner, identity, source, desktop=False, reboot=None):
                 subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
                                check=True, timeout=220)
             print(f"PASS installed service protected {source} generation and stopped on model drift", flush=True)
-            if source == "lmstudio":
+            if part == "--recovery":
                 settings.write_text("2048")
                 binding(owner, source, port, pid, target)
                 review_paused_writer(owner, identity)
@@ -701,24 +712,27 @@ def exercise(owner, identity, source, desktop=False, reboot=None):
 
 
 def main():
-    if (os.geteuid() != 0 or len(sys.argv) not in (3, 4) or sys.argv[1] != "--disposable"
-            or sys.argv[3:] not in ([], ["--desktop"], ["--prepare-reboot"], ["--after-reboot"])):
-        raise SystemExit("Use --disposable OWNER [--desktop] on the disposable installed-service test host.")
-    owner = pwd.getpwnam(sys.argv[2])
-    boundary = managed_guard.private_record(STATE / "boundary.json")
-    if sys.argv[3:] in (["--prepare-reboot"], ["--after-reboot"]):
-        for identity in boundary["roles"].values():
+    parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot")
+    if os.geteuid() != 0 or len(sys.argv) != 4 or sys.argv[1] != "--disposable" or sys.argv[3] not in parts:
+        raise SystemExit("Use --disposable OWNER with one of " + ", ".join(parts) + " on the disposable installed-service test host.")
+    owner, part = pwd.getpwnam(sys.argv[2]), sys.argv[3]
+    wait_for_profiles(owner)
+    roles = managed_guard.private_record(STATE / "boundary.json")["roles"]
+    if part.endswith("-reboot"):
+        for identity in roles.values():
             state = managed_runtime.inspect("container", identity)["State"]
             assert not state["Running"] and not state["Paused"]
-        return exercise(owner, boundary["roles"]["local"], "llmster", reboot=sys.argv[3])
-    desktop_error = None
-    for source in ("llmster", "lmstudio"):
-        desktop_error = exercise(owner, boundary["roles"]["local"], source,
-                                 desktop=len(sys.argv) == 4 and source == "llmster") or desktop_error
-    if len(sys.argv) == 4:
-        verify_cloud_provider_terminal(owner, boundary["roles"]["cloud"])
-        review_paused_cloud_writer(owner, boundary["roles"]["cloud"])
-        interrupt_paused_writer(owner, boundary["roles"]["cloud"])
+        return exercise(owner, roles["local"], "llmster", part, reboot=part)
+    desktop_error = exercise(owner, roles["local"], "lmstudio" if part == "--recovery" else "llmster", part)
+    if part == "--recovery":
+        # Starting Cloud first gives the provider terminal an initialized home.
+        review_paused_cloud_writer(owner, roles["cloud"])
+        verify_cloud_provider_terminal(owner, roles["cloud"])
+        interrupt_paused_writer(owner, roles["cloud"])
+    if part == "--check":
+        # Later tests compare whole homes. HCM drops these stale sockets before its own home operations.
+        runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])
+        discard_sockets(home_roots(runtime, managed_runtime.verify_daemon(owner.pw_uid)))
     assert not (STATE / "incident.json").exists()
     if desktop_error is not None:
         raise desktop_error

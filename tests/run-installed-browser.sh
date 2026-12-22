@@ -1,21 +1,30 @@
 #!/bin/sh
 # Use only on a fresh, disposable Ubuntu host or Ubuntu WSL2 distro.
+# Usage: --disposable PART. Every part installs its own service and needs a new host.
+#   files      stores, interruption, restart, drift, removal and reinstall
+#   lifecycle  upgrade from the older version, migrations, uninstall and restore
+#   desktop    models, Desktop clients, switching and Local settings
+#   recovery   writer pauses, LM Studio routing and lost or paused writers
 set -eu
 
 if [ "$(id -u)" != 0 ] || [ "${1:-}" != --disposable ]; then
     echo "Run as root with --disposable on a fresh Ubuntu system." >&2
     exit 2
 fi
-case ${2:-} in
-    ""|--install-only) after_reboot=false ;;
+part=${2:-}
+after_reboot=false
+baseline_source=
+case $part in
+    files|recovery|--install-only) ;;
+    lifecycle) baseline_source=${HCM_TEST_COMPAT_SOURCE:?The lifecycle part needs the older source} ;;
+    desktop) : "${HCM_TEST_OFFICIAL_DESKTOP:?The desktop part needs the official package}" ;;
     --after-reboot) after_reboot=true ;;
-    *) echo "Unknown test mode." >&2; exit 2 ;;
+    *) echo "Choose files, lifecycle, desktop, recovery, --install-only or --after-reboot." >&2; exit 2 ;;
 esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
 protected=/var/lib/hermes-config-manager
 fixture=/var/tmp/hcm-installed-browser
-baseline_source=${HCM_TEST_COMPAT_SOURCE:-}
 boot_id=/proc/sys/kernel/random/boot_id
 app_pid=
 stop_browser() {
@@ -98,7 +107,7 @@ else
         chmod 0755 "$fixture/baseline/hermes-config-manager"
         installer="$fixture/baseline"
     fi
-    if [ -z "$baseline_source" ] && [ -z "${2:-}" ]; then
+    if [ "$part" = files ]; then
         SUDO_UID=$(id -u "$owner") python3 tests/interrupt_install.py --disposable "$installer" "$state"
         # Use the packaged UI as the owner. Review only, never grant the browser root.
         (
@@ -130,28 +139,42 @@ if runuser -u "$owner" -- docker info >/dev/null 2>&1; then
     exit 1
 fi
 # A dedicated vendor job uses the same clean package installation and owner.
-if [ "${2:-}" = --install-only ]; then
+if [ "$part" = --install-only ]; then
     exit 0
 fi
 umask 077
+model_route() {
+    HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" \
+        python3 tests/installed_model_route.py --disposable "$owner" "$1"
+}
+
+if [ "$part" = desktop ] || [ "$part" = recovery ]; then
+    model_route "--$part"
+    exit 0
+fi
+
 start_browser
 if "$after_reboot"; then
     browser_test --verify "$fixture/created"
     echo "PASS protected service and both stores survived a new kernel boot"
     if [ -f "$fixture/reconnect" ]; then
-        python3 tests/installed_model_route.py --disposable "$owner" --after-reboot
+        model_route --after-reboot
     fi
     exit 0
 fi
 
-if [ -n "$baseline_source" ]; then
+if [ "$part" = lifecycle ]; then
     browser_test --compatibility older-service
     stop_browser
     "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" --baseline "$fixture/baseline"
     start_browser "$fixture/baseline/hermes-config-manager"
     browser_test --compatibility older-ui
     stop_browser
-    start_browser
+    python3 tests/installed_maintenance.py --disposable
+    # The upgraded and migrated runtime must still reach a model.
+    model_route --check
+    "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate"
+    exit 0
 fi
 
 browser_test --record "$fixture/created"
@@ -216,21 +239,6 @@ test -f "$protected/incident-$review.json"
 browser_test --verify "$fixture/created"
 echo "PASS service identity drift revoked both stores until reviewed recovery"
 
-python3 tests/installed_maintenance.py --disposable
-stop_browser
-"$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate"
-model_status=0
-HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop || model_status=$?
-# The lifecycle deleted both homes, including Cloud Imports. Safe documents must survive.
-created=$(cat "$fixture/created")
-safe=$(docker volume inspect --format '{{.Mountpoint}}' hcm-local-safe)
-cloud_home=$(docker volume inspect --format '{{.Mountpoint}}' hcm-cloud-home)
-test "$(cat "$safe/files/$created")" = "# Local Safe replacement"
-test ! -e "$cloud_home/imports/$created"
-echo "PASS uninstall removed Cloud Imports with its home and kept the Local Safe file"
-start_browser
-browser_test --record "$fixture/created"
-
 # Simulate interruption after stopping the service, before the journal is written.
 systemctl stop "$unit"
 test ! -e "$protected/retained.json"
@@ -258,8 +266,7 @@ systemctl stop "$unit"
 printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3 -I '$candidate' reinstall '$owner_state'" /dev/null
 browser_test --verify "$fixture/created"
 echo "PASS interrupted managed removal and reinstall preserved the original stored bytes and backups"
-if [ "${HCM_TEST_DESKTOP_WSLG:-}" = 1 ] && [ "$model_status" = 0 ]; then
-    python3 tests/installed_model_route.py --disposable "$owner" --prepare-reboot
+if [ "${HCM_TEST_DESKTOP_WSLG:-}" = 1 ]; then
+    model_route --prepare-reboot
     touch "$fixture/reconnect"
 fi
-exit "$model_status"

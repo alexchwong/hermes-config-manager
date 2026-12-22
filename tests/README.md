@@ -10,7 +10,7 @@ A `devel` push or PR targeting `devel` or `main` runs focused CI. No long tests 
 Long-Tests: installed-ubuntu, installed-wsl
 ```
 
-Use only the exact names below. An empty list, unknown name or multiple selector lines fails selection. PR text never selects jobs. Once the workflow is on the default branch, use **Actions → CI → Run workflow**, select `devel` and tick the requested groups instead. A dispatch ignores the commit trailer. Do not use both triggers. Diagnostic branches (`diag/*`) are excluded.
+Use only the exact names below. `installed-ubuntu` and `installed-wsl` each run four parts in parallel. Add a part to run it alone, for example `installed-wsl/lifecycle`. An empty list, unknown name or multiple selector lines fails selection. PR text never selects jobs. Once the workflow is on the default branch, use **Actions → CI → Run workflow**, select `devel` and tick the requested groups instead. A dispatch runs whole groups only and ignores the commit trailer. Do not use both triggers. Diagnostic branches (`diag/*`) are excluded.
 
 Every long job needs selection and **all** focused jobs to pass on that run. A newer run on the same ref cancels the superseded run. Failed long jobs retain status-only diagnostics as `diagnostics-*` artifacts. Inspect the first failed step and evidence before requesting a rerun. Do not repeat unaffected long tests.
 
@@ -27,7 +27,8 @@ Every long job needs selection and **all** focused jobs to pass on that run. A n
 | `ubuntu-popup` | `./tests/run-ubuntu-popup.sh` — actual xterm password prompt and Docker package install | Disposable Docker container, Xvfb |
 | `ssh-activation` | `./tests/ssh-ubuntu.sh` — OpenSSH installation, configuration and listeners | Disposable hosted Ubuntu only; replaces SSH |
 | `legacy-gateway-removal` | `./tests/slice4-maintenance.sh` — approved selective removal through the packaged GUI | Disposable hosted Ubuntu only; provisions an account and unit |
-| `wsl-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Short by owner decision although it boots WSL2 and downloads about 1 GB | Windows Server with real Ubuntu WSL2, clean disk |
+| `ubuntu-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Short by owner decision although it downloads about 1 GB | Disposable hosted Ubuntu only |
+| `wsl-installers` | The same installer test in WSL2. Short by owner decision although it also boots WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
 
 ## Long — explicitly selected hosted qualification only
 
@@ -38,12 +39,23 @@ Use the selectors, **not** the underlying commands on a workstation. The [CI wor
 | `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry | Chromium/Playwright, free loopback port 1234 |
 | `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
 | `desktop` | `tests/pinned_cloud_policy.py`, `tests/official_desktop_inputs.py --verify-linux`, `tests/pinned_gateway_probe.py` and `tests/official_desktop_linux.sh` — Cloud policy and real gateway/client interoperability | Ubuntu, Docker, Xvfb and Bubblewrap |
-| `installed-ubuntu` | `tests/run-installed-browser.sh --disposable` and `tests/installed-progress.sh` — packaged UI, stores, maintenance, lifecycle, mixed versions, rollback, model routing, writer timing and installer interruption | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
-| `installed-wsl` (`installed-wsl` / desktop) | Same installed harness under WSLg, then `--after-reboot` and `tests/windows_model_route.py --installed-wsl`. Installers run separately in `wsl-installers` | Windows Server with real Ubuntu WSL2 |
+| `installed-ubuntu` | `tests/run-installed-browser.sh --disposable <part>` for each part below, each on its own host | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
+| `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `recovery` adds `tests/windows_model_route.py --installed-wsl` | Windows Server with real Ubuntu WSL2 |
 | `linux-llmster` | `bash tests/qualify-real-llmster.sh` — actual HCM installer and CPU generation | Ubuntu |
 | `linux-studio` | `tests/qualify_real_studio.py --headless` with pinned vendor enabled — Studio, headless transition, authentication and installed routing | Ubuntu, Docker and Xvfb |
 | `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
 | `windows-vendors-wsl` (`installed-wsl` / vendors) | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
+
+### Installed parts
+
+Every part installs its own service. Only `lifecycle` starts from the older version, so tests that depend on earlier upgrades and migrations belong there.
+
+| Part | Coverage |
+| --- | --- |
+| `files` | Interrupted setup, packaged File Browser, restart, interrupted policy, service drift, managed removal and reinstall |
+| `lifecycle` | Mixed versions, update and rollback, storage and image migration, one model check after them, then uninstall, restore and update recovery |
+| `desktop` | Rejected token, Desktop clients, Kanban, Local and Cloud switching, publication, Local settings, restart, provider drift and reconnect |
+| `recovery` | Writer pause timing, LM Studio routing, paused Local and Cloud writers, Cloud provider terminal and service loss |
 
 ## Additional manual probes
 
