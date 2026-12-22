@@ -34,6 +34,25 @@ class LocalSessionTest(unittest.TestCase):
     def auth(self, **extra):
         return {"X-HCM-Token": self.server.token, **extra}
 
+    def test_desktop_reset_requires_confirmation_and_closed_role(self):
+        from hcm.desktop_client import desktop_lock, preference_path
+        state = self.server.workspace.state
+        local, cloud = (preference_path(state, role) for role in ("local", "cloud"))
+        for path in (local, cloud):
+            path.write_text("{}")
+        route = "/api/managed/desktop/reset"
+        body = {"environment": "local", "confirm": True}
+        self.assertEqual(self.request(route, "POST", body)[0], 403)
+        for invalid in ({"environment": "local"}, dict(body, confirm=1), dict(body, environment="../cloud")):
+            self.assertEqual(self.request(route, "POST", invalid, **self.auth())[0], 409)
+        with desktop_lock(state, "local"):
+            self.assertEqual(self.request(route, "POST", body, **self.auth())[0], 409)
+        self.assertTrue(local.exists())
+        with desktop_lock(state, "cloud"):
+            self.assertEqual(self.request(route, "POST", body, **self.auth())[0], 200)
+        self.assertFalse(local.exists())
+        self.assertTrue(cloud.exists())
+
     def test_rejects_cross_origin_wrong_host_and_missing_token(self):
         self.assertEqual(self.request("/api/overview")[0], 403)
         self.assertEqual(self.request("/api/overview", **self.auth(Host="other.test"))[0], 403)

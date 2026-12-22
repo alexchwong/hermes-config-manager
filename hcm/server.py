@@ -392,6 +392,17 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.vendor_job = (worker, pending)
                     worker.start()
                     self.reply(202, {"status": "pending"})
+            elif self.path == "/api/managed/desktop/reset":
+                from hcm.desktop_client import reset_preferences
+                role = request.get("environment")
+                if (role not in ("cloud", "local") or set(request) != {"environment", "confirm"}
+                        or request["confirm"] is not True):
+                    raise ValueError("Choose Local or Cloud and confirm Reset Desktop settings in Components.")
+                current = self.server.desktop_processes.get(role)
+                if current is not None and current.poll() is None:
+                    raise ValueError("Close this environment's Desktop window before resetting its settings.")
+                reset_preferences(self.server.workspace.state, role)
+                self.reply(200, {"status": "reset"})
             elif self.path == "/api/managed/desktop":
                 role = request.get("environment")
                 refs = {"actionReference", "switchReference"}

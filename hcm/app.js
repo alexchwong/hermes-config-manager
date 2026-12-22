@@ -1314,6 +1314,17 @@
     const p = data.parts[id],
       [name, i, t, sub] = catalog[id],
       installed = p.status === "Installed";
+    if (id === "desktop" && (mode === "reset-local" || mode === "reset-cloud")) {
+      const environment = mode.slice(6);
+      const name = environment === "local" ? "Local" : "Cloud";
+      return formHead(`Reset ${name} Desktop settings?`,
+        `Close ${name} Desktop first. This clears its appearance, layout and other saved UI preferences. Chats, agent profiles, files and the other environment are unchanged.`) +
+        actions(btn("Reset settings", async () => {
+          await api("managed/desktop/reset", { environment, confirm: true });
+          show("");
+          toast(`${name} Desktop settings reset`);
+        }, "remove", "hc-btn hc-danger"), btn("Cancel", () => show("")));
+    }
     if (id === "desktop" && mode === "desktop-package") {
       return back("Desktop", () => show()) + formHead("Official Hermes Agent Desktop",
         "Download the verified Linux package or use a matching local copy.") +
@@ -1336,7 +1347,9 @@
         p.officialRelease = await api("versions/check", { app: "desktop-linux" });
         render();
       }, "scan") + btn(data.desktopVersion ? "Review Desktop repair or update" : "Review Desktop installation",
-        () => show("desktop-package"), "shield");
+        () => show("desktop-package"), "shield") +
+        btn("Reset Local Desktop settings", () => show("reset-local"), "sliders") +
+        btn("Reset Cloud Desktop settings", () => show("reset-cloud"), "sliders");
     else if (id === "windesktop") {
       showManage = false;
       main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Check official Windows release", async () => {
@@ -1696,6 +1709,32 @@
   let desktopProblem = null;
   let switchReview = null;
   let stopReview = null;
+  let checkingDesktop = false;
+
+  async function checkDesktopClosure() {
+    const evidence = detailCache[managedStatusRoute];
+    const current = () => tab === 1 && !document.hidden && !opened && !busy && !review &&
+      !switchReview && !stopReview && !desktopLaunches.size && detailCache[managedStatusRoute] === evidence &&
+      view.querySelector(".hc-role-cards");
+    if (checkingDesktop || !current()) return;
+    const role = evidence?.environments?.find(row => row.desktopConnected)?.environment;
+    if (!role) return;
+    checkingDesktop = true;
+    try {
+      const session = await api("managed/desktop/" + role).catch(() => null);
+      if (!current() || !["closed", "failed"].includes(session?.status)) return;
+      const fresh = await api(managedStatusRoute).catch(() => null);
+      if (current() && fresh?.environments?.some(row => row.environment === role && row.desktopConnected === false)) {
+        detailCache[managedStatusRoute] = fresh;
+        render();
+      }
+    } finally {
+      checkingDesktop = false;
+    }
+  }
+  setInterval(checkDesktopClosure, 3000);
+  window.addEventListener("focus", checkDesktopClosure);
+  document.addEventListener("visibilitychange", checkDesktopClosure);
 
   async function reviewSource(record = {}) {
     delete detailCache.models;
@@ -2005,7 +2044,8 @@
       const ready = !evidence.incident && !!record.actionReference && !record.reconnectRequired;
       const reconnect = local && record.reconnectRequired && !active && !!evidence.modelReference;
       const starting = desktopLaunches.has(role);
-      const disconnected = desktopProblem?.role === role && record.running && !record.desktopConnected;
+      const reopen = record.running && !record.desktopConnected && (record.gatewayReady || desktopProblem?.role === role);
+      const disconnected = reopen && desktopProblem?.role === role;
       const providerInput = { operation: "cloud-provider", environment: "cloud", reference: record.providerReference };
       const providerRepair = record.providerReference && ["blocked", "invalid"].includes(record.providerState);
       const recover = record.paused && record.pausedWriterReference;
@@ -2027,7 +2067,7 @@
       const label = update ? "Review service update" : load ? "Load saved model" : start ? "Start source" : approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
         sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
         record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? (record.modelSource === "llmster" ? "Reconnect model" : "Reconnect Local Hermes") : record.desktopConnected ? "Show session" :
-          disconnected ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
+          reopen ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
       const state = update ? "Service update required" : load ? "No model loaded" : start ? "Source stopped" : approve || stopCloud ? "Approval required" : evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
         reconnect ? "Reconnect required" : record.desktopConnected ? "Already open" : disconnected ? "Disconnected" : record.launchFailure ? "Launch blocked" : record.providerState === "blocked" ? "Provider blocked" :
         record.providerState === "invalid" ? "Settings unreadable" :
@@ -2042,7 +2082,7 @@
           render();
         }, "scan", "hc-link") : "";
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
-      const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !disconnected && ready &&
+      const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !reopen && ready &&
         record.providerState === "absent" && record.providerReference && record.onlineProviderSetup;
       const activate = setupLaunch ? () => configureAndLaunch(record) : update ? () => preview("Review service update", "managed",
         {operation: "update", reference: evidence.reference}, backToLaunch) : load ? () => loadSavedModel(source) : start ?

@@ -69,6 +69,7 @@ record.write_text(json.dumps(dict(status="verified", message="Approved")))
 
 def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False, recovery=None):
     events, errors = [], []
+    role = "cloud" if recovery == "cloud-desktop" else "local"
     if recovery:
         (folder/"loaded").touch()
     if approved or recovery:
@@ -92,15 +93,18 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
                              actionReference="f"*64, launchReason="",
                              launchAttempt=str(events.count("launch")),
                              launchFailure="Model inventory unavailable. Check again." if events[-1:] == ["failed"] else "",
-                             running="connected" in events,
-                             desktopConnected="connected" in events)
+                             running=role == "local" and "connected" in events,
+                             gatewayReady=role == "local" and "connected" in events,
+                             desktopConnected=role == "local" and events[-1:] == ["connected"])
             if recovery == "reconnect":
                 local.update(reconnectRequired=True, launchFailure="The model server restarted. Reconnect the model.")
             if recovery == "pending":
                 local.update(restartReuse="pending", running=True)
-            return route.fulfill(json=dict(reference="c"*64, modelReference="d"*64,
-                                           environments=[local, dict(environment="cloud", profiles=[], stopReference="e"*64,
-                                                                     running=cloud and "stop" not in events)]))
+            remote = dict(environment="cloud", profiles=[], stopReference="e"*64, running=cloud and "stop" not in events)
+            if role == "cloud":
+                remote.update(actionReference="f"*64, running="connected" in events, gatewayReady="connected" in events,
+                              desktopConnected=events[-1:] == ["connected"])
+            return route.fulfill(json=dict(reference="c"*64, modelReference="d"*64, environments=[local, remote]))
         if path == "managed/desktop/stop":
             assert request.post_data_json == {"environment": "cloud", "reference": "e"*64}
             assert cloud and (folder/"loaded").exists() and not events
@@ -108,14 +112,17 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
             return route.fulfill(json={"status": "stopped"})
         if path == "managed/desktop":
             assert (state/"approved").exists()
-            assert request.post_data_json == {"environment": "local", "actionReference": "f"*64}
+            assert request.post_data_json == {"environment": role, "actionReference": "f"*64}
             events.append("launch")
             return route.fulfill(json={"status": "launching"})
-        if path == "managed/desktop/local":
+        if path == "managed/desktop/" + role:
+            if events[-1:] == ["closed"]:
+                return route.fulfill(json={"status": "closed"})
             if approved and events == ["launch"]:
                 events.append("failed")
                 return route.fulfill(json={"status": "failed"})
-            events.append("connected")
+            if events[-1:] == ["launch"]:
+                events.append("connected")
             return route.fulfill(json={"status": "connected"})
         if path == "managed/apply":
             assert request.post_data_json["confirmation"] == "local-only"
@@ -127,7 +134,7 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
 
     page.route("**/api/**", route_api)
     button = lambda name: page.get_by_role("button", name=name, exact=True)
-    card = page.locator(".hc-role-local")
+    card = page.locator(".hc-role-" + role)
     try:
         page.goto("http://" + srv.authority + "/#" + srv.token)
         button("Agents").click()
@@ -146,10 +153,20 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
                     expect(button("Review service update")).to_have_count(int(recovery == "different"))
                     if recovery == "incompatible":
                         expect(card).to_contain_text("newer or incompatible")
-                    launch = "Launch Local Hermes"
+                    launch = "Launch Cloud Hermes" if role == "cloud" else "Launch Local Hermes"
                 card.get_by_role("button", name=launch, exact=True).click()
                 expect(card).to_contain_text("Already open")
                 assert events == ["launch", "connected"]
+                if recovery in ("pending", "cloud-desktop"):
+                    events.append("closed")
+                    if role == "cloud":
+                        page.evaluate("window.dispatchEvent(new Event('focus'))")
+                    reopen = card.get_by_role("button", name="Reopen Desktop", exact=True)
+                    expect(reopen).to_be_enabled(timeout=2000 if role == "cloud" else 6000)
+                    expect(card).to_contain_text("Running")
+                    reopen.click()
+                    expect(card).to_contain_text("Already open")
+                    assert events == ["launch", "connected", "closed", "launch", "connected"]
             assert not errors, errors
             print("PASS recovery", recovery, events)
             return
@@ -240,7 +257,7 @@ with TemporaryDirectory() as directory, sync_playwright() as pw:
                 Thread(target=srv.serve_forever, daemon=True).start()
                 browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
                 try:
-                    for recovery in ("incompatible", "different", "pending", "reconnect"):
+                    for recovery in ("incompatible", "different", "pending", "cloud-desktop", "reconnect"):
                         page = browser.new_page(viewport={"width": 390, "height": 844})
                         exercise(srv, state, folder, page, recovery=recovery)
                         page.close()

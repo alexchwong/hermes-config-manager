@@ -173,6 +173,93 @@ def desktop_lock(state, role):
             yield True
 
 
+# Desktop 1.0.8's shared UI store also accepts arbitrary keys. Keep the
+# reviewed UI keys, not connection groups, link approvals or browser storage.
+UI_KEYS = {"hermes.desktop." + key for key in """
+    backdrop.v1 chat-text-scale.v1 edgeHoverReveal.v1 interfaceMode.v1 portalAccent.v1
+    portalArtwork.v1 portalDensity.v1 portalReadingWidth.v1 portalSidebarStyle.v1 textDirection
+    translucency.v2 user-bubble-transparency.v1 agentShell.v1 agentsGroupedByWorkspace
+    profileColors profileOrder profileRailVisible sessionListDensity sessionOrder sessionOrder.manual
+    showAllProfiles sidebarAgentsGrouped.allProfiles sidebarCardRows sidebarGrouping
+    sidebarGrouping.allProfiles sidebarHideMessaging sidebarRowMeta sidebarShowAllSessions
+    sidebarShowArchived sidebarSortKey statusbarHidden.v2 statusbarOrder.v1 statusbarVisible.v2
+    hideThreadTimeline reasoning.collapsedByDefault toolView.hideCodeDiffs toolView.technical
+    capabilities.catalogCardView composerAutopredict.v1 composerPopout.enabled composerPopout.gesturesEnabled
+    files.showIgnored keybinds layoutPresets.v2 panesFlipped tabStripDefault titlebarAppActions
+    guidance.v1 tips.last.v1 tips.next.v1 tips.retired.v1 tips.rotation.v1 tips.shownAt.v1 tours.v1
+    autoSpeakReplies completionSoundVariantId completionSoundVolume hapticsMuted videoPlaybackSpeed
+    collapsed-providers favorite-models known-models model-presets visible-models
+""".split()} | {
+    "hermes-desktop-theme-v2", "hermes-desktop-mode-v1", "hermes-desktop-profile-themes-v1",
+    "hermes-desktop-profile-modes-v1", "hermes-desktop-user-themes-v1", "hermes-onboarding-skipped-v1",
+}
+UI_STORE = "hermes-home/ui-preferences.json"
+PREFERENCE_FILES = (UI_STORE, "native-theme.json", "window-state.json", "zoom-state.json")
+
+
+def preference_path(state, role):
+    if role not in ("local", "cloud"):
+        raise ValueError("Choose Local or Cloud in Desktop settings.")
+    root = state / "desktop-data"
+    private_directory(root)
+    private_directory(root / role)
+    return root / role / "preferences.json"
+
+
+def reset_preferences(state, role):
+    path = preference_path(state, role)
+    with desktop_lock(state, role) as acquired:
+        if not acquired:
+            raise ValueError("Close this environment's Desktop window before resetting its settings.")
+        path.unlink(missing_ok=True)
+
+
+def read_preferences(path):
+    # The client can replace even the hermes-home directory with a link.
+    try:
+        if path.parent.resolve(strict=True) == path.parent:
+            value = json.loads(private_text(path, 8 * 1024**2))
+            if isinstance(value, dict):
+                return value
+    except (OSError, ValueError, RecursionError, RuntimeError):
+        pass  # A damaged preference must not block a clean launch.
+    return {}
+
+
+def filtered_preferences(name, data):
+    if not isinstance(data, dict):
+        return {}
+    if name == UI_STORE and isinstance(data.get("values"), dict):
+        values = {k: v for k, v in data["values"].items()
+                  if k in UI_KEYS and isinstance(v, str) and len(v) <= 262144}
+        return {"version": 1, "generation": secrets.token_hex(16), "revision": 1, "values": values}
+    if name == "native-theme.json" and data.get("themeSource") in ("light", "dark", "system"):
+        return {"themeSource": data["themeSource"]}
+    if name == "zoom-state.json" and type(data.get("zoomLevel")) in (int, float) and -20 <= data["zoomLevel"] <= 20:
+        return {"zoomLevel": data["zoomLevel"]}
+    if name == "window-state.json":
+        return {k: v for k, v in data.items() if type(v) in (int, bool) and k in
+                ("width", "height", "x", "y", "isMaximized", "boundsCapturedFullScreen")}
+    return {}
+
+
+@contextmanager
+def desktop_preferences(state, role, user_data):
+    # Called under desktop_lock. Only freshly written copies enter the sandbox;
+    # the persistent directory is never mounted. Read back after bwrap exits.
+    path = preference_path(state, role)
+    saved = read_preferences(path)
+    for name in PREFERENCE_FILES:
+        if data := filtered_preferences(name, saved.get(name)):
+            private_directory((user_data / name).parent)
+            write_record(user_data / name, data)
+    yield
+    updated = {name: data for name in PREFERENCE_FILES
+               if (data := filtered_preferences(name, read_preferences(user_data / name)))}
+    if updated:
+        write_record(path, updated)
+
+
 def desktop_removal_target(state):
     directory = state / "desktop-packages"
     try:
@@ -452,7 +539,8 @@ def launch_confined(state, role, bundle, directory, action=None, *, environment=
         "import sys; sys.path.insert(0, '/hcm-launch'); from hcm.desktop_client import relay; "
         "raise SystemExit(relay(sys.argv[1], '/client/AppRun'))", role,
     ]
-    with connection, subprocess.Popen(command, env=env) as child:
+    with (connection, desktop_preferences(state, role, session / role),
+          subprocess.Popen(command, env=env) as child):
         connection.settimeout(None)
 
         def wait_for_revocation():
