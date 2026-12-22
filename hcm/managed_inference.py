@@ -333,10 +333,16 @@ class Channel(ThreadingMixIn, UnixStreamServer):
             self.model_headers["Authorization"] = "Bearer " + secret
         self.slots = threading.BoundedSemaphore(4)
         self.connections = threading.BoundedSemaphore(16)
+        self.generations = 0
+        self.generations_lock = threading.Lock()
         self.path = path
         super().__init__(str(path), ModelHandler)
         self.identity = path.lstat().st_ino
         path.chmod(0o666)
+
+    def record_generation(self):
+        with self.generations_lock:
+            self.generations += 1
 
     def verify_request(self, request, address):
         pid, uid, _ = struct.unpack("3i", request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))

@@ -20,6 +20,20 @@ SOCKET = Path("/run/hermes-config-manager/desktop.sock")
 PORT = GATEWAY_PORT
 INSIDE = "/tmp/hcm-desktop.sock"
 LOCAL_TEST_TIMEOUT = 180
+# Fixed text only. The service sends a code, so no model output or engine detail leaves it.
+LOCAL_TEST_FAILURES = {
+    "timeout": f"The model did not finish within {LOCAL_TEST_TIMEOUT} seconds. Load a smaller or faster model, or reduce its context, then test again.",
+    "agent": "The Local default agent stopped with an error. Check its model settings in Inference and the environment in Checks, then test again.",
+    "empty": "The Local default agent finished without a reply. Try a different model or adjust its settings in Inference, then test again.",
+    "model": "No completed model reply passed through the approved connection. Check the loaded model in Inference and reconnect it in Agents, then test again.",
+}
+
+
+class LocalTestFailed(PermissionError):
+    def __init__(self, code):
+        super().__init__(LOCAL_TEST_FAILURES[code])
+        self.code = code
+
 
 # The protected service starts this inside the exact reviewed container.
 RELAY = '''
@@ -276,7 +290,11 @@ class Handler(BaseRequestHandler):
                 reply(self.request, {"status": status})
                 return
             if request["operation"] == "test-local" and role == "local" and token_matches(request["key"], self.server.key):
-                self.server.test_local(request.get("actionReference"))
+                try:
+                    self.server.test_local(request.get("actionReference"))
+                except LocalTestFailed as error:
+                    reply(self.request, {"error": str(error), "failure": error.code})
+                    return
                 reply(self.request, {"status": "verified"})
                 return
             if request["operation"] == "status" and token_matches(request["key"], self.server.key):

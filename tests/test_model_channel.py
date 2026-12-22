@@ -139,6 +139,30 @@ class ModelHTTPTest(unittest.TestCase):
         self.assertIn("forwarding refusal 503 (started=True): OSError", self.log.getvalue())
 
 
+    def test_records_only_completed_generations(self):
+        event = lambda delta, finish=None: b"data: " + json.dumps(
+            {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}).encode() + b"\n\n"
+        done = b"data: [DONE]\n\n"
+        text, stop = event({"content": "Sure"}), event({}, "stop")
+        whole = lambda content: json.dumps({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}).encode()
+        stream, plain = "text/event-stream", "application/json"
+        cases = ((stream, [text, stop, done], 1), (stream, [text + done], 1),
+                 (stream, [(text + stop + done)[i:i + 7] for i in range(0, len(text + stop + done), 7)], 1),
+                 (stream, [event({"role": "assistant", "content": ""}), stop, done], 0), (stream, [text], 0),
+                 (stream, [b"data: not json\n\n", done], 0), (stream, [b'data: {"choices": [null]}\n\n', done], 0),
+                 (plain, [whole("Sure")[:9], whole("Sure")[9:]], 1), (plain, [whole("")], 0), (plain, [b"[]"], 0))
+        response = (self.server.model_channel.return_value.__enter__.return_value
+                    .getresponse.return_value.__enter__.return_value)
+        response.status = 200
+        for mime, blocks, expected in cases:
+            with self.subTest(blocks=blocks):
+                self.server.record_generation = MagicMock()
+                response.headers.get_content_type.return_value = mime
+                response.read1.side_effect = [*blocks, b""]
+                self.assertEqual(self.post(), (200, b"".join(blocks)))
+                self.assertEqual(self.server.record_generation.call_count, expected)
+
+
 class VerifiedLoopbackTest(unittest.TestCase):
     def test_checks_the_owner_of_the_connected_socket_before_request_bytes(self):
         import os

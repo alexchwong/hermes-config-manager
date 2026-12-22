@@ -22,7 +22,7 @@ import time
 from urllib.parse import urlsplit
 
 from hcm.confinement import private_text
-from hcm.managed_desktop import LOCAL_TEST_TIMEOUT, SOCKET, line, reply, transfer
+from hcm.managed_desktop import LOCAL_TEST_FAILURES, LOCAL_TEST_TIMEOUT, SOCKET, LocalTestFailed, line, reply, transfer
 from hcm.managed_files import owner_token, peer
 from hcm.privilege import progress, transfer_progress, write_record
 from hcm.services import managed_desktop_environment
@@ -227,6 +227,8 @@ def open_gateway(role, operation, key, *, confined=False, action=None):
         reply(connection, request)
         result = line(connection)
         if "error" in result:
+            if operation == "test-local" and result.get("failure") in LOCAL_TEST_FAILURES:
+                raise LocalTestFailed(result["failure"])
             raise PermissionError("The selected contained Desktop gateway is unavailable. Verify the selected environment and gateway in Agents before relaunching Desktop.")
         return connection, result
     except BaseException:

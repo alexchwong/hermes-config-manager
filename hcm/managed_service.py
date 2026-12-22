@@ -2362,6 +2362,7 @@ class RunningModel:
         self.attempts = {}
         self.approval = None
         self.target = None
+        self.channel = None
         self.desktop = None
         self.gateway_token = None
         self.cloud_fingerprint = None
@@ -2376,6 +2377,7 @@ class RunningModel:
             self.gateway_token = None
             self.approval = None
             self.target = None
+            self.channel = None
             self.role = None
             self.cloud_fingerprint = None
 
@@ -2570,6 +2572,7 @@ class RunningModel:
             raise PermissionError("The approved environment requires a private PID namespace. Restore the approved Docker isolation configuration before starting Hermes.")
         channel = self.work.enter_context(managed_inference.Channel(channel_path, self.target, model,
                                                                   record["secret"], owner_namespace))
+        self.channel = channel
         worker = threading.Thread(target=channel.serve_forever, daemon=True)
         worker.start()
         self.work.callback(worker.join)
@@ -2716,12 +2719,21 @@ class RunningModel:
                 model = record["evidence"]["model"]
                 profiles = self.guard.runtime.profiles(managed_runtime.verify_daemon(self.guard.runtime.owner), "local")
                 local_generation_probe(self.guard.runtime, profiles, model, record.get("generation", {}))
-                result = managed_runtime.run_engine("exec", self.approval[0], managed_runtime.GATEWAY,
-                                                    "chat", "--oneshot", "--quiet", "--ignore-rules", "--max-turns", "1",
-                                                    "--toolsets", "file", "--query", "Respond with exactly OK.",
-                                                    timeout=managed_desktop.LOCAL_TEST_TIMEOUT)
-                if result.decode("utf-8", errors="replace").strip() != "OK":
-                    raise ValueError("The Local default agent did not return the test response. Check the loaded model and settings.")
+                generations = self.channel.generations
+                try:
+                    result = managed_runtime.run_engine("exec", self.approval[0], managed_runtime.GATEWAY,
+                                                        "chat", "--oneshot", "--quiet", "--ignore-rules", "--max-turns", "1",
+                                                        "--toolsets", "file", "--query", "Respond with exactly OK.",
+                                                        timeout=managed_desktop.LOCAL_TEST_TIMEOUT)
+                except managed_runtime.RuntimeRefused as error:
+                    timed_out = isinstance(error.__cause__, subprocess.TimeoutExpired)
+                    raise managed_desktop.LocalTestFailed("timeout" if timed_out else "agent") from error
+                # Any reply will do. The wording depends on the model, not on this connection.
+                if not result.strip():
+                    raise managed_desktop.LocalTestFailed("empty")
+                # Printed text alone could be an error message, so require a reply seen by the approved channel.
+                if self.channel.generations == generations:
+                    raise managed_desktop.LocalTestFailed("model")
             finally:
                 if temporary:
                     self.close()

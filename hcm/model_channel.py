@@ -100,6 +100,57 @@ def verify_message(message):
         raise ModelRefused("Model media must be an inline image. Check the client request format against the supported model API before resubmitting.")
 
 
+class Completion:
+    """Watch a forwarded chat response for generated tokens and a normal finish. Never keep its text."""
+    LIMIT = 1024 * 1024
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.pending = bytearray()
+        self.generated = self.finished = False
+
+    def feed(self, block):
+        if self.pending is None:
+            return
+        self.pending += block
+        if self.stream:
+            *lines, rest = self.pending.split(b"\n")
+            self.pending = bytearray(rest)
+            for line in lines:
+                self.event(line)
+        if len(self.pending) > self.LIMIT:
+            self.pending = None
+
+    def event(self, line):
+        if not line.startswith(b"data:"):
+            return
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            self.finished = True
+        else:
+            self.inspect(data)
+
+    def inspect(self, data):
+        try:
+            choices = json.loads(data)["choices"]
+            for choice in choices:
+                message = choice.get("delta") or choice.get("message") or {}
+                self.generated |= any(bool(message.get(name)) for name in
+                                      ("content", "reasoning_content", "reasoning", "tool_calls"))
+                self.finished |= bool(choice.get("finish_reason"))
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            pass  # Observation must never change what the client receives.
+
+    def close(self):
+        if self.pending:
+            (self.event if self.stream else self.inspect)(bytes(self.pending))
+        self.pending = None
+
+    @property
+    def verified(self):
+        return self.generated and self.finished
+
+
 class ModelHandler(BaseHTTPRequestHandler):
     """The deployment supplies a channel already bound to a verified process."""
 
@@ -160,11 +211,19 @@ class ModelHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         self.start_response(mime)
+        record = getattr(self.server, "record_generation", None)
+        completion = Completion(mime == "text/event-stream") if record else None
         remaining = RESPONSE_LIMIT
         while True:
             block = response.read1(min(CHUNK, remaining + 1))
             if len(block) > remaining:
                 raise ModelRefused("Model response limit exceeded. Reduce the requested output length and try again.")
+            if completion:
+                # Record before forwarding the final event. A client may disconnect as soon as it arrives.
+                completion.feed(block) if block else completion.close()
+                if completion.verified:
+                    record()
+                    completion = None
             if not block:
                 return
             self.wfile.write(block)

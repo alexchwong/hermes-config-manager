@@ -788,7 +788,7 @@ def real_agent_test(owner, source, model, token):
             else:
                 print(result.stdout.replace(token, "[redacted]")[-4096:], flush=True)
             activate_role(owner, "local")
-            # The protected test reports only pass or fail. Repeat its synthetic prompt to show the reply and its time.
+            # The protected test never exposes the reply. Repeat its synthetic prompt to show the text and its time.
             asked = time.monotonic()
             try:
                 answer = managed_runtime.run_engine(

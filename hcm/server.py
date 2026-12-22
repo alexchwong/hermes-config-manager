@@ -694,6 +694,8 @@ class Handler(BaseHTTPRequestHandler):
                 pending = state / f"local-test-{secrets.token_hex(12)}.json"
                 write_record(pending, {"status": "pending", "message": "Testing the default agent through the approved Local model."})
 
+                from hcm.managed_desktop import LocalTestFailed
+
                 def test_default():
                     try:
                         from hcm.desktop_client import open_gateway
@@ -702,6 +704,8 @@ class Handler(BaseHTTPRequestHandler):
                         connection.close()
                         if result != {"status": "verified"}:
                             raise ValueError("Unverified Local test result.")
+                    except LocalTestFailed as error:
+                        write_record(pending, {"status": "failed", "message": str(error)})
                     except (OSError, ValueError):
                         write_record(pending, {"status": "failed",
                                                "message": "The Local default-agent test could not be verified. Check the approved model and effective settings in Inference."})

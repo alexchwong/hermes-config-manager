@@ -1,5 +1,6 @@
 """Keep a native remote-only client on a fresh, environment-specific route."""
 import base64
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -207,7 +208,7 @@ class DesktopEnvironmentTest(unittest.TestCase):
                                                      "key": "synthetic-owner-token", "actionReference": None})
 
     def test_desktop_broker_gates_gateway_start_and_local_test_until_verification_finishes(self):
-        from hcm import managed_desktop
+        from hcm import desktop_client as client, managed_desktop
 
         key = "fixture-owner-key"
         gate = Mock(return_value=True)
@@ -239,11 +240,53 @@ class DesktopEnvironmentTest(unittest.TestCase):
                     self.assertEqual(request("restart"), {"status": "verified"})
                     test_local.assert_called_once()
                     restart.assert_called_once()
+                    for code, text in managed_desktop.LOCAL_TEST_FAILURES.items():
+                        test_local.side_effect = managed_desktop.LocalTestFailed(code)
+                        self.assertEqual(request("test-local"), {"error": text, "failure": code})
+                        with patch.object(client, "SOCKET", path), patch.object(client, "peer", return_value=0), \
+                                self.assertRaises(managed_desktop.LocalTestFailed) as raised:
+                            client.open_gateway("local", "test-local", key)
+                        self.assertEqual(str(raised.exception), text)
+                    test_local.side_effect = ValueError("private detail")
+                    self.assertNotIn("private", request("test-local")["error"])
                 finally:
                     broker.shutdown()
                     worker.join()
 
 class LocalModelAuthorityTest(unittest.TestCase):
+    def test_local_agent_needs_a_reply_seen_by_the_approved_channel(self):
+        import subprocess
+        from hcm import managed_desktop, managed_service as service
+
+        refused = service.managed_runtime.RuntimeRefused
+        slow = refused("slow")
+        slow.__cause__ = subprocess.TimeoutExpired("docker", 180)
+        session = service.RunningModel(Mock(lock=nullcontext()))
+        session.approval = ("local", 7, "now")
+        session.channel = Mock(generations=4)
+        plan = {"actionReference": "a" * 64, "switchReference": None}
+
+        def agent(outcome, seen):
+            def run(*_args, **_options):
+                session.channel.generations += seen
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            return run
+
+        with patch.object(session, "plan", return_value=(plan, {"evidence": {"model": "small"}}, None)), \
+                patch.object(service, "local_generation_probe"), patch.object(service.managed_runtime, "verify_daemon"), \
+                patch.object(service.managed_runtime, "run_engine") as engine:
+            for reply in (b"OK\n", b"Certainly. OK!"):
+                engine.side_effect = agent(reply, 1)
+                session.test_local("a" * 64)
+            for outcome, seen, code in ((b"API error", 0, "model"), (b" \n", 1, "empty"),
+                                        (slow, 0, "timeout"), (refused("exit 1"), 0, "agent")):
+                engine.side_effect = agent(outcome, seen)
+                with self.subTest(code=code), self.assertRaises(managed_desktop.LocalTestFailed) as raised:
+                    session.test_local("a" * 64)
+                self.assertEqual(raised.exception.code, code)
+
     def test_switch_rechecks_the_reviewed_tasks_even_when_count_is_unchanged(self):
         from unittest.mock import Mock
         from hcm import managed_service as service

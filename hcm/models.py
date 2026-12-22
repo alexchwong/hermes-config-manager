@@ -277,12 +277,12 @@ def verify(entry):
         reply = result["choices"][0]["message"]["content"]
     except (TypeError, KeyError, IndexError):
         raise ValueError("The generation response was incomplete. Check that loading finished and memory is available, then rerun the test.") from None
-    if not isinstance(reply, str) or reply.strip() != "OK":
-        raise ValueError("Generation did not return exactly OK. Verify the selected instruction-following model and generation settings, then rerun the test.")
+    if not isinstance(reply, str) or not reply.strip():
+        raise ValueError("The model returned an empty reply. Check the selected model and generation settings, then rerun the test.")
     seen = loaded_context(entry["model"])
     if seen is not None and seen != entry["context"]:
-        raise ValueError(f"Generation returned OK. Loaded context is {seen}, expected {entry['context']}. Reload with the requested context or adjust the saved settings to match.")
-    return f"Generation returned OK. Loaded context: {seen if seen is not None else 'unknown'}."
+        raise ValueError(f"The model replied. Loaded context is {seen}, expected {entry['context']}. Reload with the requested context or adjust the saved settings to match.")
+    return f"The model replied. Loaded context: {seen if seen is not None else 'unknown'}."
 
 
 def without_output_cap(entry):
@@ -1210,12 +1210,12 @@ def apply(home, state, platform, plan, record):
                 raise ValueError("The selected model was not listed by the loopback endpoint. Load the selected model or choose one from the refreshed list.")
             status, output = run_bounded(plan["argv"][0], home=home,
                                          env=vendor_environment(home, home / ".hermes"), timeout=90, capture=True)
-            if status or not output or output.strip() != b"OK":
-                raise ValueError("The default Hermes agent did not return exactly OK. Verify the selected instruction-following model and generation settings, then rerun the test.")
+            if status or not output or not output.strip():
+                raise ValueError("The default Hermes agent stopped or returned an empty reply. Check the selected model and generation settings, then rerun the test.")
             seen = loaded_context(entry["model"])
             if seen is not None and seen != entry["context"]:
-                raise ValueError(f"Hermes returned OK. Loaded context is {seen}, expected {entry['context']}. Reload with the requested context or adjust the saved settings to match.")
-            message = f"The default Hermes agent returned OK. Loaded context: {seen if seen is not None else 'unknown'}."
+                raise ValueError(f"Hermes replied. Loaded context is {seen}, expected {entry['context']}. Reload with the requested context or adjust the saved settings to match.")
+            message = f"The default Hermes agent replied. Loaded context: {seen if seen is not None else 'unknown'}."
         elif plan["action"] == "verify":
             if current(state) != plan["entry"]:
                 raise ValueError("The model selection changed after preview. Refresh Models and review a new plan using the current selection.")

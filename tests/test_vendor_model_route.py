@@ -101,6 +101,7 @@ class VendorRouteTest(unittest.TestCase):
                         self.assertEqual(json.load(listing)["data"], [{"id": MODEL, "object": "model"}])
                 self.assertEqual(ask("unapproved")[0], 400)
                 self.assertFalse(fixture.received.exists())
+                self.assertEqual(channel.generations, 0)
                 status, reply = ask(MODEL)
                 self.assertEqual(status, 200)
                 self.assertEqual(reply["choices"][0]["message"]["content"], "PINE")
@@ -113,6 +114,7 @@ class VendorRouteTest(unittest.TestCase):
                 fixture.settings.write_text("4096")
                 self.assertEqual(ask(MODEL)[0], 422)
                 self.assertEqual(fixture.received.read_text(), "private marker\n")
+                self.assertEqual(channel.generations, 1)
 
     def test_hidden_home_and_verified_successor(self):
         from hcm import managed_inference as inference

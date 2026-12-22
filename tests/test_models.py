@@ -13,12 +13,17 @@ from hcm.models import edit_profile_model, verify
 
 @unittest.skipIf(os.environ.get("HCM_SKIP_MODEL_TESTS") == "1", "llmster and GGUF testing waived")
 class ModelsTest(unittest.TestCase):
-    def test_requires_exact_generation_and_checks_observed_context(self):
+    def test_accepts_any_reply_and_checks_observed_context(self):
         entry = {"source": "native", "model": "fixture", "context": 2048}
         with patch("hcm.models.observed_models", return_value=["fixture"]), \
-             patch("hcm.models.request", return_value={"choices": [{"message": {"content": "NOT OK"}}]}):
-            with self.assertRaisesRegex(ValueError, "exactly OK"):
-                verify(entry)
+             patch("hcm.models.loaded_context", return_value=2048), patch("hcm.models.request") as request:
+            for reply in ("OK", "Okay, here you go!"):
+                request.return_value = {"choices": [{"message": {"content": reply}}]}
+                self.assertIn("replied", verify(entry))
+            for reply in ("", " \n", None):
+                request.return_value = {"choices": [{"message": {"content": reply}}]}
+                with self.assertRaisesRegex(ValueError, "empty reply"):
+                    verify(entry)
         with patch("hcm.models.observed_models", return_value=["fixture"]), \
              patch("hcm.models.request", return_value={"choices": [{"message": {"content": "OK"}}]}), \
              patch("hcm.models.loaded_context", return_value=1024):

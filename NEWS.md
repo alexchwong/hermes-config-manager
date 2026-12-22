@@ -1,5 +1,7 @@
 # Development
 
+- Local agent tests accept any completed model reply, and failures explain whether it was slow, empty or missing.
+
 - See active, retained, unassigned and unverified folders in File Browser. Review a retained folder to download, reassign, archive or delete it. Restore protected folder ZIPs in their original store.
 - Shared Cloud and Local guidance replaces the repeated Cloud README. The reviewed upgrade removes unchanged template copies in verified Cloud folders.
 
