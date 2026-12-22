@@ -1,5 +1,8 @@
 # Development
 
+- See active, retained, unassigned and unverified folders in File Browser. Review a retained folder to download, reassign, archive or delete it. Restore protected folder ZIPs in their original store.
+- Shared Cloud and Local guidance replaces the repeated Cloud README. The reviewed upgrade removes unchanged template copies in verified Cloud folders.
+
 - Uninstall Local and Cloud together, with a verified private ZIP by default or deletion after a second warning.
 - Reinstall fresh or restore one saved ZIP. Profiles reuse matching folders and dispatch starts off.
 - Service updates restore both homes automatically and offer the previous version and data if interrupted.

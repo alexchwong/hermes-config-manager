@@ -143,10 +143,11 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.file_client.request(self.command, target, self.server.token,
                                                  approval, content, length) as response:
                 headers = response.headers
-                size = managed_files.body_size(headers, managed_files.MAX_ARCHIVE if operation == "/archive" else managed_files.MAX_UPLOAD)
-                transfer = response.status == 200 and operation in ("/download", "/archive")
+                zipped = operation in ("/archive", "/folder-zip")
+                size = managed_files.body_size(headers, managed_files.MAX_ARCHIVE if zipped else managed_files.MAX_UPLOAD)
+                transfer = response.status == 200 and (operation == "/download" or zipped)
                 mime = "application/octet-stream" if transfer else "application/json"
-                if transfer and operation == "/archive":
+                if transfer and zipped:
                     mime = "application/zip"
                 self.reply_headers(response.status, size, mime)
                 if transfer:

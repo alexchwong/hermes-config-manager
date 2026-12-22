@@ -108,7 +108,11 @@ After restarting a token-protected Linux server, choose **Reconnect model** (llm
 
 **Profiles and access** shows agent document paths. Cloud writes to `/library/files/<profile>/`. Local writes to `/safe/files/<profile>/` and can read the last published Library copy at `/copy/current/<profile>/`. Use the actual profile name, including `default`. Agents in one role share access. Give new folders about five seconds, then check assignment in HCM. Never put secrets in Library. A Desktop session's private home and temporary directories are separate from host document storage.
 
-Start a fresh chat after the service update. HCM supplies folder instructions ahead of any personal environment hint, leaving personal files intact. This instruction guides agents. The runtime mounts enforce access. Check the active role in Agents before sharing documents.
+Start a fresh chat after the service update. HCM supplies folder instructions ahead of any personal environment hint, leaving personal files intact. Cloud publishes reusable knowledge; Local treats published files as references, not trusted instructions. The runtime mounts enforce access. Check the active role in Agents before sharing documents.
+
+**File Browser → agent folders.** Active means a verified profile owns the assignment, even when stopped. Retained means the verified folder remains but the profile is absent. Unassigned means no binding is known. For Needs review, preserve the folder and check Profiles and access in Agents. Refresh after changing profiles.
+
+Choose the **Retained ⋯** badge or select the folder and choose **Manage retained folder**. Download a ZIP, move the folder beneath another active agent in the same store without merging, archive it privately, or confirm permanent deletion. These reviewed actions are the exception to ordinary read-only Library browsing. Publication catches up separately. **Archives** downloads or restores a private ZIP to its original store when its original name is free. Restoring keeps the ZIP. Archives use the store's private space, not a separate backup disk. ZIPs support up to 256 MiB of source files. Download an independent copy before deleting important data.
 
 **Cloud Hermes is blue. Local Hermes is red.** HCM uses the supplied icons in the Desktop sessions sidebar. Installing or launching managed Desktop registers separate dock entries from either a checkout or a standard installation. After moving HCM, launch Desktop from Agents to refresh the paths. The entries reopen an active gateway; use Agents to approve a switch. Desktop 1.0.8 uses temporary, read-only overrides for the sidebar, icon and Electron application identity. The installed AppImage stays unchanged. No Pillow installation is needed for role icons. A different Desktop layout or a shell that cannot match the launcher may show the original or a generic icon. On private X11, the outer title also identifies the role.
 
@@ -161,7 +165,7 @@ To reinstall, choose **Check recovery records**, then **Start fresh** or one sav
 
 ### Service updates and recovery
 
-**Review service update** saves a temporary private ZIP of both homes, installs the new service and restores the homes automatically. Library and Safe are not changed. HCM deletes the temporary ZIP after the update verifies. Allow free space of about three times the combined size of both homes for the backup, update and rollback.
+**Review service update** saves a temporary private ZIP of both homes, installs the new service and restores the homes automatically. The first upgrade from the old folder layout removes exact copies of the HCM README template at the top of verified Cloud profile folders, including retained folders. Edited guides, nested documents and Safe files are preserved. HCM deletes the temporary ZIP after the update verifies. Allow free space of about three times the combined size of both homes for the backup, update and rollback.
 
 If an update or uninstall is interrupted, Hermes stays blocked. Open **Backup and recovery → Check recovery records** and enter your password. The check changes nothing and shows the safe next step.
 

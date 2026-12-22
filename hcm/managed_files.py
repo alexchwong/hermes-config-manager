@@ -26,7 +26,7 @@ STORES = {"library", "safe", "imports"}
 TICKET_LIFETIME = 120
 CHUNK_SIZE = 64 * 1024
 MAX_MOVE = 256 * 1024
-BODY_LIMITS = {"/upload": MAX_UPLOAD, "/move": MAX_MOVE, "/archive": MAX_MOVE, "/delete": MAX_MOVE}
+BODY_LIMITS = {"/upload": MAX_UPLOAD, "/move": MAX_MOVE, "/archive": MAX_MOVE, "/delete": MAX_MOVE, "/folder": 2048}
 MOVE_CAPABILITIES = ("move-v1", "txt-preview", "write-results-v1", "download-source-v1", "archive-v1", "delete-v1")
 
 
@@ -84,7 +84,7 @@ def secret_header(headers, name):
 
 def file_request(method, target):
     route = urlsplit(target)
-    allowed = {"GET": {"/status", "/list", "/preview", "/download"}, "POST": {"/review", *BODY_LIMITS}}
+    allowed = {"GET": {"/status", "/list", "/preview", "/download", "/folder-zip"}, "POST": {"/review", *BODY_LIMITS}}
     if (not target.startswith("/") or route.scheme or route.netloc or route.fragment
             or route.path not in allowed.get(method, ())):
         raise ValueError("Unknown file operation. Reopen the File Browser and select the file again.")
@@ -204,7 +204,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, path, owner, token, stores, preflight, quiesce, file_owner,
-                 status=None, supervise=None, mutation_lock=None, reserved=None, gated=None):
+                 status=None, supervise=None, mutation_lock=None, reserved=None, gated=None, lifecycle=None):
         if owner <= 0 or len(token) != 43 or not token.isascii() or set(stores) != STORES:
             raise ValueError("Invalid file service configuration. Open HCM as the original owner and verify protected service setup in Agents.")
         self.path = path
@@ -221,6 +221,8 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
         self.lock = mutation_lock if mutation_lock is not None else threading.RLock()
         self.reserved = reserved or (lambda _: {"default"})
         self.gated = gated or (lambda: False)
+        self.lifecycle = lifecycle
+        self.folder_reviews = {}
         self.active = set()
         self.active_lock = threading.Lock()
         self.revoked = threading.Event()
@@ -240,6 +242,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
                 except OSError:
                     pass
         self.tickets.clear()
+        self.folder_reviews.clear()
 
     def process_request(self, request, client_address):
         if not self.connections.acquire(blocking=False):
@@ -342,7 +345,23 @@ class FileHandler(BaseHTTPRequestHandler):
             if store == "imports":
                 files = files()
                 self.profiles = files.profiles
-            if operation == "/list":
+            if operation in ("/folder", "/folder-zip"):
+                if service.lifecycle is None or store == "imports":
+                    raise FileRequestError("Choose Cloud Library or Local Safe and check the service update in Agents.")
+                if operation == "/folder":
+                    self.maintain_folder(store, relative, session)
+                    return
+                from hcm.managed_folders import verified_zip
+                with verified_zip(files, relative) as (archive, size):
+                    self.verify_write(store)
+                    self.finish_headers(200, size, "application/zip")
+                    self.send_header("Content-Disposition", "attachment")
+                    self.end_headers()
+                    try:
+                        stream(archive, self.wfile, size)
+                    except OSError:
+                        self.close_connection = True
+            elif operation == "/list":
                 try:
                     entries, folder_ref, folder_source = files.list(relative, reference=self.reference(session, store))
                 except FileRequestError as error:
@@ -351,7 +370,11 @@ class FileHandler(BaseHTTPRequestHandler):
                     entries = files.list(relative)
                     self.reply(200, {"entries": entries, "capabilities": ["txt-preview", "write-results-v1"]})
                 else:
-                    self.reply(200, {"entries": entries, "folderRef": folder_ref,
+                    extra = {}
+                    if not relative and store != "imports" and service.lifecycle is not None:
+                        with service.lock:
+                            extra = service.lifecycle.describe(store, entries)
+                    self.reply(200, {**extra, "entries": entries, "folderRef": folder_ref,
                                      "folderSourceRef": folder_source, "capabilities": MOVE_CAPABILITIES})
             elif operation == "/preview":
                 text = files.preview(relative)
@@ -408,6 +431,52 @@ class FileHandler(BaseHTTPRequestHandler):
             self.reply(409, {"error": str(error), "outcome": "refused"})
         except (OSError, RuntimeError, ValueError):
             self.reply(409, {"error": "The file operation was refused. Check the protected environment in Agents and reopen the store before retrying."})
+
+    def maintain_folder(self, store, name, session):
+        service = self.server
+        length = body_size(self.headers, BODY_LIMITS["/folder"])
+        request = json.loads(self.rfile.read(length), object_pairs_hook=unique_dict)
+        if (not isinstance(request, dict) or set(request) not in ({"action", "target"}, {"action", "target", "approval"})
+                or not all(isinstance(value, str) for value in request.values())):
+            raise FileRequestError("Select one retained folder or archive and review the action again.")
+        action, target = request["action"], request["target"]
+        reference = self.reference(session, store)
+        lifecycle = service.lifecycle
+        args = store, name, action, target
+        with service.lock:
+            self.verify_write(store)
+            if service.gated():
+                raise FileRequestError("Wait for the service update to finish, then refresh.")
+            reviews = service.folder_reviews
+            now = time.monotonic()
+            for key in list(reviews):
+                if reviews[key][0] <= now:
+                    del reviews[key]
+            if "approval" not in request:
+                plan = lifecycle.review(*args, reference)
+                ticket = secrets.token_urlsafe(32)
+                if len(reviews) >= 64:
+                    del reviews[next(iter(reviews))]
+                reviews[ticket] = (now + TICKET_LIFETIME, session, args, plan)
+                result = {"approval": ticket, "bytes": plan["bytes"], "files": plan.get("files")}
+            else:
+                prior = reviews.pop(request["approval"], None)
+                if not prior or prior[1:3] != (session, args):
+                    raise FileRequestError("The folder review expired or changed. Review the action again.")
+                try:
+                    with service.quiesce(store):
+                        self.verify_write(store)
+                        plan = lifecycle.review(*args, reference)
+                        if prior[3] != plan or time.monotonic() >= prior[0]:
+                            raise FileRequestError("The folder changed or the review expired. Refresh and review it again.")
+                        lifecycle.commit(*args, plan, reference, lambda: self.verify_write(store))
+                    result = {"completed": True}
+                except FileRequestError:
+                    raise
+                except (OSError, ValueError, RuntimeError):
+                    self.reply(409, {"outcome": "uncertain", "error": "Refresh the folder and archives before retrying. Check Agents for writer or service recovery."})
+                    return
+        self.reply(200, result)
 
     def reference(self, session, store):
         def sign(kind, path, identity):

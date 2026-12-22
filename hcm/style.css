@@ -1142,6 +1142,21 @@ body {
   background: transparent;
 }
 #hcm-studio .hc-tree-row > svg { flex: none; }
+#hcm-studio .hc-tree-name { overflow: hidden; text-overflow: ellipsis; }
+#hcm-studio .hc-folder-status {
+  flex: none;
+  margin-inline-start: auto;
+  border-radius: 12px;
+  padding: 2px 7px;
+  font-size: 12px;
+  color: var(--dim);
+  background: color-mix(in srgb, currentColor 10%, var(--paper));
+}
+#hcm-studio .hc-folder-status[data-status="active"] { color: light-dark(#12663e, #8cdeb3); }
+#hcm-studio .hc-folder-status[data-status="review"] { color: light-dark(#a51943, #ffb1c4); }
+#hcm-studio .hc-folder-status[data-status="retained"] { color: light-dark(#854500, #ffd18a); cursor: pointer; }
+#hcm-studio .hc-folder-review { overflow-wrap: anywhere; }
+#hcm-studio .hc-folder-review :is(select, input) { max-width: 100%; }
 #hcm-studio .hc-files[data-store="library"] .hc-tree-row[aria-selected="true"] {
   background: light-dark(#def1ff, #163442);
   color: light-dark(#2454b8, #b4d2ff);

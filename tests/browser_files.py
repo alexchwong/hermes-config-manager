@@ -1,6 +1,8 @@
 """Playwright check of the real File Browser and its protected service transport."""
 from contextlib import closing
 from pathlib import Path
+import os
+from unittest.mock import patch
 import re
 import shutil
 import tempfile
@@ -10,6 +12,8 @@ from zipfile import ZipFile
 from playwright.sync_api import expect, sync_playwright
 
 from test_managed_files import FilesFixture
+from test_managed_folders import enable_folders
+from hcm import managed_runtime
 from hcm.store_files import MoveDeadline
 
 
@@ -40,9 +44,15 @@ def exercise(browser, fixture, width):
         release.set()
         expect(page.get_by_text("Cloud Library is read-only", exact=False)).to_be_visible()
         expect(page.locator('[data-fs="move"], [data-fs="delete"], input[name="hcmFile"]')).to_have_count(0)
+        (fixture.cloud / "profiles/researcher/imports/drafts").mkdir(parents=True)
         page.get_by_role("button", name="Cloud Imports", exact=True).click()
         expect(page.get_by_role("button", name="Upload here")).to_be_disabled()
-        page.get_by_role("treeitem", name="researcher", exact=True).click()
+        for profile in ("default", "researcher"):
+            expect(page.locator(f'[data-path="{profile}"] [data-status="active"]')).to_have_text("Active")
+        page.locator('[data-path="researcher"]').click()
+        expect(page.get_by_role("treeitem", name="drafts", exact=True)).to_be_visible()
+        expect(page.locator(".hc-folder-status")).to_have_count(2)
+        expect(page.locator('[data-fs="retained"], [data-fs="folder-archives"]')).to_have_count(0)
         fixture.broker.preflight = previous
         mark.clear()
         release.clear()
@@ -580,11 +590,55 @@ def selection_actions(browser, fixture, width):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
+def folder_lifecycle(browser, fixture, width):
+    with patch.object(managed_runtime, "AGENT", (os.getuid(), os.getgid())):
+        enable_folders(fixture)
+        original = fixture.directory / "library/retired/note.txt"
+        original.write_text("reference")
+        page = browser.new_page(viewport={"width": width, "height": 760}, accept_downloads=True)
+        page.set_default_timeout(6000)
+        page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
+        button = lambda name: page.get_by_role("button", name=name, exact=True)
+        button("File Browser").click()
+        for status in ("active", "retained", "review", "unassigned"):
+            expect(page.locator(f'[data-status="{status}"]')).to_be_visible()
+        badge = page.locator('[data-status="retained"]')
+        badge.click()
+        button("Archive").click()
+        button("Confirm archive").click()
+        button("Archives (1)").click()
+        assert not original.exists()
+        with page.expect_download() as download:
+            button("Download ZIP").click()
+        with ZipFile(download.value.path()) as archive:
+            assert archive.read("retired/note.txt") == b"reference"
+        button("Restore").click()
+        button("Confirm restore").click()
+        badge.click()
+        assert original.read_text() == "reference"
+        button("Delete permanently").click()
+        button("Confirm delete").click()
+        expect(page.get_by_role("dialog")).to_contain_text("Type the folder name exactly")
+        page.get_by_role("dialog").locator("input").fill("retired")
+        button("Confirm delete").click()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        assert not original.exists()
+        button("Local Safe").click()
+        page.get_by_role("treeitem", name=re.compile("retired")).click()
+        button("Manage retained folder").click()
+        button("Reassign to agent").click()
+        button("Confirm reassignment").click()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        assert (fixture.directory / "safe/default/retired").is_dir()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         for width in (1340, 420):
-            for check in (exercise, direct_upload, queue, queued_download, interrupted_move, selection_actions):
+            for check in (folder_lifecycle, exercise, direct_upload, queue, queued_download, interrupted_move, selection_actions):
                 with tempfile.TemporaryDirectory() as directory, closing(FilesFixture(Path(directory))) as fixture:
                     check(browser, fixture, width)
         browser.close()

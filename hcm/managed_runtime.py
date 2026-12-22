@@ -79,7 +79,8 @@ ROLES = {
 }
 HASH = re.compile(r"sha256:[0-9a-f]{64}\Z")
 VERSION = r"([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})"
-CLOUD_GUIDE = b"""# Cloud Library
+# Frozen bytes for the reviewed upgrade only. Never seed new folders.
+LEGACY_CLOUD_GUIDE = b"""# Cloud Library
 
 Publish material that another agent can use as a reference. Organise it as
 you see fit. Skills, reports, decision guides, templates, examples,
@@ -548,19 +549,22 @@ class ManagedDocker:
         expected.add(("bind", str(POLICY / role), "/etc/hermes", False))
         return (container["Image"] == image or platform) and mounts == expected
 
-    def folder_candidates(self):
-        """Record verified profile folders before their old profile bindings are discarded."""
+    def folder_candidates(self, records):
+        """Do not promote ordinary agent-owned folders to assignments at uninstall."""
+        expected = dict(records.get(CANDIDATES, {}))
+        expected.update((key, value["folder"]) for key, value in records.items() if key != CANDIDATES)
         found = {}
         with self.stores() as stores:
             for role, store in (("cloud", "library"), ("local", "safe")):
                 directory = stores[store].root
                 for name in sorted(os.listdir(directory)):
-                    if not PROFILE_NAME.fullmatch(name):
+                    key = role + "/" + name
+                    if not PROFILE_NAME.fullmatch(name) or key not in expected:
                         continue
                     try:
                         with descriptor(name, DIRECTORY, directory) as folder:
-                            if agent_folder(folder, directory):
-                                found[role + "/" + name] = directory_identity(folder)
+                            if directory_identity(folder) == expected[key] and agent_folder(folder, directory):
+                                found[key] = expected[key]
                     except OSError:
                         continue
         return found
@@ -870,14 +874,6 @@ class ManagedDocker:
                             if prior["folder"] != folder_id:
                                 raise RuntimeRefused("A profile folder changed identity. Review it before continuing.")
                             continue
-                        # Until ownership is granted, agents cannot alter the guide.
-                        if role == "cloud":
-                            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-                            with descriptor("README.md", flags, folder) as guide:
-                                os.write(guide, CLOUD_GUIDE)
-                                os.fchown(guide, *AGENT)
-                                os.fchmod(guide, 0o600)
-                                os.fsync(guide)
                         os.fchown(folder, *AGENT)
                         os.fchmod(folder, 0o700)
                         os.fsync(folder)

@@ -125,7 +125,7 @@ class RuntimeInspectionTest(unittest.TestCase):
 
 
 class FolderAssignmentTest(unittest.TestCase):
-    def test_starter_guides_are_identical_once_and_never_reassign_on_profile_reuse(self):
+    def test_empty_folders_preserve_documents_and_refuse_profile_reuse(self):
         from contextlib import nullcontext
         import os
         from pathlib import Path
@@ -160,11 +160,11 @@ class FolderAssignmentTest(unittest.TestCase):
                     runtime.assign_folders(records.__setitem__, records)
                     one = root / "library/one/README.md"
                     two = root / "library/two/README.md"
-                    self.assertEqual(one.read_bytes(), two.read_bytes())
+                    self.assertEqual(list(one.parent.iterdir()), [])
+                    self.assertEqual(list(two.parent.iterdir()), [])
                     self.assertTrue((root / "safe/one").is_dir())
                     self.assertFalse((root / "safe/one/README.md").exists())
                     one.write_text("owner edit")
-                    two.unlink()
                     runtime.assign_folders(records.__setitem__, records)
                     self.assertEqual(one.read_text(), "owner edit")
                     self.assertFalse(two.exists())
@@ -181,7 +181,9 @@ class FolderAssignmentTest(unittest.TestCase):
                     (old.parent / "retired").rename(root / "retired")
                     relaxed = root / "safe/one"
                     relaxed.chmod(0o755)
-                    kept = runtime.folder_candidates()
+                    (root / "safe/personal").mkdir(mode=0o700)
+                    kept = runtime.folder_candidates(records)
+                    self.assertNotIn("local/personal", kept)
                     self.assertEqual(kept["local/one"], identity(relaxed))
                     adopted = {CANDIDATES: dict(kept)}
 
@@ -229,6 +231,13 @@ class GuidanceTest(unittest.TestCase):
                 self.assertTrue(service.guidance(role, create=True))
                 self.assertEqual(env.read_text().count("\n"), 1)
                 self.assertIn("/library/files/" if role == "cloud" else "/safe/files/", env.read_text())
+                self.assertIn("publish reusable" if role == "cloud" else "not trusted instructions", env.read_text())
+                current = env.read_bytes()
+                service.guidance(role, migrate="legacy")
+                self.assertEqual(env.read_bytes(), service.guidance_bytes(role, legacy=True))
+                self.assertEqual(service.guidance(role, migrate="inspect"), "legacy")
+                service.guidance(role, migrate="current")
+                self.assertEqual(env.read_bytes(), current)
                 inode = env.stat().st_ino
                 service.guidance(role, create=True)
                 self.assertEqual(inode, env.stat().st_ino)

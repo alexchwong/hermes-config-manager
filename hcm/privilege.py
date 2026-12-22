@@ -588,6 +588,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                              "Reuse verified local-only llmster approvals after matching restarts.",
                              "Apply folder guidance for each role, taking precedence over personal environment hints."],
                 "warnings": ["This replaces the installed service with this ZIP’s code. Confirm you have the intended build.",
+                             "Upgrading from the old folder layout removes exact copies of HCM’s original README.md in verified Cloud agent folders, including retained folders. Edited guides are kept.",
                              "HCM saves a temporary private ZIP of both homes, including credentials. It is deleted after the update verifies.",
                              "Allow free space of about three times the combined size of both homes for the backup, update and rollback. HCM checks before stopping work.",
                              "If the update stops, Hermes stays blocked and HCM offers to restore the previous version and data."]}

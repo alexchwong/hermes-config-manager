@@ -2266,6 +2266,8 @@
           }, "terminal")) : "");
     const accessPanel =
         heading("Profiles and access", "Choose an authorised profile in the selected environment.") +
+        (record?.retainedCount > 0 ? actions(btn(`Review retained folders (${record.retainedCount})`,
+          () => openEnvironmentFiles(selected[0] === "cloud" ? "library" : "safe", true), "folder", "hc-link")) : "") +
         section(desc("Create profiles in Hermes. Agents in the same environment can change one another's files and share credentials.")) +
         section(desc("Owner credentials and administrator access can override ordinary access controls. Windows owners retain control of WSL. Local can act on misleading material published to the Library.")) +
         (evidence.folderIssue ? msg(evidence.folderRecovery || "A profile folder requires review. Its original files were preserved.", "note") : "") +
@@ -3170,7 +3172,7 @@
       response = await fetch("/api/files/" + action + "?" + target, {
         method: options.body === undefined ? "GET" : "POST", headers, body: options.body, signal: options.signal,
       });
-      if (response.ok && action === "archive") return await response.blob();
+      if (response.ok && ["archive", "folder-zip"].includes(action)) return await response.blob();
       if (response.ok && action === "download") {
         const source = response.headers.get("X-HCM-Source");
         if (options.queued && !source) {
@@ -3186,10 +3188,10 @@
       body = await response.json();
     } catch (error) {
       if (options.signal?.aborted || error.changed) throw error;
-      if (["download", "archive"].includes(action) && response?.ok)
+      if (["download", "archive", "folder-zip"].includes(action) && response?.ok)
         throw Error("The file changed or the download was interrupted. Refresh and select it again.");
       if (action === "delete") throw Object.assign(Error("Deletion could not be verified. Refresh and check the selected paths."), { uncertain: true });
-      const uncertain = ["upload", "move"].includes(action);
+      const uncertain = ["upload", "move", "folder"].includes(action);
       throw Object.assign(Error(uncertain
         ? "The write result is unknown. Check both locations before trying again."
         : "The file service could not be reached. Refresh the explorer or check Agents."), { uncertain });
@@ -3207,6 +3209,7 @@
     const listed = state.folders.get(path)?.entries || [];
     return listed.flatMap(entry => {
       if (foldersOnly && !entry.directory) return [];
+      if (!path && state.retainedOnly && !foldersOnly && entry.folderStatus !== "retained") return [];
       const key = fileJoin(path, entry.name);
       const row = { ...entry, path: key, level };
       return entry.directory && expanded.has(key)
@@ -3234,7 +3237,14 @@
     return state.folders.get(path);
   }
 
-  async function openEnvironmentFiles(store) {
+  async function openEnvironmentFiles(store, retainedOnly = false) {
+    if (!fileOperation && !transfers.length) {
+      const state = fileStores.get(store);
+      state.retainedOnly = retainedOnly;
+      state.selected.clear();
+      state.active = "";
+      state.folders.clear();
+    }
     currentStore = fileOperation?.store || transfers[0]?.store || store;
     await move(filesTab);
   }
@@ -3254,7 +3264,7 @@
         renderFileBrowser();
       }).catch(() => {});
     }
-    if (!state.folders.has("") || state.folders.get("").error) await loadFolder(store, "");
+    if (!state.folders.has("") || state.folders.get("").error || state.folders.get("").folderArchives) await loadFolder(store, "");
     if (path) {
       state.expanded.add(path);
       await loadFolder(store, path);
@@ -3965,6 +3975,91 @@
       button.dataset.file === focused.file)?.focus({ preventScroll: true });
   }
 
+  const folderLabels = { active: "Active", retained: "Retained", unassigned: "Unassigned", review: "Needs review" };
+
+  function folderDialog(row) {
+    const store = currentStore, state = fileStores.get(store), root = state.folders.get("");
+    const dialog = document.createElement("dialog");
+    dialog.className = "hc-card hc-switch-review hc-folder-review";
+    dialog.setAttribute("aria-labelledby", "hc-folder-title");
+    const button = (title, action, attrs = "") => `<button class="hc-btn" data-folder="${action}" ${attrs}>${esc(title)}</button>`;
+    const active = root.entries.filter(item => item.folderStatus === "active");
+    const title = row ? `Retained folder · ${row.name}` : "Protected folder archives";
+    const options = active.map(item => `<option>${esc(item.name)}</option>`).join("");
+    const menu = row ? desc("This folder has no current agent. Choose an action to review.") +
+      actions(button("Download ZIP", "download"), button("Archive", "archive"), button("Delete permanently", "delete")) +
+      (options ? `<label>Destination agent <select>${options}</select></label>` + actions(button("Reassign to agent", "reassign")) : "") :
+      desc("Private ZIPs are not published. Restoring keeps the ZIP and requires the original name to be free.") +
+      root.folderArchives.map((item, i) => section(desc(item.name + " · " + new Date(item.created * 1000).toLocaleString()) +
+        actions(button("Download ZIP", "zip", `data-index="${i}"`), button("Restore", "restore", `data-index="${i}"`)))).join("");
+    const display = content => {
+      dialog.innerHTML = `<h2 id="hc-folder-title">${esc(title)}</h2>` + desc(stores[store]) + content +
+        '<p role="alert"></p>' + actions(button("Cancel", "cancel", "autofocus"));
+    };
+    let pending, busy = false;
+    display(menu);
+    explorer.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove());
+    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener("click", async event => {
+      const hit = event.target.closest("[data-folder]");
+      if (!hit || busy) return;
+      const action = hit.dataset.folder, archive = root.folderArchives[hit.dataset.index];
+      if (action === "cancel") return dialog.close();
+      if (action === "download") {
+        dialog.close();
+        selectFile(row);
+        return reviewSelection("archive", state);
+      }
+      busy = true;
+      hit.disabled = true;
+      try {
+        if (action === "zip") {
+          const url = URL.createObjectURL(await fileApi("folder-zip", store, archive.id));
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = archive.name + ".zip";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } else if (action === "confirm") {
+          if (pending.request.action === "delete" && dialog.querySelector("input").value !== pending.name)
+            throw Error("Type the folder name exactly to confirm deletion.");
+          await fileApi("folder", store, pending.name, { body: JSON.stringify(pending.request) });
+          dialog.close();
+          state.folders.clear();
+          state.expanded = new Set([""]);
+          state.active = "";
+          state.selected.clear();
+          state.retainedOnly = false;
+          filePreview = null;
+          delete detailCache[managedStatusRoute];
+          await loadFolder(store, "");
+          showFileNotice("Folder action completed." + (store === "library" ? " Local sees changes after publication." : ""));
+        } else {
+          const name = row?.name || archive.name;
+          const target = action === "reassign" ? dialog.querySelector("select").value : archive?.id || "";
+          const review = await fileApi("folder", store, name, { body: JSON.stringify({ action, target }) });
+          pending = { name, request: { action, target, approval: review.approval } };
+          const effect = { reassign: `Move ${name} into ${target}/${name}/ without merging.`,
+            delete: `Permanently delete ${name} and all its contents. This cannot be undone.`,
+            restore: `Restore ${name}/ to its original store. Keep the archived ZIP.`,
+            archive: `Save and verify a private ZIP of ${name}, then remove the original folder from this store.` }[action];
+          display(desc(effect) + desc((review.files === null ? "Archive: " : `${review.files} files · `) +
+            review.bytes.toLocaleString() + " bytes") + (store === "library" ? desc("The Local copy changes after publication.") : "") +
+            (action === "delete" ? `<label>Type ${esc(name)} to confirm <input autocomplete="off"></label>` : "") +
+            actions(button("Confirm " + (action === "reassign" ? "reassignment" : action), "confirm")));
+          dialog.querySelector("input, [data-folder=cancel]").focus();
+        }
+      } catch (error) {
+        dialog.querySelector('[role="alert"]').textContent = error.message;
+      } finally {
+        hit.disabled = false;
+        busy = false;
+      }
+    });
+    dialog.showModal();
+  }
+
   function drawFileRows(focusPath) {
     const state = fileStores.get(currentStore);
     const tree = explorer.querySelector(".hc-explorer-tree"), paper = tree.firstElementChild;
@@ -3983,7 +4078,7 @@
       button.style.top = i * rowHeight + "px";
       button.style.paddingInlineStart = 10 + 16 * row.level + "px";
       button.dataset.path = row.path;
-      button.draggable = !!row.path && !fileOperation && currentStore !== "library" &&
+      button.draggable = !!row.path && !fileOperation && currentStore !== "library" && (!row.folderStatus || row.folderStatus === "unassigned") &&
         (currentStore !== "imports" || row.path.includes("/"));
       button.tabIndex = row.path === state.active ? 0 : -1;
       button.setAttribute("role", "treeitem");
@@ -3991,8 +4086,12 @@
       button.setAttribute("aria-selected", state.selected.has(row.path));
       if (row.directory) button.setAttribute("aria-expanded", state.expanded.has(row.path));
       else button.removeAttribute("aria-expanded");
+      // Imports has a virtual root listing only current Cloud profiles.
+      const badge = currentStore === "imports" && row.level === 1 && row.directory ? "active" : row.folderStatus;
       const label = (row.directory && row.path ? icon(state.expanded.has(row.path) ? "down" : "right") : "") +
-        icon(row.directory ? row.path ? "folder" : currentStore === "safe" ? "lock" : "cloud" : "copy") + esc(row.name);
+        icon(row.directory ? row.path ? "folder" : currentStore === "safe" ? "lock" : "cloud" : "copy") +
+        `<span class="hc-tree-name">${esc(row.name)}</span>` + (folderLabels[badge]
+          ? `<small class="hc-folder-status" data-status="${esc(badge)}">${folderLabels[badge]}${badge === "retained" ? " ⋯" : ""}</small>` : "");
       if (button.innerHTML !== label) button.innerHTML = label;
       if (row.path === fileDrag?.target || (fileOperation?.type === "upload" && row.path === fileOperation.destination)) {
         button.classList.add("hc-drop-target");
@@ -4024,6 +4123,8 @@
     const uploadLabel = "Upload to " + stores[currentStore] + (uploadFolder ? " / " + uploadFolder : " root");
     const limited = root?.entries && !root.capabilities?.includes("move-v1");
     const writable = currentStore !== "library";
+    const protectedRoot = selected.some(row => row.folderStatus && row.folderStatus !== "unassigned");
+    const maintenance = !fileOperation && !transfers.length && !acquiring;
     const hasSelection = selected.length && state.selected.size === selected.length &&
       (currentStore !== "imports" || singleAgent(selected));
     const canArchive = root?.capabilities?.includes("archive-v1");
@@ -4031,11 +4132,14 @@
     const needsUpdate = hasSelection && (!canDelete || (!file && !canArchive));
     const waitForDownload = transfers.length && file && (!file.sourceRef || !root?.capabilities?.includes("download-source-v1"));
     const toolbar =
+      (maintenance && selected.length === 1 && selected[0].folderStatus === "retained" ? fileButton("Manage retained folder", "retained", "folder") : "") +
+      (maintenance && root?.folderArchives?.length ? fileButton(`Archives (${root.folderArchives.length})`, "folder-archives", "shield") : "") +
+      (state.retainedOnly ? fileButton("Show all folders", "show-all") : "") +
       (transfers.length && !fileOperation ? fileButton("Transfers (" + transfers.length + ")", "transfers", "clock") : "") +
-      (writable ? fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && hasSelection && !fileOperation ? "" : "disabled") : "") +
+      (writable ? fileButton("Move to…", "move", "folder", root?.capabilities?.includes("move-v1") && hasSelection && !protectedRoot && !fileOperation ? "" : "disabled") : "") +
       fileButton("Download", "download", "download", !hasSelection || fileOperation || waitForDownload ? "disabled" :
         file ? (file.size <= fileLimit ? 'aria-label="Download ' + esc(file.name) + '"' : "disabled") : canArchive ? "" : "disabled") +
-      (writable ? fileButton("Delete", "delete", "remove", hasSelection && canDelete && !fileOperation && !transfers.length && !acquiring ? "" : "disabled", "hc-danger") +
+      (writable ? fileButton("Delete", "delete", "remove", hasSelection && !protectedRoot && canDelete && !fileOperation && !transfers.length && !acquiring ? "" : "disabled", "hc-danger") +
       (root?.entries && !fileOperation && uploadFolder !== null && !(limited && uploadFolder) ? '<label class="hc-btn hc-primary hc-root-upload" title="' + esc(uploadLabel) + '">' + icon("up") +
         'Upload here<input name="hcmFile" type="file" multiple data-destination="' + esc(uploadFolder) + '" aria-label="' + esc(uploadLabel) + '"></label>' :
         fileButton("Upload here", "upload-disabled", "up", "disabled", "hc-primary")) : "") +
@@ -4093,12 +4197,20 @@
       const rows = fileRows(state);
       if (hit && !fileOperation) {
         const row = rows.find(row => row.path === hit.dataset.path);
+        if (row?.folderStatus === "retained" && event.target.closest(".hc-folder-status") && !transfers.length && !acquiring)
+          return folderDialog(row);
         if (row || hit.dataset.path === "") selectFile(row || { path: "" }, event, !event.shiftKey && !event.ctrlKey && !event.metaKey);
         return;
       }
       const action = event.target.closest("[data-fs]");
       if (!action || action.disabled) return;
       const kind = action.dataset.fs;
+      if (kind === "retained") return folderDialog(rows.find(row => state.selected.has(row.path)));
+      if (kind === "folder-archives") return folderDialog();
+      if (kind === "show-all") {
+        state.retainedOnly = false;
+        return renderFileBrowser();
+      }
       if (kind === "copy-path") void copy(action, action.previousElementSibling.textContent);
       if (kind === "store") void openFiles(action.dataset.store, "", true);
       if (kind === "move") void beginMove();

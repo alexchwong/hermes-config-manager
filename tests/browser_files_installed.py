@@ -209,7 +209,7 @@ def exercise(page, address, stored_name=None):
     for store, label in (("imports", "Cloud Imports"), ("safe", "Local Safe")):
         page.get_by_role("button", name=label, exact=True).click()
         if store == "imports":
-            page.get_by_role("treeitem", name="default", exact=True).click()
+            page.locator('[role="treeitem"][data-path="default"]').click()
         if stored_name is None:
             put(f"{label} original", "Confirm upload")
             check(store, f"{label} original")
