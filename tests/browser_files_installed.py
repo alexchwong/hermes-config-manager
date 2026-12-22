@@ -243,7 +243,8 @@ def move_selection(page, address):
     item = lambda name: page.get_by_role("treeitem", name=name, exact=True)
     button("File Browser").click()
     button("Local Safe").click()
-    item("hcm-pause-queue-source").click()
+    # Root folders also show their assignment badge, so match the path.
+    page.locator('[role="treeitem"][data-path="hcm-pause-queue-source"]').click()
     item("measure-000.txt").click()
     tree = page.get_by_role("tree")
     tree.evaluate("el => el.scrollTop = el.scrollHeight")

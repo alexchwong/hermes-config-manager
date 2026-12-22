@@ -221,8 +221,15 @@ stop_browser
 "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate"
 model_status=0
 HCM_TEST_DESKTOP_LAUNCHER="$fixture/candidate/hermes-config-manager" python3 tests/installed_model_route.py --disposable "$owner" --desktop || model_status=$?
+# The lifecycle deleted both homes, including Cloud Imports. Safe documents must survive.
+created=$(cat "$fixture/created")
+safe=$(docker volume inspect --format '{{.Mountpoint}}' hcm-local-safe)
+cloud_home=$(docker volume inspect --format '{{.Mountpoint}}' hcm-cloud-home)
+test "$(cat "$safe/files/$created")" = "# Local Safe replacement"
+test ! -e "$cloud_home/imports/$created"
+echo "PASS uninstall removed Cloud Imports with its home and kept the Local Safe file"
 start_browser
-browser_test --verify "$fixture/created"
+browser_test --record "$fixture/created"
 
 # Simulate interruption after stopping the service, before the journal is written.
 systemctl stop "$unit"
