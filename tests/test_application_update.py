@@ -22,7 +22,7 @@ class ApplicationUpdateTest(unittest.TestCase):
             record = home / "result.json"
             contents = io.BytesIO()
             with ZipFile(contents, "w") as archive:
-                for path in application_update.REQUIRED:
+                for path in application_update.REQUIRED | {"hcm/icons/hermes-cloud-blue-48.png"}:
                     item = ZipInfo(path)
                     item.external_attr = (stat.S_IFREG | 0o644) << 16
                     archive.writestr(item, "0.1.1" if path == "VERSION" else "fixture")
@@ -39,6 +39,7 @@ class ApplicationUpdateTest(unittest.TestCase):
                 opener.return_value.open.return_value = io.BytesIO(data)
                 self.assertTrue(application_update.install(home, plan, record))
             self.assertEqual((installed / "VERSION").read_text(), "0.1.1")
+            self.assertEqual((installed / "hcm/icons/hermes-cloud-blue-48.png").read_text(), "fixture")
             self.assertEqual((installed / "hermes-config-manager").stat().st_mode & 0o777, 0o755)
             previous, = home.glob(".hermes-config-manager-previous-*")
             self.assertEqual((previous / "VERSION").read_text(), "0.1.0")

@@ -106,7 +106,9 @@ After restarting a token-protected Linux server, choose **Reconnect model** (llm
 
 **Profiles and access** shows agent document paths. Cloud writes to `/library/files/<profile>/`. Local writes to `/safe/files/<profile>/` and can read the last published Library copy at `/copy/current/<profile>/`. Use the actual profile name, including `default`. Agents in one role share access. Give new folders about five seconds, then check assignment in HCM. Never put secrets in Library. A Desktop session's private home and temporary directories are separate from host document storage.
 
-Start a fresh chat after the service update. HCM supplies folder instructions ahead of any personal environment hint, leaving personal files intact. This instruction guides agents. The runtime mounts enforce access. Check the active role in Agents before sharing documents. Local is red and Cloud is blue. The private X11 title identifies the role. With Python Pillow and a compatible official package, HCM also colours a private copy of the Hermes icon. Some displays ignore window icons. The installed package stays unchanged.
+Start a fresh chat after the service update. HCM supplies folder instructions ahead of any personal environment hint, leaving personal files intact. This instruction guides agents. The runtime mounts enforce access. Check the active role in Agents before sharing documents.
+
+**Cloud Hermes is blue. Local Hermes is red.** HCM uses the supplied icons in the Desktop sessions sidebar. Installing or launching managed Desktop registers separate dock entries from either a checkout or a standard installation. After moving HCM, launch Desktop from Agents to refresh the paths. The entries reopen an active gateway; use Agents to approve a switch. Desktop 1.0.8 uses temporary, read-only overrides for the sidebar, icon and Electron application identity. The installed AppImage stays unchanged. No Pillow installation is needed for role icons. A different Desktop layout or a shell that cannot match the launcher may show the original or a generic icon. On private X11, the outer title also identifies the role.
 
 Use **Review Desktop installation** to inspect the official build. HCM checks the upstream release and updater feed before installing the AppImage. You can select a local copy that matches the same release evidence. The launcher needs `bubblewrap`. Use a Wayland session or install `xserver-xephyr` to open Desktop on a private X11 display.
 
@@ -145,7 +147,7 @@ Use **Components → Managed Hermes → Uninstall** or **Agents → Manage → B
 | **Uninstall and back up data** | Saves both homes in a new private ZIP and verifies it before removing anything. If the backup fails, no data is removed and the service stays stopped until you repair it. |
 | **Uninstall and delete data** | Makes no backup. A second warning asks you to choose **Delete permanently**. |
 
-Both choices remove the two homes, their settings, profiles, chats, files and credentials, the Local Library copy and earlier versions of all three. Cloud Library, Local Safe, downloaded models, HCM and existing permanent backups stay. **Earlier backups can still contain and restore credentials.** Deleting data does not revoke access at your providers and is not secure erasure.
+Both choices remove the two homes, their settings, profiles, chats, files and credentials, the Local Library copy and earlier versions of all three. HCM removes its Cloud and Local Desktop launchers in Ubuntu, including under WSL2. It leaves the manager's own launcher and independently installed Hermes entries alone. Cloud Library, Local Safe, downloaded models, HCM and existing permanent backups stay. **Earlier backups can still contain and restore credentials.** Deleting data does not revoke access at your providers and is not secure erasure.
 
 The ZIPs are in `/var/lib/hermes-config-manager/backups`, readable only by administrators. They are not encrypted. They use an HCM format, so restore them through HCM. Keep the matching `.zip.json` record with each ZIP. HCM refuses a ZIP without it.
 
@@ -178,6 +180,15 @@ Run the Linux app inside the Ubuntu distro you want to manage. The Windows helpe
 Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
 
 If WSLg is unavailable, start HCM with `./hermes-config-manager --no-open` and open the printed URL in a browser. **Check Ubuntu display** shows the selected distro and recovery steps. Restore the display before launching managed Desktop or using a private terminal. HCM opens the official Linux package through WSLg. Launch of the Windows package requires separate confinement verification.
+
+**Windows taskbar icons:** Launch managed Desktop from Agents first. If Windows shows a generic icon, check that `hcm-hermes-cloud.desktop` and `hcm-hermes-local.desktop` exist under `${XDG_DATA_HOME:-$HOME/.local/share}/applications` in Ubuntu. WSLg may not scan this directory by default. For Store WSL, add its absolute Linux path to `%UserProfile%\.wslgconfig` on Windows, replacing `YOUR_USER` below. Merge with any existing section and keep other configured paths separated by colons. This makes other launchers in that directory discoverable too.
+
+```ini
+[system-distro-env]
+WESTON_RDPRAIL_SHELL_APP_LIST_PATH=/home/YOUR_USER/.local/share/applications
+```
+
+Save work in **all** WSL distributions before running `wsl --shutdown` in PowerShell. Restart HCM and reopen Desktop. This discovery setting is not required for the in-app sidebar.
 
 For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 1234. Enable API authentication and load exactly one model. Review the SHA-256 of the running listener executable, then start the Windows relay in a private PowerShell terminal.
 

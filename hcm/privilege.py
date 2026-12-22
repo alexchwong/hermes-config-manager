@@ -1265,7 +1265,8 @@ def run(state, code):
                     retire_desktop(state, plan["desktopTarget"], plan["nonce"])
                 except OSError:
                     result["failure"] = "client-retirement"
-                    raise ValueError(protected_engine.FAILURES["client-retirement"]) from None
+                    raise ValueError("Both environments were removed, but Desktop cleanup is incomplete. Close managed Desktop, "
+                                     "check permissions on the user applications directory, then resume the uninstall.") from None
                 recovery_hints(state, removal=("retained", plan.get("removalMode")), updating=False)
                 message = {
                     "backup": "Both environments removed. Their homes are saved in a new private ZIP. Library, Safe, models and earlier backups were kept.",

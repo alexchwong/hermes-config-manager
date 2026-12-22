@@ -22,6 +22,11 @@ class ArchiveTest(unittest.TestCase):
                 self.assertFalse(any("spawn-agent" in name or name.endswith("/hermes-agent-setup")
                                      for name in archive.namelist()))
                 self.assertIn("hcm/managed_service.py", archive.namelist())
+                for variant in ("cloud-blue", "local-red"):
+                    for size in (48, 256):
+                        png = archive.read(f"hcm/icons/hermes-{variant}-{size}.png")
+                        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+                        self.assertEqual(png[16:24], size.to_bytes(4, "big") * 2)
                 for name in archive.namelist():
                     if name.endswith(".py"):
                         compile(archive.read(name), name, "exec")

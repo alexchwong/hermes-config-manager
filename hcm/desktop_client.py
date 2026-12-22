@@ -32,6 +32,82 @@ from hcm.workspace import private_directory
 PORT = 19119
 BWRAP = "/usr/bin/bwrap"
 XEPHYR = "/usr/bin/Xephyr"
+DIST = Path("resources/app.asar.unpacked/dist")
+ROLE_COLORS = {"cloud": "blue", "local": "red"}
+
+
+def application_id(role):
+    return f"hcm-hermes-{role}"
+
+
+def role_icon(role, size):
+    return Path(__file__).resolve().parent / "icons" / f"hermes-{role}-{ROLE_COLORS[role]}-{size}.png"
+
+
+def menu_entry(launcher, role=None):
+    # Exec quoting follows the Desktop Entry Specification.
+    quoted = "".join("\\" + char if char in '"`$\\' else char for char in str(launcher)).replace("\\", "\\\\").replace("%", "%%")
+    if role:
+        icon = str(role_icon(role, 256)).replace('\\', '\\\\')
+        return (f"[Desktop Entry]\nType=Application\nName={role.title()} Hermes\n"
+                f'Exec="{quoted}" --desktop {role}\nIcon={icon}\nStartupWMClass={application_id(role)}\n'
+                "Terminal=false\nCategories=Utility;\nX-HCM-Launcher=1\n")
+    return ("[Desktop Entry]\nType=Application\nName=Hermes Config Manager\nComment=Manage local and cloud Hermes\n"
+            f'Exec="{quoted}"\nTerminal=true\nCategories=Utility;\nX-HCM-Launcher=1\n')
+
+
+def applications_folder(home):
+    folder = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share") / "applications"
+    return folder if folder.is_absolute() else home / ".local/share/applications"
+
+
+def owned_entry(entry):
+    """Never adopt or remove another launcher, including a link at our filename."""
+    try:
+        info = entry.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size <= 4096:
+        data = entry.read_bytes()
+        if b"X-HCM-Launcher=1" in data.splitlines():
+            return data
+    return b""
+
+
+def register_entries(home, launcher, entries):
+    if any(char in str(launcher) for char in "\n\r\t"):
+        return
+    folder = applications_folder(home)
+    for name, role in entries.items():
+        try:
+            folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+            entry = folder / name
+            content = menu_entry(launcher, role).encode("utf-8")
+            if owned_entry(entry) in (b"", content):
+                continue
+            with tempfile.NamedTemporaryFile(dir=folder, prefix=".hcm-", delete=False) as staged:
+                staged.write(content)
+            os.chmod(staged.name, 0o644)
+            os.replace(staged.name, entry)
+        except (OSError, ValueError):
+            # An unavailable menu must not block Desktop launch.
+            continue
+
+
+ROLE_ENTRIES = {application_id(role) + ".desktop": role for role in ROLE_COLORS}
+
+
+def register_desktop_entries():
+    launcher = Path(__file__).resolve().parent.parent / "hermes-config-manager"
+    register_entries(Path.home(), launcher, ROLE_ENTRIES)
+
+
+def remove_desktop_entries():
+    folder = applications_folder(Path.home())
+    for name in ROLE_ENTRIES:
+        entry = folder / name
+        if owned_entry(entry):
+            entry.unlink(missing_ok=True)
 
 
 def package_name(release):
@@ -120,10 +196,11 @@ def install_package(state, plan, record):
             extract.mkdir(mode=0o700)
             progress(record, "Extracting and validating Desktop…")
             bundle = unpack(staged, extract)
-            role_art(directory.parent, bundle, release)
+            cache_mark(directory.parent, bundle, release)
             progress(record, "Installing verified Desktop…")
             os.replace(staged, directory / filename)
             write_record(directory / "current.json", release)
+        register_desktop_entries()
         write_record(record, {"status": "verified", "message": "Official Desktop installed. Open Agents to connect it to a managed gateway."})
     except ValueError as error:
         write_record(record, {"status": "failed", "message": str(error)})
@@ -275,16 +352,22 @@ def desktop_removal_target(state):
 
 
 def retire_desktop(state, target, nonce):
-    if target is None:
-        return
     with desktop_lock(state, "local") as local, desktop_lock(state, "cloud") as cloud:
+        if not (local and cloud):
+            raise PermissionError("Close managed Desktop and resume the uninstall.")
         directory = state / "desktop-packages"
+        if target is None:
+            if os.path.lexists(directory):
+                raise PermissionError("The Desktop package changed. Review the remaining items.")
+            remove_desktop_entries()
+            return
         info = directory.lstat()
         destination = state / ("retired-desktop-" + nonce)
-        if (not (local and cloud) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or [info.st_dev, info.st_ino] != target or os.path.lexists(destination)):
             raise PermissionError("The reviewed Desktop package changed. Close managed Desktop and review the remaining items.")
         os.rename(directory, destination)
+        remove_desktop_entries()
 
 
 def relay(role, application):
@@ -386,6 +469,7 @@ def private_display(directory, role):
     if os.path.lexists(path):
         raise ValueError("Could not allocate a private X11 display. Start Desktop again.")
     with subprocess.Popen([XEPHYR, ":" + display, "-title", "HCM " + role.title(),
+                           "-name", application_id(role),
                            "-screen", "1152x768", "-nolisten", "tcp", "-auth", str(auth)],
                           env=env, stdin=subprocess.DEVNULL) as nested:
         try:
@@ -466,21 +550,20 @@ def unpack(executable, directory):
     return bundle
 
 
-def role_art(state, bundle, release, role=None, directory=None):
-    """Derive optional artwork locally from the verified, unpacked client."""
-    icon = Path("resources/app.asar.unpacked/dist/apple-touch-icon.png")
+def cache_mark(state, bundle, release):
+    """Keep the optional neutral HCM mark independent of Desktop presentation."""
     try:
-        from PIL import Image, ImageOps
-        path = bundle / icon
+        from PIL import Image
+        path = bundle / DIST / "apple-touch-icon.png"
         if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size > 4194304:
-            return []
+            return
         with path.open("rb") as source:
             header = source.read(24)
         if len(header) != 24 or max(int.from_bytes(header[i:i + 4], "big") for i in (16, 20)) > 1024:
-            return []
+            return
         with Image.open(path, formats=["PNG"]) as image:
             if not 32 <= image.width == image.height <= 1024:
-                return []
+                return
             rgba = image.convert("RGBA")
         light = rgba.convert("L")
         # Cache only a role-neutral silhouette for HCM. Never accept SVG markup.
@@ -488,16 +571,87 @@ def role_art(state, bundle, release, role=None, directory=None):
         mask.paste(light, mask=rgba.getchannel("A"))
         bits = "".join("1" if n < 128 else "0" for n in mask.resize((32, 32)).tobytes())
         write_record(state / "desktop-mark.json", [package_name(release), bits])
-        if role in ("cloud", "local"):
-            tint = ImageOps.colorize(light, "#2454b8" if role == "cloud" else "#a51943", "white")
-            tint.putalpha(rgba.getchannel("A"))
-            output = directory / "role.png"
-            with output.open("xb") as target:
-                tint.save(target, format="PNG")
-            return ["--ro-bind", str(output), str(Path("/client") / icon)]
     except (ImportError, OSError, ValueError, RuntimeError, SyntaxError, AttributeError, TypeError, KeyError):
         pass
-    return []
+
+
+def desktop_identity(archive, role):
+    """Electron prefers package.json desktopName over --class on Wayland.
+
+    Support only the layout with package.json as the sole packed file. Keep
+    the JSON byte length, archive offsets and both SHA256 records consistent.
+    """
+    start = 8 + int.from_bytes(archive[4:8], "little")
+    length = int.from_bytes(archive[12:16], "little")
+    if not 16 + length <= start < len(archive):
+        return None
+    header, package = archive[:start], archive[start:]
+    entry = json.loads(header[16:16 + length])["files"]["package.json"]
+    digest = hashlib.sha256(package).hexdigest()
+    if (entry["offset"] != "0" or entry["size"] != len(package)
+            or entry["integrity"]["hash"] != digest or entry["integrity"]["blocks"] != [digest]
+            or header.count(digest.encode()) != 2):
+        return None
+    original = b'"desktopName": "com.nousresearch.hermes-bundled"'
+    if package.count(original) != 1:
+        return None
+    replacement = f'"desktopName": "{application_id(role)}"'.encode()
+    updated = package.replace(original, replacement.ljust(len(original)))
+    return header.replace(digest.encode(), hashlib.sha256(updated).hexdigest().encode()) + updated
+
+
+def artwork_file(path):
+    return path.resolve() == path and path.is_file() and path.stat().st_size <= 4194304
+
+
+def role_art(bundle, role, directory):
+    """Read-only overlays in the disposable client only; never edit the AppImage."""
+    mounts = []
+    if role not in ROLE_COLORS:
+        return mounts
+
+    def overlay(source, target):
+        mounts.extend(["--ro-bind", str(source), str(Path("/client") / target.relative_to(bundle))])
+
+    try:
+        archive = bundle / "resources/app.asar"
+        if artwork_file(archive) and (data := desktop_identity(archive.read_bytes(), role)):
+            private = directory / "app.asar"
+            private.write_bytes(data)
+            overlay(private, archive)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, RecursionError):
+        pass
+    try:
+        dist = bundle / DIST
+        icon = dist / "apple-touch-icon.png"
+        if artwork_file(icon) and artwork_file(role_icon(role, 256)):
+            overlay(role_icon(role, 256), icon)
+        assets = dist / "assets"
+        small = role_icon(role, 48)
+        if assets.resolve() != assets or not artwork_file(small):
+            return mounts
+        sheet, = assets.glob("main-*.css")
+        if not artwork_file(sheet):
+            return mounts
+        css = sheet.read_bytes()
+        if b".portal-sidebar-wordmark" not in css:
+            return mounts
+        image = base64.b64encode(small.read_bytes()).decode("ascii")
+        # Portal has a wordmark. Classic starts with a navigation menu instead.
+        rule = f'''
+.portal-sidebar-wordmark::before,
+[data-tour="sessions-sidebar"]:not(.portal-sidebar) > [data-sidebar="content"] > [data-sidebar="group"]:first-child::before {{
+  content: ""; display: inline-block; flex: none; width: 36px; height: 36px;
+  vertical-align: middle; margin-inline-end: 6px;
+  background: center / contain no-repeat url("data:image/png;base64,{image}");
+}}
+'''
+        private = directory / "sidebar.css"
+        private.write_bytes(css + rule.encode())
+        overlay(private, sheet)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return mounts
 
 
 def installed_mark(state):
@@ -582,7 +736,8 @@ def launch(state, role, application, release=None, action=None):
             extracted = directory / "unpack"
             extracted.mkdir(mode=0o700)
             bundle = unpack(executable, extracted)
-            artwork = role_art(state, bundle, release, role, directory)
+            register_desktop_entries()
+            artwork = role_art(bundle, role, directory)
             with private_display(directory, role) as display:
                 return launch_confined(state, role, bundle, directory, action, environment=display, artwork=artwork)
 

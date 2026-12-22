@@ -829,7 +829,7 @@
   function recordsPanel(records) {
     const { state, reference } = records;
     if (state === "removed" && !records.clientPending) return reinstallChoices(records);
-    if (state === "removed") return heading("Finish uninstalling", "Both environments are removed. Only the managed Desktop package remains.") +
+    if (state === "removed") return heading("Finish uninstalling", "Both environments are removed. Only managed Desktop cleanup remains.") +
       actions(records.mode === "delete" ? primary("Finish uninstall", () => warnDelete("resume-removal", reference), "shield")
         : reviewBtn("Finish uninstall", "managed", { operation: "resume-removal", reference, removalMode: "backup" }, "shield"));
     if (state === "removing" || state === "unstarted") {

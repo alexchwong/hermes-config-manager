@@ -225,6 +225,7 @@ class LifecyclePlanTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name)
+        self.enterContext(patch.dict(os.environ, {"XDG_DATA_HOME": str(self.state / "data")}))
 
     def plan(self, operation, reference="a" * 64, **options):
         from hcm.privilege import current_plan, managed_plan
@@ -284,7 +285,10 @@ class LifecyclePlanTest(unittest.TestCase):
     def test_failed_desktop_retirement_retries_only_that_step(self):
         import json
         from hcm import privilege
-        from hcm.desktop_client import desktop_lock
+        from hcm.desktop_client import desktop_lock, register_desktop_entries
+        register_desktop_entries()
+        entries = self.state / "data/applications"
+        self.assertEqual(len(list(entries.glob("hcm-hermes-*.desktop"))), 2)
         packages = self.state / "desktop-packages"
         packages.mkdir(mode=0o700)
         (packages / "Hermes.AppImage").write_text("synthetic")
@@ -315,6 +319,7 @@ class LifecyclePlanTest(unittest.TestCase):
         opened.__exit__(None, None, None)
         self.assertEqual((saved["status"], saved["failure"]), ("failed", "client-retirement"))
         self.assertTrue((packages / "Hermes.AppImage").exists())
+        self.assertEqual(len(list(entries.glob("hcm-hermes-*.desktop"))), 2)
 
         saved, _ = run(self.plan("inspect-recovery", None), stdout='{"state": "removed", "mode": "backup"}')
         self.assertTrue(saved["recovery"]["clientPending"])
@@ -324,6 +329,7 @@ class LifecyclePlanTest(unittest.TestCase):
         self.assertEqual(saved["status"], "verified", saved)
         self.assertEqual(commands, retry["actions"])
         self.assertFalse(packages.exists())
+        self.assertFalse(list(entries.glob("hcm-hermes-*.desktop")))
         self.assertEqual((self.state / ("retired-desktop-nonce") / "Hermes.AppImage").read_text(), "synthetic")
         self.assertEqual(privilege.retained_status(self.state), "retained")
 

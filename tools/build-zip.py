@@ -7,6 +7,8 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = (
     "README.md", "NEWS.md", "VERSION",
+    "hcm/icons/hermes-cloud-blue-48.png", "hcm/icons/hermes-cloud-blue-256.png",
+    "hcm/icons/hermes-local-red-48.png", "hcm/icons/hermes-local-red-256.png",
     "hermes-config-manager", "hermes-config-manager-windows.ps1",
     "hcm/access.py", "hcm/agents.py", "hcm/agent_tooling.py", "hcm/app.js", "hcm/application_update.py", "hcm/confinement.py",
     "hcm/discovery.py", "hcm/dispatch.py", "hcm/folders.py", "hcm/hermes_assets.py", "hcm/index.html",

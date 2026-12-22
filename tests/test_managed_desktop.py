@@ -1,4 +1,6 @@
 """Keep a native remote-only client on a fresh, environment-specific route."""
+import base64
+import hashlib
 import json
 import os
 import socket
@@ -13,6 +15,56 @@ from hcm.services import managed_desktop_environment
 
 
 class DesktopEnvironmentTest(unittest.TestCase):
+    def test_checkout_and_wslg_entries_follow_managed_desktop(self):
+        from hcm import desktop_client as client
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for wsl in (False, True):
+                home = root / ("wsl" if wsl else "native")
+                data = home / ("custom data" if wsl else ".local/share")
+                env = {"HOME": str(home), "XDG_DATA_HOME": str(data) if wsl else "",
+                       "WSL_DISTRO_NAME": "Ubuntu" if wsl else ""}
+                with self.subTest(wsl=wsl), patch.dict(os.environ, env):
+                    folder = data / "applications"
+                    client.register_desktop_entries()
+                    launcher = Path(client.__file__).resolve().parents[1] / "hermes-config-manager"
+                    for role, color in (("cloud", "blue"), ("local", "red")):
+                        entry = folder / f"hcm-hermes-{role}.desktop"
+                        text = entry.read_text()
+                        self.assertIn(f'Exec="{launcher}" --desktop {role}\n', text)
+                        self.assertIn(f'StartupWMClass=hcm-hermes-{role}\n', text)
+                        icon = launcher.parent / f"hcm/icons/hermes-{role}-{color}-256.png"
+                        self.assertIn(f"Icon={icon}\n", text)
+                        self.assertTrue(icon.is_file())
+                        entry.write_text(text.replace(str(launcher), "/old/launcher"))
+                    client.register_desktop_entries()
+                    self.assertEqual(entry.read_text(), text)
+                    independent = folder / "com.nousresearch.hermes.desktop"
+                    independent.write_text("original")
+                    manager = folder / "hermes-config-manager.desktop"
+                    manager.write_text("X-HCM-Launcher=1\n")
+                    client.retire_desktop(home, None, "test")
+                    self.assertFalse(list(folder.glob("hcm-hermes-*.desktop")))
+                    self.assertEqual(independent.read_text(), "original")
+                    self.assertTrue(manager.is_file())
+
+    def test_role_entries_never_replace_or_remove_foreign_files_or_links(self):
+        from hcm import desktop_client as client
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"XDG_DATA_HOME": directory}):
+            folder = Path(directory) / "applications"
+            folder.mkdir()
+            foreign = folder / "hcm-hermes-local.desktop"
+            foreign.write_text("[Desktop Entry]\nName=Other\n")
+            target = folder / "independent.desktop"
+            target.write_text("X-HCM-Launcher=1\n")
+            link = folder / "hcm-hermes-cloud.desktop"
+            link.symlink_to(target)
+            client.register_desktop_entries()
+            client.remove_desktop_entries()
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(target.is_file())
+            self.assertEqual(foreign.read_text(), "[Desktop Entry]\nName=Other\n")
+
     def test_preferences_round_trip_without_connections_or_browser_state(self):
         from hcm.desktop_client import desktop_preferences, preference_path
         with tempfile.TemporaryDirectory() as directory:
@@ -89,30 +141,49 @@ class DesktopEnvironmentTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fresh Desktop"):
                 managed_desktop_environment(path, "cloud", 9119, "synthetic-desktop-token-02", {})
 
-    def test_only_tinted_image_is_overlaid_in_private_session(self):
+    def test_private_role_overlays_without_pillow(self):
         from hcm import desktop_client
-        try:
-            from PIL import Image
-        except ImportError:
-            self.skipTest("Optional Pillow unavailable")
-        with tempfile.TemporaryDirectory() as directory, patch.object(desktop_client, "package_name", return_value="test"):
+        with tempfile.TemporaryDirectory() as directory, patch.dict("sys.modules", {"PIL": None}):
             root = Path(directory)
-            icon = root / "resources/app.asar.unpacked/dist/apple-touch-icon.png"
-            self.assertEqual(desktop_client.role_art(root, root, {}, "cloud", root), [])
-            icon.parent.mkdir(parents=True)
-            Image.new("RGB", (32, 32), "black").save(icon)
-            original = icon.read_bytes()
-            for role, rgb in (("cloud", (36, 84, 184)), ("local", (165, 25, 67))):
+            icon = root / desktop_client.DIST / "apple-touch-icon.png"
+            sheet = icon.parent / "assets/main-hash.css"
+            self.assertEqual(desktop_client.role_art(root, "cloud", root), [])
+            sheet.parent.mkdir(parents=True)
+            sheet.write_bytes(b".portal-sidebar-wordmark{}")
+            icon.write_bytes(b"upstream")
+            for role, color in (("cloud", "blue"), ("local", "red")):
                 session = root / role
                 session.mkdir()
-                overlay = desktop_client.role_art(root, root, {}, role, session)
-                self.assertEqual(overlay, ["--ro-bind", str(session / "role.png"), "/client/" + str(icon.relative_to(root))])
-                with Image.open(overlay[1]) as image:
-                    self.assertEqual(image.getpixel((0, 0))[:3], rgb)
-                self.assertEqual(icon.read_bytes(), original)
+                overlay = desktop_client.role_art(root, role, session)
+                self.assertEqual(overlay[::3], ["--ro-bind"] * 2)
+                self.assertEqual(overlay[2::3], ["/client/" + str(p.relative_to(root)) for p in (icon, sheet)])
+                self.assertEqual(Path(overlay[1]).name, f"hermes-{role}-{color}-256.png")
+                css = Path(overlay[4]).read_bytes()
+                self.assertTrue(css.startswith(sheet.read_bytes()))
+                self.assertIn(b'sessions-sidebar', css)
+                self.assertIn(b"width: 36px; height: 36px;", css)
+                self.assertIn(base64.b64encode(desktop_client.role_icon(role, 48).read_bytes()), css)
+            self.assertEqual(icon.read_bytes(), b"upstream")
+            self.assertEqual(sheet.read_bytes(), b".portal-sidebar-wordmark{}")
+            sheet.unlink()
             icon.unlink()
-            icon.symlink_to(session / "role.png")
-            self.assertEqual(desktop_client.role_art(root, root, {}, "local", root), [])
+            icon.symlink_to(session / "sidebar.css")
+            self.assertEqual(desktop_client.role_art(root, "local", root), [])
+
+    def test_wayland_identity_changes_only_the_private_manifest(self):
+        from hcm import desktop_client
+        package = b'{"desktopName": "com.nousresearch.hermes-bundled"}'
+        digest = hashlib.sha256(package).hexdigest()
+        entry = {"size": len(package), "offset": "0", "integrity": {"hash": digest, "blocks": [digest]}}
+        header = json.dumps({"files": {"package.json": entry}}).encode()
+        original = bytes(4) + (8 + len(header)).to_bytes(4, 'little') + bytes(4) + len(header).to_bytes(4, 'little') + header + package
+        for role in ("local", "cloud"):
+            data = desktop_client.desktop_identity(original, role)
+            self.assertEqual(len(data), len(original))
+            updated = data[-len(package):]
+            self.assertEqual(json.loads(updated), {"desktopName": f"hcm-hermes-{role}"})
+            self.assertEqual(data.count(hashlib.sha256(updated).hexdigest().encode()), 2)
+        self.assertIsNone(desktop_client.desktop_identity(original + b"other file", "local"))
 
     def test_gateway_selection_requires_valid_role_port_and_token(self):
         with tempfile.TemporaryDirectory() as directory:

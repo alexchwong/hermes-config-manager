@@ -230,6 +230,7 @@ class LocalSessionTest(unittest.TestCase):
                 server.register_menu(self.home, "WSL2 Ubuntu")
                 self.assertFalse(entry.exists())
                 server.register_menu(self.home, "Native Ubuntu")
+                self.assertEqual(list(entry.parent.glob("hcm-hermes-*.desktop")), [])
                 content = entry.read_text()
                 self.assertIn("Terminal=true\n", content)
                 self.assertIn(f'Exec="{package}/hermes-config-manager"\n', content)

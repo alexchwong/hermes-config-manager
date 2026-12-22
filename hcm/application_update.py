@@ -89,6 +89,7 @@ def install(home, plan, record):
         progress(record, "Extracting and checking HCM files…")
         staged = Path(tempfile.mkdtemp(prefix=".hermes-config-manager-previous-", dir=path.parent))
         (staged / "hcm").mkdir(mode=0o700)
+        (staged / "hcm/icons").mkdir(mode=0o700)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             members = archive.infolist()
             names = {item.filename for item in members}
@@ -97,6 +98,7 @@ def install(home, plan, record):
             for item in members:
                 name = item.filename
                 if (name not in ROOT_FILES and not re.fullmatch(r"hcm/[a-z_]+\.(py|js|css|html)", name)
+                        and not re.fullmatch(r"hcm/icons/hermes-(cloud-blue|local-red)-(48|256)\.png", name)
                         or not stat.S_ISREG(item.external_attr >> 16)):
                     raise ValueError("The HCM archive contains an unsupported installation path.")
                 with (staged / name).open("xb") as output, archive.open(item) as contents:
@@ -107,6 +109,8 @@ def install(home, plan, record):
         if (staged / "VERSION").read_text().strip() != package["version"] or identity(path) != plan["identity"]:
             raise ValueError("The package version or target installation no longer matches the review.")
         progress(record, "Replacing HCM and preserving the previous version…")
+        with descriptor(staged / "hcm/icons", DIRECTORY) as icons:
+            os.fsync(icons)
         with descriptor(staged / "hcm", DIRECTORY) as modules, descriptor(staged, DIRECTORY) as pending, descriptor(path.parent, DIRECTORY) as parent:
             os.fsync(modules)
             os.fsync(pending)

@@ -12,10 +12,8 @@ import secrets
 import shutil
 import signal
 import socket
-import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from http.client import HTTPException
@@ -903,44 +901,15 @@ def platform(require_display=True):
 APPLICATION_ENTRY = "hermes-config-manager.desktop"
 
 
-def menu_entry(launcher):
-    # Exec quoting follows the Desktop Entry Specification.
-    quoted = "".join("\\" + char if char in '"`$\\' else char for char in str(launcher)).replace("\\", "\\\\").replace("%", "%%")
-    return ("[Desktop Entry]\nType=Application\nName=Hermes Config Manager\nComment=Manage local and cloud Hermes\n"
-            f'Exec="{quoted}"\nTerminal=true\nCategories=Utility;\nX-HCM-Launcher=1\n')
-
-
 def register_menu(home, label):
-    """Add one owned Ubuntu menu entry for the standard installation only."""
+    """Only the standard native installation owns the manager menu entry."""
     from hcm.application_update import target
-    if label != "Native Ubuntu":
-        return
-    try:
-        launcher = target(home) / "hermes-config-manager"
-        if any(char in str(launcher) for char in "\n\r\t"):
-            return
-        folder = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share") / "applications"
-        if not folder.is_absolute():
-            return
-        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
-        entry, content = folder / APPLICATION_ENTRY, menu_entry(launcher)
+    from hcm.desktop_client import register_entries
+    if label == "Native Ubuntu":
         try:
-            info = entry.lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 4096:
-                return
-            current = entry.read_text(encoding="utf-8")
-            if current == content or "X-HCM-Launcher=1" not in current.splitlines():
-                return
-        with tempfile.NamedTemporaryFile("w", dir=folder, prefix=".hcm-", delete=False, encoding="utf-8") as staged:
-            staged.write(content)
-        os.chmod(staged.name, 0o644)
-        os.replace(staged.name, entry)
-    except (OSError, ValueError):
-        # A checkout, unusual path or read-only menu never blocks startup.
-        return
+            register_entries(home, target(home) / "hermes-config-manager", {APPLICATION_ENTRY: None})
+        except (OSError, ValueError):
+            return
 
 
 SESSION_SOCKET = "session.sock"
@@ -1056,6 +1025,8 @@ def main():
         home = Path.home()
         state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "hermes-config-manager"
         private_directory(state)
+        if not (args.report or args.desktop or args.windows_session or args.no_open):
+            register_menu(home, label)
         if args.desktop:
             if args.report:
                 raise ValueError("Choose Desktop or the diagnostic report.")
@@ -1080,8 +1051,6 @@ def main():
                 if not (args.no_open or args.windows_session):
                     open_browser(url, label)
                 return 0
-            if not (args.no_open or args.windows_session):
-                register_menu(home, label)
             return serve(home, state, label, args.no_open, desktop, windows=args.windows_session)
     except KeyboardInterrupt:
         return 0
