@@ -153,6 +153,9 @@ def exercise(page, address, stored_name=None):
             }""", [target, filename])
 
         root_pick, deep_pick, deep_drop = (kind + "-" + name for kind in ("root", "deep", "drop"))
+        # Uploads land beside the selected file, which the move left in Archive.
+        page.locator('[role="treeitem"][data-path=""]').click()
+        expect(page.get_by_label(f"Upload to {label} root", exact=True)).to_have_count(1)
         upload.set_input_files({"name": root_pick, "mimeType": "text/plain", "buffer": b"at root"})
         confirm()
         saved(root_pick, b"at root")
