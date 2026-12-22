@@ -27,6 +27,7 @@ Every long job needs selection and **all** focused jobs to pass on that run. A n
 | `ubuntu-popup` | `./tests/run-ubuntu-popup.sh` — actual xterm password prompt and Docker package install | Disposable Docker container, Xvfb |
 | `ssh-activation` | `./tests/ssh-ubuntu.sh` — OpenSSH installation, configuration and listeners | Disposable hosted Ubuntu only; replaces SSH |
 | `legacy-gateway-removal` | `./tests/slice4-maintenance.sh` — approved selective removal through the packaged GUI | Disposable hosted Ubuntu only; provisions an account and unit |
+| `wsl-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Short by owner decision although it boots WSL2 and downloads about 1 GB | Windows Server with real Ubuntu WSL2, clean disk |
 
 ## Long — explicitly selected hosted qualification only
 
@@ -38,7 +39,7 @@ Use the selectors, **not** the underlying commands on a workstation. The [CI wor
 | `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
 | `desktop` | `tests/pinned_cloud_policy.py`, `tests/official_desktop_inputs.py --verify-linux`, `tests/pinned_gateway_probe.py` and `tests/official_desktop_linux.sh` — Cloud policy and real gateway/client interoperability | Ubuntu, Docker, Xvfb and Bubblewrap |
 | `installed-ubuntu` | `tests/run-installed-browser.sh --disposable` and `tests/installed-progress.sh` — packaged UI, stores, maintenance, lifecycle, mixed versions, rollback, model routing, writer timing and installer interruption | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
-| `installed-wsl` (`installed-wsl` / desktop) | Same installed harness under WSLg, then `--after-reboot`, `tests/windows_model_route.py --installed-wsl` and installation progress | Windows Server with real Ubuntu WSL2 |
+| `installed-wsl` (`installed-wsl` / desktop) | Same installed harness under WSLg, then `--after-reboot` and `tests/windows_model_route.py --installed-wsl`. Installers run separately in `wsl-installers` | Windows Server with real Ubuntu WSL2 |
 | `linux-llmster` | `bash tests/qualify-real-llmster.sh` — actual HCM installer and CPU generation | Ubuntu |
 | `linux-studio` | `tests/qualify_real_studio.py --headless` with pinned vendor enabled — Studio, headless transition, authentication and installed routing | Ubuntu, Docker and Xvfb |
 | `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
