@@ -8,11 +8,13 @@ import struct
 import tempfile
 import time
 import unicodedata
+import zipfile
 
 from hcm.publication import atomic_rename, descriptor, mount_identity, safe_name, signature
 
 
 MAX_UPLOAD = 256 * 1024**2
+MAX_ARCHIVE = MAX_UPLOAD + 16 * 1024**2
 MAX_PREVIEW = 512 * 1024
 MAX_LISTING = 5000
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -66,10 +68,10 @@ def sync_parents(*directories):
 
 def components(relative):
     if not isinstance(relative, str) or len(relative) > 4096:
-        raise FileRequestError("Invalid store path. Navigate from Library or Safe and choose a shorter relative path without parent references.")
+        raise FileRequestError("Invalid store path. Navigate from the store root and choose a shorter relative path without parent references.")
     parts = relative.split("/") if relative else []
     if len(parts) > 32 or not all(safe_name(part) for part in parts):
-        raise FileRequestError("Invalid store path. Navigate from Library or Safe and choose a shorter relative path without parent references.")
+        raise FileRequestError("Invalid store path. Navigate from the store root and choose a shorter relative path without parent references.")
     return parts
 
 
@@ -100,7 +102,7 @@ class StoreFiles:
             for part in parts:
                 directory = stack.enter_context(descriptor(part, DIRECTORY, directory))
                 if mount_identity(directory) != self.mount:
-                    raise FileRequestError("The store path crosses a mount. Choose a folder directly inside Library or Safe.")
+                    raise FileRequestError("The store path crosses a mount. Choose a folder directly inside this store.")
             yield directory
 
     def list(self, relative="", *, reference=None):
@@ -152,6 +154,106 @@ class StoreFiles:
                 if signature(before) != signature(os.fstat(source.fileno())):
                     raise FileRequestError("The file changed. Try again.")
                 yield source, before.st_size
+
+    def selected_tree(self, item, reference, deadline, budget):
+        """Yield pinned entries in postorder. Descriptors live only until the next yield."""
+        def visit(parent, name, path):
+            budget[0] -= 1
+            if budget[0] < 0 or time.monotonic() >= deadline:
+                raise FileRequestError("The selection exceeds the work limit. Select smaller folders.")
+            with descriptor(name, os.O_PATH | os.O_NOFOLLOW, parent) as handle:
+                info = os.fstat(handle)
+                expected = signature(info)
+                if mount_identity(handle) != self.mount or not (regular_file(info) or stat.S_ISDIR(info.st_mode)):
+                    raise FileRequestError("Select ordinary files and folders without links, mounts or special entries.")
+                if path == item["path"] and reference("source", path, expected) != item["sourceRef"]:
+                    raise FileRequestError("The selection changed. Refresh and select it again.")
+                if stat.S_ISDIR(info.st_mode):
+                    with descriptor(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_DIRECTORY) as child:
+                        # Finish enumeration before any caller can remove children.
+                        names = []
+                        with os.scandir(child) as entries:
+                            for entry in entries:
+                                if len(names) >= MAX_LISTING:
+                                    raise FileRequestError("A folder exceeds the browsing limit. Choose a smaller folder.")
+                                components(path + "/" + entry.name)
+                                names.append(entry.name)
+                        for child_name in names:
+                            yield from visit(child, child_name, path + "/" + child_name)
+                    if signature(os.fstat(handle)) != expected:
+                        raise FileRequestError("A folder changed. Refresh and select it again.")
+                yield path, handle, info
+
+        parts = components(item["path"])
+        if not parts:
+            raise FileRequestError("Select entries inside the store, not its root.")
+        with self.directory(parts[:-1]) as parent:
+            yield from visit(parent, parts[-1], item["path"])
+
+    @contextmanager
+    def archive(self, items, reference):
+        deadline = time.monotonic() + 20
+        budget = [MAX_MOVED_ENTRIES]
+        remaining = MAX_UPLOAD
+        overhead = 22  # End record, plus local and central headers per entry.
+        with tempfile.TemporaryFile(dir=f"/proc/self/fd/{self.staging}") as output:
+            with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+                for item in items:
+                    for path, handle, info in self.selected_tree(item, reference, deadline, budget):
+                        overhead += 80 + 2 * len(path.encode())
+                        if overhead > MAX_ARCHIVE - MAX_UPLOAD - 1024**2:
+                            raise FileRequestError("ZIP directory information is too large. Select fewer entries.")
+                        if stat.S_ISDIR(info.st_mode):
+                            archive.mkdir(path)
+                            continue
+                        remaining -= info.st_size
+                        if remaining < 0:
+                            raise FileRequestError("Select fewer files or folders totalling at most 256 MiB.")
+                        with open(f"/proc/self/fd/{handle}", "rb") as source, archive.open(path, "w") as target:
+                            left = info.st_size
+                            while left:
+                                block = source.read(min(left, 65536))
+                                if not block or time.monotonic() >= deadline:
+                                    raise FileRequestError("The download changed or timed out. Refresh and select a smaller group.")
+                                target.write(block)
+                                left -= len(block)
+                            if signature(os.fstat(source.fileno())) != signature(info):
+                                raise FileRequestError("A file changed. Refresh and select it again.")
+            size = output.tell()
+            if size > MAX_ARCHIVE:
+                raise FileRequestError("The ZIP is too large. Select fewer entries.")
+            output.seek(0)
+            yield output, size
+
+    def delete(self, item, reference, reserved, deadline, verify_write):
+        # The caller holds the mutation lock and keeps the store writer paused.
+        parts = components(item["path"])
+        if not parts or (len(parts) == 1 and parts[0].casefold() in reserved):
+            raise FileRequestError("Select files inside the store or profile, not its protected root.")
+        plan = [(path, signature(info)) for path, _, info in
+                self.selected_tree(item, reference, deadline, [MAX_MOVED_ENTRIES])]
+        verify_write()
+        changed = False
+        try:
+            for path, expected in plan:
+                parts = components(path)
+                with self.directory(parts[:-1]) as parent:
+                    with descriptor(parts[-1], os.O_PATH | os.O_NOFOLLOW, parent) as handle:
+                        info = os.fstat(handle)
+                        folder = stat.S_ISDIR(info.st_mode)
+                        # Removing children changes directory timestamps, size and link count.
+                        actual = signature(info)
+                        if mount_identity(handle) != self.mount or (actual[:3] != expected[:3] if folder else actual != expected):
+                            raise FileRequestError("The selection changed. Refresh and select it again.")
+                    if time.monotonic() >= deadline:
+                        raise FileRequestError("Deletion timed out. Refresh and select a smaller group.")
+                    (os.rmdir if folder else os.unlink)(parts[-1], dir_fd=parent)
+                    changed = True
+                    sync_parents(parent)
+        except (OSError, ValueError) as error:
+            if changed:
+                raise FileCommitUncertain("Some entries may already be deleted. Refresh and check the folder before continuing.") from error
+            raise
 
     def preview(self, relative):
         if not isinstance(relative, str) or not relative.lower().endswith((".md", ".markdown", ".txt")):
@@ -343,3 +445,80 @@ class StoreFiles:
                     return False
                 sync_parents(source, folder)
                 return True
+
+
+class CloudImports(StoreFiles):
+    """One request's verified profile snapshot. Never yield a home or profile as a store directory."""
+
+    def __init__(self, home, staging, profiles):
+        super().__init__(home, staging)
+        self.profiles = profiles
+
+    @contextmanager
+    def profile(self, name):
+        if name not in self.profiles:
+            raise FileRequestError("Refresh Cloud Imports and select an available Cloud agent.")
+        with super().directory([] if name == 'default' else ['profiles', name]) as fd:
+            if directory_identity(fd) != self.profiles[name]:
+                raise FileRequestError("The Cloud profile changed. Refresh and select the agent again.")
+            yield fd
+
+    @contextmanager
+    def directory(self, parts):
+        if not parts:
+            raise FileRequestError("Select a location inside one Cloud agent’s imports folder.")
+        with self.profile(parts[0]) as parent, ExitStack() as stack:
+            current = parent
+            for part in ['imports', *parts[1:]]:
+                current = stack.enter_context(descriptor(part, DIRECTORY, current))
+                if mount_identity(current) != self.mount:
+                    raise FileRequestError("Imports cannot cross mounts. Review Cloud storage in Agents.")
+            yield current
+
+    def list(self, relative='', *, reference=None):
+        parts = components(relative)
+        if not parts:
+            entries = [{'name': name, 'directory': True} for name in sorted(self.profiles)]
+            if not reference:
+                return entries
+            for entry in entries:
+                name = entry['name']
+                entry['sourceRef'] = reference('profile', name, self.profiles[name])
+            return entries, None, None
+        try:
+            result = super().list(relative, reference=reference)
+        except FileNotFoundError:
+            if len(parts) != 1:
+                raise
+            with self.profile(relative):
+                if not reference:
+                    return []
+                result = [], reference('folder', relative, None), None
+        if len(parts) == 1 and reference:
+            return result[0], result[1], reference('profile', relative, self.profiles[relative])
+        return result
+
+    def review_upload(self, relative, **options):
+        try:
+            return super().review_upload(relative, **options)
+        except FileNotFoundError:
+            parts = components(relative)
+            if len(parts) != 2:
+                raise
+            with self.profile(parts[0]):
+                return relative, None, None
+
+    def commit_upload(self, relative, staged, expected, owner, **options):
+        # Only the confirmed commit runs with the Cloud writer stopped.
+        if expected[1] is None:
+            name = components(relative)[0]
+            with self.profile(name) as parent:
+                os.mkdir('imports', 0o700, dir_fd=parent)
+                with self.directory([name]) as folder:
+                    os.fchown(folder, *owner)
+                    os.fchmod(folder, 0o700)
+                    os.fsync(folder)
+                    os.fsync(parent)
+                    expected = relative, directory_identity(folder), None
+        super().commit_upload(relative, staged, expected, owner, **options)
+        return expected[1]

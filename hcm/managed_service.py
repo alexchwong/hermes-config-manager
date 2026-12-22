@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard, managed_desktop, protected_engine
 from hcm.publication import descriptor, exchange, mount_identity
-from hcm.store_files import DIRECTORY
+from hcm.store_files import CloudImports, DIRECTORY
 from hcm.vendor_model import ModelTokenRefused, TOKEN_REFUSED_EXIT
 
 
@@ -2876,10 +2876,25 @@ def serve():
             for files in stores.values():
                 files.discard_interrupted_uploads()
 
+        # Stage outside Cloud home, in the existing root-only, unpublished
+        # directory. StoreFiles requires the same mount for atomic rename.
+        root = managed_runtime.verify_daemon(configuration["owner"])
+        home = session.enter_context(descriptor(runtime.volume(root, "cloud-home"), DIRECTORY))
+
+        def imports():
+            profiles = runtime.profiles(root, "cloud")
+            return CloudImports(home, stores["library"].staging, profiles)
+
+        stores["imports"] = imports
+
         def ensure_store(store):
             # The guard already verifies the daemon, image, every volume and both roles.
             # Also match the open file and staging descriptors to the live mounts.
             root = guard.check()
+            if store == "imports":
+                if not os.path.samestat(os.fstat(home), runtime.volume(root, "cloud-home").stat()):
+                    raise PermissionError("Cloud home changed. Review the installation in Agents.")
+                store = "library"  # Verify the shared private staging descriptor.
             with runtime.stores(root=root) as current:
                 for new, old in ((current[store].root, stores[store].root),
                                  (current[store].staging, stores[store].staging)):
@@ -2897,7 +2912,7 @@ def serve():
         session.callback(desktop.shutdown)
 
         def quiesce_store(store):
-            return runtime.stop_writers(store, validate=guard.check)
+            return runtime.stop_writers("library" if store == "imports" else store, validate=guard.check)
 
         def reserved_folders(store):
             role = "cloud" if store == "library" else "local"

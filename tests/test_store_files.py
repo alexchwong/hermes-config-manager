@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from hcm.store_files import DIRECTORY, MAX_UPLOAD, StoreFiles, directory_identity
+from hcm.store_files import DIRECTORY, MAX_UPLOAD, FileRequestError, StoreFiles, directory_identity
 
 
 class StoreFilesTest(unittest.TestCase):
@@ -28,6 +28,28 @@ class StoreFilesTest(unittest.TestCase):
                                           text=True, env={**os.environ, "LC_ALL": "C"})
         info = self.root.stat()
         self.assertEqual(directory_identity(self.files.root), [info.st_dev, info.st_ino, created])
+
+    def test_selection_refuses_protected_roots_and_unsafe_subtrees(self):
+        folder = self.root / "docs"
+        folder.mkdir()
+        (folder / "keep").write_bytes(b"safe")
+        (folder / "link").symlink_to(self.stage)
+        item = {"path": "docs", "sourceRef": "ok"}
+        reference = lambda *_: "ok"
+        with self.assertRaises(FileRequestError), self.files.archive([item], reference):
+            self.fail("unsafe archive")
+        for path in ("", "docs", "../private"):
+            with self.assertRaises(FileRequestError):
+                self.files.delete(dict(item, path=path), reference, set(), float("inf"), lambda: None)
+        self.assertEqual((folder / "keep").read_bytes(), b"safe")
+        (folder / "link").unlink()
+        with self.assertRaises(FileRequestError):
+            self.files.delete(item, reference, {"docs"}, float("inf"), lambda: None)
+        with (folder / "large").open("wb") as source:
+            source.truncate(MAX_UPLOAD + 1)
+        with self.assertRaises(FileRequestError), self.files.archive([item], reference):
+            self.fail("oversized archive")
+        self.assertEqual(list(self.stage.iterdir()), [])
 
     def upload(self, path, content, expected=None):
         if expected is None:

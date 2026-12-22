@@ -47,7 +47,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 | **Agents** | Set up and launch either environment. Use **Manage** to inspect the running environment, profiles, dispatch, service updates, backup and recovery. |
 | **Inference** | Configure local model services. Compare detected values with saved presets. Choose **Return to setup** to continue first launch. |
 | **Checks** | Inspect host and runtime evidence, review unfinished operations, recover backups and download a sanitized activity report. |
-| **File Browser** | Open the Cloud Library or Local Safe. Browse the tree, preview compatible Markdown and text, upload to the root or a selected folder, download the selected file and move entries within a store. |
+| **File Browser** | Browse read-only Cloud Library, or manage files in Cloud Imports and Local Safe. Preview Markdown and text, upload into a selected folder or alongside a selected file, and move entries within a store. Download one file directly or name a ZIP for multiple files or folders. Delete permanently removes confirmed selections, including folder contents. |
 
 ### Installation evidence and maintenance
 
@@ -75,13 +75,15 @@ After a Library transfer, choose **Check publication in Agents** to see the copi
 
 If a transfer stops, check the destination and any source folder, recover a paused writer in Agents and refresh before continuing untouched work. After closing or reloading, the queue is gone. Check the files before submitting anything again because an in-flight change may have been saved.
 
-Cloud Hermes can use the Cloud Library. Local Hermes uses the read-only independent copy and can write to the Local Safe. The background copier handles ordinary files even when HCM is closed. The File Browser shows the original Cloud Library and the Local Safe separately. Downloads inherit the destination's permissions.
+Cloud Hermes can use the Cloud Library. Local Hermes uses the read-only independent copy and can write to the Local Safe. The background copier handles ordinary files even when HCM is closed. The File Browser permits downloads but no owner changes to Cloud Library. Downloads inherit the destination's permissions.
 
 After a Linux or WSL restart, an upgrade from an approval without a boot identity, or a change to the approved Local server or loaded model, use **Reconnect Local Hermes** from Agents. Verify the process and model in the private terminal. HCM rechecks the new approval before continuing the launch. Cancel to leave the proposed connection unapproved.
 
 For a running, configured Cloud role, **Check Cloud endpoint** checks the explicit model URL from inside Cloud. A reachable TCP port establishes connectivity only. Hermes checks authentication and generation when you use the provider. A provider without an explicit URL needs verification in Hermes. The provider picker runs offline unless you explicitly approve online setup. Opening either terminal stops the active managed environment.
 
-Use **Upload here** to upload to the store root, or select one folder first. You can also drop files on a folder. Dropping on a file uses its folder. Check the full destination before confirming. If that folder is replaced before the upload, HCM sends nothing and asks you to select it again. Review replacements individually. **Move to…** supports keyboard and touch. The explorer accepts only same-store moves. If a transfer result is uncertain, refresh the affected locations before trying again. Older service versions may require a reviewed update for text previews, moves or folder uploads.
+**Upload here** uses the selected folder or the folder containing the selected files. Select the Local Safe root to upload there, or select a Cloud agent under Cloud Imports. If the selection points to different destinations, select one folder first. You can also drop files on a folder or a file in that folder. Check the full destination before confirming. If the folder is replaced before the upload, HCM sends nothing and asks you to select it again. Review replacements individually.
+
+Use Ctrl/Cmd or Shift to select multiple entries. **Move to…** supports keyboard and touch and stays within one store. **Download** saves a single file directly. For folders or multiple files, choose a ZIP name. ZIPs preserve store-relative paths, including empty folders, and support up to 256 MiB before compression. **Delete** permanently removes the confirmed entries and folder contents. Select up to 100 entries for a ZIP or deletion. If a result is uncertain, refresh the affected locations before trying again. Older services may require a reviewed update for text previews, moves, folder uploads, ZIPs or deletion.
 
 
 Profiles in one runtime share its files and credentials. Treat Cloud publications as untrusted reference material. Owner credentials, administrator privileges and direct Windows control of WSL are outside the ordinary access boundary.
@@ -137,6 +139,10 @@ For **OpenAI Codex**, use **Agents → Cloud Hermes → Configure provider → R
 Read the terminal result and press Enter to close it. HCM reports the outcome and offers **Retry configuration** for incomplete setup. A saved sign-in describes local credential state. Launch Cloud Hermes and send a message to verify live authentication and inference. Online setup uses the Cloud network and private Cloud home, without Library, Safe or Docker socket mounts.
 
 **Checks → Recovery** identifies a rejected backup separately from an interrupted restore. Preserve a rejected snapshot for inspection and choose another protected copy. Restore replaces both homes, all three stores and policies, including older credentials. Review credentials and revalidate the model and provider before relaunch. A software rollback preserves file changes. To undo a move, check both paths before moving back. Recover replaced bytes from a verified backup.
+
+### Cloud Imports
+
+In **File Browser → Cloud Imports**, select a Cloud agent and upload files. **Copy path** gives the path to paste into a conversation: `/opt/data/imports/` for default or `/opt/data/profiles/<profile>/imports/` for a named agent. The folder is created on first upload. Files are not attached to chats, executed or published automatically. Cloud agents share a Linux identity; these folders organise files, not access rights. Move, ZIP and delete within one agent at a time. Imports follow the profile and Cloud home, including backups, profile deletion and permanent home removal.
 
 ### Uninstall and reinstall
 

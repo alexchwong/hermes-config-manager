@@ -38,6 +38,24 @@ def sudo_terminal():
     return terminal
 
 
+def choose_desktop_appimage():
+    try:
+        result = subprocess.run([
+            "/usr/bin/zenity", "--file-selection", "--title=Select Hermes Desktop AppImage",
+            "--file-filter=AppImages | *.AppImage *.appimage", "--file-filter=All files | *",
+        ], capture_output=True, timeout=300)
+    except FileNotFoundError:
+        raise ValueError("Install the file chooser with sudo apt install zenity, or use Review download.") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("The file chooser timed out. Select a local AppImage again.") from None
+    if result.returncode == 1:
+        return None
+    source = os.fsdecode(result.stdout.removesuffix(b"\n"))
+    if result.returncode or not Path(source).is_absolute() or not Path(source).is_file():
+        raise ValueError("Check the Ubuntu display and select an accessible local AppImage again.")
+    return source
+
+
 def operation_error(error):
     if isinstance(error, ValueError):
         return str(error)
@@ -111,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
         target = self.path.removeprefix("/api/files")
         try:
             operation, _, _ = managed_files.file_request(self.command, target)
-            limit = {"/upload": managed_files.MAX_UPLOAD, "/move": managed_files.MAX_MOVE}.get(operation, 0)
+            limit = managed_files.BODY_LIMITS.get(operation, 0)
             length = managed_files.body_size(self.headers, limit) if self.command == "POST" else None
         except ValueError as error:
             self.reply(400, {"error": str(error)})
@@ -121,13 +139,15 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "Review this upload before applying it."})
             return
         try:
-            content = self.rfile if operation in ("/upload", "/move") else None
+            content = self.rfile if operation in managed_files.BODY_LIMITS else None
             with self.server.file_client.request(self.command, target, self.server.token,
                                                  approval, content, length) as response:
                 headers = response.headers
-                size = managed_files.body_size(headers, managed_files.MAX_UPLOAD)
-                transfer = response.status == 200 and operation == "/download"
+                size = managed_files.body_size(headers, managed_files.MAX_ARCHIVE if operation == "/archive" else managed_files.MAX_UPLOAD)
+                transfer = response.status == 200 and operation in ("/download", "/archive")
                 mime = "application/octet-stream" if transfer else "application/json"
+                if transfer and operation == "/archive":
+                    mime = "application/zip"
                 self.reply_headers(response.status, size, mime)
                 if transfer:
                     if headers.get("X-HCM-Source"):
@@ -141,7 +161,9 @@ class Handler(BaseHTTPRequestHandler):
         except managed_files.FileServiceUnavailable:
             self.reply(503, {"error": "The protected file service is unavailable. Check service setup in Agents, then reopen the store."})
         except (OSError, ValueError, HTTPException):
-            if operation in ("/upload", "/move"):
+            if operation == "/delete":
+                self.reply(504, {"uncertain": True, "error": "Deletion could not be verified. Refresh and check the selected paths before trying again."})
+            elif operation in ("/upload", "/move"):
                 self.reply(504, {"uncertain": True, "error": "The write result could not be verified. Refresh the destination and check the original location before trying again."})
             else:
                 self.reply(503, {"error": "The file service did not respond. Refresh the store or review its status in Agents."})
@@ -475,6 +497,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.restart_required = True
                     worker.start()
                     self.reply(202, {"status": "pending"})
+            elif self.path == "/api/desktop/choose":
+                self.reply(200, {"source": choose_desktop_appimage()})
             elif self.path in ("/api/desktop/plan", "/api/desktop/apply"):
                 from hcm.desktop_client import install_package, installed_version
                 state = self.server.workspace.state

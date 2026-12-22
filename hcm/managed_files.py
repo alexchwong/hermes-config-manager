@@ -17,16 +17,17 @@ import time
 from urllib.parse import parse_qs, quote, urlsplit
 
 from hcm.publication import signature
-from hcm.store_files import MoveDeadline, MAX_UPLOAD, FileCommitUncertain, FileConflict, FileRequestError, UploadReviewRequired, components
+from hcm.store_files import MoveDeadline, MAX_ARCHIVE, MAX_UPLOAD, FileCommitUncertain, FileConflict, FileRequestError, UploadReviewRequired, components
 
 
 CONTROL_SOCKET = Path("/run/hermes-config-manager/files.sock")
 TOKEN_FILE = "managed-files.key"
-STORES = {"library", "safe"}
+STORES = {"library", "safe", "imports"}
 TICKET_LIFETIME = 120
 CHUNK_SIZE = 64 * 1024
 MAX_MOVE = 256 * 1024
-MOVE_CAPABILITIES = ("move-v1", "txt-preview", "write-results-v1", "download-source-v1")
+BODY_LIMITS = {"/upload": MAX_UPLOAD, "/move": MAX_MOVE, "/archive": MAX_MOVE, "/delete": MAX_MOVE}
+MOVE_CAPABILITIES = ("move-v1", "txt-preview", "write-results-v1", "download-source-v1", "archive-v1", "delete-v1")
 
 
 class FileServiceUnavailable(OSError):
@@ -40,30 +41,31 @@ def unique_dict(pairs):
     return result
 
 
-def read_move(source, length):
+def read_selection(source, length, *, move):
     raw = source.read(length)
     if len(raw) != length:
-        raise FileRequestError("The move was interrupted before submission. Refresh both folders before retrying.")
+        raise FileRequestError("The request was interrupted before submission. Refresh and select the entries again.")
     operation = json.loads(raw, object_pairs_hook=unique_dict)
-    if not isinstance(operation, dict) or set(operation) != {"folderRef", "items"}:
-        raise FileRequestError("Select a destination and files in this store.")
+    fields = {"folderRef", "items"} if move else {"items"}
+    if not isinstance(operation, dict) or set(operation) != fields:
+        raise FileRequestError("Select files or folders in this store.")
     items = operation["items"]
     if not isinstance(items, list) or not 1 <= len(items) <= 100:
-        raise FileRequestError("Select at most 100 files per move request.")
+        raise FileRequestError("Select between 1 and 100 entries per request.")
     for entry in items:
         if (not isinstance(entry, dict) or set(entry) != {"path", "sourceRef"}
                 or not components(entry["path"])
                 or not isinstance(entry["sourceRef"], str) or len(entry["sourceRef"]) != 64):
-            raise FileRequestError("The move contains an invalid source selection.")
-    if not isinstance(operation["folderRef"], str) or len(operation["folderRef"]) != 64:
+            raise FileRequestError("Invalid source selection. Refresh and select the entries again.")
+    if move and (not isinstance(operation["folderRef"], str) or len(operation["folderRef"]) != 64):
         raise FileRequestError("Select the destination again before moving.")
     paths = {entry["path"] for entry in items}
     if len(paths) != len(items):
-        raise FileRequestError("A move cannot include the same item twice.")
+        raise FileRequestError("Select each entry only once.")
     for source_path in paths:
         parts = components(source_path)
         if any("/".join(parts[:index]) in paths for index in range(1, len(parts))):
-            raise FileRequestError("Move the folder or its contents in one request, without selecting both.")
+            raise FileRequestError("Select the folder or its contents, not both.")
     return operation
 
 
@@ -82,7 +84,7 @@ def secret_header(headers, name):
 
 def file_request(method, target):
     route = urlsplit(target)
-    allowed = {"GET": {"/status", "/list", "/preview", "/download"}, "POST": {"/review", "/upload", "/move"}}
+    allowed = {"GET": {"/status", "/list", "/preview", "/download"}, "POST": {"/review", *BODY_LIMITS}}
     if (not target.startswith("/") or route.scheme or route.netloc or route.fragment
             or route.path not in allowed.get(method, ())):
         raise ValueError("Unknown file operation. Reopen the File Browser and select the file again.")
@@ -92,6 +94,8 @@ def file_request(method, target):
     store, relative = fields["store"][0], fields["path"][0]
     if store not in STORES:
         raise ValueError("Choose a known store.")
+    if relative and route.path in ("/archive", "/delete"):
+        raise ValueError("Select files or folders without a destination.")
     return route.path, store, relative
 
 
@@ -103,7 +107,7 @@ def body_size(headers, maximum):
     length = int(lengths[0])
     if length > maximum:
         if maximum == MAX_MOVE:
-            raise FileRequestError("The move request is too large. Move a smaller group.")
+            raise FileRequestError("The request is too large. Select a smaller group.")
         raise FileRequestError(f"This file exceeds the upload limit. Choose a file of at most {MAX_UPLOAD // 1024**2} MiB or split it first.")
     return length
 
@@ -328,10 +332,16 @@ class FileHandler(BaseHTTPRequestHandler):
                 raise PermissionError("The managed boundary requires review. Stop transfers and review the protected environment in Agents before continuing.")
             if service.gated():
                 raise FileRequestError("A service update is still being verified. Wait for it to finish, or check the recovery records in Agents.")
-            # A move verifies the store under the mutation lock after parsing the bounded body.
-            if operation != "/move":
+            if store == "library" and operation in ("/review", "/upload", "/move", "/delete"):
+                raise FileRequestError("Cloud Library is read-only. Upload files through Cloud Imports instead.")
+            # Batch writes verify the store under the mutation lock after parsing the bounded body.
+            if operation not in ("/move", "/delete"):
                 service.preflight(store)
             files = service.stores[store]
+            self.profiles = {}
+            if store == "imports":
+                files = files()
+                self.profiles = files.profiles
             if operation == "/list":
                 try:
                     entries, folder_ref, folder_source = files.list(relative, reference=self.reference(session, store))
@@ -369,9 +379,27 @@ class FileHandler(BaseHTTPRequestHandler):
                         stream(source, self.wfile, size, expected=expected)
                     except OSError:
                         self.close_connection = True
-            elif operation == "/move":
-                move = read_move(source, body_size(self.headers, MAX_MOVE))
-                self.move(store, relative, session, files, move)
+            elif operation in ("/move", "/delete", "/archive"):
+                selection = read_selection(source, body_size(self.headers, MAX_MOVE), move=operation == "/move")
+                if store == "imports":
+                    paths = [components(item["path"]) for item in selection["items"]]
+                    if (any(len(path) < 2 or path[0] != paths[0][0] for path in paths)
+                            or operation == "/move" and components(relative)[:1] != paths[0][:1]):
+                        raise FileRequestError("Select files and a destination inside a single agent’s imports.")
+                if operation == "/archive":
+                    with files.archive(selection["items"], self.reference(session, store)) as (archive, size):
+                        service.preflight(store)
+                        if service.revoked.is_set():
+                            raise FileRequestError("Review the protected environment in Agents before downloading.")
+                        self.finish_headers(200, size, "application/zip")
+                        self.send_header("Content-Disposition", "attachment")
+                        self.end_headers()
+                        try:
+                            stream(archive, self.wfile, size)
+                        except OSError:
+                            self.close_connection = True
+                else:
+                    self.mutate_selection(store, relative, session, files, selection, deleting=operation == "/delete")
             else:
                 self.upload(operation, store, relative, session, files, source)
         except UploadReviewRequired as error:
@@ -383,9 +411,15 @@ class FileHandler(BaseHTTPRequestHandler):
 
     def reference(self, session, store):
         def sign(kind, path, identity):
+            if store == "imports":
+                identity = [self.profiles.get(path.partition("/")[0]), identity]
             message = json.dumps([session, store, kind, path, identity], ensure_ascii=True).encode()
             return hmac.digest(self.server.token.encode(), message, "sha256").hex()
         return sign
+
+    def reserved_names(self, store):
+        # Imports has a virtual root, so no profile names inside it are reserved.
+        return () if store == "imports" else self.server.reserved(store)
 
     def verify_write(self, store):
         self.server.preflight(store)
@@ -404,9 +438,10 @@ class FileHandler(BaseHTTPRequestHandler):
                     if len(service.tickets) >= 64:
                         raise FileRequestError(f"Too many pending uploads. Complete pending uploads or wait {TICKET_LIFETIME} seconds for approvals to expire.")
                 self.verify_write(store)
-                identity = files.review_upload(relative, library=store == "library", reserved=service.reserved(store))
+                identity = files.review_upload(relative, reserved=self.reserved_names(store))
                 code = secrets.token_urlsafe(32)
-                service.tickets[code] = (now + TICKET_LIFETIME, session, store, relative, identity)
+                profile = self.profiles.get(relative.partition("/")[0])
+                service.tickets[code] = (now + TICKET_LIFETIME, session, store, relative, identity, profile)
                 existing = identity[2]  # publication.signature of the reviewed target
                 # The browser compares this with its frozen selection before sending any bytes.
                 folder = self.reference(session, store)("folder", relative.rpartition("/")[0], identity[1])
@@ -416,7 +451,8 @@ class FileHandler(BaseHTTPRequestHandler):
             length = body_size(self.headers, MAX_UPLOAD)
             code = secret_header(self.headers, "X-HCM-Upload-Approval")
             ticket = service.tickets.pop(code, None)
-            if not ticket or ticket[0] <= now or ticket[1:4] != (session, store, relative):
+            if (not ticket or ticket[0] <= now or ticket[1:4] != (session, store, relative)
+                    or ticket[5] != self.profiles.get(relative.partition("/")[0])):
                 raise UploadReviewRequired(f"Expired or changed upload approval. Review the destination again and complete the upload within {TICKET_LIFETIME} seconds.")
         saved = False
         uncertain = False
@@ -438,9 +474,9 @@ class FileHandler(BaseHTTPRequestHandler):
                 with service.quiesce(store):
                     verify_approval()
                     try:
-                        files.commit_upload(relative, staged, ticket[4], service.file_owner,
-                                            library=store == "library", reserved=service.reserved(store),
-                                            before_rename=before_rename)
+                        folder_id = files.commit_upload(
+                            relative, staged, ticket[4], service.file_owner,
+                            reserved=self.reserved_names(store), before_rename=before_rename)
                         saved = True
                     except FileCommitUncertain:
                         uncertain = True
@@ -454,9 +490,12 @@ class FileHandler(BaseHTTPRequestHandler):
             self.reply(409, {"error": "Storage could not confirm the uploaded file. Check the destination before uploading again.",
                              "outcome": "uncertain", "uncertain": True, "environment": environment})
         else:
-            self.reply(200, {"uploaded": True, "outcome": "saved", "environment": environment})
+            result = {"uploaded": True, "outcome": "saved", "environment": environment}
+            if store == "imports":
+                result["folderRef"] = self.reference(session, store)("folder", relative.rpartition("/")[0], folder_id)
+            self.reply(200, result)
 
-    def move(self, store, destination, session, files, operation):
+    def mutate_selection(self, store, destination, session, files, operation, *, deleting):
         service = self.server
         reference = self.reference(session, store)
         results = [{"index": index, "outcome": "unstarted"} for index, _ in enumerate(operation["items"])]
@@ -469,8 +508,8 @@ class FileHandler(BaseHTTPRequestHandler):
                 deadline = time.monotonic() + 7
                 with service.quiesce(store) as writer:
                     self.verify_write(store)
-                    reserved = service.reserved(store)
-                    if len(results) > 1:
+                    reserved = self.reserved_names(store)
+                    if not deleting and len(results) > 1:
                         for item in operation["items"]:
                             parts = components(item["path"])
                             with files.directory(parts[:-1]) as folder:
@@ -481,6 +520,10 @@ class FileHandler(BaseHTTPRequestHandler):
                         if time.monotonic() >= deadline:
                             break
                         try:
+                            if deleting:
+                                files.delete(item, reference, reserved, deadline, lambda: self.verify_write(store))
+                                row["outcome"] = "deleted"
+                                continue
                             moved = files.move(item["path"], item["sourceRef"], destination,
                                                operation["folderRef"], reference, store == "library", reserved,
                                                deadline, lambda: self.verify_write(store))
@@ -495,9 +538,10 @@ class FileHandler(BaseHTTPRequestHandler):
                             row.update(outcome="skipped", reason=str(error))
                         except (FileRequestError, FileNotFoundError) as error:
                             row.update(outcome="refused", reason=str(error) if isinstance(error, FileRequestError)
-                                       else "The source or destination changed. Refresh both folders.")
+                                       else "The selection changed. Refresh and select the entries again.")
                         except (OSError, RuntimeError, ValueError):
-                            row.update(outcome="uncertain", reason="Check both folders before another move.")
+                            row.update(outcome="uncertain", reason="Refresh and check the folder before deleting again." if deleting
+                                       else "Check both folders before another move.")
                             break
         except (OSError, RuntimeError, ValueError):
             if all(row["outcome"] == "unstarted" for row in results):

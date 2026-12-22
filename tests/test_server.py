@@ -34,6 +34,23 @@ class LocalSessionTest(unittest.TestCase):
     def auth(self, **extra):
         return {"X-HCM-Token": self.server.token, **extra}
 
+    def test_local_appimage_chooser(self):
+        route = "/api/desktop/choose"
+        package = self.home / "Hermes Desktop.AppImage"
+        package.touch()
+        with patch("hcm.server.subprocess.run") as run:
+            self.assertEqual(self.request(route, "POST", {})[0], 403)
+            run.assert_not_called()
+            run.return_value.returncode = 1
+            self.assertEqual(self.request(route, "POST", {}, **self.auth()), (200, {"source": None}))
+            run.return_value.returncode = 0
+            run.return_value.stdout = os.fsencode(package) + b"\n"
+            self.assertEqual(self.request(route, "POST", {}, **self.auth()), (200, {"source": str(package)}))
+            self.assertIn("--file-selection", run.call_args.args[0])
+            run.side_effect = FileNotFoundError
+            self.assertEqual(self.request(route, "POST", {}, **self.auth())[0], 409)
+        self.assertFalse(self.server.plans)
+
     def test_desktop_reset_requires_confirmation_and_closed_role(self):
         from hcm.desktop_client import desktop_lock, preference_path
         state = self.server.workspace.state

@@ -1,6 +1,7 @@
 """Exercise the authenticated HTTP and Unix-socket file paths with disposable stores."""
 from contextlib import contextmanager, nullcontext
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -8,12 +9,14 @@ import secrets
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
+from zipfile import ZipFile
 
 from hcm.managed_files import CHUNK_SIZE, stream, FileBroker, FileClient, TOKEN_FILE
 from hcm.publication import signature
 from hcm.server import LocalServer
-from hcm.store_files import DIRECTORY, StoreFiles
+from hcm.store_files import CloudImports, DIRECTORY, StoreFiles, directory_identity
 
 
 class FilesFixture:
@@ -37,6 +40,22 @@ class FilesFixture:
             handles = os.open(root, DIRECTORY), os.open(stage, DIRECTORY)
             self.handles.extend(handles)
             instances[name] = StoreFiles(*handles)
+        self.cloud = directory / "cloud"
+        (self.cloud / "profiles/researcher").mkdir(parents=True)
+        home = os.open(self.cloud, DIRECTORY)
+        self.handles.append(home)
+
+        def imports():
+            profiles = {"default": directory_identity(home)}
+            for path in (self.cloud / "profiles").iterdir():
+                fd = os.open(path, DIRECTORY)
+                try:
+                    profiles[path.name] = directory_identity(fd)
+                finally:
+                    os.close(fd)
+            return CloudImports(home, instances["library"].staging, profiles)
+
+        instances["imports"] = imports
         self.broker = FileBroker(self.socket, os.getuid(), key, instances, lambda _: None,
                                  lambda _: nullcontext(), (os.getuid(), os.getgid()))
         self.server.file_client = FileClient(self.server.workspace.state, self.socket, os.getuid())
@@ -53,7 +72,7 @@ class FilesFixture:
         for handle in self.handles:
             os.close(handle)
 
-    def request(self, method, operation, store="library", path="", body=None, **headers):
+    def request(self, method, operation, store="safe", path="", body=None, **headers):
         connection = http.client.HTTPConnection(self.server.authority, timeout=5)
         route = "/api/files/" + operation + "?" + urlencode({"store": store, "path": path})
         headers.setdefault("X-HCM-Token", self.server.token)
@@ -75,6 +94,49 @@ class ManagedFilesTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.fixture = FilesFixture(Path(directory.name))
         self.addCleanup(self.fixture.close)
+
+    def test_archive_and_delete_reviewed_selection(self):
+        root = self.fixture.directory / "safe"
+        (root / "one/empty").mkdir(parents=True)
+        (root / "two").mkdir()
+        for path in ("one/a", "two/a", "note"):
+            (root / path).write_text(path)
+        request = self.fixture.request
+        _, listing, _ = request("GET", "list", "safe")
+        self.assertTrue({"archive-v1", "delete-v1"}.issubset(listing["capabilities"]))
+        items = [{"path": row["name"], "sourceRef": row["sourceRef"]} for row in listing["entries"]]
+        body = json.dumps({"items": items})
+        status, data, headers = request("POST", "archive", "safe", body=body)
+        self.assertEqual((status, headers["Content-Type"]), (200, "application/zip"))
+        with ZipFile(io.BytesIO(data)) as archive:
+            self.assertIn("one/empty/", archive.namelist())
+            for path in ("one/a", "two/a", "note"):
+                self.assertEqual(archive.read(path), path.encode())
+        (root / "note").write_text("replacement")
+        self.assertEqual(request("POST", "archive", "safe", body=body)[0], 409)
+        for action in ("archive", "delete"):
+            overlap = json.dumps({"items": [items[0], dict(items[0], path="one/a")]})
+            self.assertEqual(request("POST", action, "safe", body=overlap)[0], 409)
+        _, result, _ = request("POST", "delete", "safe", body=body)
+        self.assertEqual([r["outcome"] for r in result["results"]], ["deleted", "deleted", "refused"])
+        self.assertEqual(list(root.iterdir()), [root / "note"])
+        self.assertEqual((root / "note").read_text(), "replacement")
+
+    def test_interrupted_deletion_reports_uncertain_and_stops(self):
+        root = self.fixture.directory / "safe"
+        (root / "folder").mkdir()
+        (root / "folder/file").touch()
+        (root / "later").touch()
+        request = self.fixture.request
+        _, listing, _ = request("GET", "list")
+        items = [{"path": row["name"], "sourceRef": row["sourceRef"]} for row in listing["entries"]]
+        with patch("hcm.store_files.sync_parents", side_effect=OSError):
+            status, reply, _ = request("POST", "delete", body=json.dumps({"items": items}))
+        self.assertEqual(status, 200)
+        self.assertEqual([r["outcome"] for r in reply["results"]], ["uncertain", "unstarted"])
+        self.assertFalse((root / "folder/file").exists())
+        self.assertTrue((root / "folder").is_dir())
+        self.assertTrue((root / "later").exists())
 
     def test_rejected_ticket_explains_how_to_repeat_upload_without_echoing_secrets(self):
         secret = "a" * 43
@@ -119,21 +181,21 @@ class ManagedFilesTest(unittest.TestCase):
         ):
             self.assertEqual(request("GET", "list", **headers)[0], 403)
         self.assertEqual(request("GET", "list", "copy")[0], 400)
-        status, review, _ = request("POST", "review", path="note.md", body=b"")
+        status, review, _ = request("POST", "review", "imports", "default/note.md", b"")
         self.assertEqual(status, 200)
         ticket = {"X-HCM-Upload-Approval": review["approval"]}
         self.assertFalse(review["overwrite"])
         self.assertEqual(request("POST", "upload", "safe", "note.md", b"wrong store", **ticket)[0], 409)
-        self.assertEqual(request("POST", "upload", "library", "note.md", b"replay", **ticket)[0], 409)
-        for store, marker in (("library", b"# Cloud"), ("safe", b"# Safe")):
-            _, review, _ = request("POST", "review", store, "note.md", b"")
+        self.assertEqual(request("POST", "upload", "imports", "default/note.md", b"replay", **ticket)[0], 409)
+        for store, path, marker in (("imports", "default/note.md", b"# Cloud"), ("safe", "note.md", b"# Safe")):
+            _, review, _ = request("POST", "review", store, path, b"")
             ticket = {"X-HCM-Upload-Approval": review["approval"]}
-            self.assertEqual(request("POST", "upload", store, "note.md", marker, **ticket)[0], 200)
-            status, data, headers = request("GET", "download", store, "note.md")
+            self.assertEqual(request("POST", "upload", store, path, marker, **ticket)[0], 200)
+            status, data, headers = request("GET", "download", store, path)
             self.assertEqual((status, data), (200, marker))
             self.assertTrue(headers["Content-Disposition"].startswith("attachment"))
             self.assertEqual(headers["Cache-Control"], "no-store")
-            self.assertEqual(request("GET", "preview", store, "note.md")[1], {"markdown": marker.decode()})
+            self.assertEqual(request("GET", "preview", store, path)[1], {"markdown": marker.decode()})
 
     def test_broker_refuses_foreign_keys_and_stale_overwrites(self):
         fixture = self.fixture
@@ -202,31 +264,88 @@ class ManagedFilesTest(unittest.TestCase):
         for root in (library, safe):
             (root / "Archive").mkdir()
             (root / "note.txt").write_text(root.name)
-        listing = request("GET", "list")[1]
+        listing = request("GET", "list", "library")[1]
         self.assertIn("move-v1", listing["capabilities"])
-        target = request("GET", "list", path="Archive")[1]
+        target = request("GET", "list", "library", path="Archive")[1]
         source = next(entry for entry in listing["entries"] if entry["name"] == "note.txt")
         plan = {"folderRef": target["folderRef"], "items": [{"path": "note.txt", "sourceRef": source["sourceRef"]}]}
         body = json.dumps(plan).encode()
         _, result, _ = request("POST", "move", "safe", "Archive", body)
         self.assertEqual(result["results"][0]["outcome"], "refused")
         self.assertEqual((safe / "note.txt").read_text(), "safe")
-        (library / "Archive").rename(library / "Old archive")
-        (library / "Archive").mkdir()
+        source = next(row for row in request("GET", "list")[1]["entries"] if row["name"] == "note.txt")
+        plan["items"][0]["sourceRef"] = source["sourceRef"]
+        plan["folderRef"] = request("GET", "list", path="Archive")[1]["folderRef"]
+        body = json.dumps(plan).encode()
+        (safe / "Archive").rename(safe / "Old archive")
+        (safe / "Archive").mkdir()
         _, result, _ = request("POST", "move", path="Archive", body=body)
         self.assertEqual(result["results"][0]["outcome"], "refused")
         plan["folderRef"] = request("GET", "list", path="Archive")[1]["folderRef"]
         body = json.dumps(plan).encode()
-        (library / "Archive/NOTE.txt").write_text("keep")
+        (safe / "Archive/note.txt").write_text("keep")
         _, result, _ = request("POST", "move", path="Archive", body=body)
         self.assertEqual(result["results"][0]["outcome"], "skipped")
-        self.assertEqual((library / "Archive/NOTE.txt").read_text(), "keep")
-        (library / "Archive/NOTE.txt").unlink()
+        self.assertEqual((safe / "Archive/note.txt").read_text(), "keep")
+        (safe / "Archive/note.txt").unlink()
         _, result, _ = request("POST", "move", path="Archive", body=body)
         self.assertEqual(result["results"][0]["outcome"], "moved")
-        self.assertEqual((library / "Archive/note.txt").read_text(), "library")
-        self.assertFalse((library / "note.txt").exists())
-        self.assertEqual((safe / "note.txt").read_text(), "safe")
+        self.assertEqual((safe / "Archive/note.txt").read_text(), "safe")
+        self.assertFalse((safe / "note.txt").exists())
+        self.assertEqual((library / "note.txt").read_text(), "library")
+
+    def test_library_is_read_only(self):
+        request = self.fixture.request
+        (self.fixture.directory / "library/test.md").write_text("hello")
+        for operation in ("review", "upload", "move", "delete"):
+            status, result, _ = request("POST", operation, "library", "" if operation == "delete" else "test.md",
+                                        b"", **{"X-HCM-Upload-Approval": "a" * 43})
+            self.assertEqual(status, 409)
+            self.assertIn("read-only", result["error"])
+        self.assertEqual(request("GET", "download", "library", "test.md")[1], b"hello")
+
+    def test_imports_selection_boundaries(self):
+        request = self.fixture.request
+        folder = self.fixture.cloud / "imports"
+        (folder / "docs").mkdir(parents=True)
+        (folder / "note.txt").write_text("agent file")
+        (self.fixture.cloud / "profiles/researcher/imports").mkdir()
+
+        def listing(path):
+            return request("GET", "list", "imports", path)[1]
+
+        def selection(path, name):
+            row = next(row for row in listing(path)["entries"] if row["name"] == name)
+            return {"items": [{"path": path + "/" + name if path else name, "sourceRef": row["sourceRef"]}]}
+
+        root = json.dumps(selection("", "default"))
+        for operation in ("delete", "archive"):
+            self.assertEqual(request("POST", operation, "imports", body=root)[0], 409)
+        item = selection("default", "note.txt")
+        self.assertEqual(request("POST", "archive", "imports", body=json.dumps(item))[0], 200)
+        for destination, status in (("researcher", 409), ("default/docs", 200)):
+            body = json.dumps(dict(item, folderRef=listing(destination)["folderRef"]))
+            self.assertEqual(request("POST", "move", "imports", destination, body)[0], status)
+        self.assertEqual((folder / "docs/note.txt").read_text(), "agent file")
+        body = json.dumps(selection("default", "docs"))
+        self.assertEqual(request("POST", "delete", "imports", body=body)[0], 200)
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_imports_scope_and_replaced_profile(self):
+        request = self.fixture.request
+        profile = self.fixture.cloud / "profiles/researcher"
+        self.assertEqual(request("GET", "list", "imports", "researcher")[1]["entries"], [])
+        ticket = request("POST", "review", "imports", "researcher/new.md", b"")[1]
+        self.assertFalse((profile / "imports").exists())
+        profile.rename(profile.with_name("earlier"))
+        profile.mkdir()
+        self.assertEqual(request("POST", "upload", "imports", "researcher/new.md", b"changed",
+                                 **{"X-HCM-Upload-Approval": ticket["approval"]})[0], 409)
+        (profile / "imports").symlink_to(self.fixture.cloud)
+        for path in ("researcher", "unknown", "default/../profiles"):
+            self.assertEqual(request("GET", "list", "imports", path)[0], 409)
+        self.assertEqual(request("POST", "review", "imports", "default", b"")[0], 409)
+
 
     def test_preview_mode_and_unsafe_text(self):
         safe = self.fixture.directory / "safe"

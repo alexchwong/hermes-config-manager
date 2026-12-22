@@ -54,7 +54,7 @@ def check_unavailable(address, status=503):
 def exercise_compatibility(page, address, *, older_service):
     page.goto(address)
     page.get_by_role("button", name="File Browser", exact=True).click()
-    for label, store in (("Cloud Library", "library"), ("Local Safe", "safe")):
+    for label, store in (("Local Safe", "safe"),):
         page.get_by_role("button", name=label, exact=True).click()
         original = f"hcm-mixed-{store}.md"
         content = f"# Original {label} bytes\n"
@@ -75,7 +75,7 @@ def exercise_compatibility(page, address, *, older_service):
         with page.expect_download() as result:
             page.get_by_role("button", name=f"Download {original}", exact=True).click()
         assert Path(result.value.path()).read_bytes() == content.encode()
-    print("PASS unchanged preview, reviewed upload and download in both stores with " +
+    print("PASS unchanged preview, reviewed upload and download in Local Safe with " +
           ("older protected service" if older_service else "older HCM UI"))
 
 
@@ -115,7 +115,7 @@ def exercise(page, address, stored_name=None):
             back.click()
         # Switching stores can also preview its previously selected, moved file.
         expected = url._replace(path="/api/files/preview", fragment="",
-                                query=urlencode({"store": store, "path": name})).geturl()
+                                query=urlencode({"store": store, "path": "default/" + name if store == "imports" else name})).geturl()
         # A click aborts any in-flight automatic preview, even of the same URL.
         # Wait for a completed body, not just headers of the superseded request.
         with page.expect_event("requestfinished", predicate=lambda req: req.url == expected) as result:
@@ -206,22 +206,26 @@ def exercise(page, address, stored_name=None):
         downloaded = page.request.get(moved, headers=headers)
         assert downloaded.ok and downloaded.body() == stored_bytes
 
-    for store, label in (("library", "Cloud Library"), ("safe", "Local Safe")):
+    for store, label in (("imports", "Cloud Imports"), ("safe", "Local Safe")):
         page.get_by_role("button", name=label, exact=True).click()
+        if store == "imports":
+            page.get_by_role("treeitem", name="default", exact=True).click()
         if stored_name is None:
             put(f"{label} original", "Confirm upload")
             check(store, f"{label} original")
-            interrupt_upload(url, store, name)
+            interrupt_upload(url, store, "default/" + name if store == "imports" else name)
             check(store, f"{label} original")
             put(f"{label} replacement", "Replace")
         check(store, f"{label} replacement")
-        exercise_move(label)
-        if stored_name is None:
+        if store == "safe":
+            exercise_move(label)
+        if store == "safe" and stored_name is None:
             exercise_nested(store, label)
         print(f"PASS {label} bytes through installed service", flush=True)
 
     page.get_by_role("button", name="Cloud Library", exact=True).click()
-    check("library", "Cloud Library replacement")
+    expect(page.get_by_text("Cloud Library is read-only", exact=False)).to_be_visible()
+    expect(upload).to_have_count(0)
     if stored_name:
         print("PASS installed File Browser: stored bytes in both stores survived maintenance")
     else:

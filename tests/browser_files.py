@@ -1,9 +1,11 @@
 """Playwright check of the real File Browser and its protected service transport."""
 from contextlib import closing
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import threading
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -21,7 +23,7 @@ def exercise(browser, fixture, width):
     previous = fixture.broker.preflight
 
     def delay_library(store):
-        if store == "library" and not mark.is_set():
+        if store in ("imports", "library") and not mark.is_set():
             mark.set()
             release.wait(10)
 
@@ -36,7 +38,11 @@ def exercise(browser, fixture, width):
         assert mark.wait(5)
         expect(page.locator('input[name="hcmFile"]')).to_have_count(0)
         release.set()
-        expect(page.get_by_text("This folder is empty.")).to_be_visible()
+        expect(page.get_by_text("Cloud Library is read-only", exact=False)).to_be_visible()
+        expect(page.locator('[data-fs="move"], [data-fs="delete"], input[name="hcmFile"]')).to_have_count(0)
+        page.get_by_role("button", name="Cloud Imports", exact=True).click()
+        expect(page.get_by_role("button", name="Upload here")).to_be_disabled()
+        page.get_by_role("treeitem", name="researcher", exact=True).click()
         fixture.broker.preflight = previous
         mark.clear()
         release.clear()
@@ -47,9 +53,8 @@ def exercise(browser, fixture, width):
             "buffer": b"# Synthetic heading\n\n- First\n\n<img src=https://example.test/no>\n",
         })
         page.get_by_role("button", name="Confirm upload", exact=True).click()
-        page.get_by_role("button", name="Check publication in Agents").click()
-        expect(page.get_by_text("Library copy", exact=True)).to_be_visible()
-        page.get_by_role("button", name="File Browser", exact=True).click()
+        expect(page.get_by_text("/opt/data/profiles/researcher/imports/note.md", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Copy path")).to_be_visible()
         page.get_by_role("button", name="Close", exact=True).click()
         page.get_by_role("treeitem", name="note.md", exact=True).click()
         expect(page.get_by_role("heading", name="Synthetic heading")).to_be_visible()
@@ -68,7 +73,7 @@ def exercise(browser, fixture, width):
         replace.click()
         review_again = page.get_by_role("button", name="Review destination", exact=True)
         expect(review_again).to_be_visible()
-        assert (fixture.directory / "library/note.md").read_bytes().startswith(b"# Synthetic heading\n")
+        assert (fixture.cloud / "profiles/researcher/imports/note.md").read_bytes().startswith(b"# Synthetic heading\n")
         review_again.click()
         expect(replace).to_be_visible()
         fixture.broker.preflight = delay_library
@@ -105,7 +110,7 @@ def exercise(browser, fixture, width):
         with page.expect_download() as download:
             page.get_by_role("button", name="Download note.md").click()
         assert Path(download.value.path()).read_bytes() == b"# In the Safe\n"
-        assert (fixture.directory / "library/note.md").read_bytes().startswith(b"# Synthetic heading")
+        assert (fixture.cloud / "profiles/researcher/imports/note.md").read_bytes().startswith(b"# Synthetic heading")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         (fixture.directory / "safe" / "Archive" / "2026").mkdir(parents=True)
         if width < 650:
@@ -261,7 +266,7 @@ def queue(browser, fixture, width):
 
 def direct_upload(browser, fixture, width):
     """Pick and drop at the root and two levels down. A changed folder receives nothing."""
-    for store, label in (("safe", "Local Safe"), ("library", "Cloud Library")):
+    for store, label in (("safe", "Local Safe"),):
         root = fixture.directory / store
         (root / "Reports/2026").mkdir(parents=True)
         page = browser.new_page(viewport={"width": width, "height": 840})
@@ -315,6 +320,13 @@ def direct_upload(browser, fixture, width):
         expect(panel).to_contain_text("Reports/2026/nested.txt · Saved")
         click("Reveal Reports/2026/nested.txt")
         assert (root / "Reports/2026/nested.txt").read_bytes() == b"picked"
+        expect(page.get_by_label(f"Upload to {label} / Reports/2026", exact=True)).to_have_count(1)
+        pick("sibling.txt")
+        click("Confirm upload")
+        expect(panel).to_contain_text("Reports/2026/sibling.txt · Saved")
+        click("Close")
+        assert (root / "Reports/2026/sibling.txt").read_bytes() == b"picked"
+        assert not (root / "sibling.txt").exists()
         # A file row stands for its folder, and the empty name means the root.
         for target, folder in (("Reports/2026", "Reports/2026"), ("Reports/2026/nested.txt", "Reports/2026"), ("", "")):
             name = f"drop-{len(target)}.txt"
@@ -396,6 +408,8 @@ def direct_upload(browser, fixture, width):
         page.get_by_role("button", name=label, exact=True).click()
         page.get_by_role("treeitem", name="Reports").click()
         expect(page.get_by_role("treeitem", name="2026")).to_be_visible()
+        expect(page.locator('input[name="hcmFile"]')).to_have_count(0)
+        page.locator('.hc-tree-row[data-path=""]').click()
         expect(page.get_by_label(f"Upload to {label} root", exact=True)).to_have_count(1)
         pick("older.txt")
         click("Confirm upload")
@@ -511,12 +525,67 @@ def interrupted_move(browser, fixture, width):
         assert len(attempted) == 5
 
 
+def selection_actions(browser, fixture, width):
+    root = fixture.directory / "safe"
+    (root / "Docs/empty").mkdir(parents=True)
+    (root / "Docs/a.txt").write_text("first")
+    (root / "Docs/b.txt").write_text("sibling")
+    (root / "other.txt").write_text("second")
+    with closing(browser.new_page(viewport={"width": width, "height": 760})) as page:
+        page.set_default_timeout(8000)
+        page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
+        button = lambda name: page.get_by_role("button", name=name, exact=True)
+        item = lambda name: page.get_by_role("treeitem", name=name, exact=True)
+        panel = page.locator(".hc-file-operation")
+        button("File Browser").click()
+        button("Local Safe").click()
+        item("Docs").click()
+        button("Download").click()
+        expect(panel.get_by_label("File name")).to_have_value(re.compile(r"safe-\d{8}-\d{4}\.zip"))
+        button("Cancel").click()
+        item("a.txt").click()
+        if width < 650:
+            button("Back to explorer").click()
+        item("b.txt").click(modifiers=["Control"])
+        expect(page.get_by_label("Upload to Local Safe / Docs", exact=True)).to_have_count(1)
+        button("Download").click()
+        with page.expect_download() as pair:
+            panel.get_by_role("button", name="Download", exact=True).click()
+        with ZipFile(pair.value.path()) as archive:
+            assert sorted(archive.namelist()) == ["Docs/a.txt", "Docs/b.txt"]
+        button("Close").click()
+        item("Docs").click(modifiers=["Control"])
+        item("a.txt").click(modifiers=["Control"])
+        item("other.txt").click(modifiers=["Control"])
+        expect(button("Upload here")).to_be_disabled()
+        button("Download").click()
+        expect(panel.locator("li")).to_have_count(2)
+        panel.get_by_label("File name").fill("chosen")
+        with page.expect_download() as download:
+            panel.get_by_role("button", name="Download", exact=True).click()
+        assert download.value.suggested_filename == "chosen.zip"
+        with ZipFile(download.value.path()) as archive:
+            assert sorted(archive.namelist()) == ["Docs/", "Docs/a.txt", "Docs/b.txt", "Docs/empty/", "other.txt"]
+        button("Close").click()
+        button("Delete").click()
+        button("Cancel").click()
+        assert (root / "Docs/a.txt").exists() and (root / "other.txt").exists()
+        button("Delete").click()
+        button("Delete permanently").click()
+        expect(panel).to_contain_text("Docs · Deleted")
+        expect(panel).to_contain_text("other.txt · Deleted")
+        button("Close").click()
+        expect(item("Docs")).to_have_count(0)
+        assert not list(root.iterdir())
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         for width in (1340, 420):
-            for check in (exercise, direct_upload, queue, queued_download, interrupted_move):
+            for check in (exercise, direct_upload, queue, queued_download, interrupted_move, selection_actions):
                 with tempfile.TemporaryDirectory() as directory, closing(FilesFixture(Path(directory))) as fixture:
                     check(browser, fixture, width)
         browser.close()
-    print("PASS: separate stores, inert Markdown, FIFO, stale exports, move interruption, keyboard navigation and oversized-folder recovery")
+    print("PASS: separate stores, inert Markdown, FIFO, stale exports, move interruption, keyboard navigation, oversized-folder recovery, upload destinations, ZIP and deletion")

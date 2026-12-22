@@ -1030,6 +1030,12 @@ body {
   border: 1px solid transparent;
   padding: 6px 12px;
 }
+#hcm-studio .hc-file-tabs button[data-store="imports"],
+#hcm-studio .hc-files[data-store="imports"] .hc-tree-row[aria-selected="true"] {
+  background: light-dark(#dcf5e5, #163b2c);
+  color: light-dark(#146b43, #a2e8bf);
+}
+#hcm-studio .hc-import-path code { overflow-wrap: anywhere; margin-inline-end: 8px; }
 #hcm-studio .hc-file-tabs button[data-store="library"] {
   background: light-dark(#def1ff, #163442);
   color: light-dark(#2454b8, #b4d2ff);
