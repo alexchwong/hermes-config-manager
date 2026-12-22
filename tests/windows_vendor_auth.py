@@ -24,11 +24,11 @@ def verify(source, token, forward):
         try:
             assert "bound to" in helper.stdout.readline()
             pairing = helper.stdout.readline().removeprefix("Pairing code: ").strip()
-            target = WindowsVendorModel(source, 12431, "hcm-granite", token, pairing)
+            target = WindowsVendorModel(source, 12431, "hcm-small", token, pairing)
             assert target.identity["sha256"] == digest
             with target.connection() as client:
                 client.request("POST", "/v1/chat/completions", json.dumps({
-                    "model": "hcm-granite", "max_tokens": 24,
+                    "model": "hcm-small", "max_tokens": 24,
                     "messages": [{"role": "user", "content": "What is two plus two?"}]}),
                     {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
                 with client.getresponse() as reply:
@@ -79,7 +79,7 @@ def exercise(directory):
     subprocess.run(["pwsh", "-NoProfile", "-Command",
                     "Invoke-WebRequest https://lmstudio.ai/install.ps1 -OutFile $env:RUNNER_TEMP\\install-llmster.ps1; "
                     "& $env:RUNNER_TEMP\\install-llmster.ps1"], check=True, timeout=300)
-    for args in (["daemon", "up"], ["load", "granite-3.1-1b-a400m-instruct", "--identifier", "hcm-granite",
+    for args in (["daemon", "up"], ["load", "qwen2.5-0.5b-instruct", "--identifier", "hcm-small",
                   "--context-length", "16384" if forward else "2048", "--gpu", "off", "--yes"],
                  ["server", "start", "--bind", "127.0.0.1", "--port", "1234"]):
         subprocess.run([cli, *args], check=True, timeout=180)

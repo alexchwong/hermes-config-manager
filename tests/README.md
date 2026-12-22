@@ -21,7 +21,7 @@ Names from both actions can share the line. Each action runs its own. `installed
 
 A newer push cancels superseded runs. Failed long jobs retain status-only diagnostics as `diagnostics-*` artifacts. Inspect the first failed step and evidence before requesting a rerun. Do not repeat unaffected long tests.
 
-Run long jobs through their selectors, **not** the underlying commands on a workstation. The workflows supply disposable hosts and prerequisites. Vendor jobs download real software and the small Granite 3.1 1B-A400M mixture-of-experts model. They do not authorize paid services or personal credentials.
+Run long jobs through their selectors, **not** the underlying commands on a workstation. The workflows supply disposable hosts and prerequisites. Vendor jobs download real software and the small Qwen2.5 0.5B model. They do not authorize paid services or personal credentials.
 
 ## App and managed service
 

@@ -746,8 +746,8 @@ def windows_route(owner, source, port, *, real):
         from hcm.vendor_model import valid_vendor_token
         token = sys.stdin.readline(514).strip()
         assert valid_vendor_token(token)
-        binding(owner, source, port, pairing=pairing, token=token, model="hcm-granite", start=False)
-        return real_agent_test(owner, source, "hcm-granite", token)
+        binding(owner, source, port, pairing=pairing, token=token, model="hcm-small", start=False)
+        return real_agent_test(owner, source, "hcm-small", token)
     binding(owner, source, port, pairing=pairing)
     try:
         confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")
@@ -787,7 +787,18 @@ def real_agent_test(owner, source, model, token):
                               event["Actor"]["Attributes"].get("exitCode", ""), flush=True)
             else:
                 print(result.stdout.replace(token, "[redacted]")[-4096:], flush=True)
-            # Diagnose the stream inside the same protected runtime without rerunning the Agent prompt.
+            activate_role(owner, "local")
+            # The protected test reports only pass or fail. Repeat its synthetic prompt to show the reply and its time.
+            asked = time.monotonic()
+            try:
+                answer = managed_runtime.run_engine(
+                    "exec", identity, managed_runtime.GATEWAY, "chat", "--oneshot", "--quiet", "--ignore-rules",
+                    "--max-turns", "1", "--toolsets", "file", "--query", "Respond with exactly OK.", timeout=LOCAL_TEST_TIMEOUT)
+                answer = repr(answer.decode("utf-8", errors="replace").replace(token, "[redacted]")[:600])
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                answer = type(error).__name__
+            print(f"Repeated {source} Agent prompt after {time.monotonic() - asked:.0f}s: {answer}", flush=True)
+            # Then check the stream alone inside the same protected runtime.
             activate_role(owner, "local")
             code = '''
 from http.client import HTTPConnection

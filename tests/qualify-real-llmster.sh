@@ -28,21 +28,21 @@ run_installer(home, state)
 vendor --version
 vendor server start --help
 vendor daemon up
-model_directory="$home/.lmstudio/models/bartowski/granite-3.1-1b-a400m-instruct-GGUF"
-model_file="$model_directory/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf"
+model_directory="$home/.lmstudio/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF"
+model_file="$model_directory/qwen2.5-0.5b-instruct-q4_k_m.gguf"
 sudo -u "$owner" -H mkdir -p "$model_directory"
 sudo -u "$owner" -H curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --max-time 300 --max-filesize 2147483648 -o "$model_file" \
-    'https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf'
+    'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf'
 test "$(head -c 4 "$model_file")" = GGUF
 test "$(stat --format %s "$model_file")" -gt 100000000
-vendor load 'granite-3.1-1b-a400m-instruct' --identifier hcm-granite --context-length 2048 --gpu off --yes </dev/null
+vendor load 'qwen2.5-0.5b-instruct' --identifier hcm-small --context-length 2048 --gpu off --yes </dev/null
 vendor server start --bind 127.0.0.1 --port 1234
 python3 - <<'PY'
 from http.client import HTTPConnection
 import json
 
-with_request = {"model": "hcm-granite", "messages": [{"role": "user", "content": "What is two plus two?"}],
+with_request = {"model": "hcm-small", "messages": [{"role": "user", "content": "What is two plus two?"}],
                 "temperature": 0, "max_tokens": 24}
 connection = HTTPConnection("127.0.0.1", 1234, timeout=60)
 try:
@@ -50,11 +50,11 @@ try:
     with connection.getresponse() as response:
         assert response.status == 200, response.status
         result = json.load(response)
-    assert result["model"] == "hcm-granite"
+    assert result["model"] == "hcm-small"
     assert result["choices"][0]["message"]["content"].strip()
     assert result["usage"]["completion_tokens"] > 0
 finally:
     connection.close()
-print("PASS the official llmster runtime generated with Granite-3.1-1B-A400M-Instruct Q4_K_M on CPU")
+print("PASS the official llmster runtime generated with Qwen2.5-0.5B-Instruct Q4_K_M on CPU")
 print("Vendor endpoint smoke check only. Dedicated API authentication and the protected HCM route need separate qualification.")
 PY
