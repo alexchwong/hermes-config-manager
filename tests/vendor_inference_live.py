@@ -56,9 +56,9 @@ def exercise(source, pid, port, model, secret, desktop_digest=None):
         assert status == 200 and [row["id"] for row in listing["data"]] == [model]
         marker = {"messages": [{"role": "user", "content": "Reply with a single word about a tree."}],
                   "max_tokens": 12, "temperature": 0}
-        assert request("POST", "/v1/chat/completions", json.dumps({**marker, "model": "unapproved"}))[0] == 403
+        assert request("POST", "/v1/chat/completions", json.dumps({**marker, "model": "unapproved"}))[0] == 400
         # The channel rejects administrative endpoints before reading a body.
-        assert request("POST", "/api/v1/models/load")[0] == 403
+        assert request("POST", "/api/v1/models/load")[0] == 400
         status, response = request("POST", "/v1/chat/completions", json.dumps({**marker, "model": model}))
         assert status == 200 and response["choices"][0]["message"]["content"].strip()
         assert response["model"] == model

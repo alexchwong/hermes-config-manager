@@ -44,6 +44,9 @@ class SimulatedVendor(BaseHTTPRequestHandler):
                                ("temperature", "top_p", "top_k", "repeat_penalty", "seed")}, log)
             elif desktop_test:
                 pathlib.Path(sys.argv[3] + "-desktop").write_text("Received the Desktop chat.\\n")
+            elif submitted["messages"][-1].get("content") == "HCM-REPLAY-PROBE":
+                assert len(submitted["messages"]) == 3
+                assert submitted["messages"][1] == {"role": "assistant", "content": "PINE", "reasoning_content": "tree"}
             elif len(submitted["messages"]) == 1 and submitted["messages"][0].get("role") == "user":
                 with open(sys.argv[3], "a") as log:
                     log.write(submitted["messages"][0]["content"] + "\\n")

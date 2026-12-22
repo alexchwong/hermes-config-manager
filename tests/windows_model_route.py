@@ -38,7 +38,7 @@ def generate(target, directory):
             client = stack.enter_context(closing(UnixConnection(path, os.getuid())))
             client.request("POST", "/v1/chat/completions", json.dumps({**query, "model": "unapproved"}), headers)
             with client.getresponse() as response:
-                assert response.status == 403
+                assert response.status == 400
         client.request("POST", "/v1/chat/completions", json.dumps(query), headers)
         with client.getresponse() as response:
             assert response.status == 200

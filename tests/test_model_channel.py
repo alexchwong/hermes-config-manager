@@ -1,10 +1,16 @@
 """Refuse alternate model routes before contacting the protected inference target."""
+from contextlib import redirect_stderr
 from email.message import Message
+from http.client import HTTPConnection
+from http.server import HTTPServer
 import io
 import json
 import unittest
+from unittest.mock import MagicMock
+import threading
 
-from hcm.model_channel import ModelRefused, restrict_request
+from hcm.model_channel import REQUEST_LIMIT, ModelHandler, ModelRefused, restrict_request
+from hcm.vendor_model import ApprovalChanged
 
 
 class ModelChannelTest(unittest.TestCase):
@@ -21,6 +27,43 @@ class ModelChannelTest(unittest.TestCase):
                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]},
         ]}
         self.assertEqual(json.loads(self.request(payload)), payload)
+
+    def test_replayed_assistant_and_tool_history(self):
+        call = {"id": "call1", "type": "function", "function": {"name": "pwd", "arguments": "{}"}}
+        messages = [{"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "hello", "reasoning": "one", "reasoning_content": "one"},
+                    {"role": "user", "content": "where?"},
+                    {"role": "assistant", "content": None, "tool_calls": [call],
+                     "reasoning": "two", "reasoning_content": "two"},
+                    {"role": "tool", "tool_call_id": "call1", "content": "/work"}]
+        for history in (messages[:3], messages):
+            expected = [{k: v for k, v in msg.items() if k != "reasoning"} for msg in history]
+            body = self.request({"model": "approved", "messages": history})
+            self.assertEqual(json.loads(body)["messages"], expected)
+
+    def test_reasoning_alias_precedence(self):
+        for fields, expected in (
+            ({"reasoning": "a"}, {"reasoning_content": "a"}),
+            ({"reasoning_content": "b"}, {"reasoning_content": "b"}),
+            ({"reasoning": "a", "reasoning_content": "b"}, {"reasoning_content": "b"}),
+            ({"reasoning": "a", "reasoning_content": ""}, {"reasoning_content": ""}),
+            ({"reasoning": "a", "reasoning_content": None}, {"reasoning_content": "a"}),
+            ({"reasoning": None, "reasoning_content": None}, {"reasoning_content": None}),
+            ({"reasoning": None}, {}),
+        ):
+            with self.subTest(fields=fields):
+                body = self.request({"model": "approved", "messages": [{"role": "assistant", **fields}]})
+                self.assertEqual(json.loads(body)["messages"], [{"role": "assistant", **expected}])
+
+    def test_invalid_reasoning_and_unknown_fields(self):
+        invalid = [{"role": role, "reasoning": "a"} for role in ("user", "system", "developer", "tool")]
+        invalid.extend([{"role": "assistant", "reasoning": []},
+                        {"role": "assistant", "reasoning": False, "reasoning_content": "b"},
+                        {"role": "assistant", "reasoning_content": {}},
+                        {"role": "assistant", "reasoning": "a", "unknown": True}, {"role": []}])
+        for message in invalid:
+            with self.subTest(message=message), self.assertRaises(ModelRefused):
+                self.request({"model": "approved", "messages": [message]})
 
     def test_rejects_unauthorized_model_routing_and_remote_media(self):
         valid = {"model": "approved", "messages": [{"role": "user", "content": "synthetic"}]}
@@ -39,12 +82,68 @@ class ModelChannelTest(unittest.TestCase):
                 self.request(payload, path)
 
 
+class ModelHTTPTest(unittest.TestCase):
+    def setUp(self):
+        self.log = self.enterContext(redirect_stderr(io.StringIO()))
+        self.server = self.enterContext(HTTPServer(("127.0.0.1", 0), ModelHandler))
+        self.server.model = "approved"
+        self.server.model_headers = {}
+        self.server.model_channel = MagicMock()
+        worker = threading.Thread(target=self.server.serve_forever, args=(0.02,))
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(self.server.shutdown)
+
+    def post(self, body=None, **headers):
+        if body is None:
+            body = json.dumps({"model": "approved", "messages": [{"role": "user", "content": "private-marker"}]})
+        client = HTTPConnection(*self.server.server_address, timeout=3)
+        try:
+            client.request("POST", "/v1/chat/completions", body, {
+                "Content-Type": "application/json", "Authorization": "Bearer private-marker", **headers})
+            with client.getresponse() as response:
+                data = response.read()
+                self.assertNotIn(b"private-marker", data)
+                self.assertNotIn("private-marker", self.log.getvalue())
+                return response.status, data
+        finally:
+            client.close()
+
+    def test_validation_never_connects(self):
+        body = json.dumps({"model": "approved", "messages": [{"role": "user", "private-marker": True}]})
+        status, data = self.post(body)
+        self.assertEqual(status, 400)
+        self.assertIn("Unexpected chat message fields", json.loads(data)["error"]["message"])
+        self.assertEqual(self.post(b'{"private-marker":')[0], 400)
+        for length in ("invalid", str(REQUEST_LIMIT + 1)):
+            self.assertEqual(self.post(b"", **{"Content-Length": length})[0], 400)
+        self.server.model_channel.assert_not_called()
+        self.assertIn("validation refusal 400", self.log.getvalue())
+        self.assertIn("JSONDecodeError", self.log.getvalue())
+
+    def test_forwarding_errors_and_stream_failure(self):
+        route = self.server.model_channel
+        for error, expected in ((OSError("private-marker"), 503), (ModelRefused("busy private-marker"), 503),
+                                (ApprovalChanged("private-marker"), 422)):
+            route.side_effect = error
+            self.assertEqual(self.post()[0], expected)
+        route.side_effect = None
+        channel = route.return_value.__enter__.return_value
+        response = channel.getresponse.return_value.__enter__.return_value
+        response.status = 401
+        self.assertEqual(self.post()[0], 503)
+        response.status = 200
+        response.headers.get_content_type.return_value = "text/event-stream"
+        response.read1.side_effect = [b"data: first\n\n", OSError("private-marker")]
+        self.assertEqual(self.post(), (200, b"data: first\n\n"))
+        self.assertIn("forwarding refusal 503 (started=True): OSError", self.log.getvalue())
+
+
 class VerifiedLoopbackTest(unittest.TestCase):
     def test_checks_the_owner_of_the_connected_socket_before_request_bytes(self):
         import os
         import subprocess
         import sys
-        import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from hcm.model_channel import VerifiedLoopback
 
@@ -100,7 +199,6 @@ class ChannelTest(unittest.TestCase):
         from pathlib import Path
         import sys
         import tempfile
-        import threading
 
         from hcm.managed_files import UnixConnection
         from hcm.managed_inference import Channel

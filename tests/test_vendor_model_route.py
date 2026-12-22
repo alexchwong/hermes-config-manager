@@ -99,19 +99,19 @@ class VendorRouteTest(unittest.TestCase):
                     with client.getresponse() as listing:
                         self.assertEqual(listing.status, 200)
                         self.assertEqual(json.load(listing)["data"], [{"id": MODEL, "object": "model"}])
-                self.assertEqual(ask("unapproved")[0], 403)
+                self.assertEqual(ask("unapproved")[0], 400)
                 self.assertFalse(fixture.received.exists())
                 status, reply = ask(MODEL)
                 self.assertEqual(status, 200)
                 self.assertEqual(reply["choices"][0]["message"]["content"], "PINE")
                 if anonymous:
                     flag.unlink()
-                    self.assertEqual(ask(MODEL)[0], 403)
+                    self.assertEqual(ask(MODEL)[0], 422)
                     with self.assertRaises(ModelRefused):
                         LinuxVendorModel.resume(os.getuid(), route.approval(), None)
                     flag.touch()
                 fixture.settings.write_text("4096")
-                self.assertEqual(ask(MODEL)[0], 403)
+                self.assertEqual(ask(MODEL)[0], 422)
                 self.assertEqual(fixture.received.read_text(), "private marker\n")
 
     def test_hidden_home_and_verified_successor(self):

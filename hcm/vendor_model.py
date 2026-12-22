@@ -114,7 +114,7 @@ class VendorModel:
     @contextmanager
     def connection(self):
         if self.probe() != self.instance:
-            raise ModelRefused("The selected model instance changed after approval. Refresh Models and approve the current instance again.")
+            raise ApprovalChanged("The selected model instance changed after approval. Refresh Models and approve the current instance again.")
         with self.transport() as client:
             yield client
 
@@ -169,7 +169,7 @@ class WindowsVendorModel(VendorModel):
                 if self.identity is None:
                     self.identity = found
                 if found != self.identity:
-                    raise ModelRefused("The Windows model listener changed after approval. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
+                    raise ApprovalChanged("The Windows model listener changed after approval. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
                 sock.settimeout(420)
                 client = HTTPConnection("127.0.0.1", 1234, timeout=420)
                 client.sock = sock

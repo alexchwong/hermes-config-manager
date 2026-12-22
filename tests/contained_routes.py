@@ -41,7 +41,7 @@ def exercise(external):
         try:
             client.open(Request(url + path, json.dumps(request).encode(), {"Content-Type": "application/json"}), timeout=5)
         except HTTPError as refusal:
-            assert refusal.code == 403
+            assert refusal.code == 400
         else:
             raise AssertionError("A disallowed route was accepted.")
     for destination in [(external, 8080), ("127.0.0.1", 8777)]:

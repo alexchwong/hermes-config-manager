@@ -515,9 +515,16 @@ con.request("POST", "/v1/chat/completions", json.dumps(data), {"Content-Type": "
 response = con.getresponse()
 assert response.status == int(sys.argv[3]), response.status
 if response.status == 200:
+    answer = json.load(response)["choices"][0]["message"]
+    assert answer["content"] == "PINE"
+    data["messages"].extend([dict(answer, reasoning="tree", reasoning_content="tree"),
+                             {"role": "user", "content": "HCM-REPLAY-PROBE"}])
+    con.request("POST", "/v1/chat/completions", json.dumps(data), {"Content-Type": "application/json"})
+    response = con.getresponse()
+    assert response.status == 200, response.status
     assert json.load(response)["choices"][0]["message"]["content"] == "PINE"
 """
-    for model, expected in (("unapproved", 403), (MODEL, 200)):
+    for model, expected in (("unapproved", 400), (MODEL, 200)):
         managed_runtime.run_engine("exec", identity, interpreter, "-I", "-c", probe, model, marker,
                                    str(expected), timeout=30)
     # No direct host listener exists in the disconnected Local network.

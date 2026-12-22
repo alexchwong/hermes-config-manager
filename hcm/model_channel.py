@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import re
 import select
+import sys
 import time
 from urllib.parse import urlsplit
 
 from hcm.managed_files import body_size
-from hcm.vendor_model import DISCOVERY_LIMIT, ModelRefused
+from hcm.vendor_model import DISCOVERY_LIMIT, ApprovalChanged, ModelRefused
 
 
 REQUEST_LIMIT = 2 * 1024**2
@@ -52,6 +53,7 @@ def restrict_request(method, path, headers, source, model):
         if not isinstance(messages, list) or not messages:
             raise ModelRefused("A chat request must provide messages. Check the client request format against the supported model API before resubmitting.")
         for message in messages:
+            normalize_reasoning(message)
             verify_message(message)
         tools = body.get("tools", [])
         if not isinstance(tools, list) or any(
@@ -63,8 +65,20 @@ def restrict_request(method, path, headers, source, model):
     return json.dumps(body, allow_nan=False).encode("utf-8")
 
 
+def normalize_reasoning(message):
+    """Hermes may replay assistant reasoning under both names on loopback routes."""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return
+    for field in ("reasoning", "reasoning_content"):
+        if not isinstance(message.get(field), (str, type(None))):
+            raise ModelRefused("Assistant reasoning must be text or null. Check the client request format before resubmitting.")
+    reasoning = message.pop("reasoning", None)
+    if reasoning is not None and message.get("reasoning_content") is None:
+        message["reasoning_content"] = reasoning
+
+
 def verify_message(message):
-    if not isinstance(message, dict) or message.get("role") not in {"system", "developer", "user", "assistant", "tool"}:
+    if not isinstance(message, dict) or message.get("role") not in ("system", "developer", "user", "assistant", "tool"):
         raise ModelRefused("Unexpected chat message. Check the client request format against the supported model API before resubmitting.")
     if set(message) - {"role", "content", "name", "tool_calls", "tool_call_id", "reasoning_content"}:
         raise ModelRefused("Unexpected chat message fields. Check the client request format against the supported model API before resubmitting.")
@@ -92,8 +106,8 @@ class ModelHandler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def fixed_error(self, code):
-        value = b'{"error":{"message":"The selected model route is blocked or unavailable. Check the approved server and loaded model in Models."}}'
+    def fixed_error(self, code, message):
+        value = json.dumps({"error": {"message": message}}).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(value)))
@@ -101,18 +115,33 @@ class ModelHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(value)
 
+    def refuse(self, code, message, error):
+        self.close_connection = True
+        started = getattr(self, "started_response", False)
+        stage = "validation" if code == 400 else "forwarding"
+        # Only validation refusals are fixed client-facing text. Never log vendor details.
+        detail = message if isinstance(error, ModelRefused) else type(error).__name__
+        print(f"Model channel {stage} refusal {code} (started={started}): {detail}", file=sys.stderr)
+        if not started:
+            self.fixed_error(code, message)
+
     def dispatch(self):
         try:
             model = self.server.model
             payload = restrict_request(self.command, self.path, self.headers, self.rfile, model)
+        except ModelRefused as error:
+            return self.refuse(400, str(error), error)
+        except (HTTPException, OSError, ValueError, RuntimeError) as error:
+            return self.refuse(400, "Invalid model request. Send valid JSON with one Content-Length of at most 2 MiB.", error)
+        try:
             with self.server.model_channel() as channel:
                 channel.request(self.command, self.path, payload, self.server.model_headers)
                 with channel.getresponse() as response:
                     self.deliver(model, response)
-        except (HTTPException, OSError, ValueError, RuntimeError):
-            if not getattr(self, "started_response", False):
-                self.fixed_error(403)
-            self.close_connection = True
+        except ApprovalChanged as error:
+            self.refuse(422, "The model approval changed. Review the server and loaded model in Models before retrying.", error)
+        except (HTTPException, OSError, ValueError, RuntimeError) as error:
+            self.refuse(503, "The selected model route is blocked or unavailable. Check the approved server and loaded model in Models.", error)
 
     def deliver(self, model, response):
         if response.status != 200:
