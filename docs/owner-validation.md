@@ -261,7 +261,7 @@ If `undefine` reports a missing inactive firmware or an unsupported TPM flag, ch
 
 ## GitHub Actions owner validation
 
-The **CI → owner-checkers** jobs use the pinned Git revision as a historical fixture for the checker tools, not as evidence for the current application. See the [test guide](../tests/README.md) for current application checks.
+The **App and managed service → owner-checkers** jobs use the pinned Git revision as a historical fixture for the checker tools, not as evidence for the current application. See the [test guide](../tests/README.md) for current application checks.
 
 | Runner | Automated part of the guide |
 | --- | --- |

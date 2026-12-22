@@ -24,11 +24,11 @@ if os.name != "nt":
     from vendor_inference_live import exercise as exercise_protected_channel
 
 
-MODEL = "hcm-studio-qwen"
-MODEL_KEY = "qwen2.5-1.5b-instruct"
+MODEL = "hcm-studio-granite"
+MODEL_KEY = "granite-3.1-1b-a400m-instruct"
 AGENT_CONTEXT = "16384"
-REPO = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
-FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+REPO = "bartowski/granite-3.1-1b-a400m-instruct-GGUF"
+FILE = "granite-3.1-1b-a400m-instruct-Q4_K_M.gguf"
 PORT = 1234
 PINNED_FAILURES = []
 
@@ -200,7 +200,7 @@ def exercise(package, home):
                 "temperature": 0, "max_tokens": 24,
             })
             assert status == 200 and response["choices"][0]["message"]["content"].strip()
-            print("PASS real LM Studio required a dedicated token and generated with the selected Qwen GGUF on CPU", flush=True)
+            print("PASS real LM Studio required a dedicated token and generated with the selected Granite MoE GGUF on CPU", flush=True)
             verify_hcm_route(token)
         finally:
             if cli.is_file():

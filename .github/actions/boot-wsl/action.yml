@@ -1,0 +1,14 @@
+name: Boot WSL2
+description: Install Ubuntu 24.04 under WSL2 on a disposable Windows runner and enable systemd
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        wsl.exe --version
+        wsl.exe --set-default-version 2
+        wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
+        wsl.exe --distribution Ubuntu-24.04 --user root --exec uname -r
+        wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r | grep -qi wsl2; test -d /mnt/wslg; printf "[boot]\nsystemd=true\n" > /etc/wsl.conf'
+        wsl.exe --terminate Ubuntu-24.04

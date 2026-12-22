@@ -746,8 +746,8 @@ def windows_route(owner, source, port, *, real):
         from hcm.vendor_model import valid_vendor_token
         token = sys.stdin.readline(514).strip()
         assert valid_vendor_token(token)
-        binding(owner, source, port, pairing=pairing, token=token, model="hcm-qwen", start=False)
-        return real_agent_test(owner, source, "hcm-qwen", token)
+        binding(owner, source, port, pairing=pairing, token=token, model="hcm-granite", start=False)
+        return real_agent_test(owner, source, "hcm-granite", token)
     binding(owner, source, port, pairing=pairing)
     try:
         confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")

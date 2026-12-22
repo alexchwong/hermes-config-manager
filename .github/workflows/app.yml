@@ -1,4 +1,5 @@
-name: CI
+# The HCM app, its privileges and the installed service. See tests/README.md.
+name: App and managed service
 
 on:
   push:
@@ -9,24 +10,19 @@ on:
     inputs:
       browser: {description: Browser journeys, type: boolean, default: false}
       worker: {description: Contained worker and isolation, type: boolean, default: false}
-      desktop: {description: Official Linux Desktop and pinned gateway, type: boolean, default: false}
       installed-ubuntu: {description: Installed Ubuntu, type: boolean, default: false}
       installed-wsl: {description: Installed WSL2, type: boolean, default: false}
-      linux-llmster: {description: Linux llmster, type: boolean, default: false}
-      linux-studio: {description: Linux Studio and installed models, type: boolean, default: false}
-      windows-llmster: {description: Standalone Windows llmster, type: boolean, default: false}
-      windows-vendors-wsl: {description: Windows providers through WSL2, type: boolean, default: false}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: app-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   selection:
-    if: &regular "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
     outputs:
       selected: ${{ steps.select.outputs.selected }}
@@ -38,14 +34,14 @@ jobs:
         run: python3 .github/select-tests.py
 
   offline:
-    if: *regular
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
 
   syntax:
-    if: *regular
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -59,20 +55,44 @@ jobs:
           done
           exit "$status"
 
-  windows-helper:
-    if: *regular
-    runs-on: windows-2025
+  sudo-policy:
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
     steps:
       - uses: actions/checkout@v4
-      - shell: powershell
-        run: ./tests/windows-offline.ps1
-      - name: Native listener and paired transport
-        if: ${{ !cancelled() }}
-        shell: powershell
-        run: python tests/windows_model_route.py
+      - run: ./tests/sudo-policies-ubuntu.sh ${{ matrix.ubuntu }}
+
+  ubuntu-popup:
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/run-ubuntu-popup.sh
+
+  ssh-activation:
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/ssh-ubuntu.sh
+
+  legacy-gateway-removal:
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/slice4-maintenance.sh
 
   owner-checkers:
-    if: *regular
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     strategy:
       fail-fast: false
       matrix:
@@ -95,102 +115,9 @@ jobs:
           path: report/owner-ci/
           if-no-files-found: error
 
-  sudo-policy:
-    if: *regular
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        ubuntu: ['24.04', '26.04']
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/sudo-policies-ubuntu.sh ${{ matrix.ubuntu }}
-
-  ubuntu-popup:
-    if: *regular
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/run-ubuntu-popup.sh
-
-  ssh-activation:
-    if: *regular
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/ssh-ubuntu.sh
-
-  legacy-gateway-removal:
-    if: *regular
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/slice4-maintenance.sh
-
-  ubuntu-installers:
-    if: *regular
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install packages and allow Bubblewrap its private network
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq apparmor bubblewrap xterm libatomic1 curl xvfb xauth
-          sudo apparmor_parser --replace tests/apparmor/bwrap
-      - name: Interrupt and reinstall Desktop and install llmster in xterm
-        run: sudo sh tests/installed-progress.sh
-
-  wsl-installers:
-    if: *regular
-    runs-on: windows-2025
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v4
-      - &boot-wsl
-        name: Boot real Ubuntu with WSL2 and systemd
-        id: boot
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          wsl.exe --version
-          wsl.exe --set-default-version 2
-          wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec uname -r
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec sh -ec 'uname -r | grep -qi wsl2; test -d /mnt/wslg; printf "[boot]\nsystemd=true\n" > /etc/wsl.conf'
-          wsl.exe --terminate Ubuntu-24.04
-      - name: Install packages and unpack the source
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
-          $archive = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslpath -a "$env:RUNNER_TEMP\hcm-source.tar").Trim()
-          $bootstrap = @'
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq
-            apt-get install -y -qq python3 bubblewrap xterm libatomic1 curl xvfb xauth
-            mkdir /var/tmp/hcm-source
-            tar -xf "$1" -C /var/tmp/hcm-source
-          '@
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
-      - &disk-space
-        name: Report free disk space
-        if: ${{ !cancelled() }}
-        run: |
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{ n = 'FreeGiB'; e = { [math]::Round($_.Free / 1GB, 1) } }
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec df -h /
-      - name: Interrupt and reinstall Desktop and install llmster in WSL2 xterm
-        run: wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-source --exec sh tests/installed-progress.sh
-      - *disk-space
-
-  # All long jobs depend directly on all focused jobs, including both matrices.
+  # Long: only on request, and only after every short job above that they depend on.
   browser:
-    needs: &focused [selection, offline, syntax, windows-helper, owner-checkers, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal, ubuntu-installers, wsl-installers]
+    needs: &short [selection, offline, syntax, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal]
     if: contains(fromJSON(needs.selection.outputs.selected), 'browser')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -228,7 +155,7 @@ jobs:
           if-no-files-found: warn
 
   worker:
-    needs: *focused
+    needs: *short
     if: contains(fromJSON(needs.selection.outputs.selected), 'worker')
     runs-on: ubuntu-24.04
     timeout-minutes: 32
@@ -243,111 +170,8 @@ jobs:
       - *diagnostics
       - *evidence
 
-  linux-llmster:
-    needs: *focused
-    if: contains(fromJSON(needs.selection.outputs.selected), 'linux-llmster')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - id: llmster
-        run: bash tests/qualify-real-llmster.sh
-      - *diagnostics
-      - *evidence
-
-  windows-llmster:
-    needs: *focused
-    if: contains(fromJSON(needs.selection.outputs.selected), 'windows-llmster')
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - id: llmster
-        run: ./tests/windows-vendor.ps1 -Vendor llmster
-      - *diagnostics
-      - *evidence
-
-  desktop:
-    needs: *focused
-    if: contains(fromJSON(needs.selection.outputs.selected), 'desktop')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check the pinned gateway image's installed entry points
-        id: entrypoints
-        run: |
-          image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
-          docker pull "$image"
-          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" --version
-          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --help
-          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" model --help
-      - name: Check effective Cloud routing in the pinned Agent
-        id: policy
-        run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
-      - name: Verify the Linux package against the official stable feed
-        id: package
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
-        run: PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/Hermes.AppImage"
-      - name: Exercise the pinned gateway's own HTTP listener
-        id: gateway
-        run: |
-          image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
-          export HERMES_DASHBOARD_SESSION_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-          gateway=$(docker run --detach --rm --network none --user 10000:10000 \
-            --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --tmpfs /tmp --tmpfs /run --tmpfs /opt/data:uid=10000,gid=10000,mode=0700 \
-            --env HOME=/opt/data --env HERMES_DASHBOARD_SESSION_TOKEN \
-            --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --listen 127.0.0.1:19120)
-          trap 'docker stop "$gateway" >/dev/null || true' EXIT
-          docker exec -i "$gateway" /opt/hermes/.venv/bin/python - < tests/pinned_gateway_probe.py
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq apparmor bubblewrap xvfb xauth libgtk-3-0t64 libnss3
-          sudo apparmor_parser --replace tests/apparmor/bwrap
-          docker exec -i "$gateway" /opt/hermes/.venv/bin/python - --observe-desktop \
-            < tests/pinned_gateway_probe.py > "$RUNNER_TEMP/hcm-desktop-observer.log" &
-          target=$(docker inspect --format '{{.State.Pid}}' "$gateway")
-          timeout 120s xvfb-run -a bash tests/official_desktop_linux.sh "$RUNNER_TEMP" "$target"
-      - *diagnostics
-      - *evidence
-
-  linux-studio:
-    needs: *focused
-    if: contains(fromJSON(needs.selection.outputs.selected), 'linux-studio')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 26
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify and open the official Linux LM Studio AppImage
-        id: studio
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xauth xclip libatomic1 libfuse2t64 libgtk-3-0t64
-          test "${RUNNER_ENVIRONMENT}" = github-hosted
-          sudo loginctl enable-linger "$USER"
-          sudo systemctl start "user@$(id -u).service"
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          sudo systemctl is-active --quiet docker
-          sudo chmod 0600 /run/docker.sock
-          if /usr/bin/docker --host unix:///run/docker.sock info >/dev/null 2>&1; then
-            echo 'The owner unexpectedly has direct access to the system Docker socket.' >&2
-            exit 1
-          fi
-          state_dir="$HOME/.local/state/hermes-config-manager"
-          test ! -e "$state_dir" && install -d -m 0700 "$state_dir"
-          python3 tools/build-zip.py "$RUNNER_TEMP/hcm-live.zip"
-          python3 -m zipfile -e "$RUNNER_TEMP/hcm-live.zip" "$RUNNER_TEMP/hcm-live"
-          sudo /usr/bin/python3 -I "$RUNNER_TEMP/hcm-live/hcm/managed_service.py" install "$state_dir"
-          export HCM_QUALIFY_PINNED_VENDOR=1
-          python3 -m venv "$RUNNER_TEMP/hcm-studio-browser"
-          "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
-          PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" --headless
-      - *diagnostics
-      - *evidence
-
   installed-ubuntu:
-    needs: *focused
+    needs: *short
     if: needs.selection.outputs.ubuntu != '[]'
     runs-on: ubuntu-24.04
     strategy:
@@ -418,7 +242,7 @@ jobs:
       - *evidence
 
   installed-wsl:
-    needs: *focused
+    needs: *short
     if: needs.selection.outputs.wsl != '[]'
     runs-on: windows-2025
     strategy:
@@ -431,7 +255,10 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      - *boot-wsl
+      - name: Boot real Ubuntu with WSL2 and systemd
+        id: boot
+        timeout-minutes: 6
+        uses: ./.github/actions/boot-wsl
       - name: Install WSL2 test dependencies and unpack the source
         id: wsl-setup
         run: |
@@ -462,16 +289,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:WSLENV = (@($env:WSLENV, 'HCM_RELEASE_API_TOKEN/u') | Where-Object { $_ }) -join ':'
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
-      - name: Exercise real Windows models through the packaged WSL2 service
-        id: vendors
-        if: matrix.part == 'vendors'
-        timeout-minutes: 30
-        env:
-          HCM_REAL_WINDOWS_WSL: '1'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec bash tests/run-installed-browser.sh --disposable --install-only
-          ./tests/windows-vendor.ps1 -Vendor studio
       - name: Stage the approved compatibility baseline
         id: baseline
         if: matrix.part == 'lifecycle'
@@ -485,7 +302,6 @@ jobs:
           wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
       - name: Test this part of the installed package inside WSL2 Ubuntu
         id: installed
-        if: matrix.part != 'vendors'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $settings = @('HCM_TEST_DESKTOP_WSLG=1', 'HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python')

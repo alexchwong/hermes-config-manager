@@ -41,8 +41,6 @@ if __name__ == "__main__":
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     selected = select(os.environ["GITHUB_EVENT_NAME"], payload)
     ubuntu, wsl = (matrix(selected, group) for group in INSTALLED)
-    if "windows-vendors-wsl" in selected:
-        wsl.append("vendors")
     print("Long tests:", ", ".join(selected) or "none")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print("selected=" + json.dumps(selected), file=output)

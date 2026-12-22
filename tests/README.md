@@ -2,49 +2,50 @@
 
 Run commands from the checkout root. Use Python 3.12 or later on Ubuntu. Run focused checks while editing; before committing or pushing run `./tests/offline.sh` with PowerShell 7 on `PATH` as `pwsh` or set `HCM_TEST_PWSH`. The offline tests use disposable directories and loopback listeners. They do not need a real model or credentials.
 
-## CI selection
+## CI actions
 
-A `devel` push or PR targeting `devel` or `main` runs focused CI. No long tests run by default. For an authorized qualification, put one line in the **tip commit** of a `devel` push, after a blank line, for example:
+Two actions run on every `devel` push and on PRs targeting `devel` or `main`. Each groups the tests of one area. Its short jobs always run. Its long jobs run only on request, and only after the short jobs they depend on pass.
+
+| Action | Area |
+| --- | --- |
+| [App and managed service](../.github/workflows/app.yml) | The HCM app, privileges, stores, isolation and the installed service |
+| [Models and vendor software](../.github/workflows/vendors.yml) | Real LM Studio, llmster and Hermes Desktop: installation, routing and generation |
+
+To request long tests, put one line in the **tip commit** of a `devel` push, after a blank line, for example:
 
 ```text
-Long-Tests: installed-ubuntu, installed-wsl
+Long-Tests: installed-ubuntu, windows-vendors-wsl
 ```
 
-Use only the exact names below. `installed-ubuntu` and `installed-wsl` each run four parts in parallel. Add a part to run it alone, for example `installed-wsl/lifecycle`. An empty list, unknown name or multiple selector lines fails selection. PR text never selects jobs. Once the workflow is on the default branch, use **Actions → CI → Run workflow**, select `devel` and tick the requested groups instead. A dispatch runs whole groups only and ignores the commit trailer. Do not use both triggers. Diagnostic branches (`diag/*`) are excluded.
+Names from both actions can share the line. Each action runs its own. `installed-ubuntu` and `installed-wsl` each run four parts in parallel. Add a part to run it alone, for example `installed-wsl/lifecycle`. An empty list, unknown name or multiple selector lines fails selection. PR text never selects jobs. Once the workflows are on the default branch, you can use **Run workflow** on either action instead. A manual run offers whole groups only and ignores the commit line. Do not use both triggers. Diagnostic branches (`diag/*`) are excluded.
 
-Every long job needs selection and **all** focused jobs to pass on that run. A newer run on the same ref cancels the superseded run. Failed long jobs retain status-only diagnostics as `diagnostics-*` artifacts. Inspect the first failed step and evidence before requesting a rerun. Do not repeat unaffected long tests.
+A newer push cancels superseded runs. Failed long jobs retain status-only diagnostics as `diagnostics-*` artifacts. Inspect the first failed step and evidence before requesting a rerun. Do not repeat unaffected long tests.
 
-## Short — every CI run
+Run long jobs through their selectors, **not** the underlying commands on a workstation. The workflows supply disposable hosts and prerequisites. Vendor jobs download real software and the small Granite 3.1 1B-A400M mixture-of-experts model. They do not authorize paid services or personal credentials.
+
+## App and managed service
+
+### Short
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
-| `selection` | `python3 .github/select-tests.py` reads the Actions event and validates explicit choices | Ubuntu |
+| `selection` | `python3 .github/select-tests.py` validates the requested long tests | Ubuntu, in both actions |
 | `offline` | `python3 -m unittest discover -s tests -v` — HTTP, persistence, security boundaries, model and filesystem fixtures | Ubuntu |
 | `syntax` | `node --check hcm/app.js` and `sh -n` on the launcher and each `tests/*.sh` | Ubuntu |
-| `windows-helper` | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
-| `owner-checkers` | `python tests/owner-checkers-ci.py` — validate checker reports against **historical pinned source**, not current app acceptance | Ubuntu and Windows Server, full Git history |
 | `sudo-policy` | `./tests/sudo-policies-ubuntu.sh 24.04` and `./tests/sudo-policies-ubuntu.sh 26.04` — sudo and sudo-rs tickets, prompts and policies | Disposable Docker containers |
 | `ubuntu-popup` | `./tests/run-ubuntu-popup.sh` — actual xterm password prompt and Docker package install | Disposable Docker container, Xvfb |
 | `ssh-activation` | `./tests/ssh-ubuntu.sh` — OpenSSH installation, configuration and listeners | Disposable hosted Ubuntu only; replaces SSH |
 | `legacy-gateway-removal` | `./tests/slice4-maintenance.sh` — approved selective removal through the packaged GUI | Disposable hosted Ubuntu only; provisions an account and unit |
-| `ubuntu-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Short by owner decision although it downloads about 1 GB | Disposable hosted Ubuntu only |
-| `wsl-installers` | The same installer test in WSL2. Short by owner decision although it also boots WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
+| `owner-checkers` | `python tests/owner-checkers-ci.py` — validate checker reports against **historical pinned source**, not current app acceptance. No long test depends on it | Ubuntu and Windows Server, full Git history |
 
-## Long — explicitly selected hosted qualification only
+### Long
 
-Use the selectors, **not** the underlying commands on a workstation. The [CI workflow](../.github/workflows/checks.yml) supplies the disposable hosts and prerequisites. Vendor jobs download real software and public model weights. They do not authorize paid services or personal credentials.
-
-| Selector (job unless noted) | Behaviour and entry points | Host |
+| Job | Coverage and command | Host |
 | --- | --- | --- |
 | `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry | Chromium/Playwright, free loopback port 1234 |
 | `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
-| `desktop` | `tests/pinned_cloud_policy.py`, `tests/official_desktop_inputs.py --verify-linux`, `tests/pinned_gateway_probe.py` and `tests/official_desktop_linux.sh` — Cloud policy and real gateway/client interoperability | Ubuntu, Docker, Xvfb and Bubblewrap |
 | `installed-ubuntu` | `tests/run-installed-browser.sh --disposable <part>` for each part below, each on its own host | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
 | `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `recovery` adds `tests/windows_model_route.py --installed-wsl` | Windows Server with real Ubuntu WSL2 |
-| `linux-llmster` | `bash tests/qualify-real-llmster.sh` — actual HCM installer and CPU generation | Ubuntu |
-| `linux-studio` | `tests/qualify_real_studio.py --headless` with pinned vendor enabled — Studio, headless transition, authentication and installed routing | Ubuntu, Docker and Xvfb |
-| `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
-| `windows-vendors-wsl` (`installed-wsl` / vendors) | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
 
 ### Installed parts
 
@@ -56,6 +57,27 @@ Every part installs its own service. Only `lifecycle` starts from the older vers
 | `lifecycle` | Mixed versions, update and rollback, storage and image migration, one model check after them, then uninstall, restore and update recovery |
 | `desktop` | Rejected token, Desktop clients, Kanban, Local and Cloud switching, publication, Local settings, restart, provider drift and reconnect |
 | `recovery` | Writer pause timing, LM Studio routing, paused Local and Cloud writers, Cloud provider terminal and service loss |
+
+## Models and vendor software
+
+### Short
+
+| Job | Coverage and command | Host |
+| --- | --- | --- |
+| `model-logic` | `python3 -m unittest` on the model, vendor and Desktop modules named in the workflow. `offline` also runs them | Ubuntu |
+| `windows-helper` | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
+| `ubuntu-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Short by owner decision although it downloads about 1 GB | Disposable hosted Ubuntu only |
+| `wsl-installers` | The same installer test in WSL2. Short by owner decision although it also boots WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
+
+### Long
+
+| Job | Coverage and command | Host |
+| --- | --- | --- |
+| `desktop` | Rejected token, Desktop clients, Kanban, Local and Cloud switching, publication, Local settings, restart, provider drift and reconnect |
+| `linux-llmster` | `bash tests/qualify-real-llmster.sh` — actual HCM installer and CPU generation | Ubuntu |
+| `linux-studio` | `tests/qualify_real_studio.py --headless` with pinned vendor enabled — Studio, headless transition, authentication and installed routing | Ubuntu, Docker and Xvfb |
+| `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
+| `windows-vendors-wsl` | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
 
 ## Additional manual probes
 
