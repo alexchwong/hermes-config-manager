@@ -642,9 +642,15 @@ class Lifecycle:
         digest, reference = self.update_review(self.package)
         self.call("update", reference, "--digest", digest)
         assert self.installed(self.package) and self.active() and self.homes() == homes
-        assert self.documents() == documents and self.policies() == policies and self.backups() == backups
+        # The first upgrade retires the unedited guides HCM seeded. Every other document must survive.
+        library = self.volumes / "hcm-cloud-library/_data/files"
+        guides = {str(library / name / "README.md") for name in profiles["cloud"]}
+        assert all(documents.get(path) == self.runtime.LEGACY_CLOUD_GUIDE for path in guides), "older guides were not seeded"
+        assert self.documents() == {path: data for path, data in documents.items() if path not in guides}, "documents"
+        assert self.policies() == policies, "policies"
+        assert self.backups() == backups, "backups"
         self.no_update_remains()
-        print("PASS both homes are unchanged after updating the older service", flush=True)
+        print("PASS updating the older service kept both homes and retired only its unedited guides", flush=True)
 
     def updates(self):
         """R7-R8: automatic restore, rollback, retained recovery data and cleanup."""
