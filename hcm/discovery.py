@@ -302,6 +302,23 @@ def path_state(path):
         return None
 
 
+def docker_snap_state():
+    snap = Path("/usr/bin/snap")
+    if path_state(snap) is None:
+        return "absent"
+    # A named query fails for a missing snap. Use the catalog's exit status
+    # to keep that case distinct from an unavailable snapd.
+    catalog = query([str(snap), "list"], env={**os.environ, "LC_ALL": "C"})
+    if catalog is None:
+        return "unknown"
+    if not catalog or catalog.startswith("No snaps are installed yet."):
+        return "absent"
+    header, *rows = catalog.splitlines()
+    if header.split()[:1] != ["Name"]:
+        return "unknown"
+    return "installed" if any(line.split()[:1] == ["docker"] for line in rows) else "absent"
+
+
 def docker_evidence():
     """Read ordinary-account evidence shared by the scanner and planner."""
     listing = query(["/usr/bin/dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\\n"])
@@ -316,18 +333,7 @@ def docker_evidence():
     paths = []
     snap = socket_state = "unknown"
     try:
-        snap_cli = Path("/usr/bin/snap")
-        if path_state(snap_cli) is None:
-            snap = "absent"
-        else:
-            listing = query([str(snap_cli), "list", "docker"])
-            if listing and any(line.split()[:1] == ["docker"] for line in listing.splitlines()):
-                snap = "installed"
-            elif listing is None:
-                # The full catalog distinguishes a missing named snap from a failed snapd inspection.
-                catalog = query([str(snap_cli), "list"])
-                if catalog is not None and catalog.splitlines() and catalog.splitlines()[0].split()[:1] == ["Name"]:
-                    snap = "installed" if any(line.split()[:1] == ["docker"] for line in catalog.splitlines()[1:]) else "absent"
+        snap = docker_snap_state()
         candidates = [shutil.which(name) for name in ("docker", "dockerd")]
         candidates += ["/usr/bin/docker", "/usr/sbin/dockerd", "/snap/bin/docker", "/snap/docker",
                        "/usr/local/bin/docker", "/mnt/wsl/docker-desktop"]

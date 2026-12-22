@@ -40,6 +40,23 @@ class InventoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 privilege.docker_plan()
 
+    @patch.object(discovery, "path_state", return_value=object())
+    @patch.object(discovery, "query")
+    def test_snap_catalog_distinguishes_empty_installations_from_failure(self, query, path_state):
+        for output, state in (
+            ("No snaps are installed yet. Try 'snap install hello-world'.", "absent"),
+            ("", "absent"),
+            ("Name Version Rev Tracking Publisher Notes\ncore 1 1 stable canonical -", "absent"),
+            ("Name Version Rev Tracking Publisher Notes\ndocker 1 1 stable canonical -", "installed"),
+            ("unexpected output", "unknown"),
+            (None, "unknown"),
+        ):
+            with self.subTest(output=output):
+                query.return_value = output
+                self.assertEqual(discovery.docker_snap_state(), state)
+        self.assertEqual(query.call_args.args[0], ["/usr/bin/snap", "list"])
+        self.assertEqual(query.call_args.kwargs["env"]["LC_ALL"], "C")
+
     def test_container_states_preserve_unknown_counts(self):
         self.assertEqual(discovery.docker_container_counts(""), {"active": 0, "inactive": 0})
         self.assertEqual(discovery.docker_container_counts("state:running\nstate:paused\nstate:exited"),

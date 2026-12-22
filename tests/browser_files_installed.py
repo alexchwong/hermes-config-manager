@@ -291,6 +291,14 @@ if __name__ == "__main__":
                 page.set_default_timeout(30000)
                 if args.fresh_review:
                     page.goto(address)
+                    endpoint = address.split("/#")[0] + "/api/"
+                    headers = {"X-HCM-Token": urlsplit(address).fragment}
+                    startup = page.request.get(endpoint + "overview", headers=headers).json()
+                    engine = page.request.get(endpoint + "inventory", headers=headers).json()["parts"]["docker"]
+                    print("Fresh packaged prerequisites:", {key: startup[key] for key in
+                          ("managedInstallation", "clientIsolation", "desktopDisplay", "x11IsolationRequired")},
+                          {key: engine.get(key) for key in ("status", "absence", "connection", "socketState", "snapState")},
+                          flush=True)
                     with page.expect_response("**/api/managed/plan") as response:
                         page.get_by_role("button", name="Review installation", exact=True).click()
                     assert response.value.ok
