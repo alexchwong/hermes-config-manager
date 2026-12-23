@@ -86,6 +86,27 @@ Each platform runs five independent parts on fresh hosts. Only `upgrade-maintena
 | `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
 | `windows-vendors-wsl` | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
 
+## Cloud network trial
+
+A long manual test of the planned Cloud network protection. It uses its own copy of the rules and a stand-in for the protected service, so it does not test the installed app. Run it on Windows 11 with WSL2 in mirrored mode. Keep both files in one folder and use an administrator PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\wsl-f1-trial.ps1
+```
+
+`wsl-f1-trial.ps1` creates a separate Ubuntu named `HCM-F1-Trial`, runs `f1_trial.py` in it and saves a JSON result. It refuses to start while another WSL distribution is running, because they share one network. It downloads the approved Hermes image, but never starts Hermes or uses a home or sign-in.
+
+| Option | Effect |
+| --- | --- |
+| `-Quick` | Uses a small local image instead of the Hermes image |
+| `-VpnService HOST:PORT` | Asks you to connect your VPN, then checks that Cloud cannot reach that service. Use only a VPN and service you may test |
+| `-Remove` | Deletes the trial Ubuntu |
+
+Each check needs an unprotected control to arrive before a refusal counts. `PASS` held, `FAIL` did not hold, `LIMIT` is an accepted limit, and `INVALID` or `NOT RUN` proves nothing. The accepted limits are:
+
+- Public addresses that a full-tunnel VPN leaves outside itself can stay reachable until the next check, about five seconds.
+- A service on a public address behind your own router looks like a public website. This computer cannot tell them apart, so the trial does not test it.
+
 ## Additional manual probes
 
 These do not run on an ordinary push. Use only authorized disposable environments. Physical Windows 11, interactive owner checks and real credentials remain separate; see [owner validation](../docs/owner-validation.md).

@@ -1,5 +1,6 @@
 # Development
 
+- New Cloud containers look up website names through Quad9. Use Replace containers to apply this to an existing installation.
 - Managed Hermes keeps HCM release checks available when the protected service cannot be reached.
 - Recovery explains when an older service needs an update before removal with a verified backup.
 - Stop and Restart show refusal reasons and flag uncertain outcomes for review.

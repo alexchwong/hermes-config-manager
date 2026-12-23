@@ -45,6 +45,10 @@ STAGED_GENERATION = re.compile(r"\.hcm-[0-9a-f]{32}")
 PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 CANDIDATES = "@candidates"
 CLOUD_NETWORK = "hcm-cloud"
+# Docker answers lookups from the computer's own connection when Cloud inherits a
+# local resolver. Named public servers keep lookups on the Cloud network.
+CLOUD_DNS = ("9.9.9.9", "149.112.112.112")
+CLOUD_DNS_ARGS = tuple(value for server in CLOUD_DNS for value in ("--dns", server))
 COPIER = "hcm-library-copier"
 COPIER_ENTRY = "/opt/hermes/.venv/bin/python"
 COPIER_COMMAND = [
@@ -617,6 +621,9 @@ class ManagedDocker:
                 or host.get("RestartPolicy", {}).get("Name") not in {"", "no"}):
             raise RuntimeRefused("The selected Hermes runtime does not match its approved boundary. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         expected_tmp = {"/run": "rw,noexec,nosuid,nodev", "/tmp": "rw,noexec,nosuid,nodev"}
+        # Cloud containers made before CLOUD_DNS keep their inherited resolver until replaced.
+        if (host.get("Dns") or []) not in ([[], list(CLOUD_DNS)] if role == "cloud" else [[]]):
+            raise RuntimeRefused("The selected Hermes runtime's name lookup servers changed. Keep the environment stopped. Review its settings against the approved installation in Agents before recovery.")
         if host.get("Tmpfs") != expected_tmp or host.get("Sysctls") != {"net.ipv4.ip_unprivileged_port_start": "1024"}:
             raise RuntimeRefused("The selected Hermes runtime's temporary mounts or socket policy changed. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
         return container
@@ -632,6 +639,8 @@ class ManagedDocker:
             "--tmpfs", "/run:rw,noexec,nosuid,nodev", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev",
             "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024",
         ]
+        if role == "cloud":
+            arguments.extend(CLOUD_DNS_ARGS)
         for value in role_environment(role):
             arguments.extend(("--env", value))
         for key, (target, write) in policy["volumes"].items():

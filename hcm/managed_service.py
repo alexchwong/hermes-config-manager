@@ -1905,9 +1905,10 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
             target = managed_runtime.platform_image()
             if target != image:
                 raise PermissionError("The reviewed manifest differs from the installed migration policy. Review the installed service version and choose a compatible approved HCM update.")
-            existing = [runtime.role(role, guard.expected["image"])["Config"] for role in managed_runtime.ROLES]
-            if all(config["Image"].removeprefix("docker.io/") == target.removeprefix("docker.io/")
-                   and config["Cmd"] == managed_runtime.GATEWAY_ARGS for config in existing):
+            existing = {role: runtime.role(role, guard.expected["image"]) for role in managed_runtime.ROLES}
+            if (all(found["Config"]["Image"].removeprefix("docker.io/") == target.removeprefix("docker.io/")
+                    and found["Config"]["Cmd"] == managed_runtime.GATEWAY_ARGS for found in existing.values())
+                    and existing["cloud"]["HostConfig"].get("Dns") == list(managed_runtime.CLOUD_DNS)):
                 raise ValueError("Both verified runtimes already use the approved platform manifest. Rescan Agents instead of migrating the same image again.")
             managed_runtime.run_engine("image", "pull", target, timeout=900)
             runtime.compatible_platform_image(guard.expected["image"])
@@ -2045,7 +2046,8 @@ def configure_cloud(reviewed, *, online=False):
             with provider_policy(online) as policy:
                 process = subprocess.run([
                     managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "run", "--rm", "-it",
-                    "--network", network, "--log-driver", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--network", network, *(managed_runtime.CLOUD_DNS_ARGS if online else ()),
+                    "--log-driver", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                     "--user", f"{managed_runtime.AGENT[0]}:{managed_runtime.AGENT[1]}",
                     "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
                     "--mount", f"type=bind,src={home},dst=/opt/data",

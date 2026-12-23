@@ -80,6 +80,8 @@ class CloudPickerTest(unittest.TestCase):
             def invoke(args, **kwargs):
                 if args[0] == runtime.DOCKER:
                     self.assertEqual(args[args.index("--network") + 1], "a" * 64 if online else "none")
+                    self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--dns"],
+                                     ["9.9.9.9", "149.112.112.112"] if online else [])
                     self.assertEqual(args[args.index("--log-driver") + 1], "none")
                     self.assertEqual(args[args.index("--user") + 1], "10000:10000")
                     self.assertEqual(args[args.index("--cap-drop") + 1], "ALL")

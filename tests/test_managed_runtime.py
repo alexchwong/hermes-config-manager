@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from hcm.managed_runtime import (
     GATEWAY, POLICY, LABEL, RuntimeRefused, ManagedDocker, ROLES, VOLUMES,
-    installed_agent_version, platform_image,
+    installed_agent_version, platform_image, role_environment,
 )
 
 
@@ -65,6 +65,8 @@ class RuntimeInspectionTest(unittest.TestCase):
                 self.assertEqual(mounts, expected)
                 self.assertNotIn("--privileged", args)
                 self.assertNotIn("--group-add", args)
+                servers = [args[i + 1] for i, arg in enumerate(args) if arg == "--dns"]
+                self.assertEqual(servers, ["9.9.9.9", "149.112.112.112"] if role == "cloud" else [])
 
     def test_exact_volume_scope_and_network_policy(self):
         controller = ManagedDocker(1000, "a" * 32)
@@ -116,12 +118,34 @@ class RuntimeInspectionTest(unittest.TestCase):
         socket_mount = deepcopy(runtime)
         socket_mount["Mounts"].append({"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/engine"})
         wrong.append(socket_mount)
+        lookups = deepcopy(runtime)
+        lookups["HostConfig"]["Dns"] = ["9.9.9.9", "149.112.112.112"]
+        wrong.append(lookups)
         agent_socket = deepcopy(runtime)
         agent_socket["HostConfig"]["Sysctls"]["net.ipv4.ip_unprivileged_port_start"] = "0"
         wrong.append(agent_socket)
         for changed in wrong:
             with patch("hcm.managed_runtime.inspect", return_value=changed), self.assertRaises(RuntimeRefused):
                 controller.role("local", image)
+
+        cloud = deepcopy(runtime)
+        cloud["Config"]["Env"] = role_environment("cloud", native=False)
+        cloud["NetworkSettings"]["Networks"] = {ROLES["cloud"]["network"]: {"NetworkID": "d" * 64}}
+        cloud["HostConfig"]["NetworkMode"] = ROLES["cloud"]["network"]
+        cloud["Mounts"] = [{"Type": "volume", "Name": VOLUMES[name], "Destination": destination, "RW": write}
+                           for name, (destination, write) in ROLES["cloud"]["volumes"].items()]
+        cloud["Mounts"].append({"Type": "bind", "Source": str(POLICY / "cloud"), "Destination": "/etc/hermes", "RW": False})
+        with patch("hcm.managed_runtime.inspect", side_effect=lambda kind, name: cloud if kind == "container" else {"Config": {}}), \
+             patch.object(controller, "network", return_value="d" * 64):
+            for servers, accepted in ((None, True), ([], True), (["9.9.9.9", "149.112.112.112"], True),
+                                      (["192.168.1.1"], False), (["9.9.9.9"], False)):
+                cloud["HostConfig"]["Dns"] = servers
+                with self.subTest(servers=servers):
+                    if accepted:
+                        self.assertEqual(controller.role("cloud", image), cloud)
+                    else:
+                        with self.assertRaises(RuntimeRefused):
+                            controller.role("cloud", image)
 
 
 class FolderAssignmentTest(unittest.TestCase):

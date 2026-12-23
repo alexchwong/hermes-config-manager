@@ -138,6 +138,8 @@ For authenticated llmster on Linux, enable API authentication and create a dedic
 
 When Cloud has no provider, choose **Configure and launch**. Review the network access and any environment that will stop, then choose a provider in Hermes’s own terminal. HCM opens Cloud once if the settings verify. A cancelled, failed or unverified setup never launches. **Configure offline** and **Launch without a provider** stay available. Verified settings do not prove that sign-in or inference works.
 
+Cloud looks up website names through [Quad9](https://quad9.net), a public service, so Quad9 sees the names Cloud asks for. If your network blocks outside name lookups, Cloud cannot open sites or reach its provider. Containers from an earlier version keep their previous lookup settings until you choose **Components → Managed Hermes → Replace containers, same Agent version**.
+
 On the Cloud card, choose **Configure offline → Open offline terminal** to edit settings in the private Cloud home. Repair an invalid or blocked provider offline first. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
 
 For **OpenAI Codex**, use **Agents → Cloud Hermes → Configure online → Open online terminal**. Update the protected service if prompted. Select **OpenAI Codex** in the terminal. When Hermes shows a device code, manually open [OpenAI device sign-in](https://auth.openai.com/codex/device) in your usual browser and enter the code there. Return to the terminal and finish choosing a model. The setup session uses device codes even if you previously selected browser login. No automatic browser window or host callback is needed.
