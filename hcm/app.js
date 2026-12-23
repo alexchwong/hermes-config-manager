@@ -235,7 +235,6 @@
     option(label, () => preview(label, path, typeof body === "function" ? body() : body), i, sub, false, danger);
   const maintenance = (label, action, opts = {}, i = "wrench", sub = "", danger = false) =>
     run(label, "maintenance", () => ({ action, ...(typeof opts === "function" ? opts() : opts) }), i, sub, danger);
-  const manage = () => btn("Manage", () => show("manage"), "down");
   const modelSource = () => (data.wsl ? "wsl" : "native");
   const runtime = (p) =>
     ({
@@ -304,13 +303,13 @@
     detailCache = {};
   }
   function sectionRoute() {
-    return tab === 1 || (tab === 3 && group === 1 && focus === "protected-recovery") ||
+    return tab === 1 || (tab === 3 && group === 1 && !["backups", "copies"].includes(focus)) ||
       (tab === 0 && group === 0 && (!focus || focus === "managed") && data.managedServiceInstalled)
       ? managedStatusRoute
       : tab === 2
         ? "models"
         : tab === 3
-          ? [data.managedServiceInstalled ? managedStatusRoute : "", "maintenance", "report"][group]
+          ? [data.managedServiceInstalled ? managedStatusRoute : "", focus === "backups" ? "maintenance" : "", "report"][group]
           : "";
   }
   async function loadSection() {
@@ -734,12 +733,12 @@
   }
   function serviceUpdateAction(evidence) {
     const reason = serviceUpdateDecision(evidence);
-    return reason ? msg(reason, "note") : actions(btn("Review service update",
+    return reason ? msg(reason, "note") : option("Review service update",
       () => {
         const resume = updateReturn;
         updateReturn = null;
         return reviewServiceUpdate(evidence, resume);
-      }, "shield"));
+      }, "shield");
   }
   async function reviewApprovalUpdate() {
     const previous = review;
@@ -863,7 +862,7 @@
       ...(inventory.temporary ? [["Temporary update ZIP", String(inventory.temporary)]] : []),
       ...(inventory.unverified ? [["Unrecognized entries", inventory.unverified + " · Count may be incomplete"]] : [])) +
       (dates.length ? fold("All backup dates", '<ul class="hc-transfer-list">' + dates.map(([kind, row]) =>
-        `<li><span>${kind} · ${esc(when(row.created))}</span><strong>${row.compatible ? "Available" : esc(row.reason || "Unavailable")}</strong></li>`).join("") + "</ul>") : "");
+        `<li><span>${kind} · ${esc(when(row.created))}</span><strong>${kind === "Snapshot" ? "Stored" : row.compatible ? "Available" : esc(row.reason || "Unavailable")}</strong></li>`).join("") + "</ul>") : "");
   }
 
   function uninstallPanel() {
@@ -886,6 +885,32 @@
   const checkRecords = (variant = primary) => variant("Check recovery records", () => preview("Check recovery records", "managed",
     { operation: "inspect-recovery" }, go(3, 1, "protected-recovery")), "shield");
 
+  function restoreFacts() {
+    return msg("A full restore replaces both homes, Cloud Library, its Local copy, Local Safe and both dispatch lists. Older credentials can return. HCM saves the current state first.", "note") +
+      desc("The installed service and Local model approval stay unchanged. Approve the same Local model and generation settings first, or keep approval off if none was saved. A mismatch returns you to the current data.");
+  }
+
+  function backupDetails(evidence, offered) {
+    const inventory = [evidence.uninstall, recoveryRecords].find(item =>
+      Array.isArray(item?.archives) && Array.isArray(item.snapshots));
+    const location = data.locations?.backups;
+    const checked = recoveryRecords?.state === "update" && recoveryRecords.saved;
+    const list = entries => entries.length ? entries.map(row => desc(row)).join("") : small("None listed");
+    return section(heading("Managed backups", "All three kinds include credentials and are not encrypted.") +
+      (location ? labelPath("Backup directory", location) : desc("Backup location unavailable. Rescan.")) +
+      (!inventory ? msg("Backup list unavailable. " + (evidence.uninstall?.problem || "Check recovery records."), "note") :
+        inventory.unverified ? msg("Unverified entries. The count may be incomplete.", "note") : "")) +
+      section(heading("Full snapshot", "Created by Back up both environments and before reviewed maintenance. Size not recorded.") +
+        restoreFacts() + (inventory ? list(inventory.snapshots.map(row => when(row.created) + " · Stored")) +
+          (inventory.snapshots.length > offered ? desc("HCM offers up to 12 snapshots that match this installation.") : "") : "")) +
+      section(heading("Uninstall ZIP", "Uninstall and back up data saves both homes only. Restore a compatible ZIP during reinstall after removal.") +
+        (inventory ? list(inventory.archives.map(row => when(row.created) + " · " + megabytes(row.size) +
+          " · " + (row.compatible ? "Compatible" : row.reason || "Unavailable"))) : "")) +
+      section(heading("Temporary update backup", "A service update saves both homes only for recovery after interruption. HCM deletes the ZIP after verification.") +
+        (Number.isInteger(inventory?.temporary) ? desc("Temporary copies: " + inventory.temporary) : desc("Count unavailable")) +
+        (checked ? desc(when(recoveryRecords.created) + " · " + megabytes(recoveryRecords.size)) : ""));
+  }
+
   function reinstallChoices(records) {
     const review = choice => () => preview("Review reinstall", "managed", { operation: "reinstall", choice, reference: records.reference });
     const size = 10, pages = Math.max(1, Math.ceil(records.archives.length / size));
@@ -895,15 +920,19 @@
     const locked = records.reinstallChoice;
     return heading("Reinstall Hermes", locked ? "An earlier reinstall already restored one choice. Finish that reinstall first."
       : "Choose how to start. Cloud Library and Local Safe stay as they are. Dispatch starts off.") +
-      (!locked || locked === "fresh" ? section(heading("Start fresh", "Create two new, empty homes. No saved credentials are restored.") +
-        actions(btn("Start fresh", review("fresh"), "box"))) : "") +
-      (records.archives.length ? section(heading("Restore from backup", "Choose one saved ZIP. It restores both homes, including saved credentials.") +
+      desc("Both choices keep Cloud Library, Local Safe, downloaded models and all backups. Approve a Local model again.") +
+      '<div class="hc-reinstall">' +
+      section(heading("Start fresh", "Create two empty homes. Set up the Cloud provider again.") +
+        (!locked || locked === "fresh" ? actions(btn("Review fresh start", review("fresh"), "box")) : desc("Finish the chosen ZIP restore."))) +
+      section(heading("Restore from a ZIP", "Restore both homes including settings, profiles, chats, Cloud Imports and credentials. Review the credentials afterwards. The ZIP is kept.") +
+        (!records.archives.some(row => row.compatible) ? desc("No compatible ZIP is available.") : "") +
         '<ul class="hc-transfer-list" data-archives>' + rows.map(row =>
           `<li><span>${esc(when(row.created))} · ${esc(megabytes(row.size))}<small> · ID ${esc(row.id.slice(0, 12))}</small></span>` +
-          (row.compatible && (!locked || locked === row.id) ? btn("Review", review(row.id), "", "hc-btn", 'aria-label="Review ZIP from ' + esc(when(row.created)) + " " + esc(row.id.slice(0, 8)) + '"')
+          (row.compatible && (!locked || locked === row.id) ? btn("Review ZIP restore", review(row.id), "", "hc-btn", 'aria-label="Review ZIP restore from ' + esc(when(row.created)) + " " + esc(row.id.slice(0, 8)) + '"')
             : `<strong>${esc(row.reason || "Unavailable")}</strong>`) + "</li>").join("") + "</ul>" +
         (pages > 1 ? actions(btn("Newer", turn(-1), "back", "hc-btn", archivePage ? "" : "disabled"),
-          small(`Page ${archivePage + 1} of ${pages}`), btn("Older", turn(1), "right", "hc-btn", archivePage < pages - 1 ? "" : "disabled")) : "")) : "");
+          small(`Page ${archivePage + 1} of ${pages}`), btn("Older", turn(1), "right", "hc-btn", archivePage < pages - 1 ? "" : "disabled")) : "")) + "</div>" +
+      desc("After installation, full snapshots can be restored in Backup and recovery.") + restoreFacts();
   }
 
   function recordsPanel(records) {
@@ -1028,8 +1057,9 @@
       "recover-transaction": [["Recovery", "Interrupted maintenance"], ["Service and data", "Verify before resuming"]],
       "recover-writer": [["Writer", "Paused · Identity check required"], ["File changes", "Blocked until recovery"]],
       backup: [["Includes", "Both homes and three stores"], ["Settings", "Policies and protected state"],
-        ["Destination", "Protected backup storage"]],
-      restore: [["Scope", "Both homes and three stores"], ["Credentials", "Included · review required"],
+        ["Credentials", "Included, unencrypted"], ["Destination", esc(data.locations?.backups || "Unavailable")]],
+      restore: [["Snapshot", esc(plan.backup || "Unknown")],
+        ["Saved", esc(when(detailCache[managedStatusRoute]?.backups?.find(row => row.backup === plan.backup)?.created))], ["Credentials", "Included · review required"],
         ["Current data", "A verified pre-restore snapshot is required"]],
       "remove-managed": [["Stop", "Managed gateways and workers"], ["Remove", "Reviewed runtimes, service and client"],
         ["Keep", "Both homes, all stores, backups and recovery records"]],
@@ -1037,7 +1067,7 @@
     return (
       back("Back", cancelReview) +
       heading(label, "Review changes") + (review.note ? msg(review.note, "note") : "") +
-      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${dockerReview}${terminalPrompt}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
+      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${plan.operation === "restore" ? restoreFacts() : ""}${dockerReview}${terminalPrompt}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
       actions(
         btn(modelAccess ? "Approve model access" : setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
         btn("Cancel", cancelReview),
@@ -1450,7 +1480,7 @@
   }
 
   function releaseGuide(id) {
-    if (data.wsl || data.parts[id].release?.status !== "Newer version available") return "";
+
     const guides = {
       studio: ["Official LM Studio download", "https://lmstudio.ai/download"],
       llm: ["Official llmster upgrade instructions", "https://lmstudio.ai/docs/cli/daemon/daemon-update"],
@@ -1458,9 +1488,37 @@
     return Object.hasOwn(guides, id) ? `<p>${link(...guides[id])}</p>` : "";
   }
 
-  function hcmUpdateButton() {
-    return data.hcmRestartRequired ? msg("Relaunch HCM to finish the update.", "note") :
-      btn("Check for HCM update", () => preview("Review HCM update", "hcm-update"), "update");
+  function choiceGroup(title, ...items) {
+    return items.some(Boolean) ? section("<h3>" + esc(title) + "</h3>" + options(...items)) : "";
+  }
+
+  function managedVersions(evidence) {
+    const desktop = data.parts.desktop?.officialRelease;
+    const available = release => esc(release ? release.latest || "Unavailable" : "Not checked");
+    const download = release => release?.latest && release.url?.startsWith("https://") ? link("Official download", release.url) : "";
+    const part = (name, installed, latest, location, source = "") =>
+      section("<h3>" + name + "</h3>" + info(["Installed", esc(installed || "Unknown")], ["Available", latest]) +
+        (location ? labelPath(name + " location", location) : desc("Location unavailable")) + source);
+    return part("Hermes Agent", evidence.agentVersion,
+      (managedAgentRelease?.latest ? "Latest upstream release · comparison only · " : "") +
+      available(managedAgentRelease), evidence.image, desc("HCM keeps its approved version.")) +
+      part("Protected service", ({current: "Matches this HCM", different: "Differs from this HCM",
+        incompatible: "Incompatible"})[data.serviceVersion] || "Unverified",
+        "Included with HCM " + esc(data.appVersion || "Unknown"), data.locations?.service) +
+      part("Hermes Desktop", managedDesktopVersion(), available(desktop), data.desktopPath, download(desktop)) +
+      part("HCM package", data.appVersion, available(hcmRelease), data.locations?.hcm, download(hcmRelease));
+  }
+
+  async function checkManagedVersion(app) {
+    let release;
+    try {
+      release = await api("versions/check", {app});
+    } catch {
+      release = {latest: null};
+    }
+    if (app === "hcm") hcmRelease = release;
+    else managedAgentRelease = release;
+    render();
   }
   function managedDesktopVersion() {
     if (data.desktopPackageStatus === "unverified") return "Unverified · Review Desktop repair";
@@ -1472,29 +1530,26 @@
   function componentDetail(id) {
     if (id === "managed") {
       const observed = detailCache[managedStatusRoute] || {};
-      const runtime = ["local", "cloud"].map(role => {
-        const row = observed.environments?.find(item => item.environment === role);
-        return row?.paused ? "Paused" : row?.running === true ? "Running" : row?.running === false ? "Stopped" : "Unknown";
-      }).join(" / ");
+      const verified = observed.reference && !data.managedRetained && !recoveryPending() && !observed.incident;
+      const reason = serviceUpdateDecision(observed);
+      const records = recoveryPending() || data.managedRetained || data.managedUpdatePending;
       return heading("Managed Hermes", "One protected installation for Local and Cloud.") +
-        info(["Local / Cloud", runtime], ["Official Linux Desktop", esc(managedDesktopVersion())],
-          ["Protected service", esc(data.managedInstallation || (data.managedServiceInstalled ? "Installed" : "Missing"))],
-          ["Hermes Agent", esc(observed.agentVersion || "Unknown")], ["HCM", esc(data.appVersion || "Unknown")]) +
-        (managedAgentRelease ? desc(managedAgentRelease.latest || "Unavailable") : "") + managedDesktopLocation() +
-        (data.hcmRestartRequired ? msg("Relaunch HCM to finish the package update.") : "") +
-        serviceUpdateAction(observed) +
-        actions(observed.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: observed.reference }, "shield") : "",
-          observed.reference && observed.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: observed.reference }, "shield") : "",
-          btn("Refresh versions", async () => {
-            managedAgentRelease = await api("versions/check", {app: "managed-agent"});
-            render();
-          }, "scan"),
-
-          hcmUpdateButton(),
-          btn("Checks", go(3), "shield"),
-          recoveryPending() ? recoveryAction(btn) :
-          data.managedServiceInstalled && !data.managedRetained ? btn("Uninstall", reviewUninstall, "remove", "hc-btn hc-danger") :
-            data.managedRetained ? btn("Backup and recovery", go(3, 1, "protected-recovery"), "shield") : "");
+        managedVersions(observed) +
+        (reason ? desc(reason) : "") +
+        (hcmRelease?.status === "No update available" && !data.hcmRestartRequired ? desc("HCM is up to date.") : "") +
+        choiceGroup("Actions",
+          !reason ? serviceUpdateAction(observed) : "",
+          verified ? run("Migrate storage", "managed", {operation: "migrate-storage", reference: observed.reference}, "shield") : "",
+          verified && observed.migrationImage ? run("Replace containers, same Agent version", "managed",
+            {operation: "migrate-image", reference: observed.reference}, "shield") : "",
+          !data.hcmRestartRequired && hcmRelease?.status === "Update available" ? run("Update HCM", "hcm-update", {}, "update") : "",
+          records ? recoveryAction(btn) : !verified && !observed.incident && !data.managedServiceInstalled ? protectedSetupAction() : "",
+          verified ? option("Uninstall both environments", reviewUninstall, "remove", "", false, true) + desc("Removes both homes and the Library copy.") : "") +
+        choiceGroup("Check versions", option("Check HCM release", () => checkManagedVersion("hcm"), "scan"),
+          verified ? option("Check Agent release", () => checkManagedVersion("managed-agent"), "scan") : "") +
+        choiceGroup("Go to", option("Backup and restore", go(3, 1, "protected-recovery"), "archive"),
+          option("Open Desktop details", go(0, 0, "desktop"), "monitor"), option("Open Checks", go(3), "shield"),
+          verified ? "" : option("Setup", go(1), "box"), verified ? "" : option("Docker", go(0, 0, "docker"), "box"));
     }
     if (["group", "linger", "legacy", "wsl", "connection", "keys", "helper"].includes(id)) return systemDetail(id);
     const p = data.parts[id],
@@ -1519,70 +1574,66 @@
       if (comparison === "Up to date") return "Review same-version Desktop repair";
       return p.officialRelease ? "Review Desktop repair (version comparison unknown)" : "Review Desktop package";
     };
-    if (id === "desktop" && mode === "desktop-package") {
-      const comparison = p.officialRelease?.comparison;
-      const operation = comparison === "Newer version available" ? "update" :
-        data.desktopPackageStatus === "absent" ? "install" : "repair";
-      const label = desktopLabel();
-      return back("Desktop", () => show()) + formHead("Official Hermes Agent Desktop",
-        "Download the verified Linux package or use a matching local copy.") +
-        info(["Installed", esc(managedDesktopVersion())],
-          ["Available", esc(p.officialRelease?.latest || "Check official Linux release")]) +
-        (operation === "repair" ? msg("Review the exact version effect before approving a repair.", "note") : "") +
-        actions(primary(label, () => preview(label, "desktop", {operation}), "download"), localAppImageButton());
-    }
-    if (mode === "manage") return lifecycle(id);
     if (mode === "remove") return retirement(id);
     if (mode) return guidance(id, mode);
-    let showManage = true;
     const eligibility = installEligibility(id);
-    let main = eligibility === "install" ? primary("Install", () => install(id), "download") : "";
-    if (eligibility === "rescan") main = isWindows(id)
-      ? primary("Check Windows", go(0, 1, "helper"), "scan") : primary("Rescan", scan, "scan");
-    else if (id === "gateway" && data.assets.gateways.length)
-      main = primary("Review system service", go(0, 1, "legacy"), "wrench");
-    else if (id === "desktop")
-      main = primary(p.officialRelease ? "Check Linux release again" : "Check official Linux release", async () => {
-        p.officialRelease = await api("versions/check", { app: "desktop-linux" });
-        render();
-      }, "scan") + btn(desktopLabel(),
-        () => show("desktop-package"), "shield") +
-        btn("Reset Local Desktop settings", () => show("reset-local"), "sliders") +
-        btn("Reset Cloud Desktop settings", () => show("reset-cloud"), "sliders");
-    else if (id === "windesktop") {
-      showManage = false;
-      main = btn("Check Windows", go(0, 1, "helper"), "scan") + btn("Check official Windows release", async () => {
-        p.officialRelease = await api("versions/check", { app: "desktop-windows" });
-        render();
-      }, "scan");
+    const menu = [], checks = [], guides = [], links = [];
+    let selector = "";
+    if (eligibility === "install") {
+      const rows = id === "ssh" ? links : ["studio", "xterm"].includes(id) ? guides : menu;
+      rows.push(option("Install", () => install(id), "download"));
     }
-    else if (id === "docker" && installed)
-      main = primary("View sandbox image", go(0, 0, "image"), "box");
-    else if (id === "units") {
+    if (eligibility === "rescan") links.push(isWindows(id)
+      ? option("Check Windows", go(0, 1, "helper"), "scan") : option("Rescan", scan, "scan"));
+    if (id === "desktop" || id === "windesktop") {
+      const windows = id === "windesktop";
+      checks.push(option(windows ? "Check official Windows release" :
+        p.officialRelease ? "Check Linux release again" : "Check official Linux release", async () => {
+        try {
+          p.officialRelease = await api("versions/check", {app: windows ? "desktop-windows" : "desktop-linux"});
+        } catch { p.officialRelease = {latest: null, status: "Unavailable"}; }
+        render();
+      }, "scan"));
+      if (windows) links.push(option("Check Windows", go(0, 1, "helper"), "scan"));
+      else {
+        const operation = p.officialRelease?.comparison === "Newer version available" ? "update" :
+          data.desktopPackageStatus === "absent" ? "install" : "repair";
+        menu.push(run(desktopLabel(), "desktop", {operation}, "download"), localAppImageButton(),
+          ...["Local", "Cloud"].map(role => option("Reset " + role + " Desktop settings",
+            () => show("reset-" + role.toLowerCase()), "remove", "Clears saved preferences", false, true)));
+      }
+    } else if (id === "docker") {
+      if (installed) links.push(option("View sandbox image", go(0, 0, "image"), "box"));
+      links.push(option("Group membership", go(0, 0, "group"), "people"));
+      menu.push(option("Check again", scan, "scan"));
+    } else if (id === "units") {
       const stop = p.runtime === "active" || p.timer === "active";
-      main =
-        p.llmsterListening && !stop ? primary("Review source", () => reviewSource({modelSource: "llmster"}), "sliders") :
-        data.source === modelSource()
-          ? reviewBtn(
-              stop ? "Stop service" : "Start service",
-              "models",
-              { action: stop ? "stop" : "start" },
-              stop ? "stop" : "play",
-            )
-          : primary("View source", go(2, 0, modelSource()), "cpu");
-    } else if (["llm", "winllm", "studio"].includes(id) && (installed || p.sharedOnly))
-      main =
-        id === "studio" && !data.wsl
-          ? link("Vendor documentation", "https://lmstudio.ai/docs")
-          : primary(
-              "Model source",
-              go(2, 0, id === "studio" ? "windows-lmstudio" : id === "winllm" ? "windows-llmster" : modelSource()),
-              "cpu",
-            );
-    else if (installed) {
-      main = primary("Manage", () => show("manage"), "down");
-      showManage = false;
+      if (p.llmsterListening && !stop) links.push(option("Review source", () => reviewSource({modelSource: "llmster"}), "sliders"));
+      else if (data.source === modelSource())
+        menu.push(run(stop ? "Stop service" : "Start service", "models", {action: stop ? "stop" : "start"}, stop ? "stop" : "play"));
+      links.push(option("View source", go(2, 0, modelSource()), "cpu"), option("User linger", go(0, 1, "linger"), "clock"));
+      if (installed || stop) menu.push(maintenance("Uninstall", "remove-model-units", {}, "remove", "Keep the runtime and downloaded models", true));
+    } else if (id === "hermes" || id === "gateway") {
+      const launchers = data.assets.hermes;
+      if (id === "hermes") {
+        if (data.assets.retiredFiles?.length) menu.push(maintenance("Remove verified legacy helpers", "retire-copies", {}, "remove", "", true));
+        if (launchers.length > 1) selector = select("Installation", "launcher", launchers.map(a => a.launcher), launchers[instance]?.launcher);
+      } else {
+        links.push(option("User linger", go(0, 1, "linger"), "clock"),
+          option("System gateways", go(0, 1, "legacy"), "server"), option("Hermes Agent details", go(0, 0, "hermes"), "hermes"));
+      }
+      if (id === "hermes" ? launchers.length : data.assets.userGateways.length)
+        menu.push(option("Uninstall", () => show("remove"), "remove", "Review selected assets", false, true));
+    } else if (["libatomic", "compiler"].includes(id)) {
+      if (installed) menu.push(run("Uninstall", "prerequisite", {kind: "remove-" + id}, "remove", "Remove the selected package only", true));
+    } else if (id === "ssh") {
+      if (installed) links.push(option("Uninstall", go(0, 1, "connection"), "remove", "Review SSH configuration and package"));
+    } else if (["llm", "winllm", "studio"].includes(id) && (installed || p.sharedOnly)) {
+      links.push(id === "studio" && !data.wsl ? link("Vendor documentation", "https://lmstudio.ai/docs") :
+        option("Model source", go(2, 0, id === "studio" ? "windows-lmstudio" : id === "winllm" ? "windows-llmster" : modelSource()), "cpu"));
     }
+    if (["studio", "llm", "winllm", "xterm", "desktop", "image"].includes(id))
+      guides.push(option(id === "desktop" ? "Remove an independent build" : "Uninstall", () => show("Uninstall"), "remove", "Guided steps"));
     const rows = [
       ["Installation", status(id === "desktop" && data.desktopPackageStatus === "installed" ? "Installed" : p.status)],
       ["Host", esc(isWindows(id) ? "Windows" : data.wsl ? "Ubuntu on WSL2" : "Ubuntu")],
@@ -1616,10 +1667,11 @@
         rows.push(["Next step", "Check your internet connection and repeat the update check."]);
       if (["Comparison unavailable", "Installed version unknown"].includes(p.release?.status))
         rows.push(["Next step", "Check the version in the installed application, then rescan."]);
-      main += releaseAction(id) + btn(p.release ? "Check again" : "Check for updates", async () => {
+      menu.push(releaseAction(id));
+      checks.push(option(p.release ? "Check again" : "Check for updates", async () => {
         p.release = await api("versions/check", { app: id, installed: version });
         render();
-      }, "scan");
+      }, "scan"));
     }
     if (id === "desktop") {
       rows.push(["Managed Desktop version", esc(managedDesktopVersion())]);
@@ -1642,7 +1694,7 @@
       const counts = p.containerCounts;
       rows.push(["Active containers · local engine", Number.isInteger(counts?.active) && counts.active >= 0 ? String(counts.active) : "Unavailable"],
         ["Inactive containers · local engine", Number.isInteger(counts?.inactive) && counts.inactive >= 0 ? String(counts.inactive) : "Unavailable"]);
-      main += btn("Check again", scan, "scan");
+
     }
     let note = id === "docker" ? dockerGuidance() : "";
     if (p.sharedOnly)
@@ -1659,17 +1711,6 @@
       note += msg("Multiple llmster runtimes were detected. HCM does not assume it owns those copies or remove them automatically.", "note");
     if (id === "studio" && p.installations?.some((copy) => copy.trashEligible) && p.runtime !== "stopped")
       note += msg("Close LM Studio and rescan to move individual AppImages to Trash. HCM must be able to verify it is stopped.", "note");
-    if (id === "gateway")
-      note +=
-        msg(
-          "Hermes Agent installs without the gateway service. Start and enable verifies the gateway listeners before enabling startup.",
-        ) +
-        actions(
-          btn("User linger", go(0, 1, "linger"), "clock", "hc-link"),
-          btn("Other services", go(0, 1, "legacy"), "server", "hc-link"),
-          data.wsl ? btn("Hermes Agent details", go(0, 0, "hermes"), "hermes", "hc-link") : "",
-        );
-    if (id === "units") note += btn("User linger", go(0, 1, "linger"), "clock", "hc-link");
     if (id === "studio" || id === "llm" || id === "winllm")
       note += msg(
         "Choose one server for local inference. Cloud providers need neither." +
@@ -1711,77 +1752,12 @@
     if (!p.installations && p.paths.length > 4) locations = fold("View all " + p.paths.length + " paths", locations);
     return (
       heading(name, sub) +
-      actions(main, showManage ? manage() : "") +
-      releaseGuide(id) +
-      section(info(...rows)) +
-      note +
+      section(info(...rows)) + note + selector +
+      choiceGroup("Actions", ...menu) + choiceGroup("Check versions", ...checks) +
+      choiceGroup("Guides", ...guides) + releaseGuide(id) + choiceGroup("Go to", ...links) +
       (["studio", "llm", "units"].includes(id) ? inferenceObservations() : "") +
       (locations ? section(locations) : desc("No verified location in the supported install paths."))
     );
-  }
-  function lifecycle(id) {
-    const name = catalog[id][0], eligibility = installEligibility(id);
-    const menu = [];
-    if (eligibility === "install") menu.push(option("Install", () => install(id), "download", "Set up " + name));
-    if (eligibility === "rescan") menu.push(isWindows(id)
-      ? option("Check Windows", go(0, 1, "helper"), "scan", "Installation presence could not be confirmed")
-      : option("Rescan", scan, "scan", "Installation presence could not be confirmed"));
-    const guide = () => option("Uninstall", () => show("Uninstall"), "remove", "Guided steps", false, true);
-    const uninstall = () =>
-      option("Uninstall", () => show("remove"), "remove", "Review selected assets", false, true);
-    let intro = "";
-    if (id === "hermes") {
-      const launchers = data.assets.hermes;
-      if (data.assets.retiredFiles?.length)
-        menu.push(maintenance("Remove verified legacy helpers", "retire-copies", {}, "remove"));
-      if (launchers.length > 1)
-        intro = select(
-          "Installation",
-          "launcher",
-          launchers.map((a) => a.launcher),
-          launchers[instance]?.launcher,
-        );
-      menu.push(uninstall());
-    } else if (id === "gateway") {
-      menu.push(
-        option("Hermes Agent details", go(0, 0, "hermes"), "hermes", "Gateway code ships with Hermes Agent"),
-        uninstall(),
-      );
-      if (data.assets.gateways.length) menu.push(option("System gateways", go(0, 1, "legacy"), "gateway"));
-    } else if (id === "desktop") {
-      menu.push(guide());
-    } else if (id === "docker") {
-      menu.push(option("Group membership", go(0, 0, "group"), "people"));
-    } else if (id === "image") {
-      menu.push(guide());
-    } else if (["libatomic", "compiler"].includes(id)) {
-      menu.push(
-        run(
-          "Uninstall",
-          "prerequisite",
-          { kind: "remove-" + id },
-          "remove",
-          "Only if the package can be removed in isolation",
-          true,
-        ),
-      );
-    } else if (id === "units") {
-      menu.push(
-        option("View source", go(2, 0, modelSource()), "cpu"),
-        maintenance("Uninstall", "remove-model-units", {}, "remove", "Keep the runtime and downloaded models", true),
-      );
-    } else if (id === "ssh") {
-      menu.push(
-        option("Uninstall", go(0, 1, "connection"), "remove", "Review SSH configuration and package", false, true),
-      );
-    } else menu.push(guide());
-    const versions = packageRows(data.parts[id]);
-    if (id === "docker") intro += dockerGuidance() + actions(btn("Check again", scan, "scan"));
-    if (versions.length) intro += section(info(["Version", esc(data.parts[id].version || "Unknown")], ...versions) +
-      small("Local package lists may be stale. Rescan does not refresh them."));
-    const upgrade = releaseAction(id);
-    if (data.parts[id].release?.upgradeReason) intro += msg(data.parts[id].release.upgradeReason, "note");
-    return formHead("Manage " + name, "Choose an action to review.") + intro + (upgrade ? actions(upgrade) : "") + releaseGuide(id) + options(...menu);
   }
   function retirement(id) {
     let body;
@@ -1863,7 +1839,7 @@
           : "Download the Ubuntu build. For an AppImage, allow execution in Properties and open the file.";
     }
     return (
-      back("Manage", () => show("manage")) +
+      back("Back", () => show()) +
       heading(verb + " " + catalog[id][0], "Guided steps") +
       msg(text) +
       paths(p.paths) +
@@ -1872,7 +1848,7 @@
     );
   }
 
-  let managedAgentRelease;
+  let managedAgentRelease, hcmRelease;
   function roleHeading(role, name) {
     const bits = data.desktopMark;
     const mark = /^[01]{1024}$/.test(bits) ?
@@ -2492,10 +2468,7 @@
             profiles: record.profiles.filter((_, index) => checked("dispatch" + index)),
           }), "shield"))) : "");
     const versionsPanel = heading("Versions and updates", "Review updates in Components.") +
-      info(["Hermes Agent", esc(evidence.agentVersion || "Unknown")],
-        ["Protected service", esc(data.serviceVersion || "Unverified")],
-        ["Hermes Desktop", esc(managedDesktopVersion())], ["HCM", esc(data.appVersion || "Unknown")]) +
-      actions(btn("Go to Managed Hermes", () => managedUpdates(), "right"));
+      managedVersions(evidence) + actions(btn("Go to Managed Hermes", () => managedUpdates(), "right"));
     const recoveryPanel = protectedRecovery(evidence);
 
     const manageTabs = ["Gateway and CLI", "Profiles and access", "Versions and updates", "Backup and recovery"];
@@ -3120,7 +3093,7 @@
     const reviewInterrupted = reviewBtn("Review interrupted maintenance", "managed",
       { operation: "recover-transaction" }, "shield");
     const restoreInterrupted = result?.operation === "restore" && result.status === "interrupted";
-    const choices = (evidence.backups || []).filter(entry => entry.backup !== result?.rejectedBackup);
+    const choices = (evidence.backups || []).filter(entry => entry.backup !== result?.rejectedBackup).slice(0, 12);
     let issue = "";
     if (evidence.incident) {
       issue = section(heading("Protection stopped Hermes", "Review the recorded boundary before starting either environment.") +
@@ -3153,20 +3126,20 @@
           data.managedRetained === "retained" ? "Hermes is uninstalled" : data.managedRetained ? "Uninstall interrupted" : "Protected recovery records",
           "Check the protected records to see saved backups and the safe next step. Ubuntu asks for your password. Nothing changes.") + actions(checkRecords())) : "";
     if (data.managedRemovalMode || (recoveryRecords && !["installed", "maintenance"].includes(recoveryRecords.state)))
-      return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle +
+      return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle + backupDetails(evidence, 0) +
         actions(btn("Rescan environments", scan, "scan"));
-    return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle + issue +
+    return heading("Backup and recovery", "Review protected storage and interrupted work.") + lifecycle + issue + backupDetails(evidence, choices.length) +
       (evidence.reference ? section(heading("Back up both environments", "Keep a protected copy of both homes, three stores and their policies.") +
         actions(reviewBtn("Back up both environments", "managed", { operation: "backup", reference: evidence.reference }, "archive"))) : "") +
       (choices.length ? `<div class="hc-section" data-restore-points>` +
         heading("Restore a private backup", "Review the selected backup before replacing both environments.") +
         choices.map(entry => actions(reviewBtn(
-          "Restore " + new Date(entry.created * 1000).toLocaleString() + " · " + entry.backup.slice(0, 8),
+          "Review full restore · Size not recorded · " + new Date(entry.created * 1000).toLocaleString() + " · " + entry.backup.slice(0, 8),
           "managed", { operation: "restore", backup: entry.backup, reference: entry.reference }, "shield"))).join("") + "</div>" : "") +
       actions(
         data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") :
           data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") :
-            protectedSetupAction(),
+            evidence.reference ? "" : protectedSetupAction(),
         evidence.reference ? btn("Review removal", reviewUninstall, "remove", "hc-btn hc-danger") : "",
         btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan"));
   }
@@ -3253,12 +3226,14 @@
   function recovery() {
     const backups = detailCache.maintenance?.backups || [];
     const copies = data.assets.recoveries;
-    if (!["copies", "protected-recovery"].includes(focus)) focus = "backups";
+    if (!["copies", "backups"].includes(focus)) focus = "protected-recovery";
     const left = list(
-      item("protected-recovery", "Protected backup and recovery", "Managed Hermes", "shield", "accent", "", "", go(3, 1, "protected-recovery")) +
-      item("backups", "Private backups", "Review before removing", "archive", "blue", "", "", go(3, 1, "backups")) +
-      item("copies", "Hermes recovery", "Restore an installation", "folder", "accent", String(copies.length), "", go(3, 1, "copies")),
+      item("protected-recovery", "Managed backup and restore", "Managed Hermes", "shield", "accent", "", "", go(3, 1, "protected-recovery")) +
+      item("copies", "Independent Hermes recovery", "Restore an installation", "folder", "accent", String(copies.length), "", go(3, 1, "copies")) +
+      item("backups", "Maintenance backups", "Review before removing", "archive", "blue", "", "", go(3, 1, "backups")),
     );
+    if (focus === "backups" && detailCache.maintenance?.error)
+      return [left, msg(detailCache.maintenance.error, "note") + actions(btn("Retry", scan, "scan"))];
     if (focus === "protected-recovery") return [left, protectedRecovery(detailCache[managedStatusRoute] || {})];
     if (focus === "copies")
       return [
@@ -4664,7 +4639,7 @@
       return;
     }
     const views = [components, agents, inference, checks, () => ["", ""]];
-    const error = tab === 1 || (tab === 3 && sectionRoute() === managedStatusRoute) ? "" : detailCache[sectionRoute()]?.error;
+    const error = tab === 1 || (tab === 3 && (group === 1 || sectionRoute() === managedStatusRoute)) ? "" : detailCache[sectionRoute()]?.error;
     let [left, right] = error ? [msg(error, "note") + actions(btn("Retry", scan, "scan")), ""] : views[tab]();
     if (error) opened = false;
     const groups = groupNames[tab];

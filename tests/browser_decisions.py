@@ -202,7 +202,7 @@ def check_decisions():
             def backups():
                 click("Checks")
                 click("Recovery")
-                select("Private backups")
+                select("Maintenance backups")
                 for x in ("file0", "file1"):
                     p.locator("[name=" + x + "]").check()
                 click("Review removal")
@@ -217,7 +217,6 @@ def check_decisions():
             def hermes(include_checkout):
                 click("Components")
                 select("Independent Hermes")
-                click("Manage")
                 click("Uninstall")
                 if include_checkout:
                     p.locator("[name=checkout]").check()
@@ -265,7 +264,6 @@ def check_decisions():
                 click("Components")
                 select("Independent Hermes")
                 click("Gateway")
-                click("Manage")
                 click("Uninstall")
                 click("Review removal")
                 text, alltext = review()
@@ -275,7 +273,6 @@ def check_decisions():
                 click("Back")
                 select("LM Studio & llmster")
                 click("Model services")
-                click("Manage")
                 click("Uninstall")
                 text, alltext = review()
                 paths = server.plans["maintenance"][1]["files"]
@@ -406,7 +403,6 @@ def check_decisions():
                             click("Copy Run manually in Ubuntu")
                             assert p.evaluate("window.copied") == "sudo apt-get purge docker.io"
                         if case in ("engine", "cli"):
-                            click("Manage")
                             assert expected in p.locator(".hc-detail").inner_text()
                         assert len(calls) == count
                 extra = {}
@@ -431,7 +427,6 @@ def check_decisions():
                     select("Managed Hermes")
                     click("Linux Desktop")
                     click("Check official Linux release")
-                    click(label)
                     click(label)
                     assert effect in review()[0]
                     click("Cancel")
@@ -548,7 +543,7 @@ def check_decisions():
                         click("Check recovery records")
                         installed()
                         click("Continue in terminal")
-                        p.get_by_text("Protected backup and recovery", exact=False).first.wait_for()
+                        p.get_by_text("Managed backup and restore", exact=False).first.wait_for()
                     click("Agents")
                     click("Manage")
                     click("Versions and updates")
@@ -567,7 +562,7 @@ def check_decisions():
             def recovery():
                 click("Checks")
                 click("Recovery")
-                select("Protected backup and recovery")
+                select("Managed backup and restore")
 
             def versions_view():
                 click("Agents")
@@ -697,11 +692,11 @@ def check_decisions():
                     if case == "delete":
                         click("Components")
                         select("Managed Hermes")
-                        click("Uninstall")
+                        click("Uninstall both environments")
                         with patch("hcm.server.DELETE_CONFIRMATION_SECONDS", 0):
                             click("Uninstall and delete data")
                             expect(p.get_by_role("button", name="Delete permanently")).to_be_enabled()
-                        retry = "Uninstall"
+                        retry = "Uninstall both environments"
                     else:
                         if case == "install":
                             retry = "Review installation"
@@ -766,7 +761,7 @@ def check_decisions():
                     goto()
                     click("Components")
                     select("Managed Hermes")
-                    click("Uninstall")
+                    click("Uninstall both environments")
                     text, alltext = review()
                     assert "older service" in p.locator(".hc-detail").inner_text()
                     click("Confirm")
@@ -787,7 +782,7 @@ def check_decisions():
                         expected_calls.append(("managed/plan", "remove-managed"))
                     if outcome in ("failed-refresh", "failed-status"):
                         click("Rescan")
-                        expect(p.get_by_role("button", name="Uninstall", exact=True)).to_be_visible()
+                        expect(p.get_by_role("button", name="Uninstall both environments", exact=True)).to_be_visible()
                         expect(p.get_by_role("button", name="Uninstall and back up data")).to_have_count(0)
                     assert calls[count:] == expected_calls, calls[count:]
 

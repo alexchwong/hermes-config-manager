@@ -34,6 +34,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
         p = b.new_page()
         errors = []
         actions = []
+        version_checks = []
         desktop_display = "wayland"
         p.on("pageerror", lambda e: errors.append(str(e)))
         p.set_default_timeout(7000)
@@ -41,6 +42,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
         def intercept(route):
             req = route.request
             path = req.url.split("/api/")[1]
+            if path == "versions/check" and req.post_data_json["app"] in ("hcm", "managed-agent"):
+                version_checks.append(req.post_data_json)
+                return route.fulfill(json={"latest": "9.1.0", "status": "Update available"})
             if path == "inventory":
                 response = route.fetch()
                 j = response.json()
@@ -136,10 +140,6 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 assert not p.locator(".hc-parts").count()
             click("Cancel")
 
-        def manage(name):
-            select(name)
-            click("Manage")
-
         def no_replacement(*, install=False):
             detail = p.locator(".hc-detail")
             for label in ["Update", "Review update", "Reinstall"] + ([] if install else ["Install"]):
@@ -149,8 +149,6 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Components")
             select("Independent Hermes")
             p.get_by_text("Hermes Agent", exact=True).wait_for()
-            no_replacement()
-            click("Manage")
             no_replacement()
             p.locator("[name=launcher]").select_option(index=1)
             click("Uninstall")
@@ -173,7 +171,6 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Back")
             click("Gateway")
             expect(p.get_by_role("button", name="Stop and disable", exact=True)).to_have_count(0)
-            click("Manage")
             no_replacement()
             expect(p.get_by_role("button", name="Repair missing gateway")).to_have_count(0)
             click("Uninstall")
@@ -191,49 +188,55 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             select("LM Studio & llmster")
             click("llmster (WSL)")
             no_replacement()
-            click("Manage")
-            no_replacement()
             assert p.locator(".hc-detail").get_by_text("Rescan", exact=True).count()
             count = len(actions)
             click("Uninstall")
             p.get_by_text("Follow the vendor", exact=False).wait_for()
+            click("Back")
             assert len(actions) == count
             click("Model services")
             test("Stop service", "models", action="stop")
-            click("Manage")
             no_replacement()
             test("Uninstall", "maintenance", action="remove-model-units")
-            click("Back")
             click("llmster (Windows)")
-            click("Manage")
             test("Install", "models", source="windows-llmster")
             select("Docker & sandbox")
-            click("Manage")
             no_replacement()
             expect(p.get_by_role("button", name="Uninstall", exact=True)).to_have_count(0)
             expect(p.get_by_role("button", name="Group membership", exact=False)).to_be_visible()
             assert not any(route == "docker-remove" for route, _ in actions)
-            click("Back")
             expect(p.locator(".hc-detail")).to_contain_text("Active containers")
             click("Hermes sandbox")
             no_replacement()
             expect(p.get_by_role("button", name="Refresh images", exact=True)).to_have_count(0)
             click("Support")
-            manage("libatomic1")
+            select("libatomic1")
             no_replacement()
             test("Uninstall", "prerequisite", kind="remove-libatomic")
-            manage("build-essential")
+            select("build-essential")
             test("Install", "prerequisite", kind="compiler")
             click("Agents")
             click("Manage")
             click("Backup and recovery")
-            test("Review protected setup", "managed")
+            expect(p.get_by_role("button", name="Review protected setup")).to_have_count(0)
+            expect(p.locator(".hc-detail")).to_contain_text("Backup list unavailable")
+            expect(p.locator(".hc-detail")).to_contain_text("Older credentials can return")
             test("Back up both environments", "managed", operation="backup", reference="c" * 64)
             click("Versions and updates")
+            expect(p.get_by_role("button", name="Review service update")).to_have_count(0)
+            count = len(actions)
             click("Go to Managed Hermes")
+            assert not version_checks
+            p.get_by_role("button", name="Check Agent release").press("Enter")
+            expect(p.locator(".hc-detail")).to_contain_text("Latest upstream release · comparison only")
+            expect(p.get_by_role("button", name="Upgrade Hermes Agent")).to_have_count(0)
+            click("Check HCM release")
+            expect(p.get_by_role("button", name="Update HCM")).to_be_visible()
+            assert version_checks == [{"app": "managed-agent"}, {"app": "hcm"}]
+            assert len(actions) == count
             test("Review service update", "managed", operation="update", reference="c" * 64)
-            test("Review storage migration", "managed", operation="migrate-storage", reference="c" * 64)
-            test("Review image migration", "managed", operation="migrate-image", reference="c" * 64)
+            test("Migrate storage", "managed", operation="migrate-storage", reference="c" * 64)
+            test("Replace containers, same Agent version", "managed", operation="migrate-image", reference="c" * 64)
             click("Agents")
             click("Manage")
             click("Backup and recovery")
@@ -302,11 +305,11 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Remove key", "maintenance", action="windows-key-remove", key="public-key")
             click("Checks")
             click("Recovery")
-            select("Hermes recovery")
+            select("Independent Hermes recovery")
             test("Review restore", "maintenance", recovery="copy")
             click("Components")
             click("Support")
-            manage("OpenSSH Server")
+            select("OpenSSH Server")
             no_replacement(install=True)
             desktop_display = "unavailable"
             for width in (1340, 420):
@@ -402,7 +405,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
 
                 click("Checks")
                 click("Recovery")
-                select("Protected backup and recovery")
+                select("Managed backup and restore")
                 p.get_by_role("button", name=" · bbbbbbbb", exact=False).click()
                 p.locator("[name=confirmation]").fill("RESTORE")
                 click("Confirm")
@@ -589,7 +592,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 p.reload()
                 click("Components")
                 select("Managed Hermes")
-                click("Uninstall")
+                click("Uninstall both environments")
                 expect(detail).to_contain_text("Cloud Hermes · Will stop")
                 expect(detail).to_contain_text("Count may be incomplete")
                 assert actions[-1][1] == {"operation": "remove-managed", "reference": "7" * 64, "removalMode": "backup"}
@@ -618,7 +621,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.reload()
             click("Components")
             select("Managed Hermes")
-            click("Uninstall")
+            click("Uninstall both environments")
             expect(p.get_by_role("button", name="Uninstall and delete data", exact=True)).to_have_count(0)
             expect(detail).to_contain_text("Update it first, then review the uninstall again.")
             assert actions[-1][1] == {"operation": "update", "reference": "c" * 64}
@@ -626,7 +629,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.reload()
             click("Components")
             select("Managed Hermes")
-            click("Uninstall")
+            click("Uninstall both environments")
             click("Uninstall and delete data")
             outcome.clear()
             outcome.update(status="failed", message="The uninstall is incomplete.")
@@ -655,7 +658,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.locator("[data-archives] button").last.click()
             assert actions[-1][1] == {"operation": "reinstall", "choice": f"{13:032x}", "reference": "8" * 64}
             click("Cancel")
-            click("Start fresh")
+            click("Review fresh start")
             assert actions[-1][1]["choice"] == "fresh"
             expect(p.locator(".hc-review")).not_to_contain_text("REINSTALL")
             click("Cancel")

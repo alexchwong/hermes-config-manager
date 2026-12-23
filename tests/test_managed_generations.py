@@ -79,6 +79,19 @@ class GenerationTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertFalse(managed_backup.compatible(self.boundary, {**fresh_code, key: changed}))
 
+    def test_full_restore_refuses_another_local_model_before_writing(self):
+        live = self.root / "local-policy"
+        current = {"model": "current", "kanban": {"dispatch_profiles": []}}
+        live.write_text(json.dumps(current))
+        saved = json.dumps(dict(current, model="previous")).encode()
+        (self.root / "local-config.yaml").write_bytes(saved)
+        boundary = {"files": {str(live): hashlib.sha256(saved).hexdigest()}}
+        with patch.object(managed_service, "policy_paths", return_value={"local": live}), \
+                patch.object(managed_service.managed_inference, "policy", return_value=current):
+            with self.assertRaisesRegex(PermissionError, "different enforcement"):
+                managed_service.replace_storage_metadata(Mock(), self.root, self.root, boundary, rebind=True)
+        self.assertEqual(json.loads(live.read_bytes()), current)
+
     def test_review_binds_backup_and_privileged_path(self):
         selected = self.snapshot.name
         plan = managed_plan(self.root, "a" * 32, "restore", "b" * 64, backup=selected)

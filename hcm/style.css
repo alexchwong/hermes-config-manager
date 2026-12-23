@@ -1348,3 +1348,10 @@ body {
   flex: none;
   white-space: nowrap;
 }
+
+.hc-reinstall {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem;
+}
+.hc-reinstall > * { min-width: 0; overflow-wrap: anywhere; }

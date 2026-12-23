@@ -128,15 +128,11 @@ def exercise(browser, home, platform):
                 def assert_upgrade_layout(label, guide):
                     for width in (1366, 360):
                         page.set_viewport_size({"width": width, "height": 760})
-                        assert_actions_fit(label, "Manage", "Check again")
-                        for _ in range(2):
-                            upgrade = button(label).bounding_box()
-                            vendor = detail.get_by_role("link", name=guide).bounding_box()
-                            assert vendor["y"] >= upgrade["y"] + upgrade["height"]
-                            if _ == 0:
-                                click("Manage")
-                                assert_actions_fit(label)
-                        click("Back")
+                        assert_actions_fit(label, "Check again")
+                        upgrade = button(label).bounding_box()
+                        vendor = detail.get_by_role("link", name=guide).bounding_box()
+                        assert vendor["y"] >= upgrade["y"] + upgrade["height"]
+                        expect(button("Manage")).to_have_count(0)
                     page.set_viewport_size({"width": 1366, "height": 768})
 
                 page.route("**/api/versions/check", version_check)
@@ -145,10 +141,8 @@ def exercise(browser, home, platform):
                 expect(detail).to_contain_text(studio_upgrade_reason)
                 expect(button("Upgrade to 0.4.31-1")).to_have_count(0)
                 expect(detail.get_by_role("link", name="Official LM Studio download")).to_be_visible()
-                click("Manage")
                 expect(detail).to_contain_text(studio_upgrade_reason)
                 expect(button("Upgrade to 0.4.31-1")).to_have_count(0)
-                click("Back")
                 studio_upgrade_reason = ""
                 click("Check again")
                 expect(detail).to_contain_text("0.4.31-1")
@@ -197,10 +191,8 @@ def exercise(browser, home, platform):
                 page.unroute("**/api/versions/check", desktop_release)
                 select("Independent Hermes")
                 expect(button("Upgrade Hermes Agent")).to_have_count(0)
-            click("Manage")
             expect(detail.get_by_text("Reinstall", exact=True)).to_have_count(0)
             expect(detail.get_by_text("Update", exact=True)).to_have_count(0)
-            click("Back")
             click("Support")
             expect(page.get_by_text("Spawn agent", exact=True)).to_have_count(0)
             click("Agents")
@@ -356,6 +348,9 @@ def exercise(browser, home, platform):
             operation.write_text(json.dumps({"status": "verified", "message": "never-render-fixture"}))
             operation.chmod(0o600)
             click("Recovery")
+            expect(detail).to_contain_text("Backup and recovery")
+            expect(page.locator("[name=file0]")).to_have_count(0)
+            select("Maintenance backups")
             page.locator("[name=file0]").check()
             click("Review removal")
             expect(button("Confirm")).to_be_disabled()
@@ -413,11 +408,9 @@ def exercise(browser, home, platform):
                 expect(detail).to_contain_text("Up to date")
                 for width in (360, 1366):
                     page.set_viewport_size({"width": width, "height": 760})
-                    assert_actions_fit("Manage", "Check again")
+                    assert_actions_fit("Check again")
                     expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
-                    click("Manage")
                     expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
-                    click("Back")
                 def local_models(route):
                     response = route.fetch().json()
                     route.fulfill(json={**response, "modelReference": "c" * 64})
