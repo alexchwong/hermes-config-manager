@@ -206,9 +206,12 @@
     const payload = await response.json();
     if (!response.ok) {
       const error = Error(payload?.error || "Request refused. Reopen the current launch URL and check Activity before retrying.");
-      if (path === "managed/apply" && response.status === 409 && typeof payload?.error === "string" &&
-          payload.error.trim() && Object.keys(payload).length === 1)
-        error.beforeLaunch = true;
+      if (response.status === 409 && typeof payload?.error === "string" &&
+          payload.error.trim() && Object.keys(payload).length === 1) {
+        if (path === "managed/apply") error.beforeLaunch = true;
+        if (["managed/desktop/stop", "managed/desktop/restart", "desktop/result"].includes(path))
+          error.sessionReason = payload.error;
+      }
       throw error;
     }
     return payload;
@@ -431,7 +434,7 @@
   }
   async function preview(label, route, body = {}, afterVerified = null) {
     updateReturn = null;
-    const setup = tab === 1 && !opened && setupStep === "install";
+    const setup = tab === 1 && !opened && (setupStep === "install" || installationPending(detailCache[managedStatusRoute] || {}));
     const draft = captureFields();
     const active = document.activeElement;
     const returnFocus = active instanceof HTMLButtonElement ? active.textContent.trim() : "";
@@ -818,25 +821,30 @@
   const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString() : "Date unknown";
   const megabytes = bytes => Number.isFinite(bytes) ? (bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : "Size unknown";
 
-  async function reviewUninstall() {
+  const uninstallUpdateNote = "This older service cannot uninstall with a verified backup. Update it first, then review the uninstall again.";
+  const resumeUninstall = () => reviewUninstall(true);
+
+  function removalAction(evidence) {
+    if (!evidence.reference) return "";
+    if (evidence.capabilities?.includes("uninstall-v1"))
+      return btn("Review removal", () => reviewUninstall(), "remove", "hc-btn hc-danger");
+    const reason = serviceUpdateDecision(evidence);
+    return msg(uninstallUpdateNote, "note") + (reason ? desc(reason) :
+      btn("Go to Managed Hermes", () => managedUpdates(resumeUninstall), "right"));
+  }
+
+  async function reviewUninstall(afterUpdate = false) {
     const evidence = detailCache[managedStatusRoute] = await api(managedStatusRoute);
     if (evidence.incident) throw Error("Review the security incident in Checks before uninstalling.");
     if (!evidence.reference)
       throw Error("The protected service could not be verified. Open Backup and recovery and check the recovery records.");
-    if (!evidence.capabilities?.includes("uninstall-v1")) {
-      const resume = async () => {
-        const current = detailCache[managedStatusRoute] = await api(managedStatusRoute);
-        if (!current.capabilities?.includes("uninstall-v1") || !current.uninstall?.reference)
-          throw Error("The updated service could not verify removal. Rescan and check Backup and recovery.");
-        await reviewUninstall();
-      };
-      if (tab !== 0 || focus !== "managed") {
-        const reason = serviceUpdateDecision(evidence);
-        if (reason) throw Error(reason);
-        return managedUpdates(resume);
-      }
-      await reviewServiceUpdate(evidence, resume);
-      review.note = "This older service cannot uninstall with a verified backup. Update it first, then review the uninstall again.";
+    const supported = evidence.capabilities?.includes("uninstall-v1");
+    if (afterUpdate && (!supported || !evidence.uninstall?.reference))
+      throw Error("The updated service could not verify removal. Rescan and check Backup and recovery.");
+    if (!supported) {
+      if (tab !== 0 || focus !== "managed") return render();
+      await reviewServiceUpdate(evidence, resumeUninstall);
+      review.note = uninstallUpdateNote;
       return render();
     }
     if (!evidence.uninstall?.reference)
@@ -1557,6 +1565,7 @@
       const records = recoveryPending() || data.managedRetained || data.managedUpdatePending;
       return heading("Managed Hermes", "One protected installation for Local and Cloud.") +
         managedVersions(observed) +
+        (observed.error ? msg("Managed status is unverified. Rescan or check Backup and restore.", "note") : "") +
         (reason ? desc(reason) : "") +
         (hcmRelease?.status === "No update available" && !data.hcmRestartRequired ? desc("HCM is up to date.") : "") +
         choiceGroup("Actions",
@@ -1566,7 +1575,7 @@
             {operation: "migrate-image", reference: observed.reference}, "shield") : "",
           !data.hcmRestartRequired && hcmRelease?.status === "Update available" ? run("Update HCM", "hcm-update", {}, "update") : "",
           records ? recoveryAction(btn) : !verified && !observed.incident && !data.managedServiceInstalled ? protectedSetupAction() : "",
-          verified ? option("Uninstall both environments", reviewUninstall, "remove", "", false, true) + desc("Removes both homes and the Library copy.") : "") +
+          verified ? option("Uninstall both environments", () => reviewUninstall(), "remove", "", false, true) + desc("Removes both homes and the Library copy.") : "") +
         choiceGroup("Check versions", option("Check HCM release", () => checkManagedVersion("hcm"), "scan"),
           verified ? option("Check Agent release", () => checkManagedVersion("managed-agent"), "scan") : "") +
         choiceGroup("Go to", option("Backup and restore", go(3, 1, "protected-recovery"), "archive"),
@@ -1668,14 +1677,7 @@
       rows.push(["Watchdog timer", esc(p.timer || "Unknown")]);
     }
     if (["studio", "llm", "winllm", "units"].includes(id)) {
-      const names = {
-        native: "llmster (Ubuntu)",
-        wsl: "llmster (WSL Ubuntu)",
-        "windows-lmstudio": "LM Studio (Windows)",
-        "windows-llmster": "llmster (Windows)",
-        unconfigured: "Not configured",
-      };
-      rows.push(["Configured source", esc(Object.hasOwn(names, data.source) ? names[data.source] : "Unknown")]);
+      rows.push(["Configured source", esc(sourceName(data.source))]);
     }
     if (p.version) rows.push(["Version", esc(p.version)]);
     rows.push(...packageRows(p));
@@ -1927,10 +1929,22 @@
   window.addEventListener("focus", checkDesktopClosure);
   document.addEventListener("visibilitychange", checkDesktopClosure);
 
+  function sourceKey(vendor) {
+    return vendor === "lmstudio" ? "native-lmstudio" : vendor === "llmster" ? modelSource() : vendor;
+  }
+
+  function sourceName(key) {
+    const names = {
+      native: "llmster (Ubuntu)", wsl: "llmster (WSL Ubuntu)", "native-lmstudio": "LM Studio (Ubuntu)",
+      "windows-lmstudio": "LM Studio (Windows)", "windows-llmster": "llmster (Windows)",
+      unconfigured: "Not configured",
+    };
+    return Object.hasOwn(names, key) ? names[key] : "Unknown";
+  }
+
   async function reviewSource(record = {}) {
     delete detailCache.models;
-    const source = record.modelSource === "lmstudio" ? "native-lmstudio" :
-      record.modelSource === "llmster" ? modelSource() : record.modelSource || data.source;
+    const source = sourceKey(record.modelSource) || data.source;
     await move(2, 0, source && source !== "unconfigured" ? source : modelSource());
     view.querySelector("[data-local-access] button")?.focus();
   }
@@ -1964,16 +1978,20 @@
     const source = detailCache.models;
     const saved = source?.settings;
     const here = vendor === "llmster";
+    const running = ["independent", "managed"].includes(source?.listener?.state);
     const listener = here ? source?.listener : null;
     const disabled = listener?.authentication === "disabled";
-    const observed = ["independent", "managed"].includes(listener?.state);
+    const observed = here && running;
     const configured = local?.modelConfigured;
-    const changed = configured && (vendor !== local.modelSource || (observed && (
-      (listener.model && local.model !== listener.model) ||
-      (["required", "disabled"].includes(listener.authentication) && disabled !== !!local.modelLocalOnly))));
+    // Only observations of the approved source can invalidate its recorded approval.
+    const approved = local?.modelSource === "llmster" && running ? source.listener : null;
+    const mismatch = approved && ((approved.model && approved.model !== local.model) ||
+      (["required", "disabled"].includes(approved.authentication) &&
+       (approved.authentication === "disabled") !== !!local.modelLocalOnly));
+    const changed = configured && (vendor !== local.modelSource || mismatch);
     const reconnect = local?.reconnectRequired || changed;
     const ready = local?.actionReference && !reconnect && (!cloud?.running || local.switchReference);
-    const preset = here && saved?.source === modelSource() && !!saved.model;
+    const preset = saved?.source === sourceKey(vendor) && !!saved.model;
     const model = listener?.model;
     const facts = info(
       ["Saved settings", esc(!saved ? "Unverified" : !saved.model ? "None saved" :
@@ -1984,8 +2002,9 @@
         (listener.context ? " · " + tokenCount(listener.context) : "") +
         (disabled ? " · Disabled authentication" : listener.authentication === "required" ? " · Token required" : "") :
         listener?.state === "conflict" ? "Port conflict" : listener?.state === "stopped" ? "Stopped" : "Unverified")],
-      ["Approval", esc(!local ? "Unverified" : !configured ? "Not approved" : reconnect ? "Reconnect needed" :
-        "Model access approved · " + (local.model || "Unknown") + (local.modelLocalOnly ? " · local-only" : " · token"))]);
+      ["Approval", esc(!local ? "Unverified" : !configured ? "Not approved" :
+        (local.reconnectRequired || mismatch ? "Reconnect needed" : "Model access approved") +
+        " · " + sourceName(sourceKey(local.modelSource)) + " · " + (local.model || "Unknown") + (local.modelLocalOnly ? " · local-only" : " · token"))]);
     const showSource = () => reviewSource({modelSource: vendor});
     const resume = onCard ? backToLaunch : showSource;
     const action = (name, fn, iconName = "shield") => actions(btn(name, fn, iconName, "hc-btn hc-primary hc-role-launch"));
@@ -2008,7 +2027,7 @@
       if (local.paused) return pausedActions(local);
       if (local.running) return sessionControls(evidence, local);
       if (local.launchReason?.includes("migration")) return launchExplanation(local.launchReason);
-      if (preset && listener?.state === "stopped") return action("Start source", () =>
+      if (here && preset && listener?.state === "stopped") return action("Start source", () =>
         preview("Start source", "models", {action: "start"}, reviewModelChanges), "start");
       if (here && canLoadSaved(source)) return loadSummary(source) +
         action("Load saved model", () => loadSavedModel(source), "play") +
@@ -2167,7 +2186,7 @@
     const {role, reference, restart, returnTo} = stopReview;
     stopReview = null;
     view.querySelector("dialog")?.close();
-    let outcome;
+    let outcome, reason;
     try {
       outcome = await api("managed/desktop/" + (restart ? "restart" : "stop"), {environment: role, reference});
       const deadline = Date.now() + 185000;
@@ -2175,17 +2194,22 @@
         await new Promise(resolve => setTimeout(resolve, 1000));
         outcome = await api("desktop/result");
       }
-    } catch {
-      outcome = null;
+    } catch (error) {
+      reason = error.sessionReason;
     }
     delete detailCache.models;
     delete detailCache[managedStatusRoute];
     if (returnTo) await returnTo();
     else await move(1);
     const fresh = detailCache[managedStatusRoute];
-    if (!fresh?.environments || outcome?.status !== (restart ? "verified" : "stopped") ||
-        (!restart && fresh.environments.some(item => item.environment === role && item.running))) {
-      result = {status: "Unverified", message: "The session change was refused or could not be verified. Rescan Agents before retrying."};
+    const row = fresh?.environments?.find(item => item.environment === role);
+    if (!row || outcome?.status !== (restart ? "verified" : "stopped") || (!restart && row.running !== false)) {
+      // Only the server's pre-dispatch guards establish refusal. Gateway timeouts also return 409.
+      const refused = reason && ["A privileged terminal is running.", "Another change is in progress.",
+        "A user operation is in progress."].some(prefix => reason.startsWith(prefix));
+      const guidance = "Rescan Agents and check Activity before retrying.";
+      result = {status: row && refused ? "Refused" : "Unverified",
+        message: row && refused ? reason : [reason, guidance].filter(Boolean).join(" ")};
       render();
     } else if (restart) toast("Gateway restarted. Open Desktop to reconnect.");
   }
@@ -2279,7 +2303,7 @@
       actions(btn("Manage", go(1, 0, "cloud"), "sliders", "hc-link"), btn("Rescan", scan, "scan", "hc-link")), "hc-head") +
       `<div class="hc-setup-steps"><nav aria-label="Setup steps" class="hc-list">` +
       steps.map(([id, title, detail, iconName]) =>
-        `<button type="button" data-job="${act(() => showSetup(id))}" ${setupStep === id ? 'aria-current="step"' : ""}
+        `<button type="button" data-job="${act(() => showSetup(id))}" ${(pending ? "install" : setupStep) === id ? 'aria-current="step"' : ""}
           ${id !== "install" && pending ? "disabled" : ""} aria-label="${title}. ${detail}">` +
         symbol(iconName) + nameValue(title, detail) + icon("right") + "</button>").join("") +
       `</nav><section class="hc-card hc-setup-review" aria-label="${reviewing ? "Review setup change" : "Setup step"}">${panel}</section></div>` +
@@ -2360,10 +2384,7 @@
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
     const active = evidence.environments?.find(record => record.running);
     const manage = btn("Manage", go(1, 0, active?.environment || "cloud"), "sliders", "hc-link");
-    if (!evidence.incident && installationPending(evidence)) {
-      setupStep = "install";
-    }
-    if (!evidence.incident && setupStep === "install") {
+    if (!evidence.incident && (installationPending(evidence) || setupStep === "install")) {
       return setupShell(evidence, setupInstallation(evidence));
     }
     if (!evidence.incident && setupStep === "model") {
@@ -3144,7 +3165,7 @@
         data.managedRetained === "removing" ? reviewBtn("Review remaining items", "managed", { operation: "resume-removal" }, "shield") :
           data.managedRetained === "retained" ? reviewBtn("Review reinstall", "managed", { operation: "reinstall" }, "shield") :
             evidence.reference ? "" : protectedSetupAction(),
-        evidence.reference ? btn("Review removal", reviewUninstall, "remove", "hc-btn hc-danger") : "",
+        removalAction(evidence),
         btn("Open File Browser", go(filesTab), "folder"), btn("Rescan environments", scan, "scan"));
   }
   function checks() {
@@ -4671,7 +4692,7 @@
       return;
     }
     const views = [components, agents, inference, checks, () => ["", ""]];
-    const error = tab === 1 || (tab === 3 && (group === 1 || sectionRoute() === managedStatusRoute)) ? "" : detailCache[sectionRoute()]?.error;
+    const error = sectionRoute() === managedStatusRoute || (tab === 3 && group === 1) ? "" : detailCache[sectionRoute()]?.error;
     let [left, right] = error ? [msg(error, "note") + actions(btn("Retry", scan, "scan")), ""] : views[tab]();
     if (error) opened = false;
     const groups = groupNames[tab];

@@ -13,7 +13,7 @@ node --check hcm/app.js
 for suite in ui actions files model_loading; do PYTHONPATH=. python3 "tests/browser_$suite.py" || exit 1; done
 ```
 
-The actions suite includes decision tests for component reviews, service update returns, session references and Local approval. File tests cover store permissions and transfer restrictions. The installed upgrade tests check the older-service link and both uninstall choices. See [owner validation](../docs/owner-validation.md) for live terminal and ZIP checks.
+The actions suite includes decision tests for component reviews, service update returns, session references and Local approval. Regression cases cover unavailable status, cancelled update returns, same-date snapshot selection, refusal and timeout handling, display recovery and Windows source settings. File tests hold a Safe upload while opening Cloud Imports, then verify navigation after the transfer closes. The installed upgrade tests check the older-service link and both uninstall choices. See [owner validation](../docs/owner-validation.md) for live terminal and ZIP checks.
 
 ## CI actions
 

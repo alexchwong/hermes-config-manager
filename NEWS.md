@@ -1,5 +1,12 @@
 # Development
 
+- Managed Hermes keeps HCM release checks available when the protected service cannot be reached.
+- Recovery explains when an older service needs an update before removal with a verified backup.
+- Stop and Restart show refusal reasons and flag uncertain outcomes for review.
+- Rescan restores session controls when service status becomes available again.
+- Windows model settings show the saved model and context for the selected source.
+- Browsing another model source preserves the displayed approval for the existing connection.
+
 - Components show actions, version checks, guides and links directly.
 - Managed Hermes gathers service updates and migrations. A verified update can reopen a fresh review.
 - Agents and Components distinguish four versions. The optional upstream Agent check is for comparison only.

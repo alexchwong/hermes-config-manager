@@ -216,6 +216,12 @@ def queue(browser, fixture, width):
         page.route("**/api/files/**", gate)
         upload("brief.md")
         click("Back to files")
+        click("Agents")
+        click("Open Cloud Imports")
+        expect(page.locator("body")).to_contain_text(
+            "Local Safe remains open. Finish the current operation before opening Cloud Imports.")
+        expect(page.locator('button[data-store="safe"]')).to_have_attribute("aria-pressed", "true")
+        assert len(held) == 1 and order == ["review", "upload"]
         click("Download table.csv", other)
         expect(other.get_by_text("Transfers are active", exact=False)).to_be_visible()
         other.close()
@@ -244,6 +250,12 @@ def queue(browser, fixture, width):
         assert order == ["review", "upload", "move", "download", "review", "upload"]
         assert (root / "Archive/notes.txt").read_bytes() == b"original"
         click("Close")
+        click("Agents")
+        click("Open Cloud Imports")
+        expect(page.locator('button[data-store="imports"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator(".hc-store-access")).to_contain_text("inside an agent folder")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        click("Local Safe")
         order.clear()
         upload("next.md")
         click("Back to files")

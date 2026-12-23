@@ -318,6 +318,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 expect(detail).to_contain_text("Requires WSLg")
 
             # Keep setup together across package review, optional model setup and launch.
+            snapshots = [{"backup": mark * 32, "reference": mark * 64, "created": 123456}
+                         for mark in "bd0123456789ac"]
+
             def workflow_status(route):
                 if package_state.get("unreachable"):
                     return route.fulfill(status=503, json={"error": "The protected service is unavailable."})
@@ -327,8 +330,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                                          "launchReason": "Configure Local model access."},
                                         {"environment": "cloud", "profiles": [], "running": False, "providerState": "absent",
                                          "actionReference": "a" * 64}],
-                                    "backups": [{"backup": mark * 32, "reference": mark * 64, "created": 123456}
-                                                for mark in ("b", "d")]})
+                                    "backups": snapshots})
 
             def complete_desktop(route):
                 assert route.request.post_data_json["code"] == "x"
@@ -403,7 +405,11 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Checks")
                 click("Recovery")
                 select("Managed backup and restore")
-                p.get_by_role("button", name=" · bbbbbbbb", exact=False).click()
+                rows = p.locator("[data-restore-points] button")
+                expect(rows).to_have_count(12)
+                rows.first.press("Enter")
+                expect(p.locator("[name=confirmation]")).to_be_visible()
+                assert actions[-1][1] == dict(operation="restore", backup="b"*32, reference="b"*64)
                 p.locator("[name=confirmation]").fill("RESTORE")
                 click("Confirm")
                 expect(p.get_by_role("heading", name="Backup verification failed")).to_be_visible()
@@ -411,6 +417,19 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Choose another backup")
                 expect(p.get_by_role("button", name=" · dddddddd", exact=False)).to_be_focused()
                 expect(p.get_by_role("button", name=" · bbbbbbbb", exact=False)).to_have_count(0)
+                expect(rows).to_have_count(12)
+                count = len(actions)
+                for index, snapshot in enumerate(snapshots[1:13]):
+                    expect(rows.nth(index)).to_contain_text(snapshot["backup"][:8])
+                # Review the newly exposed twelfth choice while the rejection is current.
+                for snapshot in reversed(snapshots[1:13]):
+                    rows.filter(has_text=snapshot["backup"][:8]).click()
+                    expect(p.locator("[name=confirmation]")).to_be_visible()
+                    assert actions[-1] == ("managed", dict(operation="restore", backup=snapshot["backup"],
+                                                           reference=snapshot["reference"]))
+                    click("Cancel")
+                assert len(actions) == count + 12
+                assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
             local = {"environment": "local", "profiles": [], "running": False, "modelConfigured": True,
                      "reconnectRequired": True, "modelSource": "lmstudio", "actionReference": "b" * 64}
             cloud = {"environment": "cloud", "profiles": [], "running": False, "providerState": "configured",

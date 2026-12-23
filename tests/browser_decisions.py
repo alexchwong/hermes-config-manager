@@ -597,7 +597,7 @@ def check_decisions():
                                   remaining=["previous item"], archives=[], snapshots=[])
                     if state == "incident":
                         status.pop("reference")
-                        status.update(incident="b" * 64, backups=[dict(backup="d" * 32, reference="e" * 64, created=123456)])
+                        status.update(incident="b" * 64, capabilities=["uninstall-v1"], backups=[dict(backup="d" * 32, reference="e" * 64, created=123456)])
                     if state == "removing":
                         overview.update(managedServiceInstalled=False, managedInstallation="Missing",
                                         managedRetained="removing", managedRemovalMode="backup")
@@ -751,6 +751,96 @@ def check_decisions():
                 extra = {}
                 outcome = None
 
+            def check_unreachable():
+                installed()
+                p.route("**/api/files/status?*", lambda r: r.fulfill(status=409, json={"error": "Offline"}))
+                checks = []
+                def release_check(route):
+                    checks.append(route.request.post_data_json)
+                    route.fulfill(json=dict(status="Update available", latest="1.2.3"))
+                p.route("**/api/versions/check", release_check)
+                for width in (1340, 420):
+                    p.set_viewport_size({"width": width, "height": 800})
+                    count = len(calls)
+                    for via_agents in (False, True):
+                        goto()
+                        if via_agents:
+                            versions_view()
+                        else:
+                            click("Components")
+                            select("Managed Hermes")
+                        for label in ("Hermes Agent", "Protected service", "Hermes Desktop", "HCM package",
+                                      "eligibility could not be verified"):
+                            expect(detail).to_contain_text(label)
+                        for label in ("Setup", "Backup and restore"):
+                            expect(detail.get_by_role("button", name=label, exact=True)).to_be_visible()
+                        for label in ("Review protected setup", "Review service update", "Migrate storage",
+                                      "Replace containers, same Agent version", "Uninstall both environments"):
+                            expect(detail.get_by_role("button", name=label)).to_have_count(0)
+                        detail.get_by_role("button", name="Check HCM release").press("Enter")
+                        expect(detail.get_by_role("button", name="Update HCM")).to_be_visible()
+                        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    assert len(calls) == count
+                assert checks == [{"app": "hcm"}] * 4
+                p.unroute("**/api/versions/check")
+                p.unroute("**/api/files/status?*")
+
+            def check_removal_return():
+                nonlocal outcome
+                for width in (1340, 420):
+                    p.set_viewport_size({"width": width, "height": 800})
+                    for case in ("blocked", "verified", "failed-refresh", "back", "item", "Rescan"):
+                        installed()
+                        outcome = "failed-refresh" if case == "failed-refresh" else "verified"
+                        status["capabilities"] = []
+                        status.pop("uninstall", None)
+                        if case == "blocked":
+                            overview["serviceVersion"] = "incompatible"
+                        count = len(calls)
+                        goto()
+                        recovery()
+                        expect(detail).to_contain_text("cannot uninstall with a verified backup")
+                        expect(detail.get_by_role("button", name="Review removal")).to_have_count(0)
+                        link = detail.get_by_role("button", name="Go to Managed Hermes")
+                        if case == "blocked":
+                            expect(link).to_have_count(0)
+                            expect(detail).to_contain_text("matching HCM build")
+                            assert len(calls) == count
+                            continue
+                        link.press("Enter")
+                        expect(detail.get_by_role("button", name="Review service update")).to_be_visible()
+                        if case == "back":
+                            click("Checks")
+                            click("Components")
+                            select("Managed Hermes")
+                        elif case == "item":
+                            if width == 420:
+                                detail.locator(".hc-mobile .hc-back").first.click()
+                            select("Independent Hermes")
+                            if width == 420:
+                                detail.locator(".hc-mobile .hc-back").first.click()
+                            select("Managed Hermes")
+                        elif case == "Rescan":
+                            click("Rescan")
+                            expect(p.locator(".hc-banner")).to_contain_text("refreshed")
+                        assert len(calls) == count
+                        click("Review service update")
+                        review()
+                        assert server.plans["managed"][1]["reference"] == status["reference"]
+                        confirm()
+                        expected = [("managed/plan", "update"), ("managed/apply", None)]
+                        if case == "verified":
+                            expect(p.get_by_role("button", name="Uninstall and back up data")).to_be_visible()
+                            assert server.plans["managed"][1]["reference"] == "b" * 64
+                            expected.append(("managed/plan", "remove-managed"))
+                        elif case == "failed-refresh":
+                            expect(p.locator("body")).to_contain_text("Inventory refresh failed")
+                        else:
+                            expect(detail).to_contain_text("Matches this HCM")
+                            expect(p.get_by_role("button", name="Uninstall and back up data")).to_have_count(0)
+                        assert calls[count:] == expected, calls[count:]
+                        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
             def check_legacy_uninstall():
                 nonlocal outcome
                 for outcome in ("verified", "failed", "incapable", "failed-refresh", "failed-status"):
@@ -795,6 +885,8 @@ def check_decisions():
                 check_record_changes()
                 check_apply_boundary()
                 check_legacy_uninstall()
+                check_unreachable()
+                check_removal_return()
                 assert not errors, errors
                 print("PASS review targets, setup, prompts, Desktop and service recovery")
             finally:
@@ -820,11 +912,25 @@ def check_session_controls():
             status = dict(reference="c"*64, modelReference="d"*64, environments=[cloud, local])
             listener = dict(state="managed", authentication="required", model="fixture", token="never-render-session")
             unavailable = False
+            display = "wayland"
+            busy = "A privileged terminal is running. Complete or cancel the operation in the open terminal first."
+            timeout = "The operation timed out. Check service status and Activity before repeating it."
+            failure = busy
+            cache = {}
+            platform = "Ubuntu WSL2"
+            source = "wsl"
+            settings = dict(source="wsl", model="saved", gpu="off", context=4096)
 
             def intercept(route):
                 path = route.request.url.split("/api/")[1]
-                if path == "overview":
-                    return route.fulfill(json={**route.fetch().json(), "managedDesktop": True,
+                if path in ("overview", "inventory"):
+                    key = (platform, path)
+                    if key not in cache:
+                        server.platform = platform
+                        cache[key] = route.fetch().json()
+                    if path == "inventory":
+                        return route.fulfill(json={**cache[key], "source": source})
+                    return route.fulfill(json={**cache[key], "desktopDisplay": display, "managedDesktop": True,
                         "managedServiceInstalled": True, "serviceVersion": "current", "clientIsolation": True,
                         "x11IsolationRequired": False, "managedInstallation": "Installed"})
                 if path.startswith("files/status?"):
@@ -833,12 +939,22 @@ def check_session_controls():
                         return route.fulfill(status=409, json={"error": "Rescan the protected service."})
                     return route.fulfill(json=status)
                 if path == "models":
-                    return route.fulfill(json={"listener": listener, "settings": {"source": "native", "model": "saved"}})
+                    return route.fulfill(json={"listener": listener, "settings": settings})
                 if path in ("managed/desktop/stop", "managed/desktop/restart"):
                     calls.append((path, route.request.post_data_json))
                     if path.endswith("restart"):
                         return route.fulfill(status=202, json={"status": "pending"})
-                    return route.fulfill(status=409, json={"error": "fixture refusal"})
+                    if failure == "lost":
+                        return route.abort()
+                    if failure == "malformed":
+                        return route.fulfill(body="never-render-invalid-json")
+                    if failure == "missing":
+                        return route.fulfill(json={"message": "never-render-missing-result"})
+                    return route.fulfill(status=409, json={"error": failure})
+                if path == "managed/plan":
+                    body = route.request.post_data_json
+                    calls.append((path, body))
+                    return route.fulfill(json={**body, "code": "x", "effect": "Review"})
                 if path == "desktop/result":
                     calls.append("result")
                     return route.fulfill(json={"status": "verified"})
@@ -849,9 +965,72 @@ def check_session_controls():
 
             page.route("**/api/**", intercept)
             button = lambda label: page.get_by_role("button", name=label, exact=True)
+            def check_sources(width):
+                nonlocal source, platform
+                card = page.locator(".hc-role-local")
+                access = page.locator("[data-local-access]")
+                cloud["running"] = False
+                calls.clear()
+                for source, name in (("windows-lmstudio", "LM Studio"), ("windows-llmster", "llmster")):
+                    for saved_source, model, expected in (
+                        (source, "saved", "saved · 4,096 tokens"),
+                        ("wsl", "saved", "Saved for another source"),
+                        (source, "", "None saved"),
+                    ):
+                        settings.update(source=saved_source, model=model)
+                        page.reload()
+                        for panel in (card, access):
+                            if panel == access:
+                                button("Inference").click()
+                                page.locator(".hc-list button").filter(has_text=name).filter(has_text="Windows").click()
+                            expect(panel).to_contain_text(expected)
+                            expect(panel.get_by_role("button", name="Load saved model")).to_have_count(0)
+                            steps = panel.locator('[aria-label="Expected inputs"]')
+                            for prompt in ("Ubuntu password", "Windows helper relay port", "exact loaded model ID",
+                                           "in lowercase", "model API token", "Windows pairing code"):
+                                expect(steps).to_contain_text(prompt)
+                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                platform, source = "Ubuntu", "native"
+                settings.update(source=source, model="saved")
+                local.update(modelConfigured=True, modelSource="llmster", model="fixture", modelLocalOnly=False,
+                             actionReference="e"*64)
+                page.reload()
+                expected = "Model access approved · llmster (Ubuntu) · fixture · token"
+                expect(card).to_contain_text(expected)
+                button("Inference").click()
+                page.locator(".hc-list button").filter(has_text="LM Studio").click()
+                expect(access).to_contain_text(expected)
+                expect(access).not_to_contain_text("Reconnect needed")
+                expect(button("Launch Local Hermes")).to_have_count(0)
+                assert all(c == "status" for c in calls)
+                button("Reconnect Local Hermes").press("Enter")
+                expect(page.locator(".hc-review")).to_be_visible()
+                assert [c for c in calls if c != "status"] == [("managed/plan", dict(
+                    operation="model-reconnect", environment="local", reference=status["modelReference"],
+                    modelVendor="lmstudio"))]
+                button("Cancel").click()
+                if width == 420:
+                    page.locator(".hc-detail .hc-mobile .hc-back").first.click()
+                page.locator(".hc-list button").filter(has_text="llmster").first.click()
+                expect(access).to_contain_text(expected)
+                expect(button("Launch Local Hermes")).to_be_visible()
+                for field, value in (("model", "other"), ("authentication", "disabled"), ("service", True)):
+                    local["reconnectRequired"] = field == "service"
+                    listener.update(model=value if field == "model" else "fixture",
+                                    authentication=value if field == "authentication" else "required")
+                    page.reload()
+                    expect(card).to_contain_text("Reconnect needed")
+                    expect(button("Launch Local Hermes")).to_have_count(0)
+                    expect(button("Retry launch")).to_have_count(int(field == "service"))
+                local.clear()
+                local.update(environment="local", profiles=[], running=False)
+                platform, source = "Ubuntu WSL2", "wsl"
+                settings["source"] = source
+
             try:
                 for width in (1340, 420):
                     page.set_viewport_size({"width": width, "height": 800})
+                    failure = busy
                     cloud.pop("actionReference", None)
                     cloud["running"] = True
                     cloud["stopReference"] = "a" * 64
@@ -867,8 +1046,23 @@ def check_session_controls():
                     button("Stop Cloud Hermes").click()
                     cloud["stopReference"] = "b" * 64
                     button("Confirm stop").click()
-                    expect(page.locator(".hc-banner")).to_contain_text("Unverified")
+                    banner = page.locator(".hc-banner")
+                    expect(banner).to_contain_text("Refused")
+                    expect(banner).to_contain_text(busy)
                     assert calls == [("managed/desktop/stop", {"environment": "cloud", "reference": "a" * 64}), "status"]
+                    for failure in (timeout, "Check <strong>Activity</strong>.", "lost", "malformed", "missing"):
+                        calls.clear()
+                        button("Stop Cloud Hermes").click()
+                        button("Confirm stop").click()
+                        expect(button("Stop Cloud Hermes")).to_be_enabled()
+                        expect(banner).to_contain_text("Unverified")
+                        if failure not in ("lost", "malformed", "missing"):
+                            expect(banner).to_contain_text(failure)
+                        else:
+                            expect(banner).to_contain_text("Rescan")
+                        expect(banner).not_to_contain_text("never-render")
+                        assert calls == [("managed/desktop/stop", {"environment": "cloud", "reference": "b" * 64}), "status"]
+                    failure = timeout
                     cloud["actionReference"] = "e" * 64
                     page.reload()
                     button("Restart Cloud Hermes").click()
@@ -925,7 +1119,34 @@ def check_session_controls():
                     unavailable = False
                     assert "unexpected" not in calls
                     status["publication"] = {"status": "fresh", "lastVerified": 1710000000}
+                    calls.clear()
+                    button("Rescan").first.click()
+                    card = page.locator(".hc-role-cloud")
+                    expect(card.get_by_role("button", name="Stop Cloud Hermes")).to_be_visible()
+                    assert calls == ["status"]
+                    button("Manage").click()
+                    expect(button("Stop Cloud Hermes")).to_have_count(0)
+                    cloud.update(providerReference="f"*64, onlineProviderSetup=True, providerState="configured")
+                    display = "unavailable"
                     page.reload()
+                    expect(card).to_have_count(0)
+                    button("Manage").click()
+                    controls = ("Stop Cloud Hermes", "Restart Cloud Hermes", "Configure online", "Configure offline")
+                    for name in controls:
+                        expect(button(name)).to_be_visible()
+                    button("Stop Cloud Hermes").press("Enter")
+                    expect(button("Cancel")).to_be_focused()
+                    page.keyboard.press("Escape")
+                    display = "wayland"
+                    page.locator("button[data-tab='1']").click()
+                    button("Rescan").first.click()
+                    for name in controls:
+                        expect(card.get_by_role("button", name=name)).to_be_visible()
+                    button("Manage").click()
+                    for name in controls:
+                        expect(button(name)).to_have_count(0)
+                    assert not [c for c in calls if c != "status"]
+                    page.locator("button[data-tab='1']").click()
                     button("Open Cloud Library").click()
                     access = page.locator(".hc-store-access")
                     expect(access).to_contain_text("Up to date")
@@ -938,9 +1159,10 @@ def check_session_controls():
                     expect(access).to_contain_text("Last verification unavailable")
                     expect(access).not_to_contain_text("Last verified")
                     unavailable = False
-                    button("Agents").click()
+                    page.locator("button[data-tab='1']").click()
                     button("Open Cloud Imports").click()
                     expect(access).to_contain_text("inside an agent folder")
+                    check_sources(width)
                 print("PASS stop-only, cancellation, captured references, pending restart, lost status and Local approval")
             finally:
                 browser.close()

@@ -48,6 +48,24 @@ class LocalSessionTest(unittest.TestCase):
             url=f"https://{desk.HERMES_ASSETS}/releases/tag/v{v}/HermesBundled-{v}-linux-{architecture}.AppImage",
         )
 
+    def test_stop_refusal_and_gateway_timeout_both_return_conflict(self):
+        def stop():
+            return self.request("/api/managed/desktop/stop", "POST",
+                                dict(environment="cloud", reference="a" * 64), **self.auth())
+
+        with patch("hcm.managed_files.owner_token", return_value="fixture"), \
+                patch.object(desk, "open_gateway", side_effect=TimeoutError("private detail")) as gateway:
+            with self.server.lock:
+                code, reply = stop()
+            self.assertEqual(code, 409)
+            self.assertIn("Another change is in progress.", reply["error"])
+            gateway.assert_not_called()
+            code, reply = stop()
+            self.assertEqual(code, 409)
+            self.assertIn("timed out", reply["error"])
+            self.assertNotIn("private detail", reply["error"])
+            gateway.assert_called_once()
+
     def test_release_check_keeps_plan_and_matches_update(self):
         from hcm import application_update, managed_service
         locations = self.request("/api/overview", **self.auth())[1]["locations"]
