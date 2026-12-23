@@ -48,6 +48,44 @@ class LocalSessionTest(unittest.TestCase):
             url=f"https://{desk.HERMES_ASSETS}/releases/tag/v{v}/HermesBundled-{v}-linux-{architecture}.AppImage",
         )
 
+    def test_release_check_keeps_plan_and_matches_update(self):
+        from hcm import application_update, managed_service
+        locations = self.request("/api/overview", **self.auth())[1]["locations"]
+        self.assertEqual(locations, {"hcm": str(Path(__file__).resolve().parents[1]),
+                                     "service": str(managed_service.CODE),
+                                     "backups": str(managed_service.STATE / "backups")})
+        def check(**body):
+            return self.request("/api/versions/check", "POST", body, **self.auth())
+
+        def plan():
+            return self.request("/api/hcm-update/plan", "POST", {}, **self.auth())
+
+        for platform in ("Ubuntu", "Ubuntu WSL2"):
+            self.server.platform = platform
+            self.assertEqual(check(app="hcm", extra=True)[0], 409)
+            for installed, allowed in (("1.0.0", True), ("1.1.0", False), ("1.1.0-dev", True), ("2.0.0", False)):
+                self.server.app_version = installed
+                self.server.plans["held"] = ("code", {})
+                package = dict(version="1.1.0", url="https://example.org/package", sha256="a"*64)
+                with patch.object(application_update, "release", return_value=package):
+                    code, result = check(app="hcm")
+                    self.assertEqual(code, 200)
+                    self.assertEqual(result["status"] == "Update available", allowed)
+                    self.assertEqual(result["url"], package["url"])
+                    self.assertIn("held", self.server.plans)
+                    self.assertIn("standard owner", plan()[1]["error"])
+                    with patch.object(application_update, "target", return_value=self.home), patch.object(application_update, "identity", return_value={}):
+                        self.assertEqual(plan()[0] == 200, allowed)
+            self.server.plans["held"] = ("code", {})
+            with patch.object(application_update, "release", side_effect=ValueError):
+                self.assertIsNone(check(app="hcm")[1]["latest"])
+                self.assertEqual(plan()[0], 409)
+            with patch("hcm.versions.linux_desktop_release", return_value=dict(package, architecture="x86_64")):
+                self.assertEqual(check(app="desktop-linux")[1]["url"], package["url"])
+            with patch("hcm.versions.linux_desktop_release", side_effect=ValueError):
+                self.assertNotIn("url", check(app="desktop-linux")[1])
+            self.assertIn("held", self.server.plans)
+
     def test_desktop_overview_evidence(self):
         state = self.server.workspace.state
         directory = state / "desktop-packages"

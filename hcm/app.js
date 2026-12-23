@@ -338,6 +338,7 @@
     }
   }
   async function scan() {
+    updateReturn = null;
     await refreshInventory();
     if (tab === 1 && !opened && setupStep === "model" && !installationPending(detailCache[managedStatusRoute] || {}))
       await showSetup("model", false);
@@ -352,6 +353,7 @@
     render();
   }
   async function move(t, g = 0, id = "") {
+    updateReturn = null;
     if (tab === filesTab && t !== filesTab) {
       delete detailCache[managedStatusRoute];
       previewJob?.abort();
@@ -374,6 +376,7 @@
     if (tab === filesTab && !fileOperation) void openFiles(currentStore);
   }
   function choose(id, open = true) {
+    updateReturn = null;
     focus = id;
     opened = open;
     mode = "";
@@ -424,6 +427,7 @@
     syncGenerationSliders();
   }
   async function preview(label, route, body = {}, afterVerified = null) {
+    updateReturn = null;
     const setup = tab === 1 && !opened && setupStep === "install";
     const draft = captureFields();
     const active = document.activeElement;
@@ -709,6 +713,16 @@
       return "Service update eligibility could not be verified. Rescan and check the protected service.";
     return "";
   }
+  let updateReturn = null;
+  async function managedUpdates(returnTo = null) {
+    await move(0, 0, "managed");
+    if (!serviceUpdateDecision(detailCache[managedStatusRoute])) updateReturn = returnTo;
+  }
+  function launchExplanation(reason) {
+    return reason?.includes("migration") ?
+      desc("Replace the containers with the same approved Agent version to enable the gateway.") +
+      actions(btn("Go to Managed Hermes", () => managedUpdates(), "right")) : desc(reason);
+  }
   async function reviewServiceUpdate(evidence, afterVerified = null) {
     const [overview, fresh] = await Promise.all([api("overview"), api(managedStatusRoute)]);
     Object.assign(data, overview);
@@ -718,15 +732,18 @@
       throw Error(refusal || "The protected service changed. Rescan and review the current installation.");
     await preview("Review service update", "managed", {operation: "update", reference: fresh.reference}, afterVerified);
   }
-  function serviceUpdateAction(evidence, afterVerified = null) {
+  function serviceUpdateAction(evidence) {
     const reason = serviceUpdateDecision(evidence);
     return reason ? msg(reason, "note") : actions(btn("Review service update",
-      () => reviewServiceUpdate(evidence, afterVerified), "shield"));
+      () => {
+        const resume = updateReturn;
+        updateReturn = null;
+        return reviewServiceUpdate(evidence, resume);
+      }, "shield"));
   }
   async function reviewApprovalUpdate() {
     const previous = review;
-    const evidence = detailCache[managedStatusRoute];
-    await reviewServiceUpdate(evidence, async () => {
+    await managedUpdates(async () => {
       // An update invalidates all earlier plans. Never replay the previous confirmation.
       await backToLaunch();
       const current = detailCache[managedStatusRoute];
@@ -743,7 +760,7 @@
         modelVendor: "llmster", model: listener.model,
       });
     });
-    if (previous) review.opened = previous.opened;
+
   }
 
   function incompatibleService() {
@@ -765,7 +782,7 @@
     return message ? '<section class="hc-approval-notice"><strong>Local model approval</strong><p>' +
       esc(message) + "</p>" + (serviceUpdateDecision(detailCache[managedStatusRoute]) ?
         msg(serviceUpdateDecision(detailCache[managedStatusRoute]), "note") :
-        actions(btn("Review service update", reviewApprovalUpdate, "shield"))) + "</section>" : "";
+        actions(btn("Go to Managed Hermes", reviewApprovalUpdate, "shield"))) + "</section>" : "";
   }
 
   // Uninstall, reinstall and update recovery. Protected records come from the
@@ -783,12 +800,18 @@
     if (!evidence.reference)
       throw Error("The protected service could not be verified. Open Backup and recovery and check the recovery records.");
     if (!evidence.capabilities?.includes("uninstall-v1")) {
-      await reviewServiceUpdate(evidence, async () => {
+      const resume = async () => {
         const current = detailCache[managedStatusRoute] = await api(managedStatusRoute);
         if (!current.capabilities?.includes("uninstall-v1") || !current.uninstall?.reference)
           throw Error("The updated service could not verify removal. Rescan and check Backup and recovery.");
         await reviewUninstall();
-      });
+      };
+      if (tab !== 0 || focus !== "managed") {
+        const reason = serviceUpdateDecision(evidence);
+        if (reason) throw Error(reason);
+        return managedUpdates(resume);
+      }
+      await reviewServiceUpdate(evidence, resume);
       review.note = "This older service cannot uninstall with a verified backup. Update it first, then review the uninstall again.";
       return render();
     }
@@ -953,8 +976,8 @@
         (update ? msg("Update the protected service for online sign-in and verified setup results.", "note") : "") +
         desc("Read the result in the terminal, then press Enter to close it.") +
         actions(online ? primary("Open online terminal", apply, "terminal") :
-          update && !serviceUpdateDecision(current) ? primary("Review service update", () =>
-            reviewServiceUpdate(current, retryProvider), "shield") :
+          update && !serviceUpdateDecision(current) ? primary("Go to Managed Hermes", () =>
+            managedUpdates(retryProvider), "shield") :
           !repair && !update ? primary("Review online sign-in", onlineReview, "terminal") : "",
           online ? btn("Back to provider setup", retryProvider) : btn("Open offline terminal", apply, "terminal"),
           btn("Back to Agents", () => choose("", false)));
@@ -971,7 +994,7 @@
         return back("Back", cancelReview) + heading(label, "Update the protected service to approve local-only access.") +
           guide + (incompatibleService() || service === "incompatible" ? serviceNotice() + actions(btn("Cancel", cancelReview)) :
             (serviceUpdateDecision(detailCache[managedStatusRoute]) ? msg(serviceUpdateDecision(detailCache[managedStatusRoute]), "note") :
-              actions(primary("Review service update", reviewApprovalUpdate, "shield"))) + actions(btn("Cancel", cancelReview)));
+              actions(primary("Go to Managed Hermes", reviewApprovalUpdate, "shield"))) + actions(btn("Cancel", cancelReview)));
       return back("Back", cancelReview) + heading(label, "Only Local Hermes receives model access.") +
         (plan.approval.listener ? info(["Linux llmster", plan.approval.listener === "managed" ? "Managed by HCM" : "Running independently"],
           ["Address", "127.0.0.1:1234"], ["Model", esc(plan.model || "Verify in terminal")]) : "") +
@@ -1457,9 +1480,16 @@
         info(["Local / Cloud", runtime], ["Official Linux Desktop", esc(managedDesktopVersion())],
           ["Protected service", esc(data.managedInstallation || (data.managedServiceInstalled ? "Installed" : "Missing"))],
           ["Hermes Agent", esc(observed.agentVersion || "Unknown")], ["HCM", esc(data.appVersion || "Unknown")]) +
-        managedDesktopLocation() +
+        (managedAgentRelease ? desc(managedAgentRelease.latest || "Unavailable") : "") + managedDesktopLocation() +
         (data.hcmRestartRequired ? msg("Relaunch HCM to finish the package update.") : "") +
-        actions(primary("Versions and updates", go(1, 2, "cloud"), "sliders"),
+        serviceUpdateAction(observed) +
+        actions(observed.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: observed.reference }, "shield") : "",
+          observed.reference && observed.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: observed.reference }, "shield") : "",
+          btn("Refresh versions", async () => {
+            managedAgentRelease = await api("versions/check", {app: "managed-agent"});
+            render();
+          }, "scan"),
+
           hcmUpdateButton(),
           btn("Checks", go(3), "shield"),
           recoveryPending() ? recoveryAction(btn) :
@@ -2231,7 +2261,7 @@
       const start = prepare && source.listener?.state === "stopped";
       const offerUpdate = local && !record.running && !serviceUpdateDecision(evidence);
       const update = offerUpdate && !ready && !approve && !reconnect && !stopCloud && !load && !start;
-      const label = update ? "Review service update" : load ? "Load saved model" : start ? "Start source" : approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
+      const label = update ? "Go to Managed Hermes" : load ? "Load saved model" : start ? "Start source" : approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
         sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
         record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? (record.modelSource === "llmster" ? "Reconnect model" : "Reconnect Local Hermes") : record.desktopConnected ? "Show session" :
           reopen ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
@@ -2251,7 +2281,7 @@
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
       const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !reopen && ready &&
         record.providerState === "absent" && record.providerReference && record.onlineProviderSetup;
-      const activate = setupLaunch ? () => configureAndLaunch(record) : update ? () => reviewServiceUpdate(evidence, backToLaunch) : load ? () => loadSavedModel(source) : start ?
+      const activate = setupLaunch ? () => configureAndLaunch(record) : update ? () => managedUpdates(backToLaunch) : load ? () => loadSavedModel(source) : start ?
         () => preview("Start source", "models", {action: "start"}, () => reviewModelChanges()) : approve ? () => reviewCardAccess(evidence) : stopCloud ? () => reviewCloudStop(backToLaunch) :
         sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
         operation: "recover-writer", reference: recover, environment: role,
@@ -2267,7 +2297,7 @@
         (local && !incident && !record.paused && record.restartReuse === "pending" ?
           desc("Restart reuse pending. You can keep using this llmster process. HCM will retry saving its fingerprint on the next Local start.") : "") +
         (local && !incident && !record.paused && incompatibleService() ? serviceNotice() : "") +
-        (offerUpdate && !update ? actions(btn("Review service update", () => reviewServiceUpdate(evidence), "shield")) : "") +
+        (offerUpdate && !update ? actions(btn("Go to Managed Hermes", () => managedUpdates(backToLaunch), "shield")) : "") +
         (local && data.serviceVersion === "unverified" ? msg("Service files could not be checked. Review Checks and rescan.", "note") : "") +
         (local && ready && !update && !record.launchFailure && !load && !start && record.modelConfigured ? msg("Model access approved. Local inference route configured.") : "") +
         (firstApproval && !evidence.modelReference ? msg("Model approval is unavailable. Check the protected service and rescan.", "note") : "") +
@@ -2281,7 +2311,7 @@
         (providerRepair ? msg(record.providerState === "blocked"
           ? "Cloud launch blocked. Replace LM Studio or llmster in Hermes, then check again."
           : "Cloud settings need attention. Repair the configuration in Hermes or review a backup.", "note") : "") +
-        (load ? loadSummary(source) : start ? desc("Start llmster with the saved model.") : providerRepair ? "" : record.launchReason ? desc(record.launchReason) : record.providerState === "absent"
+        (load ? loadSummary(source) : start ? desc("Start llmster with the saved model.") : providerRepair ? "" : record.launchReason ? launchExplanation(record.launchReason) : record.providerState === "absent"
           ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
             ? desc(record.endpointStatus === "unreachable" ? "Cloud endpoint unreachable. Check the provider in Hermes." :
                 record.endpointStatus === "reachable" ? "Cloud endpoint reachable. Authentication and inference unverified." :
@@ -2348,7 +2378,7 @@
           () => openManagedDesktop(role, observed), "desktop", role === "local" ? "hc-primary" : "hc-blue",
           desktopLaunches.size ? "disabled" : "")) : "");
       return section(item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn", readiness) +
-        (observed?.launchReason ? desc(observed.launchReason) : "") + launch +
+        (observed?.launchReason ? launchExplanation(observed.launchReason) : "") + launch +
         (desktopLaunches.has(role) ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
         (role === "cloud" && observed?.providerReference ? actions(reviewBtn("Configure provider", "managed", {
           operation: "cloud-provider", environment: "cloud", reference: observed.providerReference,
@@ -2461,24 +2491,11 @@
             operation: "dispatch", reference: record.dispatchReference, environment: selected[0],
             profiles: record.profiles.filter((_, index) => checked("dispatch" + index)),
           }), "shield"))) : "");
-    const versionsPanel =
-        heading("Versions and updates", "Review each installed component separately.") +
-        (evidence.image ? section(
-          heading("Hermes Agent", "Version information only. The managed image remains at its approved identity.") +
-          info(["Installed", esc(managedAgentRelease?.installed || evidence.agentVersion || "Unknown")],
-            ["Available", esc(managedAgentRelease ? managedAgentRelease.latest || "Unavailable" : "Not checked")],
-            ["Managed image", esc(evidence.image)]) +
-          actions(btn("Refresh versions", async () => {
-            managedAgentRelease = await api("versions/check", { app: "managed-agent" });
-            render();
-          }, "scan"))) : "") +
-        actions(
-          evidence.reference ? reviewBtn("Review storage migration", "managed", { operation: "migrate-storage", reference: evidence.reference }, "shield") : "") +
-        actions(evidence.reference && evidence.migrationImage ? reviewBtn("Review image migration", "managed", { operation: "migrate-image", reference: evidence.reference }, "shield") : "") +
-        serviceUpdateAction(evidence) +
-        actions(btn("Review Desktop versions", go(0, 0, "desktop"), "monitor"),
-          hcmUpdateButton(),
-          btn("Model updates", go(0, 0, "llm"), "sliders"));
+    const versionsPanel = heading("Versions and updates", "Review updates in Components.") +
+      info(["Hermes Agent", esc(evidence.agentVersion || "Unknown")],
+        ["Protected service", esc(data.serviceVersion || "Unverified")],
+        ["Hermes Desktop", esc(managedDesktopVersion())], ["HCM", esc(data.appVersion || "Unknown")]) +
+      actions(btn("Go to Managed Hermes", () => managedUpdates(), "right"));
     const recoveryPanel = protectedRecovery(evidence);
 
     const manageTabs = ["Gateway and CLI", "Profiles and access", "Versions and updates", "Backup and recovery"];
@@ -2714,7 +2731,7 @@
       next = primary("Review recovery", backToLaunch, "shield");
     } else if (!serviceUpdateDecision(detailCache[managedStatusRoute]) && !approved) {
       note = "Update the protected service before reviewing or launching Local.";
-      next = primary("Review service update", reviewApprovalUpdate, "shield");
+      next = primary("Go to Managed Hermes", reviewApprovalUpdate, "shield");
     } else if (state === "stopped") {
       note = "Start llmster and load one model. Use your own server controls or configure a managed source below.";
     } else if (!running) {
@@ -3654,7 +3671,7 @@
     if (destination && !state.folders.get("").capabilities?.includes("move-v1"))
       return showFileNotice("Review the service update to upload into folders, or select the store root.");
     if (files.length > 1 && !state.folders.get("").capabilities?.includes("write-results-v1")) {
-      showFileNotice("This older service supports one reviewed upload at a time. Review the service update in Agents.");
+      showFileNotice("This older service supports one reviewed upload at a time. Review the service update in Components → Managed Hermes.");
       return;
     }
     const names = new Set();
@@ -3701,7 +3718,7 @@
             op.index = op.files.length;
             for (const waiting of op.files.slice(op.results.length)) op.results.push([fileJoin(op.destination, waiting.name), "Refused"]);
             op.message = ticket.folderRef === undefined
-              ? "This service cannot verify a folder upload. Upload to the store root or review the service update in Agents."
+              ? "This service cannot verify a folder upload. Upload to the store root or review the service update in Components → Managed Hermes."
               : "The destination folder changed. Nothing was sent. Refresh the store and select the folder again.";
             break;
           }
@@ -4314,7 +4331,7 @@
         'Upload here<input name="hcmFile" type="file" multiple data-destination="' + esc(uploadFolder) + '" aria-label="' + esc(uploadLabel) + '"></label>' :
         fileButton("Upload here", "upload-disabled", "up", "disabled", "hc-primary")) : "") +
       (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
-      ((limited || waitForDownload || needsUpdate) && !fileOperation && !serviceUpdateDecision(detailCache[managedStatusRoute]) ? fileButton("Review service update", "service-update", "shield") : "");
+      ((limited || waitForDownload || needsUpdate) && !fileOperation && !serviceUpdateDecision(detailCache[managedStatusRoute]) ? fileButton("Go to Managed Hermes", "service-update", "shield") : "");
     // Keep the file input while its chooser is open. A replaced input loses the selection.
     const toolbarElement = explorer.querySelector(".hc-explorer-actions");
     if (toolbarElement.dataset.content !== toolbar) {
@@ -4424,11 +4441,7 @@
         await move(1, 3, currentStore === "safe" ? "local" : "cloud");
         view.querySelector('[data-restore-points] button')?.focus();
       });
-      if (kind === "service-update") void task(async () => {
-        const evidence = detailCache[managedStatusRoute];
-        await move(1, 0, "cloud");
-        await reviewServiceUpdate(evidence);
-      });
+      if (kind === "service-update") void task(() => managedUpdates());
       if (kind === "recovery") void move(1, 0, fileOperation.store === "safe" ? "local" : "cloud");
       if (kind === "refresh-transfer") {
         const op = fileOperation;

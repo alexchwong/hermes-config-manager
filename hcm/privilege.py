@@ -629,7 +629,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "backup", reference]
         effect = "Stop file access and copying, back up both Hermes homes, all three stores and protected configuration, then resume file access."
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
-                "reference": reference, "nonce": nonce, "target": str(CODE),
+                "reference": reference, "nonce": nonce, "target": "Both environments",
                 "settings": ["Installation " + reference, *VOLUMES.values()],
                 "warnings": ["A failed backup can leave file access stopped. Earlier backups and live files are preserved."]}
     if operation != "install" or reference is not None:

@@ -475,6 +475,7 @@ def check_decisions():
                     click("Agents")
                     click("Manage")
                     click("Versions and updates")
+                    click("Go to Managed Hermes")
                     return p.locator(".hc-detail").get_by_role("button", name="Review service update", exact=True)
 
                 for comparison in ("current", "unverified", "incompatible", "different"):
@@ -551,6 +552,7 @@ def check_decisions():
                     click("Agents")
                     click("Manage")
                     click("Versions and updates")
+                    click("Go to Managed Hermes")
                     view = p.locator(".hc-detail")
                     offered = view.get_by_role("button", name="Review service update", exact=True).count()
                     assert bool(offered) == (label in ("installed", "folderIssue")), label
@@ -571,6 +573,7 @@ def check_decisions():
                 click("Agents")
                 click("Manage")
                 click("Versions and updates")
+                click("Go to Managed Hermes")
                 return detail.get_by_role("button", name="Review service update", exact=True)
 
             def confirm():

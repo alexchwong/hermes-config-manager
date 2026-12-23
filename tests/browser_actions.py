@@ -230,9 +230,12 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             test("Review protected setup", "managed")
             test("Back up both environments", "managed", operation="backup", reference="c" * 64)
             click("Versions and updates")
+            click("Go to Managed Hermes")
             test("Review service update", "managed", operation="update", reference="c" * 64)
             test("Review storage migration", "managed", operation="migrate-storage", reference="c" * 64)
             test("Review image migration", "managed", operation="migrate-image", reference="c" * 64)
+            click("Agents")
+            click("Manage")
             click("Backup and recovery")
             restore_label = p.get_by_role("button", name=" · ffffffff", exact=False).inner_text()
             test(restore_label, "managed", operation="restore", backup="f" * 32, reference="1" * 64)
@@ -848,6 +851,9 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             flow["service"] = "unverified"
             click("Review model access")
             expect(p.locator(".hc-approval-notice")).to_contain_text("could not verify")
+            count = len(actions)
+            click("Go to Managed Hermes")
+            assert len(actions) == count
             click("Review service update")
             expect(p.get_by_role("button", name="Confirm", exact=True)).to_be_visible()
             assert actions[-1] == ("managed", {"operation": "update", "reference": "c" * 64})

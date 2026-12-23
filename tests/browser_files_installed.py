@@ -68,7 +68,7 @@ def exercise_compatibility(page, address, *, older_service):
             page.get_by_role("button", name="Close", exact=True).click()
             page.get_by_role("treeitem", name=original, exact=True).click()
             expect(page.get_by_role("button", name="Move to…", exact=True)).to_be_disabled()
-            expect(page.get_by_role("button", name="Review service update", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Go to Managed Hermes", exact=True)).to_be_visible()
         else:
             page.get_by_role("button", name=f"Preview {original}", exact=True).click()
         expect(page.get_by_role("heading", name=f"Original {label} bytes", exact=True)).to_be_visible()

@@ -313,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
             state = self.server.workspace.state
             desktop = installed_package_evidence(state)
             desktop_version = desktop["version"]
-            from hcm.managed_service import service_version
+            from hcm.managed_service import CODE, STATE, service_version
             managed_installation = inventory.managed_installation()
             retained = removal_mode = None
             try:
@@ -327,6 +327,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {
                 "platform": self.server.platform,
                 "appVersion": self.server.app_version,
+                "locations": {"hcm": str(Path(__file__).resolve().parent.parent),
+                              "service": str(CODE), "backups": str(STATE / "backups")},
                 "hcmRestartRequired": self.server.restart_required,
                 "managedDesktop": bool(desktop_version or self.server.desktop is not None),
                 "desktopVersion": desktop_version,
@@ -478,9 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                         package = application_update.release()
                     except (OSError, ValueError, HTTPException, KeyError, TypeError):
                         raise ValueError("No verified HCM release is available. Check again after a stable release is published.") from None
-                    current = installed.removesuffix("-dev")
-                    comparison = versions.comparison("hermes", current, package["version"])
-                    if comparison != "Newer version available" and not (installed.endswith("-dev") and current == package["version"]):
+                    if not offers_hcm(installed, package["version"]):
                         raise ValueError("No compatible newer HCM package was found for the current installation.")
                     plan = {"release": package, "identity": application_update.identity(path), "target": str(path),
                             "effect": "Install the reviewed HCM package and keep the previous directory. Relaunch HCM after installation.",
@@ -572,9 +572,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(410, {"error": "HCM does not change Docker group membership. Existing access is preserved."})
             elif self.path in ("/api/versions/check", "/api/models/detect"):
                 app = request.get("app") if self.path == "/api/versions/check" else None
-                if "WSL2" in self.server.platform and app not in ("managed-agent", "desktop-linux", "desktop-windows"):
+                if "WSL2" in self.server.platform and app not in ("hcm", "managed-agent", "desktop-linux", "desktop-windows"):
                     raise ValueError("Available on native Ubuntu only. Use the Windows companion for Windows changes.")
-                if app == "desktop-linux":
+                if app == "hcm":
+                    from hcm import application_update
+                    if set(request) != {"app"}:
+                        raise ValueError("Choose Check HCM release without extra fields.")
+                    try:
+                        package = application_update.release()
+                    except (OSError, ValueError, HTTPException, KeyError, TypeError):
+                        self.reply(200, {"latest": None, "status": "Unavailable", "url": None})
+                    else:
+                        available = offers_hcm(self.server.app_version, package["version"])
+                        self.reply(200, {"latest": package["version"], "url": package["url"],
+                                         "status": "Update available" if available else "No update available"})
+                elif app == "desktop-linux":
                     if set(request) != {"app"}:
                         raise ValueError("Choose the current Linux Desktop architecture.")
                     try:
@@ -586,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
 
                         current = installed_version(self.server.workspace.state)
                         self.reply(200, {"latest": package["version"], "architecture": package["architecture"],
-                                         "comparison": versions.comparison("hermes", current, package["version"]),
+                                         "url": package["url"], "comparison": versions.comparison("hermes", current, package["version"]),
                                          "status": "Official Linux package identified. Verify package bytes before installation."})
                 elif app == "desktop-windows":
                     if set(request) != {"app"} or "WSL2" not in self.server.platform:
@@ -935,6 +947,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(409, {"error": message})
         finally:
             self.server.lock.release()
+
+
+def offers_hcm(installed, release):
+    current = installed.removesuffix("-dev")
+    return (versions.comparison("hermes", current, release) == "Newer version available"
+            or (installed.endswith("-dev") and current == release))
 
 
 def platform(require_display=True):

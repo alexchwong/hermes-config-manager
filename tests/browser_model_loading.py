@@ -150,7 +150,7 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
                     expect(card).not_to_contain_text("Launch blocked")
                     launch = "Open Local Hermes"
                 else:
-                    expect(button("Review service update")).to_have_count(int(recovery == "different"))
+                    expect(button("Go to Managed Hermes")).to_have_count(int(recovery == "different"))
                     if recovery == "incompatible":
                         expect(card).to_contain_text("newer or incompatible")
                     launch = "Launch Cloud Hermes" if role == "cloud" else "Launch Local Hermes"
