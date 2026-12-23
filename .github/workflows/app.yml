@@ -21,18 +21,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  selection:
-    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
-    runs-on: ubuntu-24.04
-    outputs:
-      selected: ${{ steps.select.outputs.selected }}
-      ubuntu: ${{ steps.select.outputs.ubuntu }}
-      wsl: ${{ steps.select.outputs.wsl }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: select
-        run: python3 .github/select-tests.py
-
   offline:
     if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
@@ -115,10 +103,10 @@ jobs:
           path: report/owner-ci/
           if-no-files-found: error
 
-  # Long: only on request, and only after every short job above that they depend on.
+  # Integration jobs run on every devel push or by manual request.
   browser:
-    needs: &short [selection, offline, syntax, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal]
-    if: contains(fromJSON(needs.selection.outputs.selected), 'browser')
+    needs: &foundation [offline, syntax, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal]
+    if: github.event_name == 'push' || inputs.browser
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -155,8 +143,8 @@ jobs:
           if-no-files-found: warn
 
   worker:
-    needs: *short
-    if: contains(fromJSON(needs.selection.outputs.selected), 'worker')
+    needs: *foundation
+    if: github.event_name == 'push' || inputs.worker
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
@@ -171,13 +159,13 @@ jobs:
       - *evidence
 
   installed-ubuntu:
-    needs: *short
-    if: needs.selection.outputs.ubuntu != '[]'
+    needs: *foundation
+    if: github.event_name == 'push' || inputs.installed-ubuntu
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(needs.selection.outputs.ubuntu) }}
+        part: &installed-parts [files, upgrade-maintenance, failure-recovery, desktop, recovery]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -203,7 +191,7 @@ jobs:
           echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
       - name: Stage the approved compatibility baseline
         id: baseline
-        if: matrix.part == 'lifecycle'
+        if: matrix.part == 'upgrade-maintenance'
         run: |
           baseline=a149b653ca734f23740b86af090bfa6c9d1b3308
           git fetch --depth=1 origin "$baseline"
@@ -214,7 +202,7 @@ jobs:
         id: image
         if: matrix.part != 'files' # That part interrupts the real download.
         run: docker pull "$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')"
-      - name: Test this part of the installed package
+      - name: Test installed ${{ matrix.part }} on Ubuntu
         id: installed
         run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" bash tests/run-installed-browser.sh --disposable "${{ matrix.part }}"
       - name: Retain the disposable Desktop chat image
@@ -242,13 +230,13 @@ jobs:
       - *evidence
 
   installed-wsl:
-    needs: *short
-    if: needs.selection.outputs.wsl != '[]'
+    needs: *foundation
+    if: github.event_name == 'push' || inputs.installed-wsl
     runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(needs.selection.outputs.wsl) }}
+        part: *installed-parts
     timeout-minutes: 45
     defaults:
       run:
@@ -291,7 +279,7 @@ jobs:
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
       - name: Stage the approved compatibility baseline
         id: baseline
-        if: matrix.part == 'lifecycle'
+        if: matrix.part == 'upgrade-maintenance'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
@@ -300,12 +288,12 @@ jobs:
           $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\hcm-baseline.tar").Trim()
           wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
           wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
-      - name: Test this part of the installed package inside WSL2 Ubuntu
+      - name: Test installed ${{ matrix.part }} on WSL2
         id: installed
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $settings = @('HCM_TEST_DESKTOP_WSLG=1', 'HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python')
-          if ('${{ matrix.part }}' -eq 'lifecycle') { $settings += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline' }
+          if ('${{ matrix.part }}' -eq 'upgrade-maintenance') { $settings += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline' }
           if ('${{ matrix.part }}' -eq 'desktop') {
             $settings += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
           }

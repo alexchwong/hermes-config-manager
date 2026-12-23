@@ -339,10 +339,10 @@ class Lifecycle:
         copy = list((self.volumes / "hcm-library-copy/_data").rglob("kept.md"))
         assert copy and all("hcm-cloud-library" in path.read_text() for path in copy), copy
 
-    def profiles(self):
-        """R6: default and named profiles adopt their own folders, fresh or restored."""
+    def seed_documents(self):
         self.seed()
-        self.status()
+        status = self.status()
+        assert all({"default", "writer"} <= set(row["assigned"]) for row in status["environments"]), status
         guides = []
         for volume in ("hcm-cloud-library", "hcm-local-safe"):
             for profile in ("default", "writer"):
@@ -350,6 +350,12 @@ class Lifecycle:
                 guide.write_text("kept " + str(guide))
                 os.chown(guide, *self.runtime.AGENT)
                 guides.append(guide)
+        assert all(guide.read_text() == "kept " + str(guide) for guide in guides)
+        return guides
+
+    def profiles(self):
+        """R6: default and named profiles adopt their own folders, fresh or restored."""
+        guides = self.seed_documents()
         for mode in ("delete", "backup"):
             self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", mode, package=CODE)
             self.reinstall("fresh" if mode == "delete" else self.records()["archives"][0]["id"])
@@ -545,26 +551,33 @@ class Lifecycle:
                 self.reinstall("fresh" if mode == "delete" else self.records()["archives"][0]["id"])
                 assert mode == "delete" or self.homes() == homes
         print("PASS interrupted uninstalls stayed blocked and resumed only their recorded work", flush=True)
+        assert self.documents() == documents
+        assert (self.volumes / unrelated / "_data/keep").read_text() == "keep"
         self.docker("volume", "rm", unrelated)
+
+    def archive(self, **changes):
+        roots = {name + "-home": self.home(name) for name in ("cloud", "local")}
+        binding = self.service.archive_binding(self.service.owner_configuration())
+        target = self.backup.reserve_archive(PROTECTED, "uninstall")
+        return self.backup.create_archive(PROTECTED, target, roots, {**binding, **changes})
+
+    def prepare_recovery(self):
+        # Recovery no longer inherits documents and backups from profiles().
+        guides = self.seed_documents()
+        prior = self.archive()
+        archive, record, _ = self.backup.archive_paths(PROTECTED, prior)
+        return {path: path.read_bytes() for path in [*guides, archive, record]}
 
     def restoration(self):
         """R4-R7: many ZIPs, exact restore, newer documents and refused archives."""
         self.seed()
         self.status()
         homes = self.homes()
-        config = self.service.owner_configuration()
-        roots = {name + "-home": self.home(name) for name in ("cloud", "local")}
-        binding = self.service.archive_binding(config)
-
-        def archive(**changes):
-            target = self.backup.reserve_archive(PROTECTED, "uninstall")
-            return self.backup.create_archive(PROTECTED, target, roots, {**binding, **changes})["id"]
-
-        first = archive()
-        foreign = archive(installation="f" * 32)
+        first = self.archive()["id"]
+        foreign = self.archive(installation="f" * 32)["id"]
         (self.home("cloud") / "later").write_text("later")
         for _ in range(12):
-            archive()
+            self.archive()
         self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", "backup", package=CODE)
         self.removed()
         safe = self.volumes / "hcm-local-safe/_data/files/newer.txt"
@@ -739,8 +752,18 @@ class Lifecycle:
         assert self.documents() == documents and similar.read_text() == "unrelated"
         assert self.backups() == kept
         self.reinstall("fresh")
+        assert self.documents() == documents and similar.read_text() == "unrelated"
         print("PASS a cancelled update was deleted with only its own temporary ZIP", flush=True)
         similar.unlink()
+
+
+def timed(label, check, *args):
+    print(f"::group::{label}", flush=True)
+    start = time.monotonic()
+    try:
+        return check(*args)
+    finally:
+        print(f"::endgroup::\n{label}: {time.monotonic() - start:.1f}s", flush=True)
 
 
 if __name__ == "__main__":
@@ -748,18 +771,27 @@ if __name__ == "__main__":
     parser.add_argument("--disposable", action="store_true", required=True)
     parser.add_argument("owner")
     parser.add_argument("package", type=Path)
-    parser.add_argument("--baseline", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--baseline", type=Path)
+    mode.add_argument("--upgrade-maintenance", action="store_true")
+    mode.add_argument("--failure-recovery", action="store_true")
     arguments = parser.parse_args()
     lifecycle = Lifecycle(arguments.owner, arguments.package.resolve(strict=True))
     if arguments.baseline:
-        lifecycle.mixed_version_update(arguments.baseline.resolve(strict=True))
-        sys.exit(0)
-    lifecycle.interface()
-    lifecycle.refusals()
-    lifecycle.profiles()
-    lifecycle.incomplete_removal()
-    lifecycle.failed_backup()
-    lifecycle.removal()
-    lifecycle.restoration()
-    lifecycle.updates()
+        timed("Interrupt, roll back and complete upgrade", lifecycle.mixed_version_update,
+              arguments.baseline.resolve(strict=True))
+    elif arguments.upgrade_maintenance:
+        timed("Verify uninstall choices and cancellation", lifecycle.interface)
+        timed("Verify uninstall refusals", lifecycle.refusals)
+        timed("Verify profile preservation", lifecycle.profiles)
+    else:
+        preserved = timed("Seed profiles, both stores and a prior backup", lifecycle.prepare_recovery)
+        for label, check in (("Verify incomplete removal", lifecycle.incomplete_removal),
+                             ("Verify failed backup", lifecycle.failed_backup),
+                             ("Interrupt uninstall and reinstall", lifecycle.removal),
+                             ("Restore a selected archive", lifecycle.restoration),
+                             ("Interrupt updates, roll back and clean up", lifecycle.updates)):
+            timed(label, check)
+            for path, data in preserved.items():
+                assert path.read_bytes() == data, path
     assert lifecycle.installed(lifecycle.package)

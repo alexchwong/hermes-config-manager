@@ -4,7 +4,7 @@ Cloud Hermes must not have access to Local Safe. Library publication remains one
 
 Every user-facing error must either provide an actionable resolution, direct the user to the relevant HCM functionality, or explain why automatic resolution is unsafe and identify the appropriate recovery procedure.
 
-Use Python 3.12 or later on supported Ubuntu. See the [test guide](tests/README.md) for focused CI, long-test selection and local checks.
+Use Python 3.12 or later on supported Ubuntu. See the [test guide](tests/README.md) for automatic CI, manual diagnostics and local checks.
 
 Build a local candidate with `python3 tools/build-zip.py /tmp/hermes-config-manager.zip`. The archive uses an explicit file list and excludes private inputs.
 

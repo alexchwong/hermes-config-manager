@@ -4,41 +4,32 @@ Run commands from the checkout root. Use Python 3.12 or later on Ubuntu. Run foc
 
 ## CI actions
 
-Two actions run on every `devel` push and on PRs targeting `devel` or `main`. Each groups the tests of one area. Its short jobs always run. Its long jobs run only on request, and only after the short jobs they depend on pass.
+Every push to `devel` runs both workflows in full. Commit messages do not select tests. Integration jobs start after their prerequisites pass. PRs targeting `devel` or `main` run foundation checks only. Diagnostic branches (`diag/*`) are excluded.
 
 | Action | Area |
 | --- | --- |
 | [App and managed service](../.github/workflows/app.yml) | The HCM app, privileges, stores, isolation and the installed service |
 | [Models and vendor software](../.github/workflows/vendors.yml) | Real LM Studio, llmster and Hermes Desktop: installation, routing and generation |
 
-To request long tests, put one line in the **tip commit** of a `devel` push, after a blank line, for example:
+For diagnostics, use **Run workflow** and select integration groups. Foundation checks still run. A newer push cancels superseded runs. Inspect the first failed step and available `diagnostics-*` artifacts before rerunning only the affected jobs.
 
-```text
-Long-Tests: installed-ubuntu, windows-vendors-wsl
-```
-
-Names from both actions can share the line. Each action runs its own. `installed-ubuntu` and `installed-wsl` each run four parts in parallel. Add a part to run it alone, for example `installed-wsl/lifecycle`. An empty list, unknown name or multiple selector lines fails selection. PR text never selects jobs. Once the workflows are on the default branch, you can use **Run workflow** on either action instead. A manual run offers whole groups only and ignores the commit line. Do not use both triggers. Diagnostic branches (`diag/*`) are excluded.
-
-A newer push cancels superseded runs. Failed long jobs retain status-only diagnostics as `diagnostics-*` artifacts. Inspect the first failed step and evidence before requesting a rerun. Do not repeat unaffected long tests.
-
-Run long jobs through their selectors, **not** the underlying commands on a workstation. The workflows supply disposable hosts and prerequisites. Vendor jobs download real software and the small Qwen2.5 0.5B model. They do not authorize paid services or personal credentials.
+Use disposable CI hosts, not a workstation, for installed and vendor tests. Vendor jobs download real software and the small Qwen2.5 0.5B model. They do not authorize paid services or personal credentials.
 
 ## App and managed service
 
-### Short
+### Foundation
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
-| `selection` | `python3 .github/select-tests.py` validates the requested long tests | Ubuntu, in both actions |
 | `offline` | `python3 -m unittest discover -s tests -v` — HTTP, Desktop receipt and publication checks, Docker discovery, package dependency changes, persistence, security boundaries, model and filesystem fixtures | Ubuntu |
 | `syntax` | `node --check hcm/app.js` and `sh -n` on the launcher and each `tests/*.sh` | Ubuntu |
 | `sudo-policy` | `./tests/sudo-policies-ubuntu.sh 24.04` and `./tests/sudo-policies-ubuntu.sh 26.04` — sudo and sudo-rs tickets, prompts and policies | Disposable Docker containers |
 | `ubuntu-popup` | `./tests/run-ubuntu-popup.sh` — actual xterm password prompt and Docker package install | Disposable Docker container, Xvfb |
 | `ssh-activation` | `./tests/ssh-ubuntu.sh` — OpenSSH installation, configuration and listeners | Disposable hosted Ubuntu only; replaces SSH |
 | `legacy-gateway-removal` | `./tests/slice4-maintenance.sh` — approved selective removal through the packaged GUI | Disposable hosted Ubuntu only; provisions an account and unit |
-| `owner-checkers` | `python tests/owner-checkers-ci.py` — validate checker reports against **historical pinned source**, not current app acceptance. No long test depends on it | Ubuntu and Windows Server, full Git history |
+| `owner-checkers` | `python tests/owner-checkers-ci.py` — validate checker reports against **historical pinned source**, not current app acceptance. No integration test depends on it | Ubuntu and Windows Server, full Git history |
 
-### Long
+### Integration
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
@@ -49,27 +40,28 @@ Run long jobs through their selectors, **not** the underlying commands on a work
 
 ### Installed parts
 
-Every part installs its own service. Only `lifecycle` starts from the older version, so tests that depend on earlier upgrades and migrations belong there.
+Each platform runs five independent parts on fresh hosts. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
 
 | Part | Coverage |
 | --- | --- |
 | `files` | Interrupted setup, packaged File Browser, restart, interrupted policy, service drift, managed removal and reinstall |
-| `lifecycle` | Mixed versions, update and rollback, storage and image migration, one model check after them, then uninstall, restore and update recovery |
+| `upgrade-maintenance` | Mixed versions, interrupted upgrade and rollback, backup, storage and image migration, repair, post-migration model check, uninstall choices, cancellation, refusals and profile preservation |
+| `failure-recovery` | Current install with synthetic profiles, documents in both stores and a prior backup; incomplete removal, failed backup, interrupted uninstall, reinstall, archive restoration and update recovery |
 | `desktop` | Rejected token, Desktop clients, Kanban, Local and Cloud switching, publication, Local settings, restart, provider drift and reconnect |
 | `recovery` | Writer pause timing, LM Studio routing, paused Local and Cloud writers, Cloud provider terminal and service loss |
 
 ## Models and vendor software
 
-### Short
+### Foundation
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
 | `model-logic` | `python3 -m unittest` on the model, vendor and Desktop modules named in the workflow. `offline` also runs them | Ubuntu |
 | `windows-helper` | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
-| `ubuntu-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Short by owner decision although it downloads about 1 GB | Disposable hosted Ubuntu only |
-| `wsl-installers` | The same installer test in WSL2. Short by owner decision although it also boots WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
+| `ubuntu-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Downloads about 1 GB | Disposable hosted Ubuntu only |
+| `wsl-installers` | The same installer test in WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
 
-### Long
+### Integration
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |

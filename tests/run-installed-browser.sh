@@ -2,7 +2,8 @@
 # Use only on a fresh, disposable Ubuntu host or Ubuntu WSL2 distro.
 # Usage: --disposable PART. Every part installs its own service and needs a new host.
 #   files      stores, interruption, restart, drift, removal and reinstall
-#   lifecycle  upgrade from the older version, migrations, uninstall and restore
+#   upgrade-maintenance  mixed versions, migrations and uninstall choices
+#   failure-recovery     interrupted removal, restore and update recovery
 #   desktop    models, Desktop clients, switching and Local settings
 #   recovery   writer pauses, LM Studio routing and lost or paused writers
 set -eu
@@ -15,11 +16,11 @@ part=${2:-}
 after_reboot=false
 baseline_source=
 case $part in
-    files|recovery|--install-only) ;;
-    lifecycle) baseline_source=${HCM_TEST_COMPAT_SOURCE:?The lifecycle part needs the older source} ;;
+    files|recovery|failure-recovery|--install-only) ;;
+    upgrade-maintenance) baseline_source=${HCM_TEST_COMPAT_SOURCE:?Upgrade testing needs the older source} ;;
     desktop) : "${HCM_TEST_OFFICIAL_DESKTOP:?The desktop part needs the official package}" ;;
     --after-reboot) after_reboot=true ;;
-    *) echo "Choose files, lifecycle, desktop, recovery, --install-only or --after-reboot." >&2; exit 2 ;;
+    *) echo "Choose files, upgrade-maintenance, failure-recovery, desktop, recovery, --install-only or --after-reboot." >&2; exit 2 ;;
 esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
@@ -27,6 +28,19 @@ protected=/var/lib/hermes-config-manager
 fixture=/var/tmp/hcm-installed-browser
 boot_id=/proc/sys/kernel/random/boot_id
 app_pid=
+group=
+begin_group() {
+    group=$1
+    started=$(date +%s)
+    echo "::group::$group"
+}
+end_group() {
+    if [ -n "$group" ]; then
+        echo "::endgroup::"
+        echo "$group: $(($(date +%s) - started))s"
+        group=
+    fi
+}
 stop_browser() {
     if [ -n "$app_pid" ]; then
         kill "$app_pid" 2>/dev/null || true
@@ -54,6 +68,7 @@ browser_test() {
 }
 finish() {
     local result=$?
+    end_group
     stop_browser
     if [ "$result" != 0 ]; then
         systemctl show docker.service "$unit" -p Id -p ActiveState -p SubState -p Result -p NRestarts >&2 || true
@@ -129,6 +144,10 @@ else
             browser_test --resume
         )
     fi
+    case $part in
+        upgrade-maintenance) begin_group 'Install pinned older service' ;;
+        failure-recovery) begin_group 'Install current service' ;;
+    esac
     SUDO_UID=$(id -u "$owner") python3 -I "$installer/hcm/managed_service.py" install "$state"
     if [ -f "$fixture/owner-before" ]; then
         test "$(cat "$fixture/owner-before")" = "$(stat -c %i "$protected/owner.json")"
@@ -138,6 +157,7 @@ else
     fi
     echo "Installed service from the packaged payload."
     systemctl is-active --quiet "$unit"
+    end_group
     for volume in hcm-local-safe hcm-cloud-library; do
         root=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
         install -d -o 10000 -g 10000 -m 700 "$root/files/Archive" "$root/files/Uploads" "$root/files/Uploads/Nested"
@@ -162,6 +182,35 @@ if [ "$part" = desktop ] || [ "$part" = recovery ]; then
     exit 0
 fi
 
+run_lifecycle() {
+    "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" "$@"
+}
+if [ "$part" = failure-recovery ]; then
+    run_lifecycle --failure-recovery
+    exit 0
+fi
+if [ "$part" = upgrade-maintenance ]; then
+    begin_group 'Check current UI against older service'
+    start_browser
+    browser_test --compatibility older-service
+    stop_browser
+    end_group
+    run_lifecycle --baseline "$fixture/baseline"
+    begin_group 'Check older UI against upgraded service'
+    start_browser "$fixture/baseline/hermes-config-manager"
+    browser_test --compatibility older-ui
+    stop_browser
+    end_group
+    begin_group 'Check backups, migrations and repair'
+    python3 tests/installed_maintenance.py --disposable
+    end_group
+    begin_group 'Verify model connectivity after migration'
+    model_route --check
+    end_group
+    run_lifecycle --upgrade-maintenance
+    exit 0
+fi
+
 start_browser
 if "$after_reboot"; then
     browser_test --verify "$fixture/created"
@@ -169,20 +218,6 @@ if "$after_reboot"; then
     if [ -f "$fixture/reconnect" ]; then
         model_route --after-reboot
     fi
-    exit 0
-fi
-
-if [ "$part" = lifecycle ]; then
-    browser_test --compatibility older-service
-    stop_browser
-    "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" --baseline "$fixture/baseline"
-    start_browser "$fixture/baseline/hermes-config-manager"
-    browser_test --compatibility older-ui
-    stop_browser
-    python3 tests/installed_maintenance.py --disposable
-    # The upgraded and migrated runtime must still reach a model.
-    model_route --check
-    "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate"
     exit 0
 fi
 

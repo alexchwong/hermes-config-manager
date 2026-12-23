@@ -22,16 +22,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  selection:
-    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
-    runs-on: ubuntu-24.04
-    outputs:
-      selected: ${{ steps.select.outputs.selected }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: select
-        run: python3 .github/select-tests.py
-
   model-logic:
     if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
@@ -106,10 +96,10 @@ jobs:
         run: wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-source --exec sh tests/installed-progress.sh
       - *disk-space
 
-  # Long: only on request, and only after every short job above that they depend on.
+  # Integration jobs run on every devel push or by manual request.
   desktop:
-    needs: &short [selection, model-logic, windows-helper, ubuntu-installers, wsl-installers]
-    if: contains(fromJSON(needs.selection.outputs.selected), 'desktop')
+    needs: &foundation [model-logic, windows-helper, ubuntu-installers, wsl-installers]
+    if: github.event_name == 'push' || inputs.desktop
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -165,8 +155,8 @@ jobs:
           if-no-files-found: warn
 
   linux-llmster:
-    needs: *short
-    if: contains(fromJSON(needs.selection.outputs.selected), 'linux-llmster')
+    needs: *foundation
+    if: github.event_name == 'push' || inputs.linux-llmster
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -177,8 +167,8 @@ jobs:
       - *evidence
 
   linux-studio:
-    needs: *short
-    if: contains(fromJSON(needs.selection.outputs.selected), 'linux-studio')
+    needs: *foundation
+    if: github.event_name == 'push' || inputs.linux-studio
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:
@@ -211,8 +201,8 @@ jobs:
       - *evidence
 
   windows-llmster:
-    needs: *short
-    if: contains(fromJSON(needs.selection.outputs.selected), 'windows-llmster')
+    needs: *foundation
+    if: github.event_name == 'push' || inputs.windows-llmster
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -223,8 +213,8 @@ jobs:
       - *evidence
 
   windows-vendors-wsl:
-    needs: *short
-    if: contains(fromJSON(needs.selection.outputs.selected), 'windows-vendors-wsl')
+    needs: *foundation
+    if: github.event_name == 'push' || inputs.windows-vendors-wsl
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
