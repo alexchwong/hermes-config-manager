@@ -227,7 +227,8 @@ def exercise(page, address, stored_name=None):
         print(f"PASS {label} bytes through installed service", flush=True)
 
     page.get_by_role("button", name="Cloud Library", exact=True).click()
-    expect(page.get_by_text("Cloud Library is read-only", exact=False)).to_be_visible()
+    # The listing can wait behind slow Docker checks on WSL2. A failure reports the text shown instead.
+    expect(page.locator(".hc-explorer-info")).to_contain_text("Cloud Library is read-only", timeout=30000)
     expect(upload).to_have_count(0)
     if stored_name:
         print("PASS installed File Browser: stored bytes in both stores survived maintenance")

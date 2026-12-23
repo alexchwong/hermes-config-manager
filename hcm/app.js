@@ -3472,8 +3472,11 @@
     renderFileBrowser();
     if (focusStore) explorer?.querySelector('[aria-pressed="true"][data-store]')?.focus();
     const state = fileStores.get(store);
+    // Ask for the files first. The service answers one check at a time and status takes longer.
+    const listing = !state.folders.has("") || state.folders.get("").error || state.folders.get("").folderArchives
+      ? loadFolder(store, "") : null;
     if (store === "library" || !detailCache[managedStatusRoute]) void refreshFileStatus();
-    if (!state.folders.has("") || state.folders.get("").error || state.folders.get("").folderArchives) await loadFolder(store, "");
+    await listing;
     if (path) {
       state.expanded.add(path);
       await loadFolder(store, path);

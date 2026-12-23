@@ -35,6 +35,7 @@ def exercise(browser, fixture, width):
     page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
     try:
         fixture.broker.preflight = delay_library
+        opened = len(requests)
         page.get_by_role("button", name="File Browser", exact=True).click()
         library = page.get_by_role("button", name="Cloud Library", exact=True)
         safe = page.get_by_role("button", name="Local Safe", exact=True)
@@ -43,6 +44,9 @@ def exercise(browser, fixture, width):
         expect(page.locator('input[name="hcmFile"]')).to_have_count(0)
         release.set()
         expect(page.get_by_text("Cloud Library is read-only", exact=False)).to_be_visible()
+        asked = [url.split("/api/files/")[1].split("?")[0] for url in requests[opened:] if "/api/files/" in url]
+        # The start page may still be sending its own status request.
+        assert "status" in asked[asked.index("list"):], asked
         expect(page.locator('[data-fs="move"], [data-fs="delete"], input[name="hcmFile"]')).to_have_count(0)
         access = page.locator(".hc-store-access")
         expect(access).to_contain_text("Read-only except retained folders")
