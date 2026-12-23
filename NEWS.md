@@ -1,5 +1,7 @@
 # Development
 
+- Refused changes keep retry options available. After a verified change, Rescan clears a failed refresh without another password check.
+
 - Recovery drops outdated instructions after changes and requests a fresh check when the outcome is uncertain.
 - Setup recognises compatible engines alongside saved docker.io configuration and identifies unfinished packages or an invalid socket.
 

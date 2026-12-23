@@ -109,6 +109,8 @@ def check_decisions():
                 nonlocal cached_inventory
                 req = route.request
                 endpoint = req.url.split("/api/")[1]
+                if endpoint == "managed/result" and outcome == "poll":
+                    return route.fulfill(status=409, json=dict(error="Poll failed."))
                 if endpoint == "overview":
                     return route.fulfill(json=dict(route.fetch().json(), **overview))
                 if endpoint == "inventory":
@@ -132,7 +134,17 @@ def check_decisions():
                 if req.method == "POST":
                     payload = req.post_data_json
                     calls.append((endpoint, payload.get("operation")))
+                    if endpoint == "managed/confirm-delete":
+                        return route.continue_()
                     if endpoint.endswith("/apply"):
+                        if endpoint == "managed/apply" and outcome == "refusal":
+                            return route.continue_()
+                        if endpoint == "managed/apply" and outcome == "lost":
+                            return route.abort()
+                        if endpoint == "managed/apply" and outcome == "poll":
+                            return route.fulfill(status=202, json=dict(status="pending"))
+                        if endpoint == "managed/apply" and outcome == "malformed":
+                            return route.fulfill(status=409, json=dict(error=["Invalid reply"]))
                         if endpoint == "managed/apply" and record and calls[-2][1] == "inspect-recovery":
                             return route.fulfill(
                                 json=dict(status="verified", recovery=record, message="Checked fixture.")
@@ -148,9 +160,9 @@ def check_decisions():
                                         "archives": [],
                                     }
                                     status["capabilities"] = ["uninstall-v1"]
-                                if outcome == "failed-refresh":
+                                if outcome in ("failed-refresh", "failed-status"):
                                     p.route(
-                                        "**/api/overview",
+                                        "**/api/overview" if outcome == "failed-refresh" else "**/api/files/status?*",
                                         lambda r: r.fulfill(status=409, json=dict(error="Synthetic refresh failure.")),
                                         times=1,
                                     )
@@ -548,26 +560,27 @@ def check_decisions():
                         click("Cancel")
                     assert (("managed/plan", "update") in calls[count:]) == bool(offered)
 
+            detail = p.locator(".hc-detail")
+
+            def recovery():
+                click("Checks")
+                click("Recovery")
+                select("Protected backup and recovery")
+
+            def versions_view():
+                click("Agents")
+                click("Manage")
+                click("Versions and updates")
+                return detail.get_by_role("button", name="Review service update", exact=True)
+
+            def confirm():
+                p.get_by_role("button", name="Continue in terminal", exact=True).or_(
+                    p.get_by_role("button", name="Confirm", exact=True)
+                ).first.click()
+
             def check_record_changes():
-                nonlocal record
-                detail = p.locator(".hc-detail")
+                nonlocal record, outcome
                 actions = ("Back up both environments", "Restore a private backup", "Review removal")
-
-                def recovery():
-                    click("Checks")
-                    click("Recovery")
-                    select("Protected backup and recovery")
-
-                def versions_view():
-                    click("Agents")
-                    click("Manage")
-                    click("Versions and updates")
-                    return detail.get_by_role("button", name="Review service update", exact=True)
-
-                def confirm():
-                    p.get_by_role("button", name="Continue in terminal", exact=True).or_(
-                        p.get_by_role("button", name="Confirm", exact=True)
-                    ).first.click()
 
                 def inspect():
                     click("Check recovery records")
@@ -606,6 +619,14 @@ def check_decisions():
                         review()
                         click("Cancel")
                         assert calls[count:] == [("managed/plan", operation)]
+                        # A refused continuation must retain the checked removal and its blocker.
+                        outcome = "refusal"
+                        click(action)
+                        review()
+                        server.plans.clear()
+                        confirm()
+                        expect(p.get_by_text("Review this plan before confirming.", exact=False).first).to_be_visible()
+                        outcome = None
                         expect(detail).to_contain_text("previous item")
                     count = len(calls)
                     click(action)
@@ -648,9 +669,93 @@ def check_decisions():
                         expect(detail).to_contain_text("current item" if state == "removing" else "Service update interrupted")
                         assert calls[count + 2:] == [("managed/plan", "inspect-recovery"), ("managed/apply", None)]
 
+            def check_apply_boundary():
+                nonlocal extra, outcome, record
+                extra = docker(api="1.47")
+                status.update(capabilities=["uninstall-v1"],
+                              uninstall=dict(reference="b" * 64, running=[], archives=[], snapshots=[]))
+                for case, message in [
+                    ("delete", "The deletion confirmation expired or was already used. Review the uninstall again."),
+                    ("install", "Review this plan before confirming."),
+                    ("update", "Review this plan before confirming."),
+                    ("failed-refresh", "Inventory refresh failed. Rescan before repeating the operation."),
+                    ("lost", "HCM is unreachable."),
+                    ("poll", "Poll failed."),
+                    ("malformed", "Invalid reply"),
+                ]:
+                    installed()
+                    outcome = "refusal" if case in ("delete", "install", "update") else case
+                    if case == "install":
+                        status.clear()
+                        status.update(environments=[])
+                        overview.update(managedDesktop=False, managedServiceInstalled=False,
+                                        managedInstallation="Missing", serviceVersion=None)
+                    goto()
+                    if case == "delete":
+                        click("Components")
+                        select("Managed Hermes")
+                        click("Uninstall")
+                        with patch("hcm.server.DELETE_CONFIRMATION_SECONDS", 0):
+                            click("Uninstall and delete data")
+                            expect(p.get_by_role("button", name="Delete permanently")).to_be_enabled()
+                        retry = "Uninstall"
+                    else:
+                        if case == "install":
+                            retry = "Review installation"
+                            click(retry)
+                        else:
+                            retry = "Review service update"
+                            versions_view().click()
+                        review()
+                        if outcome == "refusal":
+                            server.plans.clear()
+                    count = len(calls)
+                    if case == "delete":
+                        click("Delete permanently")
+                    else:
+                        confirm()
+                    expect(p.get_by_text(message, exact=False).first).to_be_visible()
+                    action = p.get_by_role("button", name=retry, exact=True)
+                    expect(action).to_have_count(int(outcome == "refusal"))
+                    if case == "failed-refresh":
+                        recovery()
+                        expect(detail).to_contain_text("Rescan")
+                        expect(detail.get_by_role("button", name="Back up both environments")).to_have_count(0)
+                        expect(detail.get_by_role("button", name="Check recovery records")).to_have_count(0)
+                    click("Rescan")
+                    expect(p.get_by_text("Local inventory refreshed.", exact=False).first).to_be_visible()
+                    expect(action).to_have_count(int(outcome == "refusal"))
+                    if case not in ("delete", "install"):
+                        if case == "failed-refresh":
+                            expect(versions_view()).to_have_count(0)
+                            expect(detail).to_contain_text("Service files are current.")
+                        recovery()
+                        expect(detail.get_by_role("button", name="Back up both environments")).to_have_count(
+                            int(case in ("update", "failed-refresh"))
+                        )
+                    assert calls[count:] == [("managed/apply", None)], (case, calls[count:])
+                    if case in ("lost", "poll", "malformed"):
+                        outcome = "refusal"
+                        click("Check recovery records")
+                        review()
+                        server.plans.clear()
+                        confirm()
+                        expect(p.get_by_text("Review this plan before confirming.", exact=False).first).to_be_visible()
+                        expect(versions_view()).to_have_count(0)
+                        recovery()
+                        outcome = None
+                        record = dict(state="installed", archives=[], snapshots=[])
+                        click("Check recovery records")
+                        confirm()
+                        expect(detail).to_contain_text("No interrupted uninstall or update was found.")
+                        expect(versions_view()).to_be_visible()
+                        assert calls[count + 1:] == [("managed/plan", "inspect-recovery"), ("managed/apply", None)] * 2
+                extra = {}
+                outcome = None
+
             def check_legacy_uninstall():
                 nonlocal outcome
-                for outcome in ("verified", "failed", "incapable", "failed-refresh"):
+                for outcome in ("verified", "failed", "incapable", "failed-refresh", "failed-status"):
                     count = len(calls)
                     installed()
                     status["capabilities"] = []
@@ -670,12 +775,17 @@ def check_decisions():
                             "failed": "Simulated update outcome",
                             "incapable": "could not verify removal",
                             "failed-refresh": "Inventory refresh failed",
+                            "failed-status": "Inventory refresh failed",
                         }[outcome]
                         expect(p.get_by_text(reason, exact=False).first).to_be_visible()
                         assert not p.get_by_role("button", name="Uninstall and back up data").count()
                     expected_calls = [("managed/plan", "update"), ("managed/apply", None)]
                     if outcome == "verified":
                         expected_calls.append(("managed/plan", "remove-managed"))
+                    if outcome in ("failed-refresh", "failed-status"):
+                        click("Rescan")
+                        expect(p.get_by_role("button", name="Uninstall", exact=True)).to_be_visible()
+                        expect(p.get_by_role("button", name="Uninstall and back up data")).to_have_count(0)
                     assert calls[count:] == expected_calls, calls[count:]
 
             try:
@@ -685,6 +795,7 @@ def check_decisions():
                 check_prompts()
                 check_updates()
                 check_record_changes()
+                check_apply_boundary()
                 check_legacy_uninstall()
                 assert not errors, errors
                 print("PASS review targets, setup, prompts, Desktop and service recovery")

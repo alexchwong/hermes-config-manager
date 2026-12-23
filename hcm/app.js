@@ -204,7 +204,13 @@
     if (response.status === 403)
       throw Error("Session disconnected. Open the private launch URL from the running HCM terminal.");
     const payload = await response.json();
-    if (!response.ok) throw Error(payload.error || "Request refused. Reopen the current launch URL and check Activity before retrying.");
+    if (!response.ok) {
+      const error = Error(payload?.error || "Request refused. Reopen the current launch URL and check Activity before retrying.");
+      if (path === "managed/apply" && response.status === 409 && typeof payload?.error === "string" &&
+          payload.error.trim() && Object.keys(payload).length === 1)
+        error.beforeLaunch = true;
+      throw error;
+    }
     return payload;
   }
 
@@ -322,9 +328,17 @@
       }
     }
   }
-  async function scan() {
+  async function refreshInventory() {
     await readInventory();
     await loadSection();
+    if (needsRescan()) {
+      const problem = detailCache[managedStatusRoute]?.error;
+      if (data.managedServiceInstalled && problem) throw Error(problem);
+      recoveryRecords = null;
+    }
+  }
+  async function scan() {
+    await refreshInventory();
     if (tab === 1 && !opened && setupStep === "model" && !installationPending(detailCache[managedStatusRoute] || {}))
       await showSetup("model", false);
     review = null;
@@ -682,6 +696,7 @@
 
   function serviceUpdateDecision(evidence = {}, overview = data) {
     if (overview.hcmRestartRequired) return "Relaunch HCM before reviewing changes.";
+    if (needsRescan()) return "Rescan to check the current installation before updating.";
     if (overview.managedInstallation === "Review required" || overview.managedRetained ||
         overview.managedUpdatePending || evidence.incident ||
         evidence.updateCleanup || evidence.updateVerification || evidence.environments?.some(row => row.paused) ||
@@ -756,7 +771,9 @@
   // Uninstall, reinstall and update recovery. Protected records come from the
   // running service, or from an owner-approved terminal check when it is absent.
   let recoveryRecords = null, archivePage = 0;
-  const needsRecoveryCheck = () => recoveryRecords?.state === "needs-check";
+  const needsRescan = () => recoveryRecords?.state === "needs-refresh";
+  const recoveryPending = () => needsRescan() || recoveryRecords?.state === "needs-check";
+  const recoveryAction = variant => needsRescan() ? variant("Rescan", scan, "scan") : checkRecords(variant);
   const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString() : "Date unknown";
   const megabytes = bytes => Number.isFinite(bytes) ? (bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB" : "Size unknown";
 
@@ -1088,6 +1105,7 @@
     const changesLifecycle = route === "managed" &&
       [undefined, "install", "reinstall", "resume-removal", "remove-managed", "update", "recover-update",
         "repair-service", "recover-transaction", "uninstall-update", "recheck"].includes(plan.operation);
+    const previousRecords = recoveryRecords;
     const command = plan.windowsCommand;
     const backup = plan.operation === "restore" &&
       detailCache[managedStatusRoute]?.backups?.find(entry => entry.backup === plan.backup);
@@ -1111,8 +1129,11 @@
       if (response.status === "verified" && response.recovery) {
         recoveryRecords = response.recovery;
         archivePage = 0;
+      } else if (changesLifecycle && response.status === "verified") {
+        recoveryRecords = { state: "needs-refresh" };
       }
     } catch (e) {
+      if (changesLifecycle && e.beforeLaunch) recoveryRecords = previousRecords;
       result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
       render();
       return;
@@ -1147,9 +1168,7 @@
     }
     panel.show({message: "Refreshing local inventory…"});
     try {
-      await readInventory();
-      await loadSection();
-      if (changesLifecycle && response.status === "verified" && !response.recovery) recoveryRecords = null;
+      await refreshInventory();
       if (setup && !installationPending(detailCache[managedStatusRoute] || {})) await showSetup("model", false);
       if (providerPlan(plan) && response.status === "verified") {
         const observed = detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud");
@@ -1443,7 +1462,7 @@
         actions(primary("Versions and updates", go(1, 2, "cloud"), "sliders"),
           hcmUpdateButton(),
           btn("Checks", go(3), "shield"),
-          needsRecoveryCheck() ? checkRecords(btn) :
+          recoveryPending() ? recoveryAction(btn) :
           data.managedServiceInstalled && !data.managedRetained ? btn("Uninstall", reviewUninstall, "remove", "hc-btn hc-danger") :
             data.managedRetained ? btn("Backup and recovery", go(3, 1, "protected-recovery"), "shield") : "");
     }
@@ -2096,7 +2115,7 @@
         btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
   }
   function setupInstallation(evidence) {
-      if (needsRecoveryCheck()) return recoveryCheckPrompt();
+      if (recoveryPending()) return recoveryCheckPrompt();
       const wslDisplayMissing = data.wsl && data.desktopDisplay === "unavailable";
       const verified = !!evidence.reference && !!evidence.environments?.length;
       const docker = data.parts.docker;
@@ -3074,11 +3093,13 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
   function recoveryCheckPrompt() {
+    if (needsRescan()) return heading("Rescan required", "The change was verified. Refresh the installation details before continuing.") +
+      actions(recoveryAction(primary));
     return heading("Check protected recovery records", "Check what changed before continuing. Ubuntu asks for your password.") +
       actions(checkRecords());
   }
   function protectedRecovery(evidence) {
-    if (needsRecoveryCheck()) return recoveryCheckPrompt();
+    if (recoveryPending()) return recoveryCheckPrompt();
     const reviewInterrupted = reviewBtn("Review interrupted maintenance", "managed",
       { operation: "recover-transaction" }, "shield");
     const restoreInterrupted = result?.operation === "restore" && result.status === "interrupted";
@@ -3186,7 +3207,7 @@
         right += heading("Protection stopped Hermes", "Both environments require review.") +
           info(["Launch", "Blocked"], ["Affected stores", "Local Safe, Cloud Library and the published copy"]) +
           msg("Review possible exposure and revoke affected credentials before restoring protection.", "note") +
-          actions(needsRecoveryCheck() ? checkRecords() : reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield"));
+          actions(recoveryPending() ? recoveryAction(primary) : reviewBtn("Review incident", "managed", { operation: "recheck", reference: evidence.incident }, "shield"));
       } else if (paused) {
         right += msg("A writer is paused. Review recovery before changing files in the affected store.", "note") +
           actions(reviewBtn("Review paused writer", "managed", { operation: "recover-writer",

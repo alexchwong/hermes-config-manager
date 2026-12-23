@@ -274,6 +274,32 @@ class LocalSessionTest(unittest.TestCase):
             groups.assert_not_called()
             popup.assert_not_called()
 
+    def test_managed_apply_conflict_only_before_launch(self):
+        from hcm.server import Handler
+
+        reply = Handler.reply
+
+        def lose_ack(handler, status, value):
+            if status == 202:
+                raise OSError("Lost launch acknowledgement")
+            reply(handler, status, value)
+
+        with (patch("hcm.server.sudo_terminal", return_value="/usr/bin/xterm"),
+              patch("hcm.server.subprocess.Popen") as launch,
+              patch.object(Handler, "reply", lose_ack),
+              patch.object(self.server, "handle_error")):
+            status, plan = self.request("/api/managed/plan", "POST",
+                                        dict(operation="update", reference="a" * 64), **self.auth())
+            self.assertEqual(status, 200)
+            self.assertEqual(self.request("/api/managed/apply", "POST", dict(code="expired"), **self.auth()),
+                             (409, {"error": "Review this plan before confirming."}))
+            launch.assert_not_called()
+            with self.assertRaises(http.client.RemoteDisconnected):
+                self.request("/api/managed/apply", "POST", dict(code=plan["code"]), **self.auth())
+            launch.assert_called_once()
+            self.assertIs(self.server.popup[0], launch.return_value)
+            self.assertNotIn("managed", self.server.plans)
+
     def test_deletion_needs_a_fresh_single_use_confirmation_for_the_same_plan(self):
         def post(route, **body):
             return self.request("/api/managed/" + route, "POST", body, **self.auth())

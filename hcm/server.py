@@ -367,6 +367,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.lock.acquire(timeout=0.2):
             self.reply(409, {"error": "Another change is in progress. Wait for the current operation to finish before starting another."})
             return
+        managed_started = False
         try:
             if self.server.popup and self.server.popup[0].poll() is None:
                 self.reply(409, {"error": "A privileged terminal is running. Complete or cancel the operation in the open terminal first."})
@@ -921,11 +922,15 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     raise ValueError("Could not launch xterm. Test xterm from your Ubuntu desktop terminal. "
                                      "On WSL2 check WSLg, then review a new plan.") from None
+                managed_started = kind == "managed"
                 self.server.popup = (process, record)
                 self.reply(202, {"status": "pending"})
             else:
                 self.reply(404, {"error": "Unknown route. Reload the page from the current HCM launch URL."})
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+            # A managed apply 409 guarantees no launch. Never convert a lost acknowledgement to refusal.
+            if managed_started:
+                raise
             message = operation_error(error)
             self.reply(409, {"error": message})
         finally:
