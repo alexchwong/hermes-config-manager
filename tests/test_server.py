@@ -582,18 +582,32 @@ class LocalSessionTest(unittest.TestCase):
                 path = f"/api/{action}/{operation}"
                 body = {"code": "a" * 64} if operation == "apply" else {}
                 self.assertEqual(self.request(path, "POST", body, **self.auth())[0], 410)
-        for kind in ("engine", "gateway-install", "gateway-start", "desktop"):
+        for kind in ("engine", "desktop"):
             self.assertEqual(self.request("/api/service/plan", "POST", {"kind": kind}, **self.auth())[0], 409)
         self.assertEqual(self.request("/api/service/apply", "POST", {"code": "a" * 64}, **self.auth())[0], 409)
         self.assertFalse((self.home / ".hermes").exists())
         self.assertFalse((self.home / ".local/bin/hermes").exists())
 
-    def test_retired_gateway_migration_and_repair_leave_independent_gateway_alone(self):
+    def test_retired_gateway_actions_leave_independent_gateway_alone(self):
+        unit = self.home / ".config/systemd/user/hermes-gateway.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text("existing independent gateway")
+        self.server.plans["unrelated"] = ("prior", {})
+        service = self.enterContext(patch("hcm.server.services.preview"))
+        maintenance = self.enterContext(patch("hcm.server.maintenance.preview"))
         for path, payload, result in [
             ("legacy-gateway-migrate", {"remove": False}, 410),
+            ("service", {"kind": "gateway-install"}, 409),
+            ("service", {"kind": "gateway-start"}, 409),
+            ("service", {"kind": "gateway-restart"}, 409),
             ("service", {"kind": "gateway-repair"}, 409),
             ("maintenance", {"action": "gateway-repair"}, 409),
         ]:
-            status, _ = self.request("/api/" + path + "/plan", "POST", payload, **self.auth())
-            self.assertEqual(status, result)
-            self.assertNotIn(path, self.server.plans)
+            with self.subTest(path=path, payload=payload):
+                status, _ = self.request("/api/" + path + "/plan", "POST", payload, **self.auth())
+                self.assertEqual(status, result)
+                self.assertEqual(self.server.plans, {"unrelated": ("prior", {})})
+                self.assertEqual(unit.read_text(), "existing independent gateway")
+                self.assertFalse((self.home / ".hermes").exists())
+        service.assert_not_called()
+        maintenance.assert_not_called()

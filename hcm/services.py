@@ -3,7 +3,6 @@ from pathlib import Path
 import grp
 import hashlib
 import ipaddress
-import pwd
 import re
 import os
 import shutil
@@ -18,7 +17,6 @@ from hcm.vendor import run_bounded, tool_path
 HOST_TOOLS = "/usr/bin:/usr/sbin:/bin:/sbin"
 GATEWAY_UNIT = "hermes-gateway.service"
 USER_SYSTEMCTL = ["/usr/bin/systemctl", "--user"]
-START_DEFAULT_GATEWAY = USER_SYSTEMCTL + ["start", GATEWAY_UNIT]
 ENGINE = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 
 
@@ -46,15 +44,12 @@ def gateway_home(home, profile="default"):
     return root / "profiles" / profile
 
 
-def gateway_config(home, allow_profiles=False, profile="default", *, starting=False):
+def gateway_config(home, allow_profiles=False, profile="default"):
     root = gateway_home(home, profile)
     profiles = root / "profiles"
     if root.resolve() != root or profiles.resolve() != profiles:
         raise ValueError("The gateway configuration tree uses a symlink. Back up the settings and check the original configuration for links or oversized files before continuing.")
     if profile == "default" and not allow_profiles and profiles.exists() and any(profiles.iterdir()):
-        if starting:
-            raise ValueError("Named profiles exist. HCM cannot verify that the Hermes launcher will start the default "
-                             "user unit hermes-gateway.service. The unit was left unchanged. Review the intended profile assignment in Hermes before starting a gateway.")
         raise ValueError("Existing named profiles need a qualified gateway migration plan. Review the intended profile and its gateway assignment in Hermes before migrating.")
     result = {}
     for name in ("config.yaml", ".env"):
@@ -75,18 +70,12 @@ def gateway_config(home, allow_profiles=False, profile="default", *, starting=Fa
 
 def inspect_system_gateway(raw, home, launcher):
     """Recognize the vendor system unit and the older owner-launcher layout."""
-    return inspect_gateway_unit(raw, home, launcher)[0]
-
-
-def inspect_gateway_unit(raw, home, launcher, *, user=False):
     from hcm.hermes_assets import checkout_for
 
     expected_commands = {launcher}
     try:
         checkout = checkout_for(Path(launcher), home)
     except (OSError, ValueError):
-        if user:
-            raise ValueError("Cannot verify the Hermes executable for hermes-gateway.service. Back up the original unit and review its executable, profile and overrides with your administrator before migration.") from None
         checkout = home / ".hermes/hermes-agent"
     runtime = checkout / ".hermes/bin/hermes"
     if runtime.resolve() == runtime and runtime.is_file() and runtime.owner() == home.owner():
@@ -107,12 +96,10 @@ def inspect_gateway_unit(raw, home, launcher, *, user=False):
     unit, service, install = (sections[name] for name in ("Unit", "Service", "Install"))
     user_unit = f"user@{home.stat().st_uid}.service"
     identity = home.owner()
-    targets = {"network.target", "network-online.target"}
-    if not user:
-        targets.add(user_unit)
+    targets = {"network.target", "network-online.target", user_unit}
     if (set(unit) - {"Description", "After", "Wants", "StartLimitIntervalSec"}
-            or set(install) != {"WantedBy"} or install["WantedBy"] != ["default.target" if user else "multi-user.target"]
-            or service.get("User") != (None if user else [identity])
+            or set(install) != {"WantedBy"} or install["WantedBy"] != ["multi-user.target"]
+            or service.get("User") != [identity]
             or any(word not in targets
                    for name in ("After", "Wants") for line in unit.get(name, []) for word in line.split())):
         raise ValueError("The gateway does not use a supported owner-scoped unit. Back up the original unit and review its executable, profile and overrides with your administrator before migration.")
@@ -123,7 +110,7 @@ def inspect_gateway_unit(raw, home, launcher, *, user=False):
     start = shlex.split(service.get("ExecStart", [""])[0])
     prefix, arguments = start[:1], start[1:]
     profile = "default"
-    if not user and arguments[:1] in (["-p"], ["--profile"]) and len(arguments) >= 2:
+    if arguments[:1] in (["-p"], ["--profile"]) and len(arguments) >= 2:
         profile = arguments[1]
         arguments = arguments[2:]
     if not prefix or prefix[0] not in expected_commands or arguments != ["gateway", "run"]:
@@ -139,8 +126,6 @@ def inspect_gateway_unit(raw, home, launcher, *, user=False):
     numeric = {"WatchdogSec", "RestartSec", "TimeoutStopSec", "RestartForceExitStatus",
                "SuccessExitStatus", "RestartPreventExitStatus", "RestartMaxDelaySec", "RestartSteps"}
     allowed = {"User", "Environment", "ExecStart", "ExecStop", "ExecStopPost"} | simple.keys() | numeric
-    if user:
-        allowed.remove("Group")
     if set(service) - allowed or any(len(values) != 1 for key, values in service.items() if key != "Environment"):
         raise ValueError("The legacy gateway has unexpected service overrides. Back up the original unit and review its executable, profile and overrides with your administrator before migration.")
     for key, options in simple.items():
@@ -162,8 +147,6 @@ def inspect_gateway_unit(raw, home, launcher, *, user=False):
         if key == "PATH" and any(not path.startswith("/") or "$" in path or "%" in path for path in value.split(":")):
             raise ValueError("The legacy gateway PATH must contain absolute directories. Back up the original unit and review its executable, profile and overrides with your administrator before migration.")
         seen[key] = value
-    if user and not {"HERMES_HOME", "HERMES_SUPERVISED_CHILD"} <= seen.keys():
-        raise ValueError("The default HERMES_HOME and supervised-child setting must both be explicit. Back up the original unit and review its executable, profile and overrides with your administrator before migration.")
     for key, module in (("ExecStop", "gateway.systemd_stop_mark"), ("ExecStopPost", "gateway.cgroup_cleanup")):
         if key not in service:
             continue
@@ -171,72 +154,7 @@ def inspect_gateway_unit(raw, home, launcher, *, user=False):
         hook = shlex.split(value[1:]) if value.startswith("-") else []
         if not hook or hook[0] != start[0] or hook[1:] != ["--run-module", module]:
             raise ValueError("The legacy gateway has a custom stop hook. Back up the original unit and review its executable, profile and overrides with your administrator before migration.")
-
-
-    return profile, start, seen
-
-
-def gateway_file_evidence(path, uid):
-    if path.resolve(strict=True) != path:
-        raise ValueError("Gateway verification does not accept symlinked paths. Have the administrator check the original unit and launcher ownership before proceeding.")
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o002
-                or info.st_size > 262144):
-            raise ValueError("The gateway unit or executable is not an owner-controlled regular file. Have the administrator check the original unit and launcher ownership before proceeding.")
-        if info.st_mode & 0o020:
-            group = grp.getgrgid(info.st_gid)
-            if (any(pwd.getpwnam(name).pw_uid != uid for name in group.gr_mem)
-                    or any(account.pw_gid == info.st_gid and account.pw_uid != uid for account in pwd.getpwall())):
-                raise ValueError("Another account can write the gateway unit or executable. Have the administrator check the original unit and launcher ownership before proceeding.")
-        raw = stream.read(262145)
-        if len(raw) != info.st_size or os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
-            raise ValueError("The gateway unit or executable changed during inspection. Have the administrator check the original unit and launcher ownership before proceeding.")
-    return raw, [str(path), info.st_dev, info.st_ino, hashlib.sha256(raw).hexdigest()]
-
-
-def verified_default_gateway(home, unit, launcher, manager_env):
-    """Qualify and fingerprint only the existing default user unit, without launching Hermes."""
-    properties = ("Id,Names,DropInPaths,NeedDaemonReload,ExecStartEx,ExecCondition,ExecStartPre,ExecStartPost,"
-                  "Environment,EnvironmentFiles,PassEnvironment,UnsetEnvironment")
-    raw = read_state(USER_SYSTEMCTL + ["show", "--all", "--property=" + properties, GATEWAY_UNIT])
-    found = dict(line.split("=", 1) for line in (raw or "").splitlines() if "=" in line)
-    if (any(found.get(key) != expected for key, expected in {
-            "Id": GATEWAY_UNIT, "Names": GATEWAY_UNIT, "DropInPaths": "", "NeedDaemonReload": "no",
-            "PassEnvironment": "", "UnsetEnvironment": ""}.items()) or any(
-            found.get(key) for key in ("EnvironmentFiles", "ExecCondition", "ExecStartPre", "ExecStartPost"))):
-        raise ValueError("Cannot verify hermes-gateway.service: overrides, aliases or a pending reload. Inspect the gateway with systemctl cat hermes-gateway.service and check for competing user units.")
-    uid = home.stat().st_uid
-    try:
-        contents, identity = gateway_file_evidence(unit, uid)
-        _, argv, env = inspect_gateway_unit(contents, home, launcher, user=True)
-        executable = Path(argv[0]).resolve(strict=True)
-        _, runtime = gateway_file_evidence(executable, uid)
-        # A supported forwarding launcher must be bound as well as its target.
-        _, entry = gateway_file_evidence(Path(launcher).resolve(strict=True), uid)
-    except (OSError, KeyError, ValueError) as error:
-        reason = str(error) if type(error) is ValueError else "unit or executable evidence is unavailable"
-        raise ValueError(f"Cannot verify hermes-gateway.service: {reason}") from None
-
-    command = f"{{ path={argv[0]} ; argv[]={' '.join(argv)} ; flags= ; "
-    if (not found.get("ExecStartEx", "").startswith(command)
-            or found["ExecStartEx"].count("{") != 1 or not found["ExecStartEx"].endswith(" }")
-            or sorted(shlex.split(found.get("Environment", ""))) != sorted(f"{key}={value}" for key, value in env.items())
-            or any((key := line.partition("=")[0]).startswith("HERMES_") and key not in env
-                   for line in manager_env.splitlines())):
-        raise ValueError("Cannot verify hermes-gateway.service: effective startup command or environment differs. Inspect the gateway with systemctl cat hermes-gateway.service and check for competing user units.")
-
-    for manager in (USER_SYSTEMCTL, ["/usr/bin/systemctl"]):
-        for operation in ("list-unit-files", "list-units"):
-            listing = read_state(manager + [operation, "--all", "--type=service", "--plain", "--no-legend", "--no-pager"])
-            if listing is None:
-                raise ValueError("Cannot verify hermes-gateway.service: gateway unit listing unavailable. Inspect the gateway with systemctl cat hermes-gateway.service and check for competing user units.")
-            names = {line.split()[0] for line in listing.splitlines() if line.strip()}
-            if manager == USER_SYSTEMCTL:
-                names.discard(GATEWAY_UNIT)
-            if any(name.startswith("hermes") and name.endswith(".service") for name in names):
-                raise ValueError("Cannot verify hermes-gateway.service: competing gateway state is ambiguous. Inspect the gateway with systemctl cat hermes-gateway.service and check for competing user units.")
-    return [identity, runtime, entry]
+    return profile
 
 
 def replacement_gateway_unit(home, launcher, profile):
@@ -317,47 +235,6 @@ def preview(home, kind):
             raise ValueError("Open Hermes Config Manager from a graphical Ubuntu session to launch Desktop.")
         return {"kind": kind, "actions": [[launcher, "desktop"]],
                 "effect": "Build and launch Hermes Desktop in your graphical session. On systems that restrict user namespaces, Hermes may launch Electron without its Chromium sandbox."}
-    if kind in {"gateway-install", "gateway-start", "gateway-repair"}:
-        launcher = trusted_hermes(home)
-        linger = read_state(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", home.owner()])
-        if linger != "yes":
-            raise ValueError("Verify systemd and enable user linger before installing the user gateway.")
-        manager_env = read_state(USER_SYSTEMCTL + ["show-environment"])
-        if manager_env is None:
-            raise ValueError("The user systemd manager is unreachable. Check systemctl --user status from your normal Ubuntu login.")
-        unit = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
-        if kind == "gateway-start":
-            installed = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "FragmentPath", "--value", GATEWAY_UNIT])
-            expected = home / ".config/systemd/user" / GATEWAY_UNIT
-            if unit != "loaded" or installed != str(expected) or expected.is_symlink():
-                raise ValueError("Install the standard user gateway unit before starting it.")
-            active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])
-            if active not in {"inactive", "failed"}:
-                raise ValueError("The gateway is already running or in an uncertain state. Review existing gateway units and automatic startup before choosing setup or migration.")
-            if read_state(USER_SYSTEMCTL + ["show", "-p", "UnitFileState", "--value", GATEWAY_UNIT]) != "disabled":
-                raise ValueError("Expected a disabled gateway unit before first startup. Review existing gateway units and automatic startup before choosing setup or migration.")
-            profiles = home / ".hermes/profiles"
-            direct = profiles.resolve() == profiles and profiles.is_dir() and any(profiles.iterdir())
-            evidence = verified_default_gateway(home, expected, launcher, manager_env) if direct else None
-            settings = gateway_config(home, allow_profiles=direct, starting=True)
-            return {"kind": kind, "settings": settings,
-                    **({"verifiedUnit": evidence} if direct else {}),
-                    "actions": [START_DEFAULT_GATEWAY if direct else [launcher, "gateway", "start"],
-                                USER_SYSTEMCTL + ["is-active", GATEWAY_UNIT],
-                                USER_SYSTEMCTL + ["enable", GATEWAY_UNIT]],
-                    "recovery": USER_SYSTEMCTL + ["disable", "--now", GATEWAY_UNIT],
-                    "effect": "Start the installed user gateway and verify its listeners before enabling it on sign-in. Stop and disable it if verification or enablement fails."}
-        settings = gateway_config(home, allow_profiles=kind == "gateway-repair")
-        if unit != "not-found":
-            raise ValueError("An installed or unknown gateway needs discovery before replacement. Review existing gateway units and automatic startup before choosing setup or migration.")
-        locations = [home / ".config/systemd/user", Path("/etc/systemd/system"),
-                     Path("/usr/lib/systemd/user"), Path("/etc/systemd/user")]
-        pattern = GATEWAY_UNIT if kind == "gateway-repair" else "*hermes*"
-        if any(any(root.glob(pattern)) for root in locations if root.is_dir()):
-            raise ValueError("Existing Hermes systemd assets require a separate replacement plan. Review existing gateway units and automatic startup before choosing setup or migration.")
-        return {"kind": kind, "settings": settings,
-                "actions": [[launcher, "gateway", "install", "--no-start-now", "--no-start-on-login"]],
-                "effect": "Install the default gateway unit in a disabled state. Hermes may initialise its configuration; private backups are saved before it runs."}
     raise ValueError("Unknown user-scope operation. Refresh HCM and select an available service action.")
 
 
@@ -460,7 +337,6 @@ def launch_desktop(argv, home, env, record):
 
 def run(home, plan, record):
     result = {"status": "failed", "message": "Operation interrupted or failed. Review completed steps and service status before retrying.", "completed": []}
-    started = False
     try:
         kind = plan["kind"]
         if preview(home, kind) != plan:
@@ -470,52 +346,23 @@ def run(home, plan, record):
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"):
             if os.environ.get(name):
                 env[name] = os.environ[name]
-        if kind in {"gateway-install", "gateway-start", "gateway-repair"}:
-            save_gateway_backup(home, record, plan["settings"])
         for arguments in plan["actions"]:
             argv = ["/usr/bin/setpriv", "--no-new-privs", *arguments]
             if kind == "desktop":
                 result.update(launch_desktop(argv, home, env, record))
                 return
-            if kind == "gateway-start" and arguments == plan["actions"][0]:
-                if arguments == START_DEFAULT_GATEWAY:
-                    if preview(home, kind) != plan:
-                        raise ValueError("The gateway unit or configuration changed after startup preview. Refresh service status and review a new preview.")
-                elif gateway_config(home, starting=True) != plan["settings"]:
-                    raise ValueError("Gateway configuration changed after startup preview. Refresh service status and review a new preview.")
-                started = True
-            if kind == "gateway-start" and arguments == USER_SYSTEMCTL + ["enable", GATEWAY_UNIT]:
-                verify_gateway_listener()
             status, _ = run_bounded(argv, home=home, env=env, timeout=480)
             if status:
                 raise ValueError(f"{Path(arguments[0]).name} exited with status {status}. Check detected state before retrying.")
             result["completed"].append(arguments)
             write_record(record, {**result, "status": "pending"})
-        if kind == "gateway-start":
-            if read_state(USER_SYSTEMCTL + ["is-enabled", GATEWAY_UNIT]) != "enabled":
-                raise ValueError("Gateway startup succeeded but enablement could not be verified. Run systemctl --user is-enabled hermes-gateway.service and review automatic startup.")
-        elif kind == "gateway-stop":
+        if kind == "gateway-stop":
             if read_state(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", GATEWAY_UNIT]) != "inactive":
                 raise ValueError("The gateway did not verify as stopped. Check systemctl --user status hermes-gateway.service before repeating changes.")
-        elif kind in {"gateway-install", "gateway-repair"}:
-            loaded = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "LoadState", "--value", GATEWAY_UNIT])
-            active = read_state(["/usr/bin/systemctl", "--user", "show", "-p", "ActiveState", "--value", GATEWAY_UNIT])
-            enabled = read_state(USER_SYSTEMCTL + ["show", "-p", "UnitFileState", "--value", GATEWAY_UNIT])
-            if (loaded, active, enabled) != ("loaded", "inactive", "disabled"):
-                raise ValueError("Could not verify the gateway unit as installed, inactive and disabled. Check systemctl --user status hermes-gateway.service before repeating changes.")
-            result.update(status="verified", message="Gateway unit installed. Preview gateway start to verify the current configuration.")
-            return
         result.update(status="verified", message="The selected operation and its checks completed.")
     except ValueError as error:
         result["message"] = str(error)
     except (OSError, subprocess.SubprocessError):
         pass
     finally:
-        if started and result["status"] == "failed":
-            try:
-                status, _ = run_bounded(plan["recovery"], home=home, env=env, timeout=30)
-                if status:
-                    result["message"] += " Gateway stop did not verify. Check systemctl --user status hermes-gateway.service before repeating changes."
-            except (OSError, subprocess.SubprocessError):
-                result["message"] += " Gateway stop did not complete. Check systemctl --user status hermes-gateway.service before repeating changes."
         write_record(record, result)

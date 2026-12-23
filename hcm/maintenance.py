@@ -10,7 +10,7 @@ import stat
 import subprocess
 import tempfile
 
-from hcm import agent_tooling, confinement, hermes_assets, models, privacy, services
+from hcm import agent_tooling, confinement, hermes_assets, models, privacy
 from hcm.agents import check_docker_probe, vendor_environment
 from hcm.discovery import docker_packages, gateway_names, query
 from hcm.privilege import write_record
@@ -197,15 +197,11 @@ def preview(home, state, request):
         return {"action": action, "version": version,
                 "argv": ["/usr/bin/setpriv", "--no-new-privs", launcher, "update", "--yes", "--no-gateway-restart"],
                 "effect": f"Run the vendor updater as the current user on Hermes {version}. Keep gateways stopped until confinement is checked again."}
-    if action in {"gateway-remove", "gateway-repair"}:
-        unit = services.GATEWAY_UNIT if action == "gateway-repair" else request.get("unit")
+    if action == "gateway-remove":
+        unit = request.get("unit")
         if not isinstance(unit, str) or not re.fullmatch(r"hermes-gateway(?:-[a-z0-9-]{1,32})?\.service", unit):
             raise ValueError("Select a discovered user gateway service to remove.")
         target = home / ".config/systemd/user" / unit
-        options = {"action": action, "files": [str(target)], "unit": unit}
-        if action == "gateway-repair":
-            repair = services.preview(home, "gateway-repair")
-            return {**options, "repair": repair, "argv": repair["actions"], "effect": repair["effect"]}
         if (target.resolve() != target or not target.is_file()
                 or query(USER_SYSTEMCTL + ["show", "-p", "FragmentPath", "--value", unit]) != str(target)
                 or query(USER_SYSTEMCTL + ["show", "-p", "DropInPaths", "--value", unit]) != ""):
@@ -218,7 +214,7 @@ def preview(home, state, request):
             raise ValueError("Stop the selected user gateway before removing its unit.")
         if query(USER_SYSTEMCTL + ["is-enabled", unit]) != "disabled":
             raise ValueError("Disable the selected user gateway before removing its unit.")
-        return {**options, "before": hashlib.sha256(raw.encode()).hexdigest(),
+        return {"action": action, "files": [str(target)], "unit": unit, "before": hashlib.sha256(raw.encode()).hexdigest(),
                 "argv": [USER_SYSTEMCTL + ["daemon-reload"]],
                 "effect": "Back up and remove the stopped user gateway unit. Preserve Hermes configuration and linger."}
     if action == "remove-model-units":
@@ -335,9 +331,6 @@ def run(home, state, plan, record):
             completed.append(hermes_assets.run(home, state, plan, record))
         elif action == "hermes-update":
             completed.append(update_hermes(home, state, plan))
-        elif action == "gateway-repair":
-            services.run(home, plan["repair"], record)
-            return
         elif action == "gateway-remove":
             target = Path(plan["files"][0])
             saved = confinement.private_text(target, 65536).encode()
@@ -382,5 +375,4 @@ def run(home, state, plan, record):
         if completed:
             result["message"] += " Completed: " + ", ".join(completed)
     finally:
-        if plan["action"] != "gateway-repair" or not record.exists() or json.loads(record.read_text()).get("status") == "pending":
-            write_record(record, result)
+        write_record(record, result)
