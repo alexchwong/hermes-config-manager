@@ -52,7 +52,7 @@ def menu_entry(launcher, role=None):
         return (f"[Desktop Entry]\nType=Application\nName={role.title()} Hermes\n"
                 f'Exec="{quoted}" --desktop {role}\nIcon={icon}\nStartupWMClass={application_id(role)}\n'
                 "Terminal=false\nCategories=Utility;\nX-HCM-Launcher=1\n")
-    return ("[Desktop Entry]\nType=Application\nName=Hermes Config Manager\nComment=Manage local and cloud Hermes\n"
+    return ("[Desktop Entry]\nType=Application\nName=Hermes Container Manager\nComment=Manage local and cloud Hermes\n"
             f'Exec="{quoted}"\nTerminal=true\nCategories=Utility;\nX-HCM-Launcher=1\n')
 
 

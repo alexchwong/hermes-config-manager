@@ -1,5 +1,6 @@
 # Development
 
+- Hermes Config Manager is now Hermes Container Manager. Commands, paths and data are unchanged.
 - File Browser shows files sooner while slower status checks finish.
 - New Cloud containers look up website names through Quad9. Use Replace containers to apply this to an existing installation.
 - Managed Hermes keeps HCM release checks available when the protected service cannot be reached.

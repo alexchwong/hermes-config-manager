@@ -28,7 +28,7 @@ class ApplicationUpdateTest(unittest.TestCase):
                     archive.writestr(item, "0.1.1" if path == "VERSION" else "fixture")
             data = contents.getvalue()
             release = {"version": "0.1.1", "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                       "url": "https://github.com/alexchwong/hermes-config-manager/releases/download/v0.1.1/hermes-config-manager.zip"}
+                       "url": "https://github.com/alexchwong/hermes-container-manager/releases/download/v0.1.1/hermes-config-manager.zip"}
             plan = {"release": release, "identity": application_update.identity(installed)}
             with patch.object(application_update, "target", return_value=installed), \
                     patch.object(application_update, "release", return_value=release), \

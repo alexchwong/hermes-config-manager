@@ -703,7 +703,7 @@ def installer_plan(home, state, platform, action, source, target=None, script=No
                 "effect": "Run the Windows helper as your Windows user. It downloads and runs LM Studio’s official PowerShell installer."}
     dependency = query(["/usr/bin/dpkg-query", "--show", "--showformat=${db:Status-Status}", "libatomic1"])
     if dependency != "installed":
-        raise ValueError("Install the libatomic1 prerequisite through Hermes Config Manager first.")
+        raise ValueError("Install the libatomic1 prerequisite through Hermes Container Manager first.")
     plan = {"action": action, "entry": {"source": source}, "url": INSTALLER_URL,
             "argv": [INSTALLER_COMMAND],
             "effect": "Download and run the official LM Studio installer as your Linux user. This follows the current vendor installer URL."}

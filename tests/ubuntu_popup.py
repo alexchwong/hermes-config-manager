@@ -48,7 +48,7 @@ def main():
             assert plan["actions"] == [["/usr/bin/apt-get", "install", "-y", "--no-remove", "docker.io"]]
             api("/api/docker/apply", {"code": plan["code"]})
             def terminal_window():
-                result = invoke(["xdotool", "search", "--name", "^Hermes Config Manager$"], check=False)
+                result = invoke(["xdotool", "search", "--name", "^Hermes Container Manager$"], check=False)
                 if result.returncode == 0:
                     return result.stdout.strip()
                 status = api("/api/docker/result")

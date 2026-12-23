@@ -19,7 +19,7 @@ from hcm.publication import descriptor, exchange
 from hcm.store_files import DIRECTORY
 
 
-PROJECT = "alexchwong/hermes-config-manager"
+PROJECT = "alexchwong/hermes-container-manager"
 PACKAGE = "hermes-config-manager.zip"
 MAX_PACKAGE = 16 * 1024**2
 REQUIRED = {"VERSION", "hermes-config-manager", "hcm/server.py", "hcm/app.js", "hcm/index.html", "hcm/style.css"}

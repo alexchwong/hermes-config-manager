@@ -929,7 +929,7 @@ class Handler(BaseHTTPRequestHandler):
                 record = state / f"privilege-{code}.json"
                 write_record(record, {"status": "pending", "plan": plan})
                 try:
-                    process = subprocess.Popen([terminal, "-T", "Hermes Config Manager",
+                    process = subprocess.Popen([terminal, "-T", "Hermes Container Manager",
                                                 "-e", sys.executable, "-m", "hcm.privilege", str(state), code])
                 except OSError:
                     raise ValueError("Could not launch xterm. Test xterm from your Ubuntu desktop terminal. "
@@ -1052,7 +1052,7 @@ def live_session(state):
             pass
         # The other process may still be starting.
         time.sleep(0.1)
-    raise ValueError("Hermes Config Manager is already running but its session did not answer. "
+    raise ValueError("Hermes Container Manager is already running but its session did not answer. "
                      "Close its terminal window, then open it again from the menu.")
 
 

@@ -78,4 +78,4 @@ jobs:
             test "$?" -eq 2
           fi
           gh release create "$tag" hermes-config-manager.zip "$target/hermes-config-manager-windows.ps1" candidate/SHA256SUMS \
-            --target "$MERGED_SHA" --title "Hermes Config Manager $version" --generate-notes
+            --target "$MERGED_SHA" --title "Hermes Container Manager $version" --generate-notes

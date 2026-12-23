@@ -41,7 +41,7 @@ def main():
             request(ROUTE + "/apply", {"code": plan["code"]}, expected=202)
 
             def terminal():
-                result = invoke(["xdotool", "search", "--name", "^Hermes Config Manager$"], check=False)
+                result = invoke(["xdotool", "search", "--name", "^Hermes Container Manager$"], check=False)
                 return result.stdout.strip() if result.returncode == 0 else None
 
             popup = wait_until(terminal, 20)

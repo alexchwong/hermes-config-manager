@@ -232,7 +232,7 @@ def preview(home, kind):
         if shutil.which("gcc", path=HOST_TOOLS) is None:
             raise ValueError("Install the compiler prerequisite before building Desktop.")
         if not any(os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY")):
-            raise ValueError("Open Hermes Config Manager from a graphical Ubuntu session to launch Desktop.")
+            raise ValueError("Open Hermes Container Manager from a graphical Ubuntu session to launch Desktop.")
         return {"kind": kind, "actions": [[launcher, "desktop"]],
                 "effect": "Build and launch Hermes Desktop in your graphical session. On systems that restrict user namespaces, Hermes may launch Electron without its Chromium sandbox."}
     raise ValueError("Unknown user-scope operation. Refresh HCM and select an available service action.")

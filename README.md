@@ -1,6 +1,6 @@
-# Hermes Config Manager
+# Hermes Container Manager (HCM)
 
-Hermes Config Manager provides a local browser interface for preparing protected Cloud and Local Hermes environments and managing their files.
+HCM runs Cloud Hermes and Local Hermes in separate containers and lets Local Hermes read a copy of the Cloud Library.
 
 This development build prepares the protected runtimes and the owner File Browser. Agents starts one selected gateway at a time. The [qualification matrix](docs/owner-validation.md#isolated-cloud-and-local-hermes-v3) describes the required platform checks.
 
@@ -35,7 +35,7 @@ Extract the candidate ZIP into `~/.local/share/hermes-config-manager/` in your U
 
 The app prints a loopback URL and opens your browser where available. Keep the launching terminal open during the session and keep the URL private because it contains the session token. For a fresh URL, restart the app.
 
-After the first normal start from that directory, native Ubuntu shows **Hermes Config Manager** in the application menu. Development checkouts add no menu entry. On Windows, open **Hermes Config Manager (distro)** from the Start menu after running the [Windows helper](#windows-11-and-wsl2). Each entry opens a terminal window. Opening the entry again returns to the same session. Closing the first window ends the session and its URL.
+After the first normal start from that directory, native Ubuntu shows **Hermes Container Manager** in the application menu. Development checkouts add no menu entry. On Windows, open **Hermes Container Manager (distro)** from the Start menu after running the [Windows helper](#windows-11-and-wsl2). Each entry opens a terminal window. Opening the entry again returns to the same session. Closing the first window ends the session and its URL.
 
 ## Use the app
 

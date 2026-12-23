@@ -51,8 +51,8 @@ Clone under your usual project directory. If you already have the clone, refresh
 ```sh
 mkdir -p ~/vscode-projects
 cd ~/vscode-projects
-git clone --branch devel https://github.com/alexchwong/hermes-config-manager.git
-cd hermes-config-manager
+git clone --branch devel https://github.com/alexchwong/hermes-container-manager.git
+cd hermes-container-manager
 
 candidate_tree=$(mktemp -d)
 git archive 587df3f409c33249a3fbf87fc59f4509d0973f00 | tar -x -C "$candidate_tree"
@@ -214,7 +214,7 @@ Replace `<linux-user>` with the Linux account name.
 Shut down the guests normally. On Strix, confirm each guest is off before reading its disk. Export the guest reports into the checkout’s ignored `report/` directory:
 
 ```sh
-cd ~/vscode-projects/hermes-config-manager
+cd ~/vscode-projects/hermes-container-manager
 umask 077
 linux_user='replace-with-linux-account'
 windows_user='replace-with-windows-profile-directory'
@@ -307,7 +307,7 @@ Use an authorised Ubuntu host, disposable documents, the candidate ZIP and the o
 
 ## Live privacy isolation check — 22 December 2026 (AEDT)
 
-**PASS for the tested paths only. Full privacy qualification remains incomplete.** The owner ran these checks in the managed Cloud and Local Hermes gateway and Linux Desktop terminals. The review compared the results with `devel` at [`5edf09b`](https://github.com/alexchwong/hermes-config-manager/commit/5edf09bfc69692b65073a1d6a3273c39fc196769). That revision identifies the reviewed source, not the installed package, whose commit and digest were not independently verified.
+**PASS for the tested paths only. Full privacy qualification remains incomplete.** The owner ran these checks in the managed Cloud and Local Hermes gateway and Linux Desktop terminals. The review compared the results with `devel` at [`5edf09b`](https://github.com/alexchwong/hermes-container-manager/commit/5edf09bfc69692b65073a1d6a3273c39fc196769). That revision identifies the reviewed source, not the installed package, whose commit and digest were not independently verified.
 
 | Check | Owner-reported evidence |
 | --- | --- |

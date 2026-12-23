@@ -168,7 +168,7 @@ $record = Join-Path $state "wsl-$Distro.json"
 $backup = Join-Path $state "wsl-$Distro.original"
 $startup = [Environment]::GetFolderPath('Startup')
 $link = Join-Path $startup "HermesConfigManager-$Distro.lnk"
-$menu = Join-Path ([Environment]::GetFolderPath('Programs')) "Hermes Config Manager ($Distro).lnk"
+$menu = Join-Path ([Environment]::GetFolderPath('Programs')) "Hermes Container Manager ($Distro).lnk"
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $desktopKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519_hermes'
 $modelRecord = Join-Path $state "model-$Distro.json"
@@ -187,7 +187,7 @@ function Register-MenuShortcut {
         Write-Warning "A different Start menu shortcut uses this name and was kept: $menu"
         return
     }
-    if (-not $PSCmdlet.ShouldProcess($menu, 'Add Hermes Config Manager to the Start menu')) { return }
+    if (-not $PSCmdlet.ShouldProcess($menu, 'Add Hermes Container Manager to the Start menu')) { return }
     $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $shortcut.Arguments = "-NoProfile -File `"$PSCommandPath`" -Open -Distro $Distro"
     $shortcut.Description = "HCM menu entry for $Distro"
@@ -213,7 +213,7 @@ import os
 import sys
 path = os.path.expanduser("~/.local/share/hermes-config-manager/hermes-config-manager")
 if not os.path.isfile(path):
-    sys.exit("Hermes Config Manager is not installed in this distribution. Extract its ZIP to ~/.local/share/hermes-config-manager and try again.")
+    sys.exit("Hermes Container Manager is not installed in this distribution. Extract its ZIP to ~/.local/share/hermes-config-manager and try again.")
 os.execv(path, [path, "--windows-session"])
 '@
     $program = [Convert]::ToBase64String($utf8.GetBytes($bootstrap.Replace("`r`n", "`n")))
@@ -222,12 +222,12 @@ os.execv(path, [path, "--windows-session"])
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
-    Write-Output "Opening Hermes Config Manager in $Distro..."
+    Write-Output "Opening Hermes Container Manager in $Distro..."
     $session = [Diagnostics.Process]::Start($start)
     try {
         $address = $session.StandardOutput.ReadLine()
         if (-not (Test-SessionAddress $address)) {
-            throw 'Hermes Config Manager did not start. Read the message above. Check that Ubuntu starts with wsl --list --verbose, then try again.'
+            throw 'Hermes Container Manager did not start. Read the message above. Check that Ubuntu starts with wsl --list --verbose, then try again.'
         }
         try { Start-Process $address }
         catch { Write-Warning "The browser did not open. Open this private address yourself: $address" }
@@ -454,7 +454,7 @@ function Ensure-DesktopKey {
 if ($Setup -or $InstallLlmster) {
     $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     if ($windows.InstallationType -ne 'Client' -or [int]$windows.CurrentBuildNumber -lt 22621) {
-        throw 'Hermes Config Manager requires Windows 11 version 22H2 or later. Check winver and update Windows before setup.'
+        throw 'Hermes Container Manager requires Windows 11 version 22H2 or later. Check winver and update Windows before setup.'
     }
 }
 
@@ -553,7 +553,7 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     }
 } elseif ($Open) {
     try {
-        if (-not (Test-Path -LiteralPath $record)) { throw 'Complete WSL setup with -Setup before opening Hermes Config Manager from the Start menu.' }
+        if (-not (Test-Path -LiteralPath $record)) { throw 'Complete WSL setup with -Setup before opening Hermes Container Manager from the Start menu.' }
         Open-ConfigManager
     } catch {
         Write-Warning $_.Exception.Message

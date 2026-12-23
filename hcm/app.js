@@ -4688,7 +4688,7 @@
     jobs = [];
     if (!data) {
       view.innerHTML = grid(
-        heading("Hermes Config Manager", "Unable to load local inventory."),
+        heading("Hermes Container Manager", "Unable to load local inventory."),
         msg(result?.message || "Reconnect to the running session.", "note"),
         actions(primary("Retry", scan, "scan")),
       );
@@ -4708,7 +4708,7 @@
       ? `<div class="hc-segment" role="group" aria-label="${tabs[tab]} views">${groups.map((g, i) => btn(g, go(tab, i), "", "", `aria-pressed="${i === group}"`)).join("")}</div>`
       : "";
     const tools = segments;
-    const header = `<header class="hc-header"><div class="hc-top hc-split"><div class="hc-row hc-brand">${logo}<div>Hermes <span>Config Manager</span></div></div><div class="hc-row hc-host">${icon("monitor")}${esc(data.platform)}</div></div><nav class="hc-nav" aria-label="HCM sections">${nav}</nav></header>`;
+    const header = `<header class="hc-header"><div class="hc-top hc-split"><div class="hc-row hc-brand">${logo}<div>Hermes <span>Container Manager</span></div></div><div class="hc-row hc-host">${icon("monitor")}${esc(data.platform)}</div></div><nav class="hc-nav" aria-label="HCM sections">${nav}</nav></header>`;
     if (tab === filesTab) {
       if (!explorer?.isConnected) {
         view.innerHTML = header + fileBrowser();
