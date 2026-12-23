@@ -156,9 +156,7 @@ from hcm.desktop_client import install_package
 class MetadataResponse(http.client.HTTPResponse):
     def begin(self):
         super().begin()
-        remaining = self.getheader("X-RateLimit-Remaining", "")
-        print("Desktop metadata HTTP", self.status, "quota remaining",
-              remaining if remaining.isdecimal() else "unknown", flush=True)
+        print("Desktop metadata HTTP", self.status, flush=True)
 
     def read(self, amt=None):
         data = super().read(amt)

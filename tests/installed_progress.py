@@ -16,12 +16,10 @@ state = home / "progress-test"
 
 
 class ObservedResponse(http.client.HTTPResponse):
-    """Log only numeric status, bounded metadata length and quota, never response text."""
+    """Log only numeric status and bounded metadata length, never response text."""
     def begin(self):
         super().begin()
-        remaining = self.getheader("X-RateLimit-Remaining", "")
-        print("Desktop HTTP", self.status, "quota remaining",
-              remaining if remaining.isdecimal() else "unknown", flush=True)
+        print("Desktop HTTP", self.status, flush=True)
 
     def read(self, amt=None):
         body = super().read(amt)
@@ -42,7 +40,7 @@ class InstalledProgress(unittest.TestCase):
         sys.addaudithook(lambda event, args: print("Desktop HTTPS host", args[1], flush=True)
                          if event == "http.client.connect" else None)
         http.client.HTTPSConnection.response_class = ObservedResponse
-        print("Checking public Desktop release and stable feed", flush=True)
+        print("Checking the official Linux Desktop stable feed", flush=True)
         release = desktop_client.linux_desktop_release()
         plan = {"release": release}
         record = state / "desktop-test.json"

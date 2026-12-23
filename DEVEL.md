@@ -10,6 +10,8 @@ Build a local candidate with `python3 tools/build-zip.py /tmp/hermes-config-mana
 
 ## Candidate and release
 
+Linux Hermes Desktop discovery, CI staging and installation must use the official Nous Research stable feed without GitHub API requests or credentials. Validate the vendor origin, version, architecture, filename, size and SHA-512. Recheck the reviewed release before installation. Enforce these rules with offline tests.
+
 A pull request from `devel` to `main` builds the installable candidate and uploads its SHA-256 with the ZIP. The job uses the short offline suite and checks the extracted launcher. Use disposable infrastructure for vendor installation tests. Record unavailable vendor paths separately from the fixtures that exercise their security properties.
 
 Before merging a release PR, record owner acceptance against the candidate digest and set the approved release version and licence. The merge workflow compares the resulting ZIP byte for byte with the tested PR artifact and publishes it with the Windows helper only when all release checks pass.

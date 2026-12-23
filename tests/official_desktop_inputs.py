@@ -14,7 +14,6 @@ from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-ASSETS = "hermes-assets.nousresearch.com"
 PROJECT = "https://api.github.com/repos/NousResearch/hermes-agent/"
 API = PROJECT + "releases/latest"
 
@@ -132,38 +131,13 @@ def main():
     args = parser.parse_args()
     if args.verify_linux and args.verify_linux.exists():
         parser.error("Choose a fresh output path.")
-    with request(API) as response:
-        release = json.load(response)
     system = platform.system()
-    arm = platform.machine().lower() in {"arm64", "aarch64"}
     if system == "Linux":
-        suffix = "-linux-arm64.AppImage" if arm else "-linux-x86_64.AppImage"
-    elif system == "Windows":
-        suffix = "-win-arm64.msixbundle" if arm else "-win-x64.msixbundle"
-    else:
-        raise ValueError(f"No probe for {system}.")
-    urls = re.findall(r"https://hermes-assets\.nousresearch\.com/releases/tag/[^\s()<>]+",
-                      release["body"])
-    candidates = {url for url in urls if url.endswith(suffix)}
-    if len(candidates) != 1:
-        raise ValueError(f"Expected exactly one official release link for {suffix}.")
-    package = candidates.pop()
-    print(f"Official release {release['tag_name']} on {system} {platform.machine()}", flush=True)
-    if system == "Linux":
-        from hcm.versions import linux_desktop_package
+        from hcm.versions import linux_desktop_release
 
-        feed = "stable-linux-arm64.yml" if arm else "stable-linux.yml"
-        feed_url = f"https://{ASSETS}/releases/linux/stable/{feed}"
-        with request(feed_url) as response:
-            metadata = response.read(1 << 20).decode()
-        try:
-            verified = linux_desktop_package(release, release["tag_name"].removeprefix("v"),
-                                            "arm64" if arm else "x86_64", feed_url, metadata)
-        except ValueError:
-            print("Public feed field layout:", [repr(line.partition(":")[0]) for line in metadata.splitlines()
-                                                if re.match(r"^ *(- )?[A-Za-z][A-Za-z0-9]*:", line)][:20])
-            raise
-        print("Official Linux release metadata available", flush=True)
+        verified = linux_desktop_release()
+        package = verified["url"]
+        print(f"Official Linux Desktop {verified['version']} for {verified['architecture']}", flush=True)
         if args.verify_linux:
             try:
                 verify_linux(verified, args.verify_linux)
@@ -173,8 +147,22 @@ def main():
             if args.metadata:
                 with args.metadata.open("x") as output:
                     json.dump(verified, output)
-    if system == "Windows" and args.verify_windows:
-        verify_windows(release, "arm64" if arm else "x64", args.stage_windows)
+    elif system == "Windows":
+        with request(API) as response:
+            release = json.load(response)
+        arm = platform.machine().lower() in {"arm64", "aarch64"}
+        suffix = "-win-arm64.msixbundle" if arm else "-win-x64.msixbundle"
+        urls = re.findall(r"https://hermes-assets\.nousresearch\.com/releases/tag/[^\s()<>]+",
+                          release["body"])
+        candidates = {url for url in urls if url.endswith(suffix)}
+        if len(candidates) != 1:
+            raise ValueError(f"Expected exactly one official release link for {suffix}.")
+        package = candidates.pop()
+        print(f"Official release {release['tag_name']} on {system} {platform.machine()}", flush=True)
+        if args.verify_windows:
+            verify_windows(release, "arm64" if arm else "x64", args.stage_windows)
+    else:
+        raise ValueError(f"No probe for {system}.")
     with request(package, method="HEAD") as response:
         print(f"Official package available at {response.url}, bytes {response.headers.get('Content-Length')}")
 

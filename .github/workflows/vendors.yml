@@ -117,8 +117,6 @@ jobs:
         run: PYTHONPATH=. python3 tests/pinned_cloud_policy.py
       - name: Verify the Linux package against the official stable feed
         id: package
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/Hermes.AppImage"
       - name: Exercise the pinned gateway's own HTTP listener
         id: gateway

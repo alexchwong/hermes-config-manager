@@ -40,6 +40,8 @@ Use disposable CI hosts, not a workstation, for installed and vendor tests. Vend
 
 ### Installed parts
 
+Linux Desktop staging and installation on Ubuntu and WSL2 use the same Nous Research stable feed, not GitHub release metadata or credentials. The installer fetches the feed again before installing and rejects a changed release. Offline tests cover both architectures, request destinations, invalid metadata and changes after review. Windows Desktop uses its separate release receipt.
+
 Each platform runs five independent parts on fresh hosts. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
 
 | Part | Coverage |

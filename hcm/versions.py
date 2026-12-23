@@ -14,7 +14,6 @@ import stat
 import subprocess
 import tempfile
 import time
-from urllib.parse import urljoin
 
 from hcm.confinement import private_text
 
@@ -107,19 +106,9 @@ def official_hermes_release():
     return None, None
 
 
-def linux_desktop_package(release, version, arch, feed_url, metadata):
+def linux_desktop_package(arch, metadata):
     """Read the bounded, single-artifact subset of the official Linux feed."""
-    failure = "The official Linux feed does not identify one matching Desktop package."
-    filename = f"HermesBundled-{version}-linux-{arch}.AppImage"
-    if not isinstance(release.get("body"), str):
-        raise ValueError(failure)
-    links = set(re.findall(
-        rf"https://{re.escape(HERMES_ASSETS)}/releases/tag/[A-Za-z0-9_.-]+/{re.escape(filename)}(?=\))",
-        release["body"],
-    ))
-    if len(links) != 1:
-        raise ValueError(failure)
-    package = links.pop()
+    failure = "The official Linux feed does not identify one matching Desktop package. Refresh the update check later."
     metadata = metadata.replace("\r\n", "\n")
     files = re.findall(r"(?ms)^files:[ \t]*\n(.*?)(?=^[A-Za-z][A-Za-z0-9]*:|\Z)", metadata)
     if len(files) != 1 or len(re.findall(r"(?m)^[ ]*- ", files[0])) != 1:
@@ -138,14 +127,23 @@ def linux_desktop_package(release, version, arch, feed_url, metadata):
             if len(line) - len(line.lstrip(" ")) <= indent:
                 raise ValueError(failure)
             value = line.strip()
-        return value.strip("'\"")
+        if value[:1] in ("'", '"') and len(value) >= 2 and value[-1] == value[0]:
+            return value[1:-1]
+        return value
 
+    version = field(metadata, "", "version")
+    if arch not in ("x86_64", "arm64") or not re.fullmatch(RELEASE, version):
+        raise ValueError(failure)
+    filename = f"HermesBundled-{version}-linux-{arch}.AppImage"
     url = field(files[0], r" *(?:- )?", "url")
+    origin = f"https://{HERMES_ASSETS}"
+    package = origin + url if url.startswith("/") else url
     digest = field(files[0], r" *(?:- )?", "sha512")
     size = field(files[0], r" *(?:- )?", "size")
-    if (field(metadata, "", "version") != version or field(metadata, "", "path") != url
-            or field(metadata, "", "sha512") != digest or urljoin(feed_url, url) != package
-            or len(base64.b64decode(digest, validate=True)) != 64
+    if (not re.fullmatch(rf"{re.escape(origin)}/releases/tag/[A-Za-z0-9_-][A-Za-z0-9_.-]*/{re.escape(filename)}", package)
+            or field(metadata, "", "path") != url or field(metadata, "", "sha512") != digest
+            or not re.fullmatch(r"[A-Za-z0-9+/]{86}==", digest)
+            or base64.b64encode(base64.b64decode(digest)).decode("ascii") != digest
             or not re.fullmatch(r"[0-9]{1,10}", size) or not 0 < int(size) <= 2 * 1024**3):
         raise ValueError(failure)
     return {"version": version, "architecture": arch, "url": package, "sha512": digest, "size": int(size)}
@@ -155,12 +153,8 @@ def linux_desktop_release():
     arch = {"x86_64": "x86_64", "aarch64": "arm64"}.get(platform.machine())
     if not arch:
         raise ValueError("The upstream Linux Desktop is unavailable for this architecture.")
-    release, version = official_hermes_release()
-    if release is None:
-        raise ValueError("The official stable Hermes release is unavailable.")
     feed_path = "/releases/linux/stable/stable-linux" + ("-arm64" if arch == "arm64" else "") + ".yml"
-    return linux_desktop_package(release, version, arch, "https://" + HERMES_ASSETS + feed_path,
-                                 fetch(HERMES_ASSETS, feed_path).replace("\r\n", "\n"))
+    return linux_desktop_package(arch, fetch(HERMES_ASSETS, feed_path))
 
 
 def latest(app):

@@ -183,8 +183,6 @@ jobs:
       - name: Stage the official release for the installed Desktop test
         id: package
         if: matrix.part == 'desktop'
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
           PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/official.AppImage" --metadata "$RUNNER_TEMP/official-desktop.json"
           echo "HCM_TEST_OFFICIAL_DESKTOP=$RUNNER_TEMP/official.AppImage" >> "$GITHUB_ENV"
@@ -271,11 +269,8 @@ jobs:
       - name: Stage the official Linux package under WSL2
         id: package
         if: matrix.part == 'desktop'
-        env:
-          HCM_RELEASE_API_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $env:WSLENV = (@($env:WSLENV, 'HCM_RELEASE_API_TOKEN/u') | Where-Object { $_ }) -join ':'
           wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
       - name: Stage the approved compatibility baseline
         id: baseline

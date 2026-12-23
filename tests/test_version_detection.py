@@ -1,39 +1,79 @@
 import base64
 import errno
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
-from hcm import inventory, models, vendor, versions
+import official_desktop_inputs
+from hcm import desktop_client, inventory, models, vendor, versions
 
 
 class VersionTest(unittest.TestCase):
     @patch("hcm.versions.platform.machine", return_value="x86_64")
     @patch("hcm.versions.fetch")
-    def test_linux_desktop_discovery_requires_release_and_feed_to_agree(self, fetch, machine):
+    def test_linux_desktop_discovery_uses_only_the_vendor_feed(self, fetch, machine):
         path = "/releases/tag/rc.2-v3.7.1/HermesBundled-3.7.1-linux-x86_64.AppImage"
         digest = base64.b64encode(bytes(64)).decode("ascii")
-        release = json.dumps({"tag_name": "v3.7.1", "draft": False, "prerelease": False,
-                              "body": f"[Download](https://{versions.HERMES_ASSETS}{path})"})
         feed = f"version: 3.7.1\nfiles:\n- url: {path}\n  sha512: {digest}\n  size: 40\npath: {path}\nsha512: {digest}\n"
-        fetch.side_effect = [release, feed]
+        fetch.return_value = feed
         self.assertEqual(versions.linux_desktop_release(), {
             "version": "3.7.1", "architecture": "x86_64", "size": 40, "sha512": digest,
             "url": f"https://{versions.HERMES_ASSETS}{path}",
         })
         wrapped = (feed.replace("- url:", "  - url:").replace("  sha512: ", "    sha512:\n      ")
                    .replace("  size:", "    size:").replace("\nsha512: ", "\nsha512:\n  "))
-        fetch.side_effect = [release, wrapped]
-        self.assertEqual(versions.linux_desktop_release()["sha512"], digest)
-        for different in (feed.replace("rc.2", "rc.3"), feed.replace("version: 3.7.1", "version: 3.7.0"),
-                          feed.replace("size: 40", "size: 0")):
-            fetch.side_effect = [release, different]
-            with self.assertRaises(ValueError):
+        fetch.assert_called_once_with("hermes-assets.nousresearch.com", "/releases/linux/stable/stable-linux.yml")
+        fetch.reset_mock()
+        machine.return_value = "aarch64"
+        fetch.return_value = wrapped.replace("x86_64", "arm64")
+        arm = versions.linux_desktop_release()
+        self.assertEqual((arm["architecture"], arm["sha512"]), ("arm64", digest))
+        fetch.assert_called_once_with("hermes-assets.nousresearch.com", "/releases/linux/stable/stable-linux-arm64.yml")
+        machine.return_value = "x86_64"
+        for different in (feed.replace("rc.2", "rc.3", 1), feed.replace("version: 3.7.1", "version: 3.7.0"),
+                          feed.replace("3.7.1", "3.7.1-beta"), feed.replace("x86_64", "arm64"),
+                          feed.replace(path, "https://example.org" + path), feed.replace("rc.2-v3.7.1", ".."),
+                          feed.replace("size: 40", "size: 0"), feed.replace("size: 40", "size: 2147483649"),
+                          feed.replace(digest, "AAAA"), feed.replace(digest, "!" * 88),
+                          feed + "version: 3.7.1\n", feed.replace("files:\n", f"files:\n- url: {path}\n")):
+            fetch.return_value = different
+            with self.subTest(feed=different), self.assertRaises(ValueError):
                 versions.linux_desktop_release()
+
+    @patch("platform.system", return_value="Linux")
+    @patch("platform.machine", return_value="x86_64")
+    def test_linux_staging_and_install_recheck_only_the_vendor_feed(self, machine, system):
+        data = b"synthetic AppImage"
+        digest = base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
+        path = "/releases/tag/rc.2-v3.7.1/HermesBundled-3.7.1-linux-x86_64.AppImage"
+        feed = (f"version: 3.7.1\nfiles:\n- url: {path}\n  sha512: {digest}\n  size: {len(data)}\n"
+                f"path: {path}\nsha512: {digest}\n")
+        url = "https://hermes-assets.nousresearch.com" + path
+        head = io.BytesIO()
+        head.url, head.headers = url, {"Content-Length": str(len(data))}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            source, metadata, result = state / "app", state / "metadata", state / "result"
+            with (patch("sys.argv", ["probe", "--verify-linux", str(source), "--metadata", str(metadata)]),
+                  patch.object(official_desktop_inputs, "request", side_effect=[io.BytesIO(data), head]) as request,
+                  patch.object(versions, "fetch", side_effect=[feed, feed.replace("rc.2", "rc.3")]) as fetch):
+                official_desktop_inputs.main()
+                self.assertEqual(source.read_bytes(), data)
+                plan = {"source": str(source), "release": json.loads(metadata.read_text())}
+                desktop_client.install_package(state, plan, result)
+            self.assertEqual(request.call_args_list, [call(url), call(url, method="HEAD")])
+            self.assertEqual(fetch.call_args_list, [call("hermes-assets.nousresearch.com",
+                                                         "/releases/linux/stable/stable-linux.yml")] * 2)
+            outcome = json.loads(result.read_text())
+            self.assertEqual(outcome["status"], "failed")
+            self.assertIn("changed after review", outcome["message"])
+            self.assertFalse((state / "desktop-packages").exists())
 
     def test_stamp_and_legacy(self):
         with tempfile.TemporaryDirectory() as tmp:
