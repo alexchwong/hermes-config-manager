@@ -39,15 +39,15 @@ After the first normal start from that directory, native Ubuntu shows **Hermes C
 
 ## Use the app
 
-HCM scans on launch. Use **Rescan** after changing software outside HCM. Select an item to see its evidence, then open **Manage** for additional actions. Review the exact target and commands before confirming. Enter your Linux password only in the separate terminal. The browser tab keeps the session token in session storage so you can reload the page.
+HCM scans on launch. Use **Rescan** after changing software outside HCM. Select a component to see its status, actions, version checks, guides and links. Review the exact target and commands before confirming. Enter your Linux password only in the separate terminal. The browser tab keeps the session token in session storage so you can reload the page.
 
 | Tab | What you can do |
 | --- | --- |
-| **Components** | Inspect and maintain **Hermes**, **LM Studio & llmster**, and **Docker & sandbox**. Select a part to see its status, paths and actions. **Support** includes prerequisites, linger, legacy services and WSL setup. |
-| **Agents** | Set up and launch either environment. Use **Manage** to inspect the running environment, profiles, dispatch, service updates, backup and recovery. |
-| **Inference** | Configure local model services. Compare detected values with saved presets. Choose **Return to setup** to continue first launch. |
-| **Checks** | Inspect host and runtime evidence, review unfinished operations, recover backups and download a sanitized activity report. |
-| **File Browser** | Browse read-only Cloud Library, or manage files in Cloud Imports and Local Safe. Preview Markdown and text, upload into a selected folder or alongside a selected file, and move entries within a store. Download one file directly or name a ZIP for multiple files or folders. Delete permanently removes confirmed selections, including folder contents. |
+| **Components** | Inspect and maintain **Hermes**, **LM Studio & llmster**, and **Docker & sandbox**. Start service updates and both migrations in **Managed Hermes**. Check the upstream Agent release here on request for comparison only. HCM keeps its approved version. **Support** includes prerequisites, linger, legacy services and WSL setup. |
+| **Agents** | Launch, stop or restart from the environment card. Review the four versions under **Manage**, alongside profiles, dispatch and recovery. |
+| **Inference** | Configure local model services. Compare saved settings, the detected server and Local approval here or on the Local card. Review expected terminal inputs before connecting. Choose **Return to setup** to continue first launch. |
+| **Checks** | Inspect host and runtime evidence, review unfinished operations and download a sanitized activity report. **Recovery** opens on managed backup and restore. Open **Maintenance backups** separately. |
+| **File Browser** | Check access for each store. Browse read-only Cloud Library, or manage files in Cloud Imports and Local Safe. Preview Markdown and text, upload into a selected folder or alongside a selected file, and move entries within a store. Download one file directly or name a ZIP for multiple files or folders. Delete permanently removes confirmed selections, including folder contents. |
 
 ### Installation evidence and maintenance
 
@@ -63,15 +63,15 @@ Start in **Agents → Get Hermes running**. Review the prerequisites and install
 
 Under **Agents**, review the environment before changing a Kanban dispatch list or removing saved keys. An empty list disables dispatch. Remove a named profile from dispatch first, then confirm deletion by typing its name. Shared files remain in place. The default profile cannot be deleted.
 
-**Back up both environments** pauses file access and copying. The service stores private copies of both homes, all three stores and the installed configuration under `/var/lib/hermes-config-manager/backups`. It also makes a backup before reviewed maintenance. Routine agent writes have no automatic version history.
+In **Checks → Recovery**, **Back up both environments** takes a full snapshot. It pauses file access and copying. The service stores private copies of both homes, all three stores and the installed configuration under `/var/lib/hermes-config-manager/backups`. It also makes a backup before reviewed maintenance. Routine agent writes have no automatic version history.
 
-In **Agents**, choose a compatible private backup to restore both homes, all three stores and the saved dispatch policies. Restoring an older backup can bring back old credentials and replace newer files. The service first backs up the active state, verifies every archived store, then switches the complete set while file access and copying are stopped. Storage migration makes the same switch using a fresh snapshot and new volume generations on the current Docker filesystem. Earlier backups and the prior generations are retained, so leave room for the additional copies.
+In **Checks → Recovery**, choose a compatible full snapshot. Typing `RESTORE` and confirming replaces both homes, Cloud Library, Local Safe, the published copy and saved dispatch policies. Policies require the same Local model. Restoring an older backup can bring back old credentials and replace newer files. The service first backs up the active state, verifies every archived store, then switches the complete set while file access and copying are stopped. Storage migration makes the same switch using a fresh snapshot and new volume generations on the current Docker filesystem. Earlier backups and the prior generations are retained, so leave room for the additional copies.
 
 Image migration replaces both stopped Hermes containers using the approved platform manifest of the pinned image. The service requires identical resolved image content and verifies the existing mounts and data. Other image versions and storage formats require their own compatibility support. Agent activation still requires separate qualification.
 
 If an operation is interrupted during a switch, the protected service keeps access stopped and preserves the verified backup and transaction record. Review the recorded operation as the ordinary owner with `sudo /usr/bin/python3 -I /usr/local/lib/hermes-config-manager/hcm/managed_service.py review-recovery`. Then run the same terminal command with `rollback <review-reference>` in place of `review-recovery` to recover the exact previous installation. Preserve the incident and review potentially exposed credentials if the integrity checks report possible exposure.
 
-After a Library transfer, choose **Check publication in Agents** to see the copier’s latest status and verification time. A completed transfer can precede publication.
+After a Library transfer, open **File Browser → Cloud Library** and choose **Refresh** to check publication and the last verification time. Only a fresh result means the copy is up to date. A completed transfer can precede publication.
 
 **Transfers** runs one import, export or same-store move at a time. Choose **Back to files** to browse the same store or queue more work. Keep the tab open. Choose Replace or Skip for each existing file when it reaches the front. **Stop remaining** lets the current request finish and cancels unsent work. A large move continues in short groups while the writer is healthy. **Sent to browser** means the browser received the download. Check your downloads to confirm the save.
 
@@ -104,7 +104,7 @@ The advanced inference fields save per-model presets. After choosing a verified 
 
 Cloud and Local save separate Desktop preferences when their windows close. These include theme, zoom, window layout and supported onboarding dismissals. HCM restores reviewed UI settings into a fresh session, not browser storage, drafts, credentials, connection choices or tool approvals. Older Desktop builds without the shared UI store may remember fewer settings. To start over, close that Desktop and go to **Components → Hermes Desktop**. Choose **Reset Local Desktop settings** or **Reset Cloud Desktop settings** and confirm. This leaves agent profiles, chats, Library and Safe untouched.
 
-When upgrading HCM, use **Review service update** with the intended ZIP. If Checks reports an incompatible service, use the matching HCM build. You can still launch an eligible environment. A pending restart fingerprint does not block the current session.
+After installing the intended HCM ZIP, go to **Components → Managed Hermes → Review service update**. A verified update restores both homes automatically. A service update does not upgrade the Agent. If Checks reports an incompatible service, use the matching HCM build. You can still launch an eligible environment. A pending restart fingerprint does not block the current session.
 
 After restarting a token-protected Linux server, choose **Reconnect model** (llmster) or **Reconnect Local Hermes** (LM Studio). After an approved Linux local-only connection, use **Launch Local Hermes** again even after restarting llmster. HCM verifies the owner, executable, listener, authentication mode and model settings each time. A temporary failure keeps the approval. Check **Review source** and retry. If an older approval has no fingerprint, launch once with the original process still running to save it. If that process has gone, **Reconnect model** once.
 
@@ -138,9 +138,9 @@ For authenticated llmster on Linux, enable API authentication and create a dedic
 
 When Cloud has no provider, choose **Configure and launch**. Review the network access and any environment that will stop, then choose a provider in Hermes’s own terminal. HCM opens Cloud once if the settings verify. A cancelled, failed or unverified setup never launches. **Configure offline** and **Launch without a provider** stay available. Verified settings do not prove that sign-in or inference works.
 
-**Configure provider** opens Hermes’s model picker in the private Cloud home. Choose **Open offline terminal** for offline edits. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
+On the Cloud card, choose **Configure offline → Open offline terminal** to edit settings in the private Cloud home. Repair an invalid or blocked provider offline first. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
 
-For **OpenAI Codex**, use **Agents → Cloud Hermes → Configure provider → Review online sign-in → Open online terminal**. Update the protected service if prompted. Select **OpenAI Codex** in the terminal. When Hermes shows a device code, manually open [OpenAI device sign-in](https://auth.openai.com/codex/device) in your usual browser and enter the code there. Return to the terminal and finish choosing a model. The setup session uses device codes even if you previously selected browser login. No automatic browser window or host callback is needed.
+For **OpenAI Codex**, use **Agents → Cloud Hermes → Configure online → Open online terminal**. Update the protected service if prompted. Select **OpenAI Codex** in the terminal. When Hermes shows a device code, manually open [OpenAI device sign-in](https://auth.openai.com/codex/device) in your usual browser and enter the code there. Return to the terminal and finish choosing a model. The setup session uses device codes even if you previously selected browser login. No automatic browser window or host callback is needed.
 
 Read the terminal result and press Enter to close it. HCM reports the outcome and offers **Retry configuration** for incomplete setup. A saved sign-in describes local credential state. Launch Cloud Hermes and send a message to verify live authentication and inference. Online setup uses the Cloud network and private Cloud home, without Library, Safe or Docker socket mounts.
 
@@ -152,7 +152,7 @@ In **File Browser → Cloud Imports**, select a Cloud agent and upload files. **
 
 ### Uninstall and reinstall
 
-Use **Components → Managed Hermes → Uninstall** or **Agents → Manage → Backup and recovery → Review removal**. Both remove Local and Cloud together. Close managed Desktop first. Opening the review stops nothing.
+Use **Components → Managed Hermes → Uninstall both environments** or **Agents → Manage → Backup and recovery → Review removal**. Both remove Local and Cloud together. Close managed Desktop first. Opening the review stops nothing.
 
 | Choice | Result |
 | --- | --- |
@@ -163,7 +163,7 @@ Both choices remove the two homes, their settings, profiles, chats, files and cr
 
 The ZIPs are in `/var/lib/hermes-config-manager/backups`, readable only by administrators. They are not encrypted. They use an HCM format, so restore them through HCM. Keep the matching `.zip.json` record with each ZIP. HCM refuses a ZIP without it.
 
-To reinstall, choose **Check recovery records**, then **Start fresh** or one saved ZIP. A restore fills two new, empty homes and never overwrites data. The ZIP is kept. Profiles reuse their existing folders with the same names in Library and Safe. Dispatch starts off, and Local needs its model approved again.
+To reinstall, choose **Check recovery records**, then review **Start fresh** or **Restore from a ZIP**. Neither is preselected. A full snapshot is separate and can replace Library and Safe after reinstall. A restore fills two new, empty homes and never overwrites data. The ZIP is kept. Profiles reuse their existing folders with the same names in Library and Safe. Dispatch starts off, and Local needs its model approved again.
 
 ### Service updates and recovery
 

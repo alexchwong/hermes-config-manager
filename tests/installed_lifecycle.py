@@ -435,8 +435,7 @@ class Lifecycle:
                         page.goto(address)
                         button("Components").click()
                         page.locator(".hc-list button").filter(has_text="Managed Hermes").first.click()
-                        button("Uninstall").or_(page.locator(".hc-detail button").filter(
-                            has=page.get_by_text("Uninstall", exact=True))).first.click()
+                        button("Uninstall both environments").click()
                         try:
                             expect(button("Uninstall and back up data")).to_be_visible(timeout=60000)
                         except AssertionError:

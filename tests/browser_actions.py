@@ -13,7 +13,7 @@ from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_decisions import check_decisions
+from browser_decisions import check_decisions, check_session_controls
 from hcm.server import LocalServer
 
 os.environ["WSL_DISTRO_NAME"] = "Ubuntu"
@@ -250,11 +250,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                  environment="cloud", reference="a" * 64)
             select("Local Hermes")
             click("Gateway and CLI")
-            click("Open Hermes Desktop")
-            expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
-            assert actions[-1] == ("managed/desktop", {"environment": "local"})
-            test("Review Local launch", "managed", operation="model-bind",
-                 environment="local", reference="9" * 64)
+            for retired in ("Open Hermes Desktop", "Review Local launch", "Review Local reconnect"):
+                expect(p.get_by_role("button", name=retired, exact=True)).to_have_count(0)
             click("Profiles and access")
             expect(p.get_by_text("Read/write /safe/files/default/", exact=False)).to_contain_text("/copy/current/default/")
             expect(p.get_by_text("Folder assignment pending", exact=False)).to_be_visible()
@@ -276,7 +273,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 test(btn, "models", action=action)
             for name, vendor in (("LM Studio", "windows-lmstudio"), ("llmster", "windows-llmster")):
                 p.locator(".hc-list button").filter(has_text=name).filter(has_text="Windows").click()
-                test("Review pairing", "managed", operation="model-bind", environment="local",
+                test("Review model access", "managed", operation="model-bind", environment="local",
                      reference="9" * 64, modelVendor=vendor)
             expect(p.get_by_role("button", name="Apply to default agent", exact=True)).to_have_count(0)
             click("Components")
@@ -353,7 +350,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 installation = package_state.get("installation", "Installed")
                 route.fulfill(json={**response.json(), "managedServiceInstalled": installation == "Installed",
                                     "managedInstallation": installation,
-                                    "managedDesktop": package_state["installed"], "clientIsolation": True,
+                                    "managedDesktop": package_state["installed"], "clientIsolation": True, "serviceVersion": "current",
                                     "desktopDisplay": "wayland", "x11IsolationRequired": False})
 
             p.route("**/api/overview", workflow_overview)
@@ -448,9 +445,10 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.route("**/api/managed/apply", provider_result)
             p.reload()
             expect(p.locator(".hc-role-cloud")).to_contain_text("Sign-in required")
-            click("Configure provider")
+            click("Configure offline")
             expect(p.get_by_role("button", name="Open offline terminal")).to_be_visible()
-            click("Review online sign-in")
+            click("Back to Agents")
+            click("Configure online")
             expect(p.locator(".hc-detail")).to_contain_text("device code")
             expect(p.locator(".hc-detail")).to_contain_text("No browser opens automatically")
             expect(p.locator('.hc-detail a[href="https://auth.openai.com/codex/device"]')).to_have_attribute("rel", "noopener noreferrer")
@@ -462,7 +460,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             expect(p.locator(".hc-banner")).to_contain_text("No Cloud provider changes")
             cloud.update(providerReference="f" * 64, providerDetail="codex_saved")
             click("Retry configuration")
-            expect(p.get_by_role("button", name="Review online sign-in")).to_be_enabled()
+            expect(p.get_by_role("button", name="Open online terminal")).to_be_enabled()
             assert actions[-1][1]["reference"] == "f" * 64
             assert online_attempts == [True]
             click("Back to Agents")
@@ -962,3 +960,4 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
 # Exercise real plan responses separately from the intercepted action mappings.
 
 check_decisions()
+check_session_controls()

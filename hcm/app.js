@@ -314,7 +314,11 @@
   }
   async function loadSection() {
     const route = sectionRoute();
-    if (tab === 1 && !opened && !detailCache.models && (data.source === modelSource() || data.parts.units.llmsterListening)) {
+    if (tab === 2 && !detailCache[managedStatusRoute]) {
+      try { detailCache[managedStatusRoute] = await api(managedStatusRoute); }
+      catch { detailCache[managedStatusRoute] = {error: true}; }
+    }
+    if (tab === 1 && !opened && !detailCache.models && data.managedServiceInstalled) {
       try {
         detailCache.models = await api("models");
       } catch { /* Keep Cloud controls and explicit source review available. */ }
@@ -555,7 +559,7 @@
       '<section class="hc-terminal-steps"><strong>API authentication required</strong><p>' + guide + '</p></section>';
   }
 
-  function approvalSteps(plan) {
+  function approvalSteps(plan, expected = false) {
     const {vendor, service} = plan.approval;
     const windows = vendor?.startsWith("windows-");
     const steps = ["Enter your <strong>Ubuntu password</strong> to save the protected connection."];
@@ -568,8 +572,8 @@
       '<button type="button" class="hc-btn" data-copy-local aria-label="Copy local">Copy</button></span> in lowercase and press Enter.');
     if (plan.approval.authentication !== "disabled") steps.push("Enter your dedicated <strong>model API token</strong>.");
     if (windows || !vendor) steps.push((windows ? "Enter" : "For a Windows server, enter") + " the Windows pairing code.");
-    return '<section class="hc-terminal-steps" aria-label="Terminal instructions">' +
-      '<strong>What to enter in the private terminal</strong><ol>' +
+    return '<section class="hc-terminal-steps" aria-label="' + (expected ? "Expected inputs" : "Terminal instructions") + '">' +
+      (expected ? '<strong>Expected terminal inputs</strong><ol>' : '<strong>What to enter in the private terminal</strong><ol>') +
       steps.map(step => "<li>" + step + "</li>").join("") + "</ol>" +
       (plan.approval.authentication === "disabled" ? "Your password stays hidden as you type. " : "Passwords and tokens stay hidden as you type. ") +
       "Keep the terminal open until it finishes.</section>";
@@ -609,14 +613,35 @@
     render();
   }
 
-  async function retryProvider() {
+  function providerControls(evidence, row) {
+    if (row?.environment !== "cloud" || !row.providerReference || evidence.incident || row.paused) return "";
+    const repair = ["invalid", "blocked"].includes(row.providerState);
+    const route = online => preview(online ? "Configure online" : "Configure offline", "managed", {
+      operation: online ? "cloud-provider-online" : "cloud-provider", environment: "cloud", reference: row.providerReference,
+    });
+    return actions(!repair && row.onlineProviderSetup ? btn("Configure online", () => route(true), "terminal") : "",
+      btn("Configure offline", () => route(false), "terminal")) +
+      (!repair && !row.onlineProviderSetup ? desc("Online sign-in requires a service update.") +
+        (serviceUpdateDecision(evidence) ? desc(serviceUpdateDecision(evidence)) :
+          actions(btn("Go to Managed Hermes", () => managedUpdates(() => retryProvider("cloud-provider")), "right"))) : "");
+  }
+
+  async function retryProvider(kind) {
     await backToLaunch();
     const current = detailCache[managedStatusRoute];
     const cloud = current?.environments?.find(row => row.environment === "cloud");
     if (current?.incident || !cloud?.providerReference)
       throw Error("Cannot review Cloud setup. Check the protected service in Agents and rescan.");
-    await preview("Configure provider", "managed", {
-      operation: "cloud-provider", environment: "cloud", reference: cloud.providerReference,
+    if (kind === "launch") {
+      if (!cloud.onlineProviderSetup || cloud.providerState !== "absent" || !cloud.actionReference || cloud.paused || cloud.running)
+        throw Error("Cloud launch conditions changed. Review the current provider in Agents.");
+      return configureAndLaunch(cloud);
+    }
+    const online = kind === "cloud-provider-online";
+    if (online && (!cloud.onlineProviderSetup || ["invalid", "blocked"].includes(cloud.providerState)))
+      throw Error("Online setup unavailable. Review the Cloud provider in Agents.");
+    await preview(online ? "Configure online" : "Configure offline", "managed", {
+      operation: online ? "cloud-provider-online" : "cloud-provider", environment: "cloud", reference: cloud.providerReference,
     });
   }
 
@@ -991,9 +1016,6 @@
           actions(primary("Open terminal and launch", apply, "terminal"), btn("Cancel", () => choose("", false)));
       }
       const update = !cloud?.onlineProviderSetup;
-      const onlineReview = () => preview("Review online sign-in", "managed", {
-        operation: "cloud-provider-online", environment: "cloud", reference: plan.reference,
-      });
       return back("Agents", () => choose("", false)) + heading(online ? "Online provider sign-in" : "Configure provider",
         online ? "This terminal uses the Cloud network and private Cloud home. It has no access to Local Safe, the Library or Docker." :
           "Use online sign-in for providers that need it. Offline setup can edit settings without an internet connection.") +
@@ -1005,10 +1027,9 @@
         (update ? msg("Update the protected service for online sign-in and verified setup results.", "note") : "") +
         desc("Read the result in the terminal, then press Enter to close it.") +
         actions(online ? primary("Open online terminal", apply, "terminal") :
-          update && !serviceUpdateDecision(current) ? primary("Go to Managed Hermes", () =>
-            managedUpdates(retryProvider), "shield") :
-          !repair && !update ? primary("Review online sign-in", onlineReview, "terminal") : "",
-          online ? btn("Back to provider setup", retryProvider) : btn("Open offline terminal", apply, "terminal"),
+          btn("Open offline terminal", apply, "terminal"),
+          update && !repair && !serviceUpdateDecision(current) ?
+            btn("Go to Managed Hermes", () => managedUpdates(() => retryProvider("cloud-provider")), "right") : "",
           btn("Back to Agents", () => choose("", false)));
     }
     const modelAccess = ["model-bind", "model-reconnect"].includes(plan.operation);
@@ -1155,6 +1176,7 @@
   }
 
   async function execute(panel, { route, plan, setup, afterVerified, token: deletion }, typed) {
+    const retryRoute = afterVerified ? "launch" : plan.operation;
     const changesLifecycle = route === "managed" &&
       [undefined, "install", "reinstall", "resume-removal", "remove-managed", "update", "recover-update",
         "repair-service", "recover-transaction", "uninstall-update", "recheck"].includes(plan.operation);
@@ -1187,7 +1209,7 @@
       }
     } catch (e) {
       if (changesLifecycle && e.beforeLaunch) recoveryRecords = previousRecords;
-      result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan), reviewModel: plan.approval?.vendor === "llmster" };
+      result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan) && retryRoute, reviewModel: plan.approval?.vendor === "llmster" };
       render();
       return;
     }
@@ -1199,7 +1221,7 @@
     result = {
       status: response.status,
       loadFailure: plan.action === "load-saved" && response.status !== "verified",
-      retryProvider: providerPlan(plan) && response.status !== "verified",
+      retryProvider: providerPlan(plan) && response.status !== "verified" && retryRoute,
       reviewModel: plan.approval?.vendor === "llmster" && ["failed", "interrupted"].includes(response.status),
       message,
       command: response.status === "waiting" || response.status === "verified" ? command : null,
@@ -1228,13 +1250,13 @@
         if (!observed?.onlineProviderSetup || observed.providerState !== "configured") {
           result.status = "review required";
           result.message = "Setup result unverified. Cloud provider settings · " + cloudProviderLabel(observed?.providerState);
-          result.retryProvider = true;
+          result.retryProvider = retryRoute;
         }
       }
     } catch (e) {
       if (providerPlan(plan)) {
         result.status = "review required";
-        result.retryProvider = true;
+        result.retryProvider = retryRoute;
       }
       if (result.status === "verified" && afterVerified) result.status = "review required";
       result.message += " Inventory refresh failed. Rescan before repeating the operation. " + e.message;
@@ -1925,11 +1947,9 @@
     const cloud = evidence?.environments?.find(row => row.environment === "cloud");
     if (!cloud?.running) return returnTo();
     if (!cloud.stopReference || cloud.paused || evidence.incident) return move(1, 0, "cloud");
-    opened = true;
-    focus = "cloud";
     stopReview = {role: "cloud", reference: cloud.stopReference, returnTo};
     render();
-    view.querySelector(".hc-detail button")?.focus();
+
   }
 
   function reconnectVendor(record) {
@@ -1938,26 +1958,111 @@
       ? record.modelSource : undefined;
   }
 
-  async function reviewCardAccess(evidence) {
-    // Let the private terminal collect any details the browser cannot verify.
-    const input = {operation: "model-bind", environment: "local", reference: evidence.modelReference};
-    if (["windows-lmstudio", "windows-llmster"].includes(data.source)) {
-      input.modelVendor = data.source;
-    } else if (data.parts.units.llmsterListening) {
-      const {listener} = await api("models");
-      if (!canReviewLlmster(listener))
-        return reviewSource({modelSource: "llmster"});
-      input.modelVendor = "llmster";
-      input.model = listener?.model;
+  function localAccess(evidence, vendor, onCard) {
+    const local = evidence?.environments?.find(row => row.environment === "local");
+    const cloud = evidence?.environments?.find(row => row.environment === "cloud");
+    const source = detailCache.models;
+    const saved = source?.settings;
+    const here = vendor === "llmster";
+    const listener = here ? source?.listener : null;
+    const disabled = listener?.authentication === "disabled";
+    const observed = ["independent", "managed"].includes(listener?.state);
+    const configured = local?.modelConfigured;
+    const changed = configured && (vendor !== local.modelSource || (observed && (
+      (listener.model && local.model !== listener.model) ||
+      (["required", "disabled"].includes(listener.authentication) && disabled !== !!local.modelLocalOnly))));
+    const reconnect = local?.reconnectRequired || changed;
+    const ready = local?.actionReference && !reconnect && (!cloud?.running || local.switchReference);
+    const preset = here && saved?.source === modelSource() && !!saved.model;
+    const model = listener?.model;
+    const facts = info(
+      ["Saved settings", esc(!saved ? "Unverified" : !saved.model ? "None saved" :
+        !preset ? "Saved for another source" : saved.model + (saved.context ? " · " + tokenCount(saved.context) : ""))],
+      ["Model server", esc(!here ? "Checked when connecting" : observed ?
+        (listener.state === "managed" ? "Managed by HCM" : "Running independently") +
+        " · " + (model || (listener.loadedCount === 0 ? "no model loaded" : "Unverified")) +
+        (listener.context ? " · " + tokenCount(listener.context) : "") +
+        (disabled ? " · Disabled authentication" : listener.authentication === "required" ? " · Token required" : "") :
+        listener?.state === "conflict" ? "Port conflict" : listener?.state === "stopped" ? "Stopped" : "Unverified")],
+      ["Approval", esc(!local ? "Unverified" : !configured ? "Not approved" : reconnect ? "Reconnect needed" :
+        "Model access approved · " + (local.model || "Unknown") + (local.modelLocalOnly ? " · local-only" : " · token"))]);
+    const showSource = () => reviewSource({modelSource: vendor});
+    const resume = onCard ? backToLaunch : showSource;
+    const action = (name, fn, iconName = "shield") => actions(btn(name, fn, iconName, "hc-btn hc-primary hc-role-launch"));
+    const reason = text => desc(text) + (onCard ? actions(btn("Rescan", scan, "scan")) : "");
+    const launch = async () => {
+      if (!onCard) {
+        await backToLaunch();
+        const fresh = detailCache[managedStatusRoute];
+        const row = fresh?.environments?.find(item => item.environment === "local");
+        if (!row || row.actionReference !== local.actionReference || row.switchReference !== local.switchReference ||
+            fresh.incident || installationPending(fresh)) return toast("Launch conditions changed. Check Agents.");
+      }
+      finishSetupLaunch("local", local);
+    };
+    let needsSource = false;
+    function next() {
+      if (desktopLaunches.size || review || stopReview) return desc("Session review or launch in progress.");
+      if (evidence?.incident) return action("Review incident", go(3, 0, "protected"));
+      if (!local || !cloud) return reason("Unverified. Check the protected service.");
+      if (local.paused) return pausedActions(local);
+      if (local.running) return sessionControls(evidence, local);
+      if (local.launchReason?.includes("migration")) return launchExplanation(local.launchReason);
+      if (preset && listener?.state === "stopped") return action("Start source", () =>
+        preview("Start source", "models", {action: "start"}, reviewModelChanges), "start");
+      if (here && canLoadSaved(source)) return loadSummary(source) +
+        action("Load saved model", () => loadSavedModel(source), "play") +
+        (!onCard ? btn("Review model loading", () => show("model-loading"), "sliders") : "");
+      if (here && !ready && (!observed || !canReviewLlmster(listener))) {
+        needsSource = true;
+        const problem = listener?.loadedCount !== undefined ? "Load exactly one language model in llmster." :
+          disabled ? "The two model APIs could not verify the same loaded language model." :
+          observed ? "Cannot verify both model APIs. Check authentication." : "Review the llmster listener and loaded model.";
+        return desc(problem) + (onCard ? action("Review source", showSource) :
+          listener?.loadedCount === 0 ? action("Review model loading", () => show("model-loading")) : "");
+      }
+      if (!ready && disabled && data.serviceVersion !== "current") {
+        const refusal = serviceUpdateDecision(evidence);
+        return refusal ? reason(refusal) : action("Go to Managed Hermes", () => managedUpdates(backToLaunch));
+      }
+      if (evidence.modelEnvironment === "cloud") {
+        if (!evidence.modelReference || cloud.paused) return reason("Cannot withdraw the former Cloud binding.");
+        return desc("Withdraw the former Cloud binding. Ubuntu will ask for your password.") +
+          action("Review model stop", () => preview("Review model stop", "managed", {
+            operation: "model-stop", environment: "cloud", reference: evidence.modelReference}));
+      }
+      if (ready) return action(local.switchReference ? "Review switch to Local" : "Launch Local Hermes", launch, "play");
+      if (configured && !reconnect) return reason(local.launchReason || "Launch unavailable.");
+      if (!evidence.modelReference) return reason("Model approval reference unavailable.");
+      if (cloud.running) return cloud.stopReference && !cloud.paused ?
+        action("Review stopping Cloud", () => reviewCloudStop(resume)) : reason("Cloud cannot be stopped here.");
+      const label = reconnect ? (here ? "Reconnect model" : "Reconnect Local Hermes") : "Review model access";
+      const previewAccess = () => {
+        if (onCard && reconnect && local.reconnectRequired && !changed) return reviewLocalReconnect(evidence);
+        return preview(label, "managed", {operation: reconnect ? "model-reconnect" : "model-bind",
+          environment: "local", reference: evidence.modelReference, modelVendor: vendor, model}, onCard ? null : backToLaunch);
+      };
+      return approvalSteps({model, approval: {vendor, service: observed && model ? data.serviceVersion : null,
+        authentication: listener?.authentication}}, true) + action(label, previewAccess) +
+        (local.reconnectRequired && !changed && local.actionReference ? btn("Retry launch", launch, "play") : "");
     }
-    return preview("Review model access", "managed", input);
+    const step = next();
+    return facts + step + (onCard && !needsSource && !desktopLaunches.size && !review && !stopReview ?
+      btn("Review source", showSource, "sliders", "hc-link") : "") +
+      (!onCard && observed && !ready ? llmsterAuthentication(disabled) : "");
   }
 
-  function reviewLocalLaunch(evidence, reconnect = false) {
-    const label = reconnect ? "Reconnect and launch Local Hermes" : "Approve model and launch Local Hermes";
+  function pausedActions(row) {
+    return desc("Recovery required. The private terminal asks for your Ubuntu password.") + actions(row.pausedWriterReference ? reviewBtn("Review paused writer", "managed", {
+      operation: "recover-writer", reference: row.pausedWriterReference, environment: row.environment}, "shield") : "",
+      btn("Backup and recovery", go(3, 1, "protected-recovery"), "shield"));
+  }
+
+  function reviewLocalReconnect(evidence) {
+    const label = "Reconnect and launch Local Hermes";
     return preview(label, "managed", {
-      modelVendor: reconnect ? reconnectVendor(evidence.environments.find(row => row.environment === "local")) : undefined,
-      operation: reconnect ? "model-reconnect" : "model-bind", environment: "local", reference: evidence.modelReference,
+      modelVendor: reconnectVendor(evidence.environments.find(row => row.environment === "local")),
+      operation: "model-reconnect", environment: "local", reference: evidence.modelReference,
     }, async () => {
       const local = detailCache[sectionRoute()]?.environments?.find(record => record.environment === "local");
       if (local?.actionReference && !local.switchReference && data.managedDesktop) finishSetupLaunch("local", local);
@@ -1966,6 +2071,7 @@
 
   function openManagedDesktop(role, evidence = {}, switched = false) {
     if (desktopLaunches.size) return;
+    if (evidence.switchFrom && !evidence.switchReference) return toast("Rescan before switching environments.");
     if (evidence.switchReference && !switched) {
       switchReview = { role, evidence, trigger: document.activeElement?.textContent.trim() };
       render();
@@ -2026,6 +2132,64 @@
     }
   }
 
+  function sessionControls(evidence, row) {
+    if (!row?.running || row.paused || !row.stopReference || evidence.incident || desktopLaunches.size) return "";
+    const role = row.environment;
+    const action = restart => btn((restart ? "Restart " : "Stop ") + (role === "cloud" ? "Cloud" : "Local") + " Hermes", () => {
+      stopReview = {role, reference: row.stopReference, restart};
+      render();
+    }, restart ? "scan" : "stop");
+    return actions(action(false), row.actionReference ? action(true) : "") +
+      (!row.actionReference ? desc(row.launchReason || "Restart unavailable. Rescan to verify launch.") : "");
+  }
+
+  function cancelStop() {
+    const resume = stopReview?.returnTo;
+    stopReview = null;
+    if (resume) return resume();
+    render();
+  }
+
+  function stopDialog() {
+    const {role, restart} = stopReview;
+    const row = detailCache[managedStatusRoute]?.environments?.find(item => item.environment === role);
+    const workers = Number.isInteger(row?.activeWorkers) ? row.activeWorkers + " active" : "Count unavailable";
+    return '<dialog class="hc-card hc-switch-review" aria-labelledby="hc-stop-title">' +
+      '<h2 id="hc-stop-title">' + (restart ? "Restart " : "Stop ") + (role === "cloud" ? "Cloud" : "Local") + ' Hermes?</h2>' +
+      info(["Kanban workers", workers]) +
+      msg("Active work stops and Desktop disconnects. Files and model settings are kept.", "note") +
+      actions(primary(restart ? "Confirm restart" : "Confirm stop", confirmStop, "stop"),
+        btn("Cancel", cancelStop, "", "hc-btn", "autofocus")) + "</dialog>";
+  }
+
+  async function confirmStop() {
+    if (!stopReview) return;
+    const {role, reference, restart, returnTo} = stopReview;
+    stopReview = null;
+    view.querySelector("dialog")?.close();
+    let outcome;
+    try {
+      outcome = await api("managed/desktop/" + (restart ? "restart" : "stop"), {environment: role, reference});
+      const deadline = Date.now() + 185000;
+      while (outcome.status === "pending" && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        outcome = await api("desktop/result");
+      }
+    } catch {
+      outcome = null;
+    }
+    delete detailCache.models;
+    delete detailCache[managedStatusRoute];
+    if (returnTo) await returnTo();
+    else await move(1);
+    const fresh = detailCache[managedStatusRoute];
+    if (!fresh?.environments || outcome?.status !== (restart ? "verified" : "stopped") ||
+        (!restart && fresh.environments.some(item => item.environment === role && item.running))) {
+      result = {status: "Unverified", message: "The session change was refused or could not be verified. Rescan Agents before retrying."};
+      render();
+    } else if (restart) toast("Gateway restarted. Open Desktop to reconnect.");
+  }
+
   function switchConfirmation() {
     const { role, evidence } = switchReview;
     const destination = role === "local" ? "Local" : "Cloud";
@@ -2051,11 +2215,13 @@
   }
 
   function showSwitchDialog() {
+    if (stopReview) view.insertAdjacentHTML("beforeend", stopDialog());
     const dialog = view.querySelector(".hc-switch-review, .hc-switch-recovery");
     if (!dialog) return;
     dialog.addEventListener("cancel", event => {
       event.preventDefault();
-      if (switchReview) cancelSwitch();
+      if (stopReview) void cancelStop();
+      else if (switchReview) cancelSwitch();
       else dismissDesktopProblem();
     });
     dialog.showModal();
@@ -2118,7 +2284,7 @@
         symbol(iconName) + nameValue(title, detail) + icon("right") + "</button>").join("") +
       `</nav><section class="hc-card hc-setup-review" aria-label="${reviewing ? "Review setup change" : "Setup step"}">${panel}</section></div>` +
       actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "folder", "hc-link"),
-        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"));
+        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "folder", "hc-link"), openImports());
   }
   function setupInstallation(evidence) {
       if (recoveryPending()) return recoveryCheckPrompt();
@@ -2215,39 +2381,13 @@
       const record = evidence.environments?.find(item => item.environment === role) || {};
       const local = role === "local";
       const ready = !evidence.incident && !!record.actionReference && !record.reconnectRequired;
-      const reconnect = local && record.reconnectRequired && !active && !!evidence.modelReference;
       const starting = desktopLaunches.has(role);
       const reopen = record.running && !record.desktopConnected && (record.gatewayReady || desktopProblem?.role === role);
-      const disconnected = reopen && desktopProblem?.role === role;
-      const providerInput = { operation: "cloud-provider", environment: "cloud", reference: record.providerReference };
       const providerRepair = record.providerReference && ["blocked", "invalid"].includes(record.providerState);
-      const recover = record.paused && record.pausedWriterReference;
       const incident = !!evidence.incident;
-      const sourceReview = local && !ready && !record.running && !record.paused && !incident &&
-        !reconnect && !record.launchReason?.includes("migration");
-      const firstApproval = sourceReview && !record.modelConfigured && !evidence.modelEnvironment;
-      const approve = firstApproval && !active && !!evidence.modelReference;
-      const stopCloud = (firstApproval || (sourceReview && record.reconnectRequired)) && active?.environment === "cloud" && !active.paused &&
-        !!active.stopReference && !!evidence.modelReference;
-      const source = detailCache.models;
-      const prepare = local && !incident && !record.running && !record.paused && !starting &&
-        !record.launchReason?.includes("migration") && (!record.modelSource || record.modelSource === "llmster") &&
-        source?.settings?.source === modelSource();
-      const load = prepare && canLoadSaved(source);
-      const start = prepare && source.listener?.state === "stopped";
-      const offerUpdate = local && !record.running && !serviceUpdateDecision(evidence);
-      const update = offerUpdate && !ready && !approve && !reconnect && !stopCloud && !load && !start;
-      const label = update ? "Go to Managed Hermes" : load ? "Load saved model" : start ? "Start source" : approve ? "Review model access" : stopCloud ? "Review stopping Cloud" :
-        sourceReview ? "Review source" : starting ? "Starting…" : incident ? "Review incident" : recover ? "Review paused writer" :
-        record.paused ? "Recovery required" : providerRepair ? "Configure provider" : reconnect ? (record.modelSource === "llmster" ? "Reconnect model" : "Reconnect Local Hermes") : record.desktopConnected ? "Show session" :
-          reopen ? "Reopen Desktop" : (record.running ? "Open " : "Launch ") + name;
-      const state = update ? "Service update required" : load ? "No model loaded" : start ? "Source stopped" : approve || stopCloud ? "Approval required" : evidence.incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
-        reconnect ? "Reconnect required" : record.desktopConnected ? "Already open" : disconnected ? "Disconnected" : record.launchFailure ? "Launch blocked" : record.providerState === "blocked" ? "Provider blocked" :
-        record.providerState === "invalid" ? "Settings unreadable" :
+      const state = incident ? "Incident" : record.paused ? "Paused" : starting ? "Starting" :
+        record.desktopConnected ? "Already open" : record.launchFailure ? "Launch blocked" : providerRepair ? "Provider blocked" :
         record.running ? "Running" : record.providerState === "absent" ? "No provider" : ready ? "Ready" : "Needs review";
-      const configure = () => preview("Configure provider", "managed", providerInput);
-      const provider = record.providerReference && !incident && !providerRepair
-        ? btn("Configure provider", configure, "terminal", "hc-link") : "";
       const checkEndpoint = !local && ready && record.running && record.providerState === "configured"
         ? btn("Check Cloud endpoint", async () => {
           const response = await api("managed/check-cloud", { reference: record.actionReference });
@@ -2257,52 +2397,46 @@
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
       const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !reopen && ready &&
         record.providerState === "absent" && record.providerReference && record.onlineProviderSetup;
-      const activate = setupLaunch ? () => configureAndLaunch(record) : update ? () => managedUpdates(backToLaunch) : load ? () => loadSavedModel(source) : start ?
-        () => preview("Start source", "models", {action: "start"}, () => reviewModelChanges()) : approve ? () => reviewCardAccess(evidence) : stopCloud ? () => reviewCloudStop(backToLaunch) :
-        sourceReview ? () => reviewSource(record) : incident ? go(3, 0, "protected") : recover ? () => preview("Recover paused writer", "managed", {
-        operation: "recover-writer", reference: recover, environment: role,
-      }) : providerRepair ? configure : () => record.desktopConnected
-        ? toast(name + " is already open. Switch to its Desktop window.")
-        : reconnect ? reviewLocalLaunch(evidence, true) : finishSetupLaunch(role, record);
-      const enabled = update || load || start || sourceReview || incident || recover || (!record.paused && (providerRepair || reconnect || ready || record.desktopConnected));
+      const vendor = reconnectVendor(record) || (data.source?.startsWith("windows-") ? data.source :
+        data.source === "native-lmstudio" ? "lmstudio" : "llmster");
+      const launch = (name, fn) => actions(btn(name, fn, "play", "hc-btn hc-primary hc-role-launch"));
+      const open = () => finishSetupLaunch(role, record);
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
         split(roleHeading(role, name),
-          status(state, ready && !load && !start ? local ? "good" : "blue" : "warn")) +
+          status(state, ready ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
         (record.launchFailure && !incident ? msg(record.launchFailure, "note") : "") +
         (local && !incident && !record.paused && record.restartReuse === "pending" ?
           desc("Restart reuse pending. You can keep using this llmster process. HCM will retry saving its fingerprint on the next Local start.") : "") +
         (local && !incident && !record.paused && incompatibleService() ? serviceNotice() : "") +
-        (offerUpdate && !update ? actions(btn("Go to Managed Hermes", () => managedUpdates(backToLaunch), "shield")) : "") +
-        (local && data.serviceVersion === "unverified" ? msg("Service files could not be checked. Review Checks and rescan.", "note") : "") +
-        (local && ready && !update && !record.launchFailure && !load && !start && record.modelConfigured ? msg("Model access approved. Local inference route configured.") : "") +
-        (firstApproval && !evidence.modelReference ? msg("Model approval is unavailable. Check the protected service and rescan.", "note") : "") +
-        (local && active?.environment === "cloud" && (!record.modelConfigured || record.reconnectRequired)
-          ? msg("Cloud is running. Prepare the source first, then review stopping Cloud before approving Local access.") : "") +
+        (local && !record.running && !record.launchReason?.includes("migration") && !serviceUpdateDecision(evidence) &&
+          !(vendor === "llmster" && detailCache.models?.listener?.authentication === "disabled" && !ready) ?
+          actions(btn("Go to Managed Hermes", () => managedUpdates(backToLaunch), "shield")) : "") +
         (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
         (!local && !incident && record.providerDetail?.startsWith("codex_") ?
           desc(record.providerDetail === "codex_saved" ? "Hermes reports a saved sign-in. Send a message in Cloud to verify inference." :
-            record.providerDetail === "codex_signin" ? "Sign-in required. Choose Configure provider and review online sign-in." :
-            "Sign-in status unavailable. Review Codex in Configure provider.") : "") +
+            record.providerDetail === "codex_signin" ? "Sign-in required. Choose Configure online." :
+            "Sign-in status unavailable. Review Codex in Configure online.") : "") +
         (providerRepair ? msg(record.providerState === "blocked"
           ? "Cloud launch blocked. Replace LM Studio or llmster in Hermes, then check again."
           : "Cloud settings need attention. Repair the configuration in Hermes or review a backup.", "note") : "") +
-        (load ? loadSummary(source) : start ? desc("Start llmster with the saved model.") : providerRepair ? "" : record.launchReason ? launchExplanation(record.launchReason) : record.providerState === "absent"
-          ? desc("Cloud Desktop is available. Configure a provider to enable inference.") : record.providerState === "configured"
-            ? desc(record.endpointStatus === "unreachable" ? "Cloud endpoint unreachable. Check the provider in Hermes." :
-                record.endpointStatus === "reachable" ? "Cloud endpoint reachable. Authentication and inference unverified." :
-                record.endpointStatus === "unknown" ? "No explicit endpoint to check. Verify the provider in Hermes." :
-                "Provider configured. Connectivity unverified.") : "") +
-        actions(btn(setupLaunch ? "Configure and launch" : label, activate, approve || stopCloud || incident || recover ? "shield" : providerRepair ? "terminal" : "play",
-          "hc-btn hc-primary hc-role-launch", !desktopLaunches.size && enabled ? "" : "disabled")) +
-        (setupLaunch ? actions(btn("Configure offline", () => preview("Configure provider offline", "managed", providerInput), "terminal"),
-          btn("Launch without a provider", () => finishSetupLaunch(role, record), "play", "hc-btn", desktopLaunches.size ? "disabled" : "")) : "") +
-        (record.reconnectRequired && record.actionReference && !incident && !record.paused && !update ?
-          btn("Retry launch", () => finishSetupLaunch(role, record), "play", "hc-link") : "") +
+        (record.desktopConnected ? desc("Desktop is open. Switch to its window.") : "") +
+        (record.running && !record.desktopConnected && ready && !desktopLaunches.size && !record.paused ?
+          launch((reopen ? "Reopen " : "Open ") + (reopen ? "Desktop" : name), open) : "") +
+        (local ? localAccess(evidence, vendor, true) :
+          incident ? actions(btn("Review incident", go(3, 0, "protected"), "shield")) :
+          record.paused ? pausedActions(record) : desktopLaunches.size ? "" :
+          sessionControls(evidence, record) +
+          (!record.running && ready && !providerRepair && (!active || record.switchReference) ?
+            setupLaunch ? launch("Configure and launch", () => configureAndLaunch(record)) +
+              actions(btn("Launch without a provider", open, "play")) : launch("Launch Cloud Hermes", open) :
+            !record.running && record.launchReason ? launchExplanation(record.launchReason) : "") +
+          providerControls(evidence, record) +
+          (record.endpointStatus === "unreachable" ? desc("Cloud endpoint unreachable. Check the provider in Hermes.") :
+           record.endpointStatus === "reachable" ? desc("Cloud endpoint reachable. Authentication and inference unverified.") : "")) +
         (starting ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
-        split(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
-          local ? (sourceReview && !load && !start && !approve && !stopCloud ? btn("Check again", scan, "scan", "hc-link") :
-            btn("Review source", () => reviewSource(record), "sliders", "hc-link")) : providerRepair ? btn("Check again", scan, "scan", "hc-link") : setupLaunch ? "" : provider) +
+        actions(btn(local ? "Open Local Safe" : "Open Cloud Library", () => openEnvironmentFiles(local ? "safe" : "library"), "folder", "hc-link"),
+          local ? "" : openImports()) +
         checkEndpoint +
         (record.providerState === "invalid" && evidence.backups?.length ? btn("Review restore points", async () => {
           await move(1, 3, "cloud");
@@ -2343,58 +2477,15 @@
     ];
     const selected = roles.find(([role]) => role === focus) || roles[0];
     const record = evidence.environments?.find(({environment}) => environment === selected[0]);
+    const fallback = installationPending(evidence) || ["model", "install"].includes(setupStep);
     const names = { local: "Local Hermes", cloud: "Cloud Hermes" };
     const rows = roles.map(([role, name, sub]) => {
       const observed = evidence.environments?.find(({environment}) => environment === role);
       const readiness = observed?.paused ? "Paused" : observed?.running ? "Running" :
         observed?.providerState === "absent" ? "No provider" : observed?.actionReference ? "Ready" :
           observed?.modelReady ? "Model ready" : "Setup required";
-      const launch = (data.managedDesktop && observed?.actionReference && !evidence.incident
-        ? actions(btn((observed.running ? "Open " : "Launch ") + name,
-          () => openManagedDesktop(role, observed), "desktop", role === "local" ? "hc-primary" : "hc-blue",
-          desktopLaunches.size ? "disabled" : "")) : "");
-      return section(item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn", readiness) +
-        (observed?.launchReason ? launchExplanation(observed.launchReason) : "") + launch +
-        (desktopLaunches.has(role) ? `<p class="hc-desc" role="status" data-desktop-progress="${role}">${esc(desktopLaunches.get(role))}</p>` : "") +
-        (role === "cloud" && observed?.providerReference ? actions(reviewBtn("Configure provider", "managed", {
-          operation: "cloud-provider", environment: "cloud", reference: observed.providerReference,
-        }, "wrench")) : ""));
+      return section(item(role, name, sub, role === "cloud" ? "cloud" : "lock", role === "cloud" ? "blue" : "warn", readiness));
     });
-    const switching = switchReview ? switchConfirmation() : "";
-    const reviewAction = stopReview?.restart ? "Restart" : "Stop";
-    const stopping = stopReview ? section(heading(reviewAction + " " + names[stopReview.role],
-      "Active Hermes work will stop and Desktop will disconnect. Files and model settings are kept.") +
-      (stopReview.returnTo ? desc("Return to Local model approval after stopping Cloud. Active workers: " +
-        (record?.activeWorkers ?? "unknown")) : "") +
-      actions(primary("Confirm " + reviewAction.toLowerCase(), async () => {
-        const { role, reference, restart, returnTo } = stopReview;
-        stopReview = null;
-        let outcome = await api("managed/desktop/" + (restart ? "restart" : "stop"), { environment: role, reference });
-        const deadline = Date.now() + 185000;
-        while (outcome.status === "pending" && Date.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve, 1000));
-          outcome = await api("desktop/result");
-        }
-        if (restart) {
-          toast(outcome.message || "Restart is still being verified. Check Agents before retrying.");
-        }
-        delete detailCache[sectionRoute()];
-        if (returnTo) {
-          delete detailCache.models;
-          await returnTo();
-          if (outcome.status !== "stopped" || detailCache.models?.activeCloud ||
-              detailCache[managedStatusRoute]?.environments?.some(row => row.environment === "cloud" && row.running)) {
-            result = {status: "failed", message: outcome.message || "Cloud stop is unverified. Check again before approval."};
-            render();
-          }
-          return;
-        }
-        await move(1, 0, role);
-      }, "stop"), btn("Cancel", () => {
-        if (stopReview.returnTo) return stopReview.returnTo();
-        stopReview = null;
-        render();
-      }))) : "";
     const sessionPanel =
         (record?.desktopConnected ? roleHeading(selected[0], names[selected[0]]) : "") +
         (record ? section(info(
@@ -2406,33 +2497,15 @@
         (record?.paused || record?.reason || !record ? section(msg(record?.paused
           ? "The writer is paused. Preserve saved files and review the affected runtime before continuing."
           : record?.reason || "The protected service is unavailable. Open Backup and recovery to review this installation.")) : "") +
-        (record?.stopReference && !record.paused ? actions(...[false, true].map(restart => btn(
-          (restart ? "Restart " : "Stop ") + selected[1], () => {
-          stopReview = { role: selected[0], reference: record.stopReference, restart };
-          render();
-        }, restart ? "scan" : "stop"))) : "") +
+        (fallback ? sessionControls(evidence, record) + providerControls(evidence, record) : "") +
         (record?.pausedWriterReference ? actions(reviewBtn("Review paused writer recovery", "managed", {
           operation: "recover-writer", reference: record.pausedWriterReference, environment: selected[0],
         }, "shield")) : "") +
-        (data.managedDesktop && record?.modelReady && !record.actionReference && !record.paused
-          ? actions(btn("Open Hermes Desktop", () => openManagedDesktop(selected[0]), "desktop")) : "") +
         (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
-        (selected[0] === "local" && record?.modelConfigured && !record.modelReady && !record.paused
-          ? actions(reviewBtn("Review Local reconnect", "managed", {
-            operation: "model-reconnect", reference: evidence.modelReference, environment: "local", modelVendor: reconnectVendor(record),
-          }, "shield")) : "") +
         (evidence.modelReference && record?.modelConfigured && !record.paused && evidence.modelEnvironment === selected[0] ?
           actions(reviewBtn("Review model stop", "managed", {
             operation: "model-stop", reference: evidence.modelReference, environment: selected[0],
-          }, "shield")) : "") +
-        (evidence.modelReference && selected[0] === "local" && record && !record.modelConfigured && !record.paused &&
-          (!evidence.modelEnvironment || evidence.modelEnvironment === "local") && !evidence.incident && data.managedDesktop &&
-          !evidence.environments.some(item => item.environment === "cloud" && item.running)
-          ? actions(primary("Review Local launch", () => reviewLocalLaunch(evidence), "shield")) : "") +
-        (selected[0] === "cloud" && record?.providerReference
-          ? actions(reviewBtn("Open Cloud provider CLI", "managed", {
-            operation: "cloud-provider", environment: "cloud", reference: record.providerReference,
-          }, "terminal")) : "");
+          }, "shield")) : "");
     const accessPanel =
         heading("Profiles and access", "Choose an authorised profile in the selected environment.") +
         (record?.retainedCount > 0 ? actions(btn(`Review retained folders (${record.retainedCount})`,
@@ -2477,14 +2550,14 @@
         `aria-pressed="${group === index}"`)).join("") + '</div>';
     return [
       list(rows.join("")) + actions(btn("Open Local Safe", () => openEnvironmentFiles("safe"), "lock"),
-        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud")) +
+        btn("Open Cloud Library", () => openEnvironmentFiles("library"), "cloud"), openImports()) +
         section(heading("Components and recovery", "Review changes through the existing component controls.") +
           actions(btn("Managed components", go(0, 0, "managed"), "shield"),
             btn("Independent Hermes", go(0, 0, "hermes"), "box"),
             btn("Docker and sandbox", go(0, 0, "docker"), "box"),
             btn("Model settings", go(2), "sliders"), btn("Support tools", go(0, 1), "wrench"),
             btn("Checks and recovery", go(3), "shield"))),
-      switching + stopping + back("Agents", () => choose("", false)) +
+      back("Agents", () => choose("", false)) +
         heading(selected[1], selected[2]) +
         '<div class="hc-mobile">' +
         actions(btn(selected[0] === "cloud" ? "Manage Local Hermes" : "Manage Cloud Hermes",
@@ -2685,70 +2758,6 @@
       );
   }
 
-  function llmsterAccess({listener, managedLocal: local, modelReference, activeCloud, incident, settings}) {
-    const state = listener?.state;
-    const running = state === "independent" || state === "managed";
-    const protectedApi = listener?.authentication === "required";
-    const disabled = listener?.authentication === "disabled";
-    const configured = local?.modelConfigured;
-    const approved = canReviewLlmster(listener) && configured && !!local.modelLocalOnly === disabled && local.modelSource === "llmster" && !local.reconnectRequired &&
-      local.actionReference && (!listener?.model || listener.model === local.model);
-    const access = () => preview(configured ? "Reconnect model" : "Review model access", "managed", {
-      operation: configured ? "model-reconnect" : "model-bind", environment: "local",
-      reference: modelReference, modelVendor: "llmster", model: listener.model,
-    }, backToLaunch);
-    let next = "";
-    let note = "";
-    if (incident || local?.paused) {
-      note = "Resolve the protection or recovery requirement in Agents first.";
-      next = primary("Review recovery", backToLaunch, "shield");
-    } else if (!serviceUpdateDecision(detailCache[managedStatusRoute]) && !approved) {
-      note = "Update the protected service before reviewing or launching Local.";
-      next = primary("Go to Managed Hermes", reviewApprovalUpdate, "shield");
-    } else if (state === "stopped") {
-      note = "Start llmster and load one model. Use your own server controls or configure a managed source below.";
-    } else if (!running) {
-      note = state === "conflict" ? "Port 1234 is not restricted to the expected IPv4 loopback listener. Review the server binding." :
-        "Unable to verify llmster. Check the listener on 127.0.0.1:1234 under this login, then check again.";
-    } else if (listener.loadedCount === 0) {
-      note = disabled ? "llmster is running with no model loaded." : "The local CLI reports no loaded model. Check the server before loading one.";
-      next = primary("Review model loading", () => show("model-loading"), "play");
-    } else if (listener.loadedCount !== undefined) {
-      note = "Found " + listener.loadedCount + " loaded instances. Load exactly one language model in llmster, then check again.";
-    } else if (disabled && !listener.model) {
-      note = "The two model APIs could not verify the same loaded language model. Check the model identifier and try again.";
-    } else if (!protectedApi && !disabled) {
-      note = "Cannot verify both model APIs. Load one language model, check authentication and try again.";
-    } else if (!modelReference || !local) {
-      note = "Protected access is unavailable. Check the installation and service in Agents.";
-      next = primary("Review setup", backToLaunch, "shield");
-    } else if (approved) {
-      note = local.launchFailure || "Local uses the protected route. Cloud has no access.";
-      next = primary(local.switchReference ? "Review switch to Local" : local.running ? "Open Local Hermes" : "Launch Local Hermes",
-        async () => {
-          await backToLaunch();
-          const fresh = detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "local");
-          if (data.managedDesktop && !installationPending(detailCache[managedStatusRoute]) && fresh?.actionReference && !fresh.reconnectRequired && fresh.model === local.model &&
-              fresh.modelSource === "llmster" && !fresh.desktopConnected) finishSetupLaunch("local", fresh);
-        }, "play");
-    } else if (activeCloud) {
-      note = "Cloud must stop before Local model approval. Review the impact before confirming.";
-      next = primary("Review stopping Cloud", () => reviewCloudStop(() => reviewSource({modelSource: "llmster"})), "shield");
-    } else {
-      note = "Approve the loaded model for the Local default agent only. The private terminal verifies both APIs and the exact loaded instance.";
-      next = primary(configured ? "Reconnect model" : "Review model access", access, "shield");
-    }
-    return '<div data-local-access>' + section(heading("Local Hermes access", note) +
-      (running ? info(["Server", state === "managed" ? "Managed by HCM" : "Running independently"],
-        ["Address", "127.0.0.1:1234"], ["Loaded model", esc(listener.model || (listener.loadedCount === 0 && disabled ? "None" : "Unverified"))],
-        ["Loaded context", listener.context ? tokenCount(listener.context) : "Unknown"],
-        ["API authentication", disabled ? "Disabled · local-only access" : protectedApi ? "Dedicated token required" : "Unverified"]) : "") +
-      (listener?.model && settings.source === modelSource() && settings.model !== listener.model ?
-        msg("The loaded model differs from the preset. Approval uses the loaded model. To use the preset, load it first and check again.") : "") +
-      (running && !approved && (disabled || protectedApi) ? llmsterAuthentication(disabled) : "") +
-      actions(next, btn("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))) + "</div>";
-  }
-
   function inference() {
     const { settings, message, managedLocal, modelReference, listener } = detailCache.models;
     const sources = {
@@ -2856,15 +2865,14 @@
       ];
     const sourceButton = local && !["managed", "independent"].includes(listener?.state) && installEligibility(component) === "install"
       ? primary("Review llmster installation", () => install(component), "download")
-      : nativeStudio ? (modelReference ? reviewBtn("Review Local model access", "managed", {
-      operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
-      reference: modelReference, modelVendor: "lmstudio",
-    }, "shield") : btn("Open Agents", go(1), "people")) : primary(focus === settings.source ? "Edit settings" : "Configure",
+      : !local ? "" : primary(focus === settings.source ? "Edit settings" : "Configure",
       () => focus === "native" ? detectModels() : show("configure"), "sliders");
     let right = heading(name, host);
     const running = listener ? listener.state === "managed" :
       data.parts.units.runtime === "active" || data.parts.units.timer === "active";
-    if (local) right += llmsterAccess(detailCache.models);
+    right += '<div data-local-access>' + section(heading("Local Hermes access", "Cloud cannot use this model.") +
+      localAccess(detailCache[managedStatusRoute], local ? "llmster" : nativeStudio ? "lmstudio" : focus, false) +
+      actions(btn("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))) + "</div>";
     right +=
       actions(sourceButton, btn("Component", go(0, 0, component), "box")) +
       section(
@@ -2889,11 +2897,7 @@
         info(["Windows helper", esc(data.parts.helper.status)],
           ["Pairing", paired ? "Verified" : "Requires verification"], ["Target", "Local Hermes"], ["Cloud access", "Denied"]) +
         msg("Enter the pairing code and API token in the private terminal.") +
-        actions(modelReference ? reviewBtn(paired ? "Review Local connection" : "Review pairing", "managed", {
-          operation: managedLocal?.modelConfigured ? "model-reconnect" : "model-bind", environment: "local",
-          reference: modelReference, modelVendor: focus,
-        }, "shield") : btn("Open Agents", go(1), "people"),
-        btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));
+        actions(btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));
     }
     if (managedLocal?.modelConfigured) {
       right += section(heading("Managed Local default agent", "Blank overrides inherit model defaults. The agent test is optional and uses the protected route.") +
@@ -3399,6 +3403,7 @@
     return state.folders.get(path);
   }
 
+  const openImports = () => btn("Open Cloud Imports", () => openEnvironmentFiles("imports"), "folder", "hc-link");
   async function openEnvironmentFiles(store, retainedOnly = false) {
     if (!fileOperation && !transfers.length) {
       const state = fileStores.get(store);
@@ -3409,6 +3414,32 @@
     }
     currentStore = fileOperation?.store || transfers[0]?.store || store;
     await move(filesTab);
+    if (currentStore !== store)
+      showFileNotice(stores[currentStore] + " remains open. Finish the current operation before opening " + stores[store] + ".");
+  }
+
+  let fileStatusRead = 0;
+  async function refreshFileStatus() {
+    const read = ++fileStatusRead;
+    const cache = detailCache;
+    delete cache[managedStatusRoute];
+    renderFileBrowser();
+    const status = await api(managedStatusRoute).catch(() => null);
+    if (read !== fileStatusRead || tab !== filesTab || cache !== detailCache) return;
+    if (status) cache[managedStatusRoute] = status;
+    renderFileBrowser();
+  }
+
+  function fileAccess(publication, path) {
+    const library = currentStore === "library", imports = currentStore === "imports";
+    const access = info(["You", library ? "Read-only except retained folders" : imports ? "Read and write inside an agent folder" : "Read and write"],
+      ["Cloud agents", library || imports ? "Read and write" : "No access"],
+      ["Local agents", library ? "Read-only published copy" : imports ? "No access" : "Read and write"]);
+    const state = publication?.status;
+    const time = Number.isFinite(publication?.lastVerified) ? "Last verified " + when(publication.lastVerified) : "Last verification unavailable";
+    return access + (path ? desc(path) : "") +
+      (library ? desc("Publication · " + (state === "fresh" ? "Up to date" : state === "stale" ? "Not current" : "Unverified") +
+        " · " + time + ". Later changes may not be published yet.") : "");
   }
 
   async function openFiles(store, path = "", focusStore = false) {
@@ -3420,12 +3451,7 @@
     renderFileBrowser();
     if (focusStore) explorer?.querySelector('[aria-pressed="true"][data-store]')?.focus();
     const state = fileStores.get(store);
-    if (data.managedServiceInstalled && !detailCache[managedStatusRoute]) {
-      void api(managedStatusRoute).then(result => {
-        detailCache[managedStatusRoute] ??= result;
-        renderFileBrowser();
-      }).catch(() => {});
-    }
+    if (store === "library" || !detailCache[managedStatusRoute]) void refreshFileStatus();
     if (!state.folders.has("") || state.folders.get("").error || state.folders.get("").folderArchives) await loadFolder(store, "");
     if (path) {
       state.expanded.add(path);
@@ -4194,7 +4220,7 @@
           state.selected.clear();
           state.retainedOnly = false;
           filePreview = null;
-          delete detailCache[managedStatusRoute];
+          void refreshFileStatus();
           await loadFolder(store, "");
           showFileNotice("Folder action completed." + (store === "library" ? " Local sees changes after publication." : ""));
         } else {
@@ -4317,6 +4343,9 @@
     const evidence = detailCache[managedStatusRoute];
     const profile = (selected[0]?.path || state.active || "").split("/")[0];
     const record = evidence?.environments?.find(item => item.environment === role);
+    explorer.querySelector(".hc-store-access").innerHTML = fileAccess(evidence?.publication,
+      record?.profiles?.includes(profile) ? currentStore === "imports" ? importPath(profile) : documentPath(role, record, profile) : "");
+    explorer.querySelector(".hc-retained-help").hidden = currentStore === "imports";
     const location = record?.profiles?.includes(profile) ? documentPath(role, record, profile) :
       role === "cloud" ? "Agent read/write · /library/files/ · No Safe access" : "Agent read/write · /safe/files/ · Published Library read-only";
     explorer.querySelector(".hc-explorer-info").textContent = folderError || fileNotice ||
@@ -4386,6 +4415,7 @@
         else reviewSelection("archive", state);
       }
       if (kind === "refresh") {
+        if (currentStore === "library") void refreshFileStatus();
         const path = state.folders.get("")?.entries && state.folders.get(state.active)?.error ? state.active : "";
         if (!path) state.folders.clear();
         previewJob?.abort();
@@ -4411,7 +4441,7 @@
         renderFileBrowser();
       }
       if (kind === "reveal") void revealTransferFile(action.dataset.file);
-      if (kind === "publication") void move(1, 1, "cloud");
+
       if (kind === "backups") void task(async () => {
         await move(1, 3, currentStore === "safe" ? "local" : "cloud");
         view.querySelector('[data-restore-points] button')?.focus();
@@ -4619,6 +4649,8 @@
     return '<section class="hc-files" aria-label="File Browser">' +
       '<div class="hc-explorer-toolbar"><div class="hc-file-tabs" role="group" aria-label="File stores"></div>' +
       '<div class="hc-explorer-actions hc-actions"></div></div>' +
+      '<div><div class="hc-store-access"></div><details class="hc-retained-help"><summary>Retained folders</summary>' +
+      desc("A retained folder belongs to an agent that no longer exists. After review you can download, reassign, archive or delete it, even in the read-only Library. Assigned folders cannot be moved or deleted.") + '</details></div>' +
       '<p class="hc-explorer-info" role="status"></p>' +
       '<div class="hc-explorer-split"><div class="hc-explorer-left"><header>Explorer' +
       fileButton("Refresh", "refresh", "scan") + '</header><div class="hc-explorer-tree" role="tree" aria-label="Store files" aria-multiselectable="true"><div></div></div></div>' +
@@ -4668,7 +4700,7 @@
     const failed = ["failed", "interrupted"].includes(result?.status);
     const notice = result
       ? split(
-          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · <span data-result-message>${esc(result.message)}</span>${result.loadFailure ? loadErrorActions() : ""}${result.retryProvider ? actions(primary("Retry configuration", retryProvider, "terminal")) : ""}${result.reviewModel ? actions(primary("Review changes", () => reviewModelChanges(), "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
+          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · <span data-result-message>${esc(result.message)}</span>${result.loadFailure ? loadErrorActions() : ""}${result.retryProvider ? actions(primary("Retry configuration", () => retryProvider(result.retryProvider), "terminal")) : ""}${result.reviewModel ? actions(primary("Review changes", () => reviewModelChanges(), "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
           btn(
             "",
             () => {
@@ -4682,7 +4714,7 @@
           "hc-banner" + (failed ? " hc-danger" : ""),
         )
       : "";
-    if (tab === 1 && ((!opened && !review && !stopReview) || review?.setup)) {
+    if (tab === 1 && ((!opened && !review) || review?.setup)) {
       const evidence = detailCache[sectionRoute()] || {};
       const home = review?.setup ? setupShell(evidence, previewPanel(), true) : agentsHome(evidence);
       view.innerHTML = header + notice + '<section class="hc-agents-home" aria-label="Agents overview">' +

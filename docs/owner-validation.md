@@ -8,6 +8,14 @@ Use one candidate ZIP after the implementation audit. Record its SHA-256, commit
 4. At 1,340 and 420 px check the six workflow groups, keyboard focus, touch and failure recovery. Upload only to a selected root, review replacements, queue imports, same-store moves and single downloads from one tab, try a second tab, and compare bytes. Check Stop, lost responses, replacement review and publication separately. Select 205 eligible files once and verify all bytes and modes with no writer pause over ten seconds. Interrupt publication and verify the previous generation stays readable.
 5. Exercise mixed UI and service versions, service rollback, equivalent image migration, corrupt backup refusal, interrupted restore and retained-data reinstall. Verify independent files, credentials and old and current data generations. Record gaps before one owner decision for the exact package.
 
+## Operations and recovery
+
+Repeat each check on native Ubuntu and Windows 11 with Ubuntu WSL2, disposable data and a private terminal.
+
+- Stop a real running session from its card. Launch it again, restart from the card and verify the correct role reconnects.
+- Approve a real token-protected Local model. Compare each terminal prompt with the expected inputs and the review. Record only prompt names.
+- Seed both homes, Library and Safe with distinct disposable files. Uninstall with backup and reinstall from that ZIP. Verify both homes return, Library and Safe are unchanged and Local requires approval again.
+
 # Validation archive
 
 The Foundation v7 instructions below are historical. See [the v3 qualification matrix](#isolated-cloud-and-local-hermes-v3) for current scope.

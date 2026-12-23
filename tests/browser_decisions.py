@@ -804,3 +804,144 @@ def check_decisions():
 
 if __name__ == "__main__":
     check_decisions()
+
+def check_session_controls():
+    """Exercise the UI against disposable status records without opening a terminal."""
+    with TemporaryDirectory() as directory, sync_playwright() as pw:
+        home = Path(directory)
+        with LocalServer(home, home / "state", "Ubuntu") as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            calls = []
+            cloud = dict(environment="cloud", profiles=[], running=True, stopReference="a" * 64)
+            local = dict(environment="local", profiles=[], running=False)
+            status = dict(reference="c"*64, modelReference="d"*64, environments=[cloud, local])
+            listener = dict(state="managed", authentication="required", model="fixture", token="never-render-session")
+            unavailable = False
+
+            def intercept(route):
+                path = route.request.url.split("/api/")[1]
+                if path == "overview":
+                    return route.fulfill(json={**route.fetch().json(), "managedDesktop": True,
+                        "managedServiceInstalled": True, "serviceVersion": "current", "clientIsolation": True,
+                        "x11IsolationRequired": False, "managedInstallation": "Installed"})
+                if path.startswith("files/status?"):
+                    calls.append("status")
+                    if unavailable:
+                        return route.fulfill(status=409, json={"error": "Rescan the protected service."})
+                    return route.fulfill(json=status)
+                if path == "models":
+                    return route.fulfill(json={"listener": listener, "settings": {"source": "native", "model": "saved"}})
+                if path in ("managed/desktop/stop", "managed/desktop/restart"):
+                    calls.append((path, route.request.post_data_json))
+                    if path.endswith("restart"):
+                        return route.fulfill(status=202, json={"status": "pending"})
+                    return route.fulfill(status=409, json={"error": "fixture refusal"})
+                if path == "desktop/result":
+                    calls.append("result")
+                    return route.fulfill(json={"status": "verified"})
+                if route.request.method == "POST":
+                    calls.append("unexpected")
+                    return route.abort()
+                return route.continue_()
+
+            page.route("**/api/**", intercept)
+            button = lambda label: page.get_by_role("button", name=label, exact=True)
+            try:
+                for width in (1340, 420):
+                    page.set_viewport_size({"width": width, "height": 800})
+                    cloud.pop("actionReference", None)
+                    cloud["running"] = True
+                    cloud["stopReference"] = "a" * 64
+                    page.goto("about:blank")
+                    page.goto("http://" + server.authority + "/#" + server.token)
+                    expect(button("Stop Cloud Hermes")).to_be_visible()
+                    expect(button("Restart Cloud Hermes")).to_have_count(0)
+                    calls.clear()
+                    button("Stop Cloud Hermes").press("Enter")
+                    expect(button("Cancel")).to_be_focused()
+                    page.keyboard.press("Escape")
+                    assert not calls
+                    button("Stop Cloud Hermes").click()
+                    cloud["stopReference"] = "b" * 64
+                    button("Confirm stop").click()
+                    expect(page.locator(".hc-banner")).to_contain_text("Unverified")
+                    assert calls == [("managed/desktop/stop", {"environment": "cloud", "reference": "a" * 64}), "status"]
+                    cloud["actionReference"] = "e" * 64
+                    page.reload()
+                    button("Restart Cloud Hermes").click()
+                    calls.clear()
+                    button("Confirm restart").click()
+                    expect(button("Restart Cloud Hermes")).to_be_enabled()
+                    assert calls == [("managed/desktop/restart", {"environment": "cloud", "reference": "b" * 64}),
+                                     "result", "status"], calls
+                    cloud["running"] = False
+                    local.update(running=True, stopReference="9" * 64, actionReference="8" * 64)
+                    page.reload()
+                    for action in ("Restart", "Stop"):
+                        button(action + " Local Hermes").click()
+                        expect(page.get_by_role("dialog")).to_contain_text("Local Hermes")
+                        calls.clear()
+                        button("Confirm " + action.lower()).press("Enter")
+                        expect(page.get_by_role("dialog")).to_have_count(0)
+                        if action == "Stop":
+                            expect(page.locator(".hc-banner")).to_contain_text("Unverified")
+                        expect(button("Stop Local Hermes")).to_be_enabled()
+                        assert calls == [("managed/desktop/" + action.lower(),
+                                          {"environment": "local", "reference": "9" * 64}),
+                                         *(["result"] if action == "Restart" else []), "status"], calls
+                    local.update(running=False, modelConfigured=True, modelSource="llmster", model="fixture",
+                                 modelLocalOnly=True, actionReference="e"*64)
+                    page.reload()
+                    expect(button("Reconnect model")).to_be_visible()
+                    expect(button("Launch Local Hermes")).to_have_count(0)
+                    button("Inference").click()
+                    if width == 420:
+                        page.locator(".hc-list button").first.click()
+                    expect(button("Reconnect model")).to_be_visible()
+                    expect(page.locator("body")).not_to_contain_text("never-render-session")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    local.clear()
+                    local.update(environment="local", profiles=[], running=False)
+                    local["launchReason"] = "Review runtime migration in Agents."
+                    page.reload()
+                    expect(page.locator(".hc-role-local").get_by_role("button", name="Go to Managed Hermes")).to_be_visible()
+                    expect(button("Review model access")).to_have_count(0)
+                    del local["launchReason"]
+                    status["modelEnvironment"] = "cloud"
+                    page.reload()
+                    expect(button("Review model stop")).to_be_visible()
+                    expect(button("Review model access")).to_have_count(0)
+                    del status["modelEnvironment"]
+                    cloud["running"] = True
+                    page.reload()
+                    button("Stop Cloud Hermes").click()
+                    unavailable = True
+                    button("Confirm stop").click()
+                    expect(page.locator(".hc-banner")).to_contain_text("Unverified")
+                    expect(button("Stop Cloud Hermes")).to_have_count(0)
+                    unavailable = False
+                    assert "unexpected" not in calls
+                    status["publication"] = {"status": "fresh", "lastVerified": 1710000000}
+                    page.reload()
+                    button("Open Cloud Library").click()
+                    access = page.locator(".hc-store-access")
+                    expect(access).to_contain_text("Up to date")
+                    expect(access).to_contain_text("Last verified")
+                    status["publication"]["status"] = "stale"
+                    button("Refresh").click()
+                    expect(access).to_contain_text("Not current")
+                    unavailable = True
+                    button("Refresh").click()
+                    expect(access).to_contain_text("Last verification unavailable")
+                    expect(access).not_to_contain_text("Last verified")
+                    unavailable = False
+                    button("Agents").click()
+                    button("Open Cloud Imports").click()
+                    expect(access).to_contain_text("inside an agent folder")
+                print("PASS stop-only, cancellation, captured references, pending restart, lost status and Local approval")
+            finally:
+                browser.close()
+                server.shutdown()

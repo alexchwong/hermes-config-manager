@@ -2,6 +2,19 @@
 
 Run commands from the checkout root. Use Python 3.12 or later on Ubuntu. Run focused checks while editing; before committing or pushing run `./tests/offline.sh` with PowerShell 7 on `PATH` as `pwsh` or set `HCM_TEST_PWSH`. The offline tests use disposable directories and loopback listeners. They do not need a real model or credentials.
 
+## Operations and recovery
+
+Use Ubuntu 24.04, Node, Playwright Chromium and iproute2 with port 1234 free. Run as an ordinary user.
+
+```sh
+umask 022
+PYTHONPATH=tests:. python3 -m unittest test_server test_application_update test_version_detection test_privilege test_local_launch test_managed_desktop test_managed_generations
+node --check hcm/app.js
+for suite in ui actions files model_loading; do PYTHONPATH=. python3 "tests/browser_$suite.py" || exit 1; done
+```
+
+The actions suite includes decision tests for component reviews, service update returns, session references and Local approval. File tests cover store permissions and transfer restrictions. The installed upgrade tests check the older-service link and both uninstall choices. See [owner validation](../docs/owner-validation.md) for live terminal and ZIP checks.
+
 ## CI actions
 
 Every push to `devel` runs both workflows in full. Commit messages do not select tests. Integration jobs start after their prerequisites pass. PRs targeting `devel` or `main` run foundation checks only. Diagnostic branches (`diag/*`) are excluded.

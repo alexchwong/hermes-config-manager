@@ -420,11 +420,13 @@ def exercise(browser, home, platform):
                                                            "reference": "c" * 64, "modelVendor": "lmstudio"}
                     route.fulfill(json={"code": "fixture", "effect": "Approve the Linux LM Studio listener"})
 
+                page.route("**/api/files/status?*", lambda route: route.fulfill(json={
+                    "modelReference": "c" * 64, "environments": [{"environment": "local"}, {"environment": "cloud"}]}))
                 page.route("**/api/models", local_models)
                 page.route("**/api/managed/plan", review_studio_connection)
                 click("Inference")
                 select("LM Studio")
-                click("Review Local model access")
+                click("Review model access")
                 expect(detail).to_contain_text("Approve the Linux LM Studio listener")
                 click("Cancel")
             assert not errors, errors

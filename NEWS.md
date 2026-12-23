@@ -1,5 +1,15 @@
 # Development
 
+- Components show actions, version checks, guides and links directly.
+- Managed Hermes gathers service updates and migrations. A verified update can reopen a fresh review.
+- Agents and Components distinguish four versions. The optional upstream Agent check is for comparison only.
+- Recovery opens on managed backups and explains full snapshots, uninstall ZIPs and temporary update backups.
+- Reinstall shows fresh setup and ZIP restore together, with no default choice.
+- Running environments offer Stop and eligible Restart on their cards.
+- The Local card and Inference show saved settings, server state, approval and expected terminal inputs together.
+- Cloud separates offline configuration, online sign-in and launch choices. Retry reviews the same route again.
+- File Browser shows store permissions and Library publication. Cloud Imports links respect active transfers.
+
 - Refused changes keep retry options available. After a verified change, Rescan clears a failed refresh without another password check.
 
 - Recovery drops outdated instructions after changes and requests a fresh check when the outcome is uncertain.
