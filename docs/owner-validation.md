@@ -10,12 +10,24 @@ Use one candidate ZIP after the implementation audit. Record its SHA-256, commit
 
 ## Phase 1 private inspection
 
-Use the extracted launcher and the test-only `WorkflowClient` from the source tree on a disposable host. Supply its loopback launch URL through a private prompt. Review `client.managed("inspect-cloud", approve)` with the existing privilege terminal. Read the returned `providers` list for the raw and effective provider labels on each profile. A saved credential only describes local evidence. Never put credentials or a session URL in the log. After a portable restore, check that opening Cloud refuses before any Local interruption. Only an authorised fresh sign-in outside CI can qualify live acceptance.
+Use the extracted launcher and the test-only `WorkflowClient` from the source tree on a disposable host. Supply its loopback launch URL through a private prompt. Review `client.managed("inspect-cloud", approve)` with the existing privilege terminal. Read the returned `providers` list for the raw and effective provider labels on each profile. A saved credential only describes local evidence. Never put credentials or a session URL in the log. After a portable restore, check that a providerless Cloud can open and an unverified authenticated choice refuses before any Local interruption. Only an authorised fresh sign-in outside CI can qualify live acceptance.
+
+### Additional Cloud providers
+
+Use Hermes Desktop in an explicitly approved Cloud session. In the same profile, add a second endpoint without making it the default. Verify that the original model still works. Select the new model for a new session, then return to the first one. Repeat with a third endpoint. Close and reopen Desktop, then check the selected model and the saved entries. Record only the provider labels and outcome. HCM’s staged switch remains limited to registered custom choices. Desktop cannot clear a pending sign-in requirement by changing the default.
+
+### Portable restore
+
+Use synthetic project files in both Library and Safe. Include a project configuration, a skill, a script, a scheduled marker, a hook and a plugin. Keep an independent verified copy. Review the exclusions and settings changes in the private terminal. `SUMMARY` groups ordinary paths. `LIST` shows the full inventory. Check that the files match after restore and that both gateways remain stopped.
+
+Approve each role separately. Inspect schedules in Desktop before enabling anything. A separate enabled control must run while the restored schedule stays paused. Check that hooks and plugins have not loaded. Create another backup and choose `CONTROLS` during portable export for a private ZIP of their files. Use a new name outside all Hermes homes. Review both generations when a path has been reused. The `REVIEW` choice exports the complete portable ZIP.
+
+On an installed destination, use portable recovery and type `CANCEL` to abandon an unswitched preparation. A changed or ambiguous installation stays blocked. Keep the original ZIP for clean or retained setup recovery. Record the OS, package digest, role, last completed step and error if recovery fails.
 
 ## Operations and recovery
 
 - Hold a large download open. Attempt a gateway switch and maintenance through separate clients.
-  Verify both refuse before interruption. Finish the transfer, compare the bytes and review again.
+  Verify both refuse before interruption. Stop the gateway during the download. Compare the bytes and review again.
 - Compare online storage totals with known hard links, two private folder archives and a damaged copy.
   Count the private archives within their stores once. Confirm that a damaged backup remains protected.
 - Rescan with only Ollama or llama.cpp listening. Confirm detection alone cannot authorise inference.

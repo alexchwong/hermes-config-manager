@@ -215,6 +215,53 @@ def engine_listing(loopback, path):
             return value if isinstance(value, dict) else {}
 
 
+def unverified_listener(row, port):
+    """Only a listener observation. Never construct a bindable engine route."""
+    from contextlib import contextmanager
+    from hcm.model_channel import tcp_entry
+
+    if port not in (11434, 8080):
+        return
+
+    def identity():
+        address = tcp_entry(("127.0.0.1", port))
+        with open("/proc/net/tcp") as table:
+            return [fields[9] for line in table if (fields := line.split())[1] == address and fields[3] == "0A"]
+
+    class Anonymous:
+        @contextmanager
+        def connection(self):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                client.connect()
+                yield client
+            finally:
+                client.close()
+
+    sockets = identity()
+    if len(sockets) != 1:
+        return
+    row.update(serving="listening", verified=False, detectionOnly=True)
+    route = Anonymous()
+    if port == 11434:
+        version = engine_listing(route, "/api/version").get("version")
+        entries = engine_listing(route, "/api/tags").get("models")
+        field = "name"
+    else:
+        version = None
+        entries = engine_listing(route, "/v1/models").get("data")
+        field = "id"
+    if sockets != identity():
+        row.update(serving="unknown")
+        return
+    if isinstance(version, str) and re.fullmatch(r"[0-9][0-9a-zA-Z.+-]{0,47}", version):
+        row["claimedVersion"] = version
+    if isinstance(entries, list):
+        keys = {item[field] for item in entries if isinstance(item, dict) and isinstance(item.get(field), str)
+                and NATIVE_MODEL_KEY.fullmatch(item[field]) and ".." not in item[field]}
+        row["claimedModels"] = sorted(keys)[:256]
+
+
 def rescan_engines(home):
     """Discovery evidence is separate from the protected model binding."""
     from hcm.managed_inference import listener_process
@@ -228,7 +275,11 @@ def rescan_engines(home):
                "detectionOnly": port != 1234}
         engines.append(row)
         try:
-            pid = listener_process(os.getuid(), port)
+            try:
+                pid = listener_process(os.getuid(), port)
+            except (OSError, ValueError):
+                unverified_listener(row, port)
+                continue
             executable = Path(os.readlink(f"/proc/{pid}/exe"))
             info = executable.stat()
             if (executable.name not in names or info.st_uid not in {0, os.getuid()}

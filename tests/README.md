@@ -159,10 +159,10 @@ key, terminal response, server file path or login material in scripts, arguments
 | `workflow("setup", approve)` or `workflow("upgrade", approve)` | Review missing prerequisites, verified components and interruptions. After HCM replacement use the new session and read `workflow/result`. Cancel or approve with the new code only. |
 | `inspect-recovery`, `inspect-storage` | Compare protected state, locations and totals. Unknown or incomplete items require inspection. |
 | `remove-managed`, `reinstall` | Supply the current reference and explicit `removalMode="keep"` or `choice="reuse"`. For backups-only use fresh or a verified legacy ZIP ID. |
-| `portable-create`, `portable-export` | Review private warnings. Export by backup ID to a new owner file. Compare the digest and size. |
-| `portable-inspect`, `portable-restore`, `portable-recover` | Choose a managed backup ID or select the external file in the private terminal. Verify both roles stay stopped, controls remain held and old sign-in fails. |
+| `portable-create`, `portable-export` | Use LIST or SUMMARY for private review. Choose REVIEW for a full export or CONTROLS for a private hook and plugin ZIP. Export by backup ID to a new owner file. Compare the digest and size. |
+| `portable-inspect`, `portable-restore`, `portable-recover` | Choose a managed backup ID or select the external file in the private terminal. Verify both roles stay stopped, schedules are paused, hooks and plugins stay inactive, skills and scripts are restored and old sign-in fails. |
 | `delete-backup`, `delete-backups`, `delete-retained`, `delete-all` | Supply a backup ID only for one item. Inspect the entire list in the terminal. Cancel first. Compare all survivors after approval. |
-| `cloud-add-openrouter`, `cloud-select-default` | Use the Cloud provider reference and exact profile. Only the first operation contacts OpenRouter for key verification. Use an authorised disposable key outside CI. Verify the prior default and switch back between registered custom choices. |
+| `cloud-add-openrouter`, `cloud-select-default` | Use the Cloud provider reference and exact profile. Only the first operation contacts OpenRouter for key verification. Use an authorised disposable key outside CI. Check the staged switch only between registered custom choices. Use Hermes Desktop to add providers B and C, select each and return to A. |
 | `model-connect` | Verify a single loaded llmster target, or specify the source and model. Pair Windows privately. Ollama and llama.cpp remain detection-only. |
 
 The long installed files and failure-recovery jobs exercise keep and reuse, portable restore,

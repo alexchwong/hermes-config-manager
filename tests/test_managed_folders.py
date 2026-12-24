@@ -67,7 +67,10 @@ class FolderTests(unittest.TestCase):
             (home / "auth.json").write_bytes(b"private-marker")
             (home / "history.txt").write_text("ordinary")
             (home / "cron").mkdir()
-            (home / "cron/jobs.json").write_bytes(b"schedule")
+            (home / "cron/jobs.json").write_text(json.dumps({"jobs": [
+                {"id": "one", "schedule": {"kind": "interval"}, "enabled": True}]}))
+            (home / "plugins").mkdir()
+            (home / "plugins/init.py").write_bytes(b"plugin")
         for store in ("library", "safe"):
             (roots[store] / "changed").rmdir()
             (roots[store] / "retired" / "private.txt").write_text(store + "-only-copy")
@@ -111,8 +114,10 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(set(restored), set(managed_runtime.VOLUMES))
             for source in backup.HOMES:
                 self.assertFalse((restored[source] / "auth.json").exists())
-                self.assertFalse((restored[source] / "cron/jobs.json").exists())
-                self.assertEqual((stage / "held" / source / "cron/jobs.json").read_bytes(), b"schedule")
+                job, = json.loads((restored[source] / "cron/jobs.json").read_bytes())["jobs"]
+                self.assertEqual((job["enabled"], job["state"]), (False, "paused"))
+                self.assertFalse((restored[source] / "plugins/init.py").exists())
+                self.assertEqual((stage / "held" / source / "plugins/init.py").read_bytes(), b"plugin")
                 self.assertEqual((restored[source] / "history.txt").read_text(), "ordinary")
             for store in ("library", "safe"):
                 self.assertEqual(len(list((restored[store] / ".staging").glob("*.zip"))), 2)
@@ -124,14 +129,32 @@ class FolderTests(unittest.TestCase):
                                 assignments, self.root, stage / "held")
             checked, classification = backup.check_portable(again, self.root, 1000000)
             for source in backup.HOMES:
-                self.assertEqual(classification[source]["cron/jobs.json"], "hold")
-                (fresh[source] / "cron").mkdir()
-                (fresh[source] / "cron/jobs.json").write_bytes(b"different")
-            with self.assertRaises(backup.BackupRejected):
-                backup.portable_plan(fresh, self.profiles, manifest["folders"], stage / "held")
+                self.assertEqual(classification[source]["cron/jobs.json"], "pause")
+                (fresh[source] / "plugins").mkdir()
+                (fresh[source] / "plugins/init.py").write_bytes(b"different")
+            collision = io.BytesIO()
+            backup.portable_zip(collision, fresh, self.profiles, self.fixture.broker.stores,
+                                assignments, self.root, stage / "held")
+            second, actions = backup.check_portable(collision, self.root, 1000000)
+            self.assertEqual(second["format"], 2)
+            with tempfile.TemporaryFile() as private:
+                import hashlib
+                digest = backup.export_controls(collision, second, private)
+                self.assertEqual(hashlib.file_digest(private, "sha256").hexdigest(), digest)
+                with zipfile.ZipFile(private) as controls:
+                    self.assertEqual(len(controls.namelist()), 4)
+                    self.assertEqual(controls.read("cloud-home/plugins/init.py"), b"different")
+                    self.assertEqual(controls.read("v00000001/cloud-home/plugins/init.py"), b"plugin")
+            other = self.root / "second"
+            other.mkdir(mode=0o700)
+            restored_again = backup.stage_portable(collision, other, self.fixture.broker.stores, second, actions)
+            for source in backup.HOMES:
+                self.assertFalse((restored_again[source] / "plugins").exists())
+                self.assertEqual((other / "held" / source / "plugins/init.py").read_bytes(), b"different")
+                self.assertEqual((other / "held/v00000001" / source / "plugins/init.py").read_bytes(), b"plugin")
             self.assertEqual(len(manifest["private"]), 2)
             for source in backup.HOMES:
-                self.assertEqual(decisions[source]["cron/jobs.json"], "hold")
+                self.assertEqual(decisions[source]["cron/jobs.json"], "pause")
                 self.assertEqual(disclosure[source]["config.yaml"]["dropped"], ["model.api_key"])
                 self.assertEqual(disclosure[source]["auth.json"], "exclude")
             with zipfile.ZipFile(stream) as archive:

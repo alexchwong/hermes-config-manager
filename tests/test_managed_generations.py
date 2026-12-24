@@ -95,10 +95,10 @@ class GenerationTest(unittest.TestCase):
         for key, path in (("safe", first), ("library", second)):
             usage.scan(key, path)
         result = usage.result()
-        self.assertEqual(result["logicalBytes"], 6 + sum((p / "marker").stat().st_size for p in (first, second)))
+        self.assertEqual(result["logicalBytes"], 6 + (first / "alias").lstat().st_size + sum((p / "marker").stat().st_size for p in (first, second)))
         self.assertEqual(result["sharedBytes"], 6)
-        self.assertTrue(result["lowerBound"])
-        self.assertEqual(result["incomplete"], ["safe"])
+        self.assertFalse(result["lowerBound"])
+        self.assertEqual(result["incomplete"], [])
         self.assertIsNone(result["reclaimableBytes"])
 
     def test_portable_tuple_and_private_batch_fail_closed(self):
@@ -639,7 +639,7 @@ class PortablePolicyTest(unittest.TestCase):
                  "auth.json.corrupt", "cert.pem", "home/notes.txt", "config.yaml", "cron/jobs.json",
                  "plugins/foo/plugin.yaml", "runtime/provider-plugins/foo", ".cargo/credentials.toml",
                  ".config/rclone/rclone.conf", "tools/token.json", "ordinary.txt"]
-        expected = ["exclude"] * 7 + ["settings"] + ["hold"] * 3 + ["warn"] * 4
+        expected = ["exclude"] * 7 + ["settings", "pause"] + ["hold"] * 2 + ["warn"] * 4
         with patch.object(managed_runtime, "private_path_batch",
                           side_effect=lambda names: [name == "home/notes.txt" for name in names]) as probe:
             for source in managed_backup.HOMES:
@@ -652,7 +652,7 @@ class PortablePolicyTest(unittest.TestCase):
                     names = ["profiles/sales/" + path for path in paths]
                     actual = policy(store, names, folder_archive=inner)
                     probe.assert_called_with(names)
-                    self.assertEqual(list(actual.values()), ["exclude"] * 6 + ["warn", "settings"] + ["hold"] * 3 + ["warn"] * 4)
+                    self.assertEqual(list(actual.values()), ["exclude"] * 6 + ["warn"] * 9)
 
     def test_aliases_unknown_profile_private_parent_and_batch_bounds(self):
         policy = managed_backup.portable_policy
@@ -929,6 +929,60 @@ class PortableSwitchTest(unittest.TestCase):
         import io
         managed_service.switch_portable(self.guard, self.root, self.roots, io.BytesIO(b"verified"),
                                         {"folders": {}}, {}, hashlib.sha256(b"verified").hexdigest())
+
+    def test_prepared_digest_failure_leaves_no_stranded_directory(self):
+        import io
+        record = {"transaction": "a"*32, "before": self.guard.expected,
+                  "operation": managed_service.PORTABLE_OPERATION}
+        managed_service.portable_checkpoint(record, "prepared")
+        directory = managed_service.portable_transaction(record)
+        pipe = self.roots["cloud-home"] / "fifo"
+        os.mkfifo(pipe)
+
+        def run():
+            stream = io.BytesIO(b"verified")
+            managed_service.switch_portable(self.guard, self.root, self.roots, stream, {"folders": {}},
+                                            {}, hashlib.sha256(stream.getvalue()).hexdigest(), prepared=record)
+        with self.assertRaises(ValueError):
+            run()
+        self.assertFalse(directory.exists())
+        pipe.unlink()
+        directory.mkdir(mode=0o700)
+        (directory / "foreign").touch()
+        with self.assertRaises(managed_service.protected_engine.EngineRefused):
+            run()
+        (directory / "foreign").unlink()
+        run()
+        self.assertTrue(all((root / "marker").read_text() == "new" for root in self.roots.values()))
+
+    def test_installed_rollback_restarts_only_verified_prior_service(self):
+        import io
+        service = managed_service
+        self.state.chmod(0o700)
+        self.guard.worker = None
+        config = self.state / "owner"
+        config.touch()
+        for name, value in dict(CONFIG=config).items():
+            self.enterContext(patch.object(service, name, value))
+        for name, value in dict(owner_runtime=({}, self.guard.runtime), installed_payload_matches=True,
+                                confirm_private=True, removal_review=("review", None)).items():
+            self.enterContext(patch.object(service, name, return_value=value))
+        self.enterContext(patch.object(managed_guard, "Guard", return_value=self.guard))
+        self.enterContext(patch.object(service.subprocess, "run"))
+        restart = self.enterContext(patch.object(service, "start_after_review"))
+        self.enterContext(patch.object(managed_backup, "stage_portable", side_effect=ValueError("stage failure")))
+
+        def handoff(fd, record, stream):
+            service.switch_portable(self.guard, self.root, self.roots, stream,
+                                    {"folders": {}}, {}, record["source"], prepared=record)
+
+        with patch.object(service, "run_portable_handoff", side_effect=handoff), service.state_lock() as fd:
+            with self.assertRaisesRegex(ValueError, "stage failure"):
+                service.restore_locked(self.root, fd, io.BytesIO(b"verified"),
+                                       hashlib.sha256(b"verified").hexdigest(), self.root, 1001)
+        restart.assert_called_once_with()
+        self.assertFalse(service.pending_maintenance())
+        self.assertEqual(self.inventory(), self.guard.expected)
 
     def test_activation_retry_does_not_repeat_exchanges_or_token_publication(self):
         auth = {"generation": "a"*32}

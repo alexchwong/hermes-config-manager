@@ -1218,6 +1218,9 @@ def run(state, code):
                 started = True
             timeout = 3600 if operation in {"restore", "migrate-storage", "migrate-image", "reinstall", "update",
                                             "repair-service", "recover-update", *UNINSTALL_OPERATIONS} else 900
+            if operation in {"portable-create", "portable-restore", "portable-recover", "delete-backup",
+                             "delete-backups", "delete-retained", "delete-all"}:
+                timeout = 7200
             reviewed_lifecycle = plan.get("removalMode") is not None or plan.get("choice") is not None
             print(f"Administrator step {index + 1} of {len(plan['actions'])}: {Path(action[0]).name}", flush=True)
             stream_install = action[:2] == [APT, "install"]
@@ -1323,7 +1326,8 @@ def run(state, code):
                            else "The private ZIP copy was verified. The managed original remains available.")
             if operation == "inspect-cloud":
                 result["providers"] = json.loads(process.stdout)
-                message = "Local Cloud settings only. Saved credentials do not prove live acceptance."
+                message = ("Saved credentials do not prove live acceptance. Use Hermes Desktop in an approved "
+                           "Cloud session for additional providers and defaults.")
             if operation == "inspect-storage":
                 storage = json.loads(process.stdout)
                 if not isinstance(storage, dict) or type(storage.get("logicalBytes")) is not int:

@@ -83,6 +83,29 @@ for step in range(2):
 """
 
 
+def seed_schedule(runtime):
+    # Generate the real database using the same pin. No source mount or account.
+    code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, "/opt/hermes")
+from cron.jobs import create_job, JOBS_FILE
+home = Path("/opt/data")
+(home / "scripts").mkdir(exist_ok=True)
+(home / "scripts/imported.py").touch()
+job = create_job(prompt="", schedule="every 1m", script="imported.py", no_agent=True, deliver="local")
+assert job["enabled"] and JOBS_FILE == home / "cron/jobs.json"
+print("DATABASE" + JOBS_FILE.read_bytes().hex())
+"""
+    data = runtime.run_engine("run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+                              "--user", "10000:10000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                              "--tmpfs", "/opt/data:uid=10000,gid=10000,mode=0700", "--tmpfs", "/tmp",
+                              "--env", "HOME=/opt/data", "--entrypoint", "/opt/hermes/.venv/bin/python",
+                              runtime.IMAGE, "-I", "-c", code, timeout=60)
+    row, = [line for line in data.decode().splitlines() if line.startswith("DATABASE")]
+    return bytes.fromhex(row[8:])
+
+
 def independent_source(parent, archive):
     """Produce only a portable ZIP, with neither Docker volumes nor installed owner metadata."""
     from contextlib import ExitStack
@@ -95,10 +118,20 @@ def independent_source(parent, archive):
     roots = {source: parent / source for source in managed_backup.PORTABLE_SOURCES}
     for path in roots.values():
         path.mkdir(mode=0o700)
+    database = seed_schedule(managed_runtime)
     with ExitStack() as stack:
         for store, role in managed_folders.ROLES.items():
             home, folder = roots[role + "-home"], roots[store]
             (home / "clean-marker").write_text(role)
+            for folder_name in ("cron", "scripts", "skills/transfer", "plugins/transfer", "hooks/transfer"):
+                (home / folder_name).mkdir(parents=True)
+            (home / "cron/jobs.json").write_bytes(database)
+            for name in ("imported", "control"):
+                (home / "scripts" / (name + ".py")).write_text(
+                    f"from pathlib import Path\nPath('/opt/data/ran-{name}').touch()\n")
+            (home / "skills/transfer/SKILL.md").write_text("# Synthetic transfer")
+            for control in ("hooks", "plugins"):
+                (home / control / "transfer/probe.txt").write_text(role)
             (home / "auth.json").write_text("synthetic-secret")
             (folder / "default").mkdir(mode=0o700)
             (folder / "default/clean-marker").write_text(store)
@@ -701,7 +734,10 @@ class Lifecycle:
                 if not data:
                     break
                 buffer = (buffer + data)[-16384:]
-                if b"Type MORE to review the next page." in buffer:
+                if b"Type LIST to review every path" in buffer:
+                    os.write(fd, b"SUMMARY\n")
+                    buffer = b""
+                elif b"Type MORE to review the next page." in buffer:
                     os.write(fd, b"MORE\n")
                     buffer = b""
                 elif answers and ("Type " + answers[0] + " to proceed.").encode() in buffer:
@@ -808,7 +844,9 @@ class Lifecycle:
             assert all(self.backup.identity(path) != old for path, old in zip(roots, identities, strict=True))
             current = self.status()
             assert all(not item["running"] for item in current["environments"])
-            assert not next(item for item in current["environments"] if item["environment"] == "cloud")["actionReference"]
+            cloud = next(item for item in current["environments"] if item["environment"] == "cloud")
+            assert cloud["providerState"] == "absent" and cloud["actionReference"], cloud.get("launchReason")
+            assert not next(item for item in current["environments"] if item["environment"] == "local")["actionReference"]
             inspected = json.loads(self.call("inspect-cloud"))
             assert {entry["profile"] for entry in inspected} == set(
                 next(row for row in current["environments"] if row["environment"] == "cloud")["profiles"])
@@ -818,7 +856,25 @@ class Lifecycle:
                 marker = self.home(role) / "transfer-marker"
                 assert marker.read_text() == role
                 marker.unlink()
+            from installed_model_route import activate_role, exercise, restored_schedule
+            identities = self.guard.private_record(PROTECTED / "boundary.json")["roles"]
+            activate_role(self.owner, "cloud")
+            try:
+                restored_schedule(identities["cloud"])
+            finally:
+                activate_role(self.owner, "cloud", endpoint="stop")
+            exercise(self.owner, identities["local"], "lmstudio", "--restored-schedule")
+            assert not any(item["running"] for item in self.status()["environments"])
+            for role in ("cloud", "local"):
+                assert not (self.home(role) / "ran-imported").exists()
             self.approve_private(["delete-backup", "--backup", item["id"]], ["DELETE"])
+            self.approve_private(["portable-create"], ["STOP", "CREATE"])
+            repeated, = self.records()["portable"]
+            second, _ = self.backup.portable_record(PROTECTED, repeated["id"])
+            self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE"], second)
+            for role in ("cloud", "local"):
+                assert not (self.home(role) / "ran-imported").exists()
+            self.approve_private(["delete-backup", "--backup", repeated["id"]], ["DELETE"])
         assert self.backups() == before
 
     def backups_only_setup(self):

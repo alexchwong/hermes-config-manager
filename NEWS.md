@@ -1,7 +1,10 @@
 # Development
 
 - Managed reviews expire after ten minutes. Reopen the review before confirming an expired plan.
-- Active File Browser transfers block competing maintenance and gateway changes.
+- Stop a gateway while a file transfer continues. Transfers still block competing starts and maintenance.
+- Manage additional Cloud providers in Hermes Desktop. Inspect Cloud now returns per-profile status.
+- Portable restore preserves project settings, skills and scripts. Review paused schedules in Desktop and export inactive hooks and plugins privately.
+- Portable backups with separate inactive generations need a reader supporting portable format 2. This version continues to read format 1.
 - Keep both homes and all managed stores during removal, then reuse the same data during setup.
 - Inspect storage, review unencrypted portable backups, and restore without importing saved sign-ins.
 - Review one backup, all managed backups or retained data separately before permanent deletion.

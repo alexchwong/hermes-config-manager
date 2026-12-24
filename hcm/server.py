@@ -323,6 +323,18 @@ def execute_workflow(server, plan, record):
         write_record(record, {"status": "interrupted", "completed": done, "message": operation_error(error)})
 
 
+def public_providers(rows):
+    providers = ("absent", "openrouter", "openai-codex", "ollama", "custom", "unknown")
+    states = ("absent", "blocked", "invalid", "unknown", "saved", "configured", "sign-in-required")
+    if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or set(row) != {"profile", "raw", "selected", "state"}
+            or not isinstance(row["profile"], str) or not re.fullmatch("[a-z][a-z0-9-]{0,63}", row["profile"])
+            or row["raw"] not in providers or row["selected"] not in providers or row["state"] not in states
+            for row in rows):
+        return []
+    return rows
+
+
 class LocalServer(ThreadingHTTPServer):
     def __init__(self, home, state, platform, desktop=None):
         self.token = secrets.token_urlsafe(32)
@@ -470,6 +482,9 @@ class Handler(BaseHTTPRequestHandler):
                              **({"detailState": result["detailState"]} if result["status"] == "verified" and "detailState" in result else {}),
                              **({"portable": result["portable"]} if result["status"] == "verified" and "portable" in result else {}),
                              **({"backupSetup": result["backupSetup"]} if result["status"] == "verified" and "backupSetup" in result else {}),
+                             **({"providers": public_providers(result["providers"])}
+                                if self.path == "/api/managed/result" and result["status"] == "verified"
+                                and "providers" in result else {}),
                              **({"storage": result["storage"]} if result["status"] == "verified" and "storage" in result else {}),
                              **({"recovery": result["recovery"]} if result["status"] == "verified" and "recovery" in result else {}),
                              **({"failure": result["failure"]} if result["status"] == "failed" and

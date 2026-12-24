@@ -134,7 +134,8 @@ def run_engine(*arguments, timeout=30, payload=None, show_pull_output=False):
 def portable_header(header):
     """The two-home format and the portable format have independent version numbers."""
     if (not isinstance(header, dict) or header.get("kind") != "hcm-portable"
-            or any(type(header.get(key)) is not int or header[key] != 1 for key in ("format", "layout"))
+            or type(header.get("format")) is not int or header["format"] not in (1, 2)
+            or type(header.get("layout")) is not int or header["layout"] != 1
             or header.get("runtime") != IMAGE
             or IMAGE != "docker.io/nousresearch/hermes-agent@sha256:31757ca295c4f050a47c2712bf9f2dcb5bc5d0ce3478c9709aa730d81388638b"):
         raise ValueError("This portable format, layout and Hermes version have not been verified together.")
@@ -1007,7 +1008,8 @@ with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib
                           for row in custom)
         provider = model.get("provider")
         known = provider if provider in ("openrouter", "ollama", "custom", "openai-codex") else "unknown"
-        if not model:
+        if not model or (provider in (None, "", "auto") and not model.get("default")
+                         and not model.get("name")):
             known = "absent"
         choices.append(dict(provider=known, model=fingerprint(model), routes=fingerprint(others),
                        registered=represented, automatic=any(others.get(k) for k in

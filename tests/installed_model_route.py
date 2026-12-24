@@ -111,7 +111,7 @@ with FileClient(state).request("GET", "/status?store=library&path=", secrets.tok
     assert response.status == 200, response.status
     info = json.load(response)
 entry = next(row for row in info["environments"] if row["environment"] == role)
-reference = entry.get("stopReference" if operation == "restart" else "actionReference")
+reference = entry.get("stopReference" if operation in ("restart", "stop") else "actionReference")
 assert reference, entry.get("launchReason")
 action = {"actionReference": reference}
 if operation == "refuse":
@@ -122,7 +122,7 @@ if switch:
                                       item.get("reason")) for item in info["environments"]]
     action["switchReference"] = entry["switchReference"]
 try:
-    action_type = {"test": "test-local", "restart": "restart", "reachable": "check-cloud",
+    action_type = {"stop": "stop", "test": "test-local", "restart": "restart", "reachable": "check-cloud",
                    "unreachable": "check-cloud"}.get(operation, "open")
     connection, result = open_gateway(role, action_type, owner_token(state), action=action)
 except PermissionError:
@@ -130,6 +130,8 @@ except PermissionError:
         sys.exit(9)
     raise
 connection.close()
+if action_type == "stop":
+    assert result == {"status": "stopped"}
 if action_type == "check-cloud":
     assert result == {"status": operation}, result
 assert operation not in {"test", "restart"} or result == {"status": "verified"}, result
@@ -574,6 +576,37 @@ def wait_for_profiles(owner):
     raise AssertionError("The service did not assign both default profiles.")
 
 
+def restored_schedule(identity):
+    # The first separately approved gateway launch must see a paused imported
+    # job, even once its due time passes. An enabled control proves the tick.
+    script = """
+import datetime, sys, time
+from pathlib import Path
+sys.path.insert(0, "/opt/hermes")
+from cron.jobs import create_job, JOBS_FILE
+from cron.scheduler import tick
+from hermes_cli.web_routers.cron import _list_cron_jobs_sync
+home = Path("/opt/data")
+assert JOBS_FILE == home / "cron/jobs.json"
+assert (home / "scripts/imported.py").is_file()
+assert (home / "skills/transfer/SKILL.md").is_file()
+assert not (home / "plugins/transfer").exists()
+assert not (home / "hooks/transfer").exists()
+assert not (home / "ran-imported").exists()
+due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=3)
+create_job(prompt="", schedule=due.isoformat(), script="control.py", no_agent=True, deliver="local")
+time.sleep(4)
+tick(verbose=False, sync=True, headless=True)
+assert (home / "ran-control").is_file(), "No scheduler control"
+jobs = _list_cron_jobs_sync("default")
+job, = [item for item in jobs if item.get("script") == "imported.py"]
+assert not job["enabled"] and job["state"] == "paused" and not job.get("last_run_at")
+assert not (home / "ran-imported").exists()
+"""
+    subprocess.run(["docker", "exec", "-i", identity, "/opt/hermes/.venv/bin/python", "-I", "-"],
+                   input=script, text=True, check=True, timeout=75)
+
+
 def exercise(owner, identity, source, part, reboot=None):
     desktop = part == "--desktop"
     home = Path(owner.pw_dir)
@@ -604,6 +637,14 @@ def exercise(owner, identity, source, part, reboot=None):
         try:
             assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
             port, pid = map(int, process.stdout.readline().split())
+            if part == "--restored-schedule":
+                binding(owner, source, port, pid, target)
+                try:
+                    restored_schedule(identity)
+                finally:
+                    subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
+                                   check=True, timeout=220)
+                return
             if reboot == "--prepare-reboot":
                 binding(owner, source, port, pid, target, start=False)
                 return
@@ -663,7 +704,25 @@ def exercise(owner, identity, source, part, reboot=None):
                         launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(candidate_source() / "hermes-config-manager")))
                         try:
                             assert role_status(owner)["providerState"] == "absent"
-                            exercise_official_cloud(owner, home / ".local/state/hermes-config-manager", launcher)
+                            state = home / ".local/state/hermes-config-manager"
+                            exercise_official_cloud(owner, state, launcher)
+                            verify_desktop(owner, state, role="cloud")
+                            assert role_status(owner)["providerState"] == "configured"
+                            activate_role(owner, "cloud", restart=True)
+                            self_check = """
+import sys
+sys.path.insert(0, "/opt/hermes")
+from hermes_cli.config import load_config, read_raw_config
+for cfg in (read_raw_config(), load_config()):
+    assert cfg["model"]["provider"] == "hcmalpha"
+    assert cfg["model"]["default"] == "hcmalpha-model"
+    for name in ("hcmalpha", "hcmbeta", "hcmgamma"):
+        entry = cfg["providers"][name]
+        assert entry["base_url"] == "https://" + name + ".invalid/v1"
+        assert entry.get("key_env") or entry.get("api_key")
+"""
+                            managed_runtime.run_engine("exec", cloud, "/opt/hermes/.venv/bin/python", "-I", "-c", self_check)
+                            exercise_official_cloud(owner, state, launcher)
                         except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
                             desktop_error = desktop_error or error
                             report_desktop_failure("Cloud", error)

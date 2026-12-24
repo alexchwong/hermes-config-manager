@@ -29,7 +29,22 @@ class BackupRejected(ValueError):
         self.code = code
 
 
-def tree_digest(root):
+def stale_socket(fd, name, info, home):
+    """Accept only quiescent runtime sockets in the exact retained home."""
+    if home is None or not stat.S_ISSOCK(info.st_mode) or info.st_nlink != 1:
+        return False
+    from hcm import managed_runtime
+    if info.st_uid != managed_runtime.AGENT[0]:
+        return False
+    parent = Path(os.readlink(f"/proc/self/fd/{fd}"))
+    if not ((parent == home and name == "gateway.sock") or
+            (parent == home / "state" and re.fullmatch(r"gateway\.loop-tick\.[1-9][0-9]{0,9}\.sock", name))):
+        return False
+    with open("/proc/net/unix") as sockets:
+        return not any(line.rstrip().endswith("/" + name) for line in sockets)
+
+
+def tree_digest(root, *, home=None):
     """Hash content and ownership without opening links or crossing mounts."""
     digest = hashlib.sha256()
     def record(value):
@@ -46,6 +61,8 @@ def tree_digest(root):
             if stat.S_ISDIR(info.st_mode):
                 with descriptor(name, DIRECTORY, fd) as child:
                     visit(child, mount, depth + 1)
+            elif stale_socket(fd, name, info, home):
+                record((info.st_dev, info.st_ino, info.st_ctime_ns))
             elif stat.S_ISLNK(info.st_mode):
                 record(os.readlink(name, dir_fd=fd))
             elif stat.S_ISREG(info.st_mode):
@@ -326,6 +343,8 @@ def portable_settings(data):
             if depth > 32:
                 raise rejected("Settings are too deeply nested. Review the source.")
         settings = yaml.load(text, Loader=Settings)
+        if settings is None and all(not line.strip() or line.lstrip().startswith("#") for line in text.splitlines()):
+            settings = {}
     except (yaml.YAMLError, ValueError, TypeError, OverflowError, RecursionError):
         raise rejected("Cannot safely read managed settings. Check for invalid fields, duplicate keys or aliases.") from None
     if not isinstance(settings, dict):
@@ -358,7 +377,7 @@ def portable_settings(data):
     return json.dumps(clean, sort_keys=True, allow_nan=False).encode(), sorted(dropped)
 
 
-def portable_policy(source, paths, profiles=(), *, folder_archive=False):
+def portable_policy(source, paths, profiles=(), *, folder_archive=False, directories=()):
     """Private planning input only. Recompute from verified paths on both sides of a transfer.
 
     'settings' requires typed rebuilding, never raw copying. 'hold' requires separate
@@ -405,19 +424,26 @@ def portable_policy(source, paths, profiles=(), *, folder_archive=False):
         action = "warn"
         # Even dormant plugin content may contain credentials. Exclusion takes
         # precedence over holding, including on later folder restoration.
-        if any(part in {"cron", "plugins", "provider-plugins", "scripts", "hooks", "skills",
-                        "providers", "mcp", "automations"} for part in folded):
+        if home and (folded[0] in {"cron", "plugins", "provider-plugins", "hooks", "providers", "mcp", "automations"}
+                     or folded[:2] == ["runtime", "provider-plugins"]):
             action = "hold"
-        if name in {"config.yaml", "config.yml", "config.json"}:
+        if home and relative == "cron":
+            action = "container"
+        if home and relative == "cron/jobs.json":
+            action = "pause"
+        if home and len(folded) == 1 and name in {"config.yaml", "config.yml", "config.json"}:
             action = "exclude" if action == "hold" else "settings"
         if any(re.fullmatch(r"(?:\.env|\.op\.env|auth\.json|cookies?(?:\.json|\.sqlite)?|"
                             r"proxy_token|gateway_token|gateway\.token|pairing|\.netrc)(?:[.~_-].*)?", p)
                or p.endswith((".pem", ".p12", ".pfx"))
                or re.fullmatch(r"(?:\d{4}[-_.\d]*[-_.])?config(?:[-_.]\d[-_.\d]*)?\.(?:ya?ml|json)[.~_-].*", p)
                or re.fullmatch(r"(?:\d{4}[-_.\d]*[-_.]config|config[-_.]\d[-_.\d]*)\.(?:ya?ml|json)", p)
-               for p in folded):
+               for i, p in enumerate(folded)
+               if home or i or p != "cookies" or parts[0] not in directories):
             action = "exclude"
         decisions[path] = action
+        if not home and folded[0] in {"home", "backups"}:
+            relative = "project/" + relative
         cost = len(json.dumps(relative)) + 2
         if len(batch) == 512 or budget + cost > 65536:
             flush()
@@ -440,7 +466,8 @@ def portable_policy(source, paths, profiles=(), *, folder_archive=False):
 def portable_tree(source, root, profiles=()):
     """Classify all aliases together, before producing any archive or disclosure."""
     entries = describe_tree(root, portable=True)
-    decisions = portable_policy(source, (entry["path"] for entry in entries if entry["path"]), profiles)
+    decisions = portable_policy(source, (entry["path"] for entry in entries if entry["path"]), profiles,
+                                directories={item["path"] for item in entries if item["type"] == "directory"})
     by_path = {entry["path"]: entry for entry in entries}
     for entry in entries:
         path = entry["path"]
@@ -449,6 +476,12 @@ def portable_tree(source, root, profiles=()):
         if entry["type"] in ("same", "link"):
             target = entry["target"]
             if entry["type"] == "link":
+                # Absolute system links in virtual environments are not
+                # portable data. Never read their destinations.
+                if target.startswith(("/usr/bin/", "/usr/lib/", "/bin/", "/lib/")) and not any(
+                        p in ("", ".", "..") for p in target[1:].split("/")):
+                    decisions[path] = "exclude"
+                    continue
                 if target.startswith("/") or any(p in ("", ".", "..") for p in target.split("/")):
                     raise rejected("A portable link is not a verified in-tree reference. Review its target.")
                 target = path.rpartition("/")[0] + ("/" if "/" in path else "") + target
@@ -933,7 +966,7 @@ class StorageUsage:
             self.shared.add(key)
         self.categories[category] = self.categories.get(category, 0) + info.st_size
 
-    def scan(self, category, root):
+    def scan(self, category, root, *, home=None):
         self.categories.setdefault(category, 0)
 
         def visit(fd, mount, depth):
@@ -948,7 +981,8 @@ class StorageUsage:
                         if stat.S_ISDIR(info.st_mode):
                             with descriptor(entry.name, DIRECTORY, fd) as child:
                                 visit(child, mount, depth + 1)
-                        elif stat.S_ISREG(info.st_mode):
+                        elif (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                              or stale_socket(fd, entry.name, info, home)):
                             with descriptor(entry.name, os.O_PATH | os.O_NOFOLLOW, fd) as child:
                                 if mount_identity(child) != mount or signature(os.fstat(child)) != signature(info):
                                     self.incomplete.add(category)
@@ -1076,17 +1110,6 @@ def portable_plan(roots, profiles, folders, held=None):
     for source in PORTABLE_SOURCES:
         names = profiles[source.split("-")[0]] if source in HOMES else ()
         entries, decisions = portable_tree(source, roots[source], names)
-        if held is not None:
-            inactive, policy = portable_tree(source, held / source, names)
-            existing = {item["path"]: item["type"] for item in entries}
-            for item in inactive[1:]:
-                path = item["path"]
-                if path in existing and existing[path] == item["type"] == "directory":
-                    continue
-                if path in decisions or policy[path] != "hold":
-                    raise rejected("An inactive control conflicts with live data. Review the original locations.")
-                entries.append(item)
-                decisions[path] = "inactive"
         disclosure[source] = decisions
         tree = trees[source] = []
         with descriptor(roots[source], DIRECTORY) as root:
@@ -1103,7 +1126,55 @@ def portable_plan(roots, profiles, folders, held=None):
                         entry.update(size=len(clean), sha256=hashlib.sha256(clean).hexdigest())
                         decisions[path] = {"dropped": dropped}
                 tree.append(entry)
-    return {**portable_header(), "trees": trees, "folders": folders, "private": []}, disclosure
+    from hcm import managed_folders
+    for store, role in managed_folders.ROLES.items():
+        admitted = {row["path"] for row in trees[store] if row["type"] == "directory"
+                    and row["path"] and "/" not in row["path"]}
+        check_assignments(folders[store], admitted, profiles[role])
+    manifest = {**portable_header(), "trees": trees, "folders": folders, "private": []}
+    if held is not None:
+        versions = {}
+        for prefix, origin in held_origins(held):
+            entries = describe_tree(origin, portable=True)
+            if len(entries) == 1:
+                continue
+            tree = [{key: item[key] for key in ("path", "type", "mtime", "mode", "size", "sha256") if key in item}
+                    for item in entries]
+            for entry in tree:
+                entry["mode"] &= 0o700
+            disclosure[prefix] = validate_inactive(prefix, tree)
+            versions[prefix] = tree
+        if versions:
+            manifest.update(format=2, inactive=versions)
+    return manifest, disclosure
+
+
+def held_origins(held):
+    """Give each previous generation a separate namespace. Never overlay two copies."""
+    entries = set(os.listdir(private_directory(held)))
+    previous = sorted(entries - set(PORTABLE_SOURCES))
+    for group in previous:
+        if not re.fullmatch("v[0-9]{8}", group):
+            raise rejected("Unexpected inactive generation. Preserve the original backup.")
+        parent = private_directory(held / group)
+        for source in sorted(os.listdir(parent)):
+            if source not in PORTABLE_SOURCES:
+                raise rejected("Unknown inactive store. Review the original installation.")
+            yield group + "/" + source, private_directory(parent / source)
+    group = "v%08d" % (1 + max((int(name[1:]) for name in previous), default=0))
+    for source in PORTABLE_SOURCES:
+        yield group + "/" + source, private_directory(held / source)
+
+
+def validate_inactive(prefix, tree):
+    parts = prefix.split("/")
+    if (len(parts) != 2 or not re.fullmatch("v[0-9]{8}", parts[0]) or parts[1] not in PORTABLE_SOURCES
+            or len(tree) < 2 or any(item["type"] not in {"file", "directory"} for item in tree)):
+        raise rejected("Unrecognised inactive origin or member. Preserve the original backup.")
+    policy, _ = validate_tree(parts[1], tree)
+    if "settings" in policy.values():
+        raise rejected("Unexpected settings in inactive storage. Review the original installation.")
+    return dict.fromkeys(policy, "inactive")
 
 
 @contextmanager
@@ -1130,13 +1201,20 @@ def portable_zip(output, roots, profiles, stores, assignments, scratch, held=Non
                     if item["type"] != "file":
                         continue
                     path = item["path"]
-                    location = held / source if disclosure[source][path] == "inactive" else roots[source]
-                    with descriptor(location, DIRECTORY) as base, portable_file(base, path) as stream, \
+                    with portable_file(root, path) as stream, \
                             archive.open(f"{source}/{i:08d}", "w", force_zip64=True) as dst:
                         if isinstance(disclosure[source][path], dict):
                             dst.write(portable_settings(stream.read(512 * 1024 + 1))[0])
                         else:
                             shutil.copyfileobj(stream, dst, 1024 * 1024)
+        if "inactive" in manifest:
+            for prefix, origin in held_origins(held):
+                with descriptor(origin, DIRECTORY) as base:
+                    for i, item in enumerate(manifest["inactive"].get(prefix, [])):
+                        if item["type"] == "file":
+                            with portable_file(base, item["path"]) as stream, archive.open(
+                                    f"{prefix}/{i:08d}", "w", force_zip64=True) as dst:
+                                shutil.copyfileobj(stream, dst, 1024 * 1024)
         for store in managed_folders.ROLES:
             files = stores[store]
             for identifier in sorted(os.listdir(files.staging)):
@@ -1208,7 +1286,11 @@ def validate_tree(source, tree):
         known[path] = kind
     profiles = {path.split("/")[1] for path, kind in known.items()
                 if path.startswith("profiles/") and path.count("/") == 1 and kind == "directory"}
-    decisions = portable_policy(source, list(known)[1:], profiles)
+    decisions = portable_policy(source, list(known)[1:], profiles,
+                                directories={path for path, kind in known.items() if kind == "directory"})
+    if any((action == "pause" and known[path] != "file") or
+           (action == "container" and known[path] != "directory") for path, action in decisions.items()):
+        raise rejected("Invalid profile or scheduler store. Review the backup source.")
     if "exclude" in decisions.values():
         raise rejected("The incoming ZIP includes protected data. Create a filtered backup.")
     for item in tree:
@@ -1220,6 +1302,15 @@ def validate_tree(source, tree):
         if known.get(target) != "file" or decisions.get(target) != "warn" or decisions[path] != "warn":
             raise rejected("A portable link leaves its approved tree.")
     return decisions, profiles | {"default"}
+
+
+def check_assignments(folders, actual_dirs, profiles):
+    if not isinstance(folders, dict) or set(folders) != actual_dirs:
+        raise rejected("Portable folder assignments differ from the store.")
+    for name, status in folders.items():
+        if (status not in {"active", "retained", "unassigned"}
+                or (name in profiles) != (status == "active")):
+            raise rejected("A portable folder belongs to a different profile.")
 
 
 def check_portable(stream, scratch, byte_limit):
@@ -1238,7 +1329,12 @@ def check_portable(stream, scratch, byte_limit):
                 raise rejected("Duplicate, unsupported or oversized archive entries.")
             manifest = json.loads(archive.read("manifest.json"), object_pairs_hook=unique_fields)
             managed_runtime.portable_header(manifest)
-            if (set(manifest) != {*portable_header(), "trees", "folders", "private"}
+            fields = {*portable_header(), "trees", "folders", "private"}
+            if manifest["format"] == 2:
+                fields.add("inactive")
+                if not isinstance(manifest.get("inactive"), dict) or not manifest["inactive"]:
+                    raise rejected("Missing inactive generation inventory.")
+            if (set(manifest) != fields
                     or set(manifest["trees"]) != set(PORTABLE_SOURCES)
                     or set(manifest["folders"]) != set(managed_folders.ROLES)
                     or not isinstance(manifest["private"], list)):
@@ -1267,17 +1363,14 @@ def check_portable(stream, scratch, byte_limit):
                 else:
                     folders = manifest["folders"][source]
                     actual_dirs = {x["path"] for x in tree if x["type"] == "directory" and x["path"] and "/" not in x["path"]}
-                    if not isinstance(folders, dict) or set(folders) != actual_dirs:
-                        raise rejected("Portable folder assignments differ from the store.")
-                    for name, status in folders.items():
-                        if (status not in {"active", "retained", "unassigned"} or
-                                (name in profiles[managed_folders.ROLES[source]]) != (status == "active")):
-                            raise rejected("A portable folder belongs to a different profile.")
+                    check_assignments(folders, actual_dirs, profiles[managed_folders.ROLES[source]])
                 for i, item in enumerate(tree):
                     if item["type"] != "file":
                         continue
                     blocks = payload(f"{source}/{i:08d}", item)
-                    if decisions[item["path"]] == "settings":
+                    if decisions[item["path"]] == "pause":
+                        schedule_data(blocks, item)
+                    elif decisions[item["path"]] == "settings":
                         if item["size"] > 512 * 1024:
                             raise rejected("Oversized portable settings.")
                         raw = b"".join(blocks)
@@ -1285,6 +1378,14 @@ def check_portable(stream, scratch, byte_limit):
                             raise rejected("Portable settings contain unsupported authority.")
                     else:
                         for _ in blocks:
+                            pass
+
+            for prefix, tree in manifest.get("inactive", {}).items():
+                disclosure[prefix] = validate_inactive(prefix, tree)
+                count += len(tree)
+                for i, item in enumerate(tree):
+                    if item["type"] == "file":
+                        for _ in payload(f"{prefix}/{i:08d}", item):
                             pass
 
             for index, item in enumerate(manifest["private"]):
@@ -1306,7 +1407,8 @@ def check_portable(stream, scratch, byte_limit):
                         if byte_limit < 0 or count > MAX_ENTRIES:
                             raise rejected("The expanded folder archive inventory exceeds the reviewed limits.")
                         paths = [entry.filename.removesuffix("/") for entry in entries]
-                        decisions = portable_policy(store, paths, folder_archive=True)
+                        decisions = portable_policy(store, paths, folder_archive=True, directories={
+                            path for path, entry in zip(paths, entries, strict=True) if entry.is_dir()})
                         disclosure[store + "/" + identifier] = decisions
                         for entry, path in zip(entries, paths, strict=True):
                             if (decisions[path] == "exclude" or entry.extra or entry.comment
@@ -1352,6 +1454,8 @@ def checked_portable(state, identifier, binding):
             raise rejected("The portable backup changed. Review storage before continuing.")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             manifest, disclosure = check_portable(stream, state, shutil.disk_usage(state).free)
+            if record["format"] != manifest["format"]:
+                raise rejected("The portable format differs from the protected receipt. Review the selected backup.")
             stream.seek(0)
             for source, changes in record.get("losses", {}).items():
                 for relative, action in changes.items():
@@ -1381,12 +1485,13 @@ def create_portable(state, binding, roots, profiles, stores, assignments, approv
             checked, _ = check_portable(output, state, shutil.disk_usage(state).free)
             if checked != manifest:
                 raise rejected("The new ZIP did not match the source inventory.")
-            record = {**binding, **target, "format": 1, "created": int(time.time()),
+            record = {**binding, **target, "format": manifest["format"], "created": int(time.time()),
                       "size": os.fstat(output.fileno()).st_size, "file": file_identity(output.fileno()),
                       "digest": file_digest(output.fileno())}
             # The protected receipt retains exclusions that cannot be derived from the filtered ZIP.
             record["losses"] = {source: {path: decision for path, decision in rows.items()
-                                        if decision == "exclude" or isinstance(decision, dict)}
+                                        if isinstance(decision, dict) or (decision == "exclude" and
+                                            rows.get(path.rpartition("/")[0]) != "exclude")}
                                 for source, rows in disclosure.items()}
             if len(json.dumps(record, sort_keys=True).encode()) > 512 * 1024:
                 raise rejected("Private disclosure exceeds the protected receipt limit. Review settings and exclusions.")
@@ -1394,7 +1499,8 @@ def create_portable(state, binding, roots, profiles, stores, assignments, approv
                 raise rejected("Portable backup cancelled. No ZIP was published.")
             folders = portable_folders(stores, profiles, assignments)
             repeated, private = portable_plan(roots, profiles, folders, held)
-            if (repeated["trees"] != manifest["trees"] or folders != manifest["folders"]
+            if (repeated.get("inactive") != manifest.get("inactive")
+                    or repeated["trees"] != manifest["trees"] or folders != manifest["folders"]
                     or any(private[key] != disclosure[key] for key in PORTABLE_SOURCES)):
                 raise rejected("A source changed after review. Start a new backup.")
             from hcm import managed_folders
@@ -1420,6 +1526,66 @@ def create_portable(state, binding, roots, profiles, stores, assignments, approv
             final.unlink(missing_ok=True)
             receipt.unlink(missing_ok=True)
         raise
+
+
+def export_controls(source, manifest, output):
+    """Repack verified regular hook/plugin members without extracting or enabling them."""
+    total = 0
+    with bounded_zip(source, MAX_ENTRIES + 1) as archive, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as result:
+        trees = {**manifest["trees"], **manifest.get("inactive", {})}
+        for origin, entries in trees.items():
+            if origin.split("/")[-1] not in HOMES:
+                continue
+            for index, entry in enumerate(entries):
+                if entry["type"] != "file":
+                    continue
+                path = entry["path"]
+                parts = path.split("/")
+                if parts[0] == "profiles":
+                    parts = parts[2:]
+                if not parts or (parts[0] not in {"hooks", "plugins", "provider-plugins"}
+                                 and parts[:2] != ["runtime", "provider-plugins"]):
+                    continue
+                with result.open(origin + "/" + path, "w", force_zip64=True) as member:
+                    for block in member_blocks(archive, f"{origin}/{index:08d}", entry):
+                        member.write(block)
+                total += 1
+    if not total:
+        raise rejected("No admissible hooks or plugins in this backup. Review the selected backup.")
+    output.flush()
+    output.seek(0)
+    digest = hashlib.file_digest(output, "sha256").hexdigest()
+    output.seek(0)
+    return digest
+
+
+def paused_schedules(data):
+    """Transform the pinned scheduler store before publishing a generation."""
+    try:
+        store = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
+        jobs = store["jobs"]
+        if not isinstance(jobs, list):
+            raise ValueError()
+        seen = set()
+        for job in jobs:
+            identifier = job["id"]
+            if (not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identifier)
+                    or identifier in seen or not isinstance(job["schedule"], dict)):
+                raise ValueError()
+            seen.add(identifier)
+            job["enabled"] = False
+            if job.get("state") != "completed":
+                job.update(state="paused", paused_reason="Review this restored schedule in Desktop",
+                           skip_missed_on_resume=True)
+        return json.dumps(store, allow_nan=False).encode()
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        raise rejected("Cannot safely pause this schedule store. Review cron/jobs.json in Hermes before backup.") from None
+
+
+def schedule_data(blocks, item):
+    if item["size"] > 16 * 1024 * 1024:
+        raise rejected("The schedule store exceeds the safe review limit. Review schedules before backup.")
+    return paused_schedules(b"".join(blocks))
 
 
 def stage_portable(stream, destination, stores, manifest, decisions):
@@ -1461,8 +1627,12 @@ def stage_portable(stream, destination, stores, manifest, decisions):
                     target.mkdir(mode=0o700)
                 elif kind == "file":
                     with target.open("xb") as output:
-                        for block in member_blocks(archive, f"{source}/{number:08d}", entry):
-                            output.write(block)
+                        blocks = member_blocks(archive, f"{source}/{number:08d}", entry)
+                        if action == "pause":
+                            output.write(schedule_data(blocks, entry))
+                        else:
+                            for block in blocks:
+                                output.write(block)
                         output.flush()
                         os.fchmod(output.fileno(), 0o600)
                         os.fsync(output.fileno())
@@ -1476,6 +1646,22 @@ def stage_portable(stream, destination, stores, manifest, decisions):
                     os.chown(target, *managed_runtime.AGENT, follow_symlinks=False)
                 if kind != "directory":
                     os.utime(target, ns=(entry["mtime"], entry["mtime"]), follow_symlinks=False)
+        for prefix, tree in manifest.get("inactive", {}).items():
+            base = held / prefix
+            base.parent.mkdir(mode=0o700, exist_ok=True)
+            base.mkdir(mode=0o700)
+            for i, item in enumerate(tree[1:], 1):
+                target = base / item["path"]
+                if item["type"] == "directory":
+                    target.mkdir(mode=0o700)
+                else:
+                    with target.open("xb") as out:
+                        os.fchmod(out.fileno(), 0o600)
+                        for block in member_blocks(archive, f"{prefix}/{i:08d}", item):
+                            out.write(block)
+                        out.flush()
+                        os.fsync(out.fileno())
+                os.utime(target, ns=(item["mtime"], item["mtime"]))
         for index, item in enumerate(manifest["private"]):
             stage = roots[item["store"]] / ".staging"
             path = stage / item["id"]
@@ -1520,6 +1706,16 @@ def stage_portable(stream, destination, stores, manifest, decisions):
                     shutil.copyfileobj(existing, output, 1024 * 1024)
                     output.flush()
                     os.fsync(output.fileno())
+    for store, role in managed_folders.ROLES.items():
+        named = roots[role + "-home"] / "profiles"
+        names = {"default"}
+        if named.exists():
+            if not stat.S_ISDIR(named.lstat().st_mode):
+                raise rejected("Invalid profile root. Check the source.")
+            names.update(child.name for child in named.iterdir() if stat.S_ISDIR(child.lstat().st_mode))
+        actual = {child.name for child in (roots[store] / "files").iterdir()
+                  if stat.S_ISDIR(child.lstat().st_mode)}
+        check_assignments(manifest["folders"][store], actual, names)
     publication.refresh(roots["library"] / "files", roots["copy"])
     for directory, folders, files in os.walk(roots["copy"]):
         os.chown(directory, *managed_runtime.AGENT)
@@ -1529,14 +1725,14 @@ def stage_portable(stream, destination, stores, manifest, decisions):
     return roots
 
 
-def deletion_identity(path):
+def deletion_identity(path, *, home=None):
     """Bind review to the object and contents, including side records."""
     if stat.S_ISDIR(path.lstat().st_mode):
         size = StorageUsage()
-        size.scan("target", path)
+        size.scan("target", path, home=home)
         if size.incomplete:
             raise rejected("Review unexpected objects before deleting this directory.")
-        return {"directory": identity(path), "digest": tree_digest(path), "bytes": size.categories["target"]}
+        return {"directory": identity(path), "digest": tree_digest(path, home=home), "bytes": size.categories["target"]}
     with descriptor(path, os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY) as fd:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():

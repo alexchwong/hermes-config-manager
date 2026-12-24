@@ -1209,26 +1209,52 @@ def pending_update():
     return None, None
 
 
-def confirm_private(label, phrase, rows=()):
+def confirm_private(label, phrase, rows=(), *, details=None, alternative=None):
     """Private terminal only. Never interpolate paths or settings into a result or a log."""
     with open("/dev/tty", "w", encoding="utf-8") as out, open("/dev/tty", encoding="utf-8") as terminal:
         print(label, file=out)
+        if details is not None:
+            print("Type LIST to review every path, SUMMARY for grouped review, or cancel.", file=out, flush=True)
+            choice = terminal.readline().strip()
+            if choice == "LIST":
+                rows = details
+            elif choice != "SUMMARY":
+                return False
         for number, row in enumerate(rows):
             if number and number % 25 == 0:
                 print("Type MORE to review the next page.", file=out, flush=True)
                 if terminal.readline().strip() != "MORE":
                     return False
             print(json.dumps(row, ensure_ascii=True), file=out)
+        if alternative:
+            print("Alternatively type " + alternative + " for the separate private export.", file=out)
         print("Type " + phrase + " to proceed. Anything else cancels.", file=out, flush=True)
-        return terminal.readline().strip() == phrase
+        answer = terminal.readline().strip()
+        return alternative if alternative and answer == alternative else answer == phrase
 
 
 def review_portable(record, disclosure, phrase):
+    def summary():
+        for source, paths in disclosure.items():
+            counts = {}
+            for path, action in paths.items():
+                parent = path.rpartition("/")[0]
+                if action == "exclude" and paths.get(parent) == "exclude":
+                    continue
+                if action == "warn" and not re.search(r"token|passw|credential|auth|key|secret|cookie", path, re.I):
+                    folder = path.split("/", 1)[0] if "/" in path else "."
+                    counts[folder] = counts.get(folder, 0) + 1
+                else:
+                    yield source, path, action
+            for folder, count in counts.items():
+                yield source, folder, {"unclassified": count}
+
     return confirm_private(
         f"{record['name']} ({record['size']} bytes). SHA-256 {record.get('digest', 'see source')}. "
         "This ZIP is unencrypted. Unclassified files, chats and "
         "documents may contain secrets. Keep it private. Review exclusions, removed settings and held controls.",
-        phrase, ((source, path, action) for source, paths in disclosure.items() for path, action in paths.items()))
+        phrase, summary(), details=((source, path, action) for source, paths in disclosure.items()
+                                    for path, action in paths.items()))
 
 
 def held_controls():
@@ -1250,12 +1276,23 @@ def portable_backup(identifier=None):
             protected_engine.refuse("setup-maintenance")
         binding = archive_binding(config)
         if identifier:
-            with managed_backup.checked_portable(STATE, identifier, binding) as (source, record, _, disclosure):
-                if not confirm_private("Export from " + str(STATE / "backups") + " to the new owner file only.",
-                                       "REVIEW") or not review_portable(record, disclosure, "EXPORT"):
-                    raise PermissionError("Export cancelled.")
+            with managed_backup.checked_portable(STATE, identifier, binding) as (source, record, manifest, disclosure):
                 if sys.stdout.isatty():
                     raise PermissionError("Use the private owner export operation.")
+                choice = confirm_private(
+                    "Export " + record["name"] + " to the new owner file only. REVIEW exports the portable backup. "
+                    "CONTROLS exports only the inactive hooks and plugins for private review. "
+                    "Keep them outside Hermes. Never run unreviewed code.", "REVIEW", alternative="CONTROLS")
+                if not choice or not review_portable(record, disclosure, "EXPORT"):
+                    raise PermissionError("Export cancelled.")
+                if choice == "CONTROLS":
+                    with tempfile.TemporaryFile(dir=STATE) as private:
+                        digest = managed_backup.export_controls(source, manifest, private)
+                        if managed_backup.file_digest(source.fileno()) != record["digest"]:
+                            protected_engine.refuse("recovery-changed")
+                        sys.stdout.buffer.write((digest + "\n").encode())
+                        shutil.copyfileobj(private, sys.stdout.buffer, 1024 * 1024)
+                    return
                 sys.stdout.buffer.write((record["digest"] + "\n").encode())
                 shutil.copyfileobj(source, sys.stdout.buffer, 1024 * 1024)
             return
@@ -1316,6 +1353,11 @@ def portable_backup(identifier=None):
 DELETE_PHRASES = {"delete-backup": "DELETE", "delete-backups": "DELETE BACKUPS",
                   "delete-retained": "DELETE RETAINED DATA", "delete-all": "DELETE ALL MY DATA"}
 PURGES = {"delete-retained", "delete-all"}
+
+
+def retained_contents(runtime, root, key):
+    live = runtime.volume(root, key)
+    return managed_backup.deletion_identity(live.parent, home=live if key in managed_backup.HOMES else None)
 
 
 def deletion_plan(runtime, root, scope, selection):
@@ -1380,7 +1422,7 @@ def deletion_plan(runtime, root, scope, selection):
                     plan["private"][key + "/" + name] = size
     for key in keys:
         directory = runtime.volume(root, key).parent
-        plan["volumes"][key] = {"identity": retained["stores"][key], "contents": managed_backup.deletion_identity(directory),
+        plan["volumes"][key] = {"identity": retained["stores"][key], "contents": retained_contents(runtime, root, key),
                                 "generations": sorted(os.listdir(directory))}
     held_controls()
     for path in [STATE / "profile-folders.json", STATE / PORTABLE_AUTH, MODEL_ROUTE, STATE / "boundary.json",
@@ -1435,7 +1477,7 @@ def check_deletion(runtime, root, plan):
                     continue
                 protected_engine.refuse("recovery-changed")
             if (step in plan["done"] or runtime.volume_inventory(root, [key])[key] != expected["identity"]
-                    or managed_backup.deletion_identity(runtime.volume(root, key).parent) != expected["contents"]):
+                    or retained_contents(runtime, root, key) != expected["contents"]):
                 protected_engine.refuse("recovery-changed")
         elif step in plan["done"]:
             if os.path.lexists(path):
@@ -1537,7 +1579,7 @@ def delete_managed(scope, selection):
                 key = step.split("/")[1]
                 if not runtime.volume_gone(root, key):
                     if (runtime.holders(root, [key]) or runtime.volume_inventory(root, [key])[key] != expected["identity"]
-                            or managed_backup.deletion_identity(runtime.volume(root, key).parent) != expected["contents"]):
+                            or retained_contents(runtime, root, key) != expected["contents"]):
                         protected_engine.refuse("removal-holder")
                     quiet_volumes(root, [key])
                     managed_runtime.run_engine("volume", "rm", managed_runtime.VOLUMES[key], timeout=900)
@@ -1605,7 +1647,7 @@ def inspect_storage():
         usage = managed_backup.StorageUsage()
         for key in keys:
             live = runtime.volume(root, key)
-            usage.scan(key, live)
+            usage.scan(key, live, home=live if key in managed_backup.HOMES else None)
             for held in live.parent.iterdir():
                 if managed_runtime.STAGED_GENERATION.fullmatch(held.name):
                     usage.scan("olderGenerations", held)
@@ -2502,6 +2544,19 @@ def enable_restored(owner_state, state_fd):
     marker = STATE / PORTABLE_ENABLE
     reviewed = managed_guard.private_record(marker)
     config, runtime = owner_runtime()
+    if reviewed.get("rollback") is True:
+        prior = reviewed["boundary"]
+        if (interrupted_maintenance() or os.path.lexists(RETAINED) or os.path.lexists(STATE / "incident.json")
+                or managed_backup.identity(owner_state) != reviewed["ownerState"]
+                or prior != managed_guard.private_record(STATE / "boundary.json")
+                or managed_guard.inventory(runtime, installed_files()) != prior
+                or not installed_payload_matches(prior["files"])):
+            protected_engine.refuse("recovery-changed")
+        no_volume_writers()
+        start_after_review()
+        marker.unlink()
+        os.fsync(state_fd)
+        return
     if (interrupted_maintenance() or os.path.lexists(RETAINED) or os.path.lexists(STATE / "incident.json")
             or managed_backup.identity(owner_state) != reviewed["ownerState"]
             or reviewed["boundary"] != managed_guard.private_record(STATE / "boundary.json")
@@ -2597,7 +2652,8 @@ def restore_locked(owner_state, fd, stream, digest, root, owner):
                 review = removal_review(guard)[0]
         label = ("Trust this ZIP only from a known source. Replace both homes, Library, Safe and the publication copy. "
                  "Newer data will be lost. Existing private folder archives and permanent backups remain. "
-                 "Automatic controls will be held. Sign in again and approve Local separately. "
+                 "Skills and scripts return normally. Review paused schedules in Desktop. Hooks and plugins stay "
+                 "inactive. Sign in again and approve Local separately. Unverified Cloud choices can block launch. "
                  "Stop managed work and keep both gateways stopped. Destination: " + origin)
         if not confirm_private(label, "RESTORE", [digest, review]):
             raise PermissionError("Cancelled.")
@@ -2607,11 +2663,15 @@ def restore_locked(owner_state, fd, stream, digest, root, owner):
                   "installation": installation, "ownerState": managed_backup.identity(owner_state),
                   "package": managed_guard.reference(digests(payload())), "review": review,
                   "transaction": secrets.token_hex(16), "resources": list(managed_runtime.VOLUMES)}
+        if origin == "installed":
+            record["before"] = guard.expected
         portable_checkpoint(record, "preparing")
     if record["phase"] == "preparing":
         if record["origin"] == "installed":
             config, runtime = owner_runtime()
             guard = managed_guard.Guard(runtime, STATE, installed_files())
+            if record.get("before", guard.expected) != guard.expected:
+                protected_engine.refuse("recovery-changed")
             quiesce(guard)
             guard.check()
             record["before"] = guard.expected
@@ -2628,8 +2688,30 @@ def restore_locked(owner_state, fd, stream, digest, root, owner):
                 install(owner_state, preparing=(fd, record))
             record["before"] = managed_guard.private_record(STATE / "boundary.json")
         portable_checkpoint(record, "prepared")
-    run_portable_handoff(fd, record, stream)
+    try:
+        run_portable_handoff(fd, record, stream)
+    except Exception:
+        if record["origin"] == "installed" and not os.path.lexists(journal):
+            restart_prior_installation(record)
+        raise
     activate_portable(owner_state, fd, managed_guard.private_record(journal))
+
+
+def restart_prior_installation(record):
+    _, runtime = owner_runtime()
+    prior = record["before"]
+    if (pending_maintenance() or os.path.lexists(RETAINED)
+            or managed_guard.private_record(STATE / "boundary.json") != prior
+            or managed_guard.inventory(runtime, installed_files()) != prior
+            or not installed_payload_matches(prior["files"])):
+        protected_engine.refuse("recovery-changed")
+    no_volume_writers()
+    marker = STATE / PORTABLE_ENABLE
+    managed_guard.durable_record(marker, {"rollback": True, "boundary": prior, "ownerState": record["ownerState"]})
+    start_after_review()
+    marker.unlink()
+    with descriptor(STATE, DIRECTORY) as state:
+        os.fsync(state)
 
 
 def recover_portable(owner_state):
@@ -2642,7 +2724,29 @@ def recover_portable(owner_state):
         record = managed_guard.private_record(STATE / DATA_JOURNAL)
         verify_portable_lock(fd, record)
         if record["phase"] in {"preparing", "prepared"}:
-            raise PermissionError("Select the same ZIP to resume the recorded preparation.")
+            if record["origin"] != "installed":
+                raise PermissionError("Select the same ZIP to resume the recorded preparation.")
+            if not confirm_private("Cancel the unswitched restore and restart the verified prior service?",
+                                   "CANCEL", [record["source"]]):
+                raise PermissionError("Cancelled.")
+            config, runtime = owner_runtime()
+            prior = managed_guard.private_record(STATE / "boundary.json")
+            if (config["installation"] != record["installation"] or record.get("before", prior) != prior
+                    or managed_backup.identity(owner_state) != record["ownerState"]
+                    or managed_guard.inventory(runtime, installed_files()) != prior
+                    or not installed_payload_matches(prior["files"]) or os.path.lexists(RETAINED)
+                    or any(os.path.lexists(STATE / name) for name in ("incident.json", "pending-policy.json",
+                                                                    "pending-folder.json", ACTIVATION, CLEANUP))):
+                protected_engine.refuse("recovery-changed")
+            no_volume_writers()
+            directory = portable_transaction(record)
+            if os.path.lexists(directory):
+                if record["phase"] != "prepared" or os.listdir(managed_backup.private_directory(directory)):
+                    protected_engine.refuse("recovery-changed")
+                directory.rmdir()
+            (STATE / DATA_JOURNAL).unlink()
+            os.fsync(fd)
+            return restart_prior_installation({**record, "before": prior})
         if not confirm_private("Recover the reviewed portable operation using its recorded decision.",
                                "RECOVER", [record["phase"], record["source"]]):
             raise PermissionError("Cancelled.")
@@ -2651,7 +2755,7 @@ def recover_portable(owner_state):
         if os.path.lexists(STATE / DATA_JOURNAL):
             activate_portable(owner_state, fd, managed_guard.private_record(STATE / DATA_JOURNAL))
         elif record["origin"] == "installed":
-            start_after_review()
+            restart_prior_installation(record)
 
 
 def portable_transaction(record):
@@ -2774,9 +2878,17 @@ def switch_portable(guard, root, roots, stream, manifest, decisions, digest, *, 
     record = {**(prepared or {}), "operation": PORTABLE_OPERATION, "transaction": transaction, "before": guard.expected,
               "source": digest, "volumes": {}, "metadata": {}, "old": {}, "new": {}}
     directory = portable_transaction(record)
-    directory.mkdir(mode=0o700)
-    record["directory"] = managed_backup.identity(directory)
     record["old"] = {key: managed_backup.tree_digest(path) for key, path in roots.items()}
+    if prepared:
+        if prepared.get("before") != guard.expected:
+            protected_engine.refuse("recovery-changed")
+        portable_checkpoint(record, "prepared")
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        if not prepared or os.listdir(managed_backup.private_directory(directory)) or directory.is_mount():
+            protected_engine.refuse("recovery-changed")
+    record["directory"] = managed_backup.identity(directory)
     portable_checkpoint(record, "staging")
     try:
         with guard.runtime.stores(root=root) as stores:
@@ -3324,8 +3436,32 @@ def openrouter_only(review):
                                           and not row["inline"] for row in review["choices"])
 
 
+def sole_openrouter_key(contents, label):
+    """Re-authorise a populated store only when no other candidate can inherit proof."""
+    try:
+        auth = json.loads(contents["auth.json"], object_pairs_hook=managed_backup.unique_fields)
+        entries = auth["credential_pool"]["openrouter"]
+        return (isinstance(entries, list) and len(entries) == 1 and entries[0]["label"] == label
+                and not auth.get("providers", {}).get("openrouter") and not contents.get(".env"))
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        return False
+
+
 def cloud_proof(policy, profile, settings, contents):
-    return managed_guard.reference([policy["generation"], "cloud", profile, "openrouter", settings, cloud_hashes(contents)])
+    # Integrity checks for publication still cover the complete files. A
+    # credential selection writes a usage counter even on a healthy session.
+    identity = dict(contents)
+    try:
+        auth = json.loads(contents["auth.json"], object_pairs_hook=managed_backup.unique_fields)
+        entries = auth["credential_pool"]["openrouter"]
+        if isinstance(entries, list):
+            for entry in entries:
+                if type(entry.get("request_count")) is int and entry["request_count"] >= 0:
+                    entry.pop("request_count")
+            identity["auth.json"] = json.dumps(auth, sort_keys=True, allow_nan=False).encode()
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        pass  # For other formats keep exact byte binding.
+    return managed_guard.reference([policy["generation"], "cloud", profile, "openrouter", settings, cloud_hashes(identity)])
 
 
 def cloud_choice_status(profile, review, contents, policy, verdict, detail):
@@ -3387,11 +3523,18 @@ def check_restored_cloud(runtime):
     policy = managed_guard.private_record(STATE / PORTABLE_AUTH)
     root = managed_runtime.verify_daemon(runtime.owner)
     profiles = runtime.profiles(root, "cloud")
-    if not profiles or set(profiles) - set(policy.get("verified", {})):
+    if not profiles:
         raise PermissionError("Verify each restored Cloud profile before launch.")
     for profile in profiles:
         home = managed_profiles.profile_directory(runtime, root, "cloud", profile, profiles)
         review = managed_runtime.choice_review(home)
+        if (not review["override"] and len(review["choices"]) == 2
+                and review["choices"][0]["provider"] == "absent"
+                and all(not choice["inline"] for choice in review["choices"])
+                and runtime.cloud_provider()[1] == "absent"):
+            # The pinned policy checked both layers, fallbacks and environment.
+            # No proof is issued. Any subsequent route change re-enters this gate.
+            continue
         expected = cloud_proof(policy, profile, review, cloud_files(home))
         if not openrouter_only(review) or policy.get("verified", {}).get(profile) != expected:
             raise PermissionError("This restored Cloud choice needs matching fresh authentication. Unknown routes stay blocked.")
@@ -3448,6 +3591,7 @@ def stage_cloud_settings(guard, operation, profile, terminal):
     original = cloud_files(home)
     before = managed_runtime.choice_review(home)
     adding = operation == "cloud-add-openrouter"
+    print("For additional providers, use Hermes Desktop in an approved Cloud session. Adding a provider and selecting its default are separate actions.", flush=True)
     label = "hcm-" + secrets.token_hex(12)
     network = runtime.network() if adding else "none"
     if adding and not re.fullmatch("[a-f0-9]{64}", network):
@@ -3493,7 +3637,10 @@ def stage_cloud_settings(guard, operation, profile, terminal):
             prior = managed_guard.private_record(STATE / PORTABLE_AUTH)
             verified = dict(prior.get("verified", {}))
             verified.pop(profile, None)
-            if adding and openrouter_only(after) and "auth.json" not in original:
+            if adding and openrouter_only(after) and (
+                    "auth.json" not in original or
+                    prior.get("verified", {}).get(profile) == cloud_proof(prior, profile, before, original)
+                    or sole_openrouter_key(staged, label)):
                 verified[profile] = cloud_proof(prior, profile, after, staged)
             record.update(prior=prior, policy={**prior, "verified": verified})
         managed_guard.durable_record(journal, record)
@@ -4312,10 +4459,10 @@ def file_access():
         yield
 
 
-def session_action(action):
+def session_action(action, *, stopping=False):
     """Serialize a gateway transition with transfers and protected maintenance."""
     def checked(*args, **kwargs):
-        with state_lock(shared=kwargs.get("start") is False):
+        with state_lock(shared=stopping or kwargs.get("start") is False):
             if pending_maintenance() or os.path.lexists(RETAINED):
                 raise PermissionError("Review pending recovery before changing sessions.")
             return action(*args, **kwargs)
@@ -4534,7 +4681,7 @@ def serve():
 
         desktop = session.enter_context(managed_desktop.Broker(
             managed_desktop.SOCKET, configuration["owner"], configuration["key"], session_action(model.desktop_gateway),
-            session_action(model.stop), session_action(model.test_local), check_cloud=model.check_cloud,
+            session_action(model.stop, stopping=True), session_action(model.test_local), check_cloud=model.check_cloud,
             restart=session_action(model.restart), status=model.desktop_status,
             gated=unverified))
         desktop_thread = threading.Thread(target=desktop.serve_forever, daemon=True)

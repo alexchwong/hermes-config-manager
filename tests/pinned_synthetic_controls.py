@@ -2,11 +2,14 @@
 import datetime
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
 import sys
 import time
+
+rejected = ValueError
 
 sys.path.insert(0, "/opt/hermes")
 os.environ.update(HOME="/tmp", HERMES_HOME="/tmp/probe")
@@ -39,6 +42,12 @@ def auth():
     assert any(entry.label == "synthetic" for entry in load_pool("openrouter").entries())
     selected, = [entry for entry in load_pool("openrouter").entries() if entry.label == "synthetic"]
     assert selected.access_token == token, "The pinned verifier cannot read the newly labelled synthetic key"
+    for count in (1, 2):
+        pool = load_pool("openrouter")
+        pool.select()
+        data = json.loads((home / "auth.json").read_bytes())
+        entry, = data["credential_pool"]["openrouter"]
+        assert entry["request_count"] == count
     print("PASS synthetic add kept the effective selection on disk. No live authentication.", flush=True)
 
 
@@ -66,6 +75,14 @@ def scheduler():
     tick(verbose=False, sync=True, headless=True)
     assert not marker.exists() and held.read_bytes() == before
     print("PASS held schedule outside home remained inert", flush=True)
+    JOBS_FILE.write_bytes(paused_schedules(before))
+    from hermes_cli.web_routers.cron import _list_cron_jobs_sync
+    for _ in range(2):
+        tick(verbose=False, sync=True, headless=True)
+        restored, = _list_cron_jobs_sync("default")
+        assert not marker.exists() and not restored["enabled"]
+        assert restored["state"] == "paused" and not restored.get("last_run_at")
+    print("PASS imported job is paused in Desktop after two scheduler ticks", flush=True)
 
 
 auth()

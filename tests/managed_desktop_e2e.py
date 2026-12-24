@@ -92,6 +92,47 @@ print("PASS sandboxed Desktop client reached the authenticated contained Hermes 
 """
 
 
+PROVIDERS = """
+import secrets
+
+def api(method, path, body=None):
+    connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=40)
+    try:
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        connection.request(method, path, json.dumps(body) if body else None, headers)
+        with connection.getresponse() as response:
+            assert response.status == 200, (method, path, response.status)
+            return json.load(response)
+    finally:
+        connection.close()
+
+base = "/api/providers/custom-endpoints"
+names = []
+def check(selected):
+    data = api("GET", base)
+    assert data["current"]["provider"] == selected
+    assert data["current"]["model"] == selected + "-model"
+    assert data["current"]["base_url"] == "https://" + selected + ".invalid/v1"
+    assert set(names) <= {row["id"] for row in data["endpoints"]}
+    assert {row["id"] for row in data["endpoints"] if row["is_current"]} == {selected}
+
+first = "hcmalpha"
+for name in (first, "hcmbeta", "hcmgamma"):
+    model = name + "-model"
+    data = dict(id=name, name=name, model=model, models=[model], api_key=secrets.token_urlsafe(32),
+                base_url="https://" + name + ".invalid/v1", api_mode="chat_completions",
+                discover_models=False, make_default=name == first)
+    assert api("POST", base, data)["ok"]
+    names.append(name)
+    check(first)
+    if name != first:
+        for selected in (name, first):
+            assert api("POST", base + "/" + selected + "/activate")["ok"]
+            check(selected)
+print("PASS managed Desktop relay preserved A, added B and C, selected each and returned to A", flush=True)
+"""
+
+
 def exercise(owner, state, role="local", *, received=None):
     with (tempfile.TemporaryDirectory(prefix="hcm-desktop-qualification-", dir=owner.pw_dir) as directory,
           tempfile.NamedTemporaryFile(dir="/tmp") as outside):
@@ -119,7 +160,8 @@ def exercise(owner, state, role="local", *, received=None):
             os.chown(path, owner.pw_uid, owner.pw_gid)
             path.chmod(0o700)
         fixture = bundle / "AppRun"
-        fixture.write_text(CLIENT.replace("HOST_MARKER", repr(str(marker))).replace("TMP_MARKER", repr(outside.name)).replace("USE_WSLG", repr(wslg)))
+        script = CLIENT + (PROVIDERS if role == "cloud" else "")
+        fixture.write_text(script.replace("HOST_MARKER", repr(str(marker))).replace("TMP_MARKER", repr(outside.name)).replace("USE_WSLG", repr(wslg)))
         fixture.chmod(0o755)
         launcher = Path(os.environ.get("HCM_TEST_DESKTOP_LAUNCHER", str(ROOT / "hermes-config-manager")))
         args = ["runuser", "-u", owner.pw_name, "--", "env", "-u", "DISPLAY", "-u", "XAUTHORITY",
@@ -130,7 +172,7 @@ def exercise(owner, state, role="local", *, received=None):
         subprocess.run(args, check=True, timeout=130, cwd=launcher.parent)
         assert marker.read_text() == "Outside the Desktop session."
         assert Path(outside.name).read_bytes() == b"host temp sentinel"
-        if os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
+        if role != "cloud" and os.environ.get("HCM_TEST_OFFICIAL_DESKTOP"):
             exercise_official(owner, state, root, launcher, role, received)
 
 
