@@ -22,7 +22,8 @@ UPDATE_CLEANUP_EXIT = 45
 SUDO = "/usr/bin/sudo"
 UNINSTALL_OPERATIONS = {"remove-managed", "resume-removal", "uninstall-update"}
 UNCHANGED_REMOVALS = {"removal-unstarted", "removal-changed", "removal-blocked", "removal-holder", "storage-full", "setup-busy"}
-PROVIDER_OPERATIONS = {"cloud-provider", "cloud-provider-online"}
+PROVIDER_OPERATIONS = {"cloud-provider", "cloud-provider-online", "cloud-add-openrouter",
+                       "cloud-select-default", "cloud-settings-recover"}
 APT = "/usr/bin/apt-get"
 DPKG = "/usr/bin/dpkg-query"
 DPKG_REMOVE = ["/usr/bin/dpkg", "--remove", "--refuse-depends,depends-version,hold,remove-essential,remove-protected,remove-reinstreq"]
@@ -375,7 +376,52 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
             or operation not in {"model-bind", "model-reconnect"}):
         raise ValueError("Choose a supported Local model server before reviewing the connection.")
 
-    if mode is not None or choice is not None or operation in {"inspect-recovery", "recover-update", "uninstall-update"}:
+    from hcm.managed_service import DELETE_PHRASES, PURGES
+    if operation in DELETE_PHRASES:
+        from hcm.desktop_client import desktop_removal_target
+        if (any(x is not None for x in (mode, reference, choice, environment, profiles, keys, profile))
+                or (operation == "delete-backup") != (backup is not None)
+                or backup is not None and (not isinstance(backup, str) or not re.fullmatch("[0-9a-f]{32}", backup))):
+            raise ValueError("Choose one deletion scope and an exact ID only for a single backup.")
+        if operation in PURGES and (desktop_removal_target(state) or retained_status(state) == "removing"):
+            raise ValueError("Complete managed Desktop removal first.")
+        entry = Path(__file__).resolve().with_name("managed_service.py")
+        args = ["/usr/bin/python3", "-I", str(entry), operation] + (["--backup", backup] if backup else [])
+        return {**with_sudo([args], "Check the complete inventory and confirm deletion privately."),
+                "kind": "managed", "operation": operation, "backup": backup, "nonce": nonce,
+                "target": DELETE_PHRASES[operation], "settings": [backup] if backup else [],
+                "warnings": ["Permanent deletion. No backup is made. External copies remain."]}
+
+    if operation in {"portable-inspect", "portable-restore", "portable-recover"}:
+        if (any(x is not None for x in (mode, reference, choice, environment, profiles, keys, profile))
+                or backup is not None and (operation == "portable-recover" or not isinstance(backup, str)
+                                           or not re.fullmatch("[a-f0-9]{32}", backup))):
+            raise ValueError("Select an exact managed ID or an external ZIP privately in the terminal.")
+        entry = Path(__file__).resolve().with_name("managed_service.py")
+        args = ["/usr/bin/python3", "-I", str(entry), operation, str(state)]
+        if backup:
+            args.extend(["--backup", backup])
+        effect = {"portable-inspect": "Check the selected portable ZIP without replacing any data.",
+                  "portable-restore": "Inspect a trusted portable ZIP before replacing both homes and stores.",
+                  "portable-recover": "Review the interrupted portable operation and verify its recovery."}[operation]
+        return {**with_sudo([args], effect), "kind": "managed", "operation": operation,
+                "nonce": nonce, "target": "Portable restore", "backup": backup, "settings": [IMAGE, backup or "Private terminal"],
+                "warnings": ["Unencrypted ZIP. Review private contents, replacements and sign-in requirements."]}
+
+    if operation in {"portable-create", "portable-export"}:
+        exporting = operation == "portable-export"
+        if (exporting and (not isinstance(backup, str) or not re.fullmatch("[0-9a-f]{32}", backup))
+                or not exporting and backup is not None or any(x is not None for x in (mode, reference, choice))):
+            raise ValueError("Choose an exact verified portable ZIP for export or start a new backup.")
+        entry = Path(__file__).resolve().with_name("managed_service.py")
+        args = ["/usr/bin/python3", "-I", str(entry), operation] + (["--backup", backup] if exporting else [])
+        effect = ("Copy the reviewed ZIP to a new owner file selected privately in the terminal." if exporting
+                  else "Review interruptions and create a portable backup of both homes, Library and Safe.")
+        return {**with_sudo([args], effect), "kind": "managed", "operation": operation, "backup": backup,
+                "nonce": nonce, "target": "Portable backup", "settings": [IMAGE],
+                "warnings": ["Unencrypted ZIP. Files and chats may contain secrets. Review privately before continuing."]}
+
+    if mode is not None or choice is not None or operation in {"inspect-storage", "inspect-recovery", "recover-update", "uninstall-update"}:
         return lifecycle_plan(state, nonce, operation, reference, mode, choice)
     if operation in {"remove-managed", "resume-removal", "reinstall", "recover-transaction"}:
         from hcm.desktop_client import desktop_removal_target
@@ -418,6 +464,19 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         if environment != "cloud" or not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):
             raise ValueError("Rescan and review the Cloud provider configuration in Agents.")
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference]
+        if operation in {"cloud-add-openrouter", "cloud-select-default", "cloud-settings-recover"}:
+            if operation != "cloud-settings-recover":
+                profile = profile or "default"
+                if not isinstance(profile, str) or not re.fullmatch("[a-z][a-z0-9-]{0,63}", profile):
+                    raise ValueError("Review the exact Cloud profile.")
+                action.extend(["--profile", profile])
+            effect = {"cloud-add-openrouter": "Add an OpenRouter key without changing the default. Verify acceptance at openrouter.ai.",
+                      "cloud-select-default": "Change between registered custom providers in the offline Hermes picker.",
+                      "cloud-settings-recover": "Recover the interrupted settings change."}[operation]
+            return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
+                    "nonce": nonce, "reference": reference, "environment": environment, "profile": profile,
+                    "target": "Cloud Hermes", "warnings": ["Managed sessions will stop. Launch separately. "
+                    "On cancellation, review whether any new remote grants need revocation."]}
         return {**with_sudo([action], "Open Hermes provider settings in the private Cloud home."),
                 "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
                 "environment": environment, "target": "Cloud Hermes",
@@ -661,27 +720,40 @@ def lifecycle_plan(state, nonce, operation, reference, mode, choice):
     from hcm.managed_service import CODE
 
     package = Path(__file__).resolve().with_name("managed_service.py")
-    if operation != "inspect-recovery" and (not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference)):
+    if operation not in {"inspect-storage", "inspect-recovery"} and (not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference)):
         raise ValueError("Rescan or check the recovery records before reviewing this change.")
     deleting = operation in UNINSTALL_OPERATIONS
-    if (deleting and mode not in ({"delete"} if operation == "uninstall-update" else {"backup", "delete"})
+    if (operation not in UNINSTALL_OPERATIONS | {"inspect-storage", "inspect-recovery", "recover-update", "reinstall"}
+            or deleting and mode not in ({"delete"} if operation == "uninstall-update" else {"backup", "delete", "keep"})
             or not deleting and mode is not None or (choice is not None) != (operation == "reinstall")):
         raise ValueError("Review the current installation and choose the change again.")
     settings, warnings, target = [], [], None
-    if operation == "inspect-recovery":
+    if operation == "inspect-storage":
+        if reference is not None:
+            raise ValueError("Inspect storage without a change reference.")
+        arguments = [str(package), operation]
+        effect = "Measure managed storage and verify backup contents. Running services stay active."
+    elif operation == "inspect-recovery":
         arguments = [str(package), operation]
         effect = "Read the protected recovery records. This changes nothing."
     elif operation == "recover-update":
         arguments = [str(package), operation, reference]
         effect = "Restore the previous service version and both homes, or finish cleanup if the update already verified."
         warnings = ["Both environments stay stopped until the restored service verifies."]
+    elif operation == "reinstall" and choice == "reuse":
+        if retained_status(state) == "removing":
+            raise ValueError("Finish managed Desktop removal and check recovery before reusing data.")
+        arguments = [str(package), operation, str(state), "--choice", choice, "--reference", reference]
+        effect = "Reinstall the protected service using the retained homes, stores and assignments."
+        settings = ["Image " + IMAGE, "Gateways stay stopped. Review new Local access before launch."]
+        warnings = ["Ubuntu contacts the approved image registry."]
     elif operation == "reinstall":
         if not isinstance(choice, str) or choice != "fresh" and not re.fullmatch(r"[a-f0-9]{32}", choice):
             raise ValueError("Choose Start fresh or one saved ZIP.")
         arguments = [str(package), operation, str(state), "--choice", choice, "--reference", reference]
         effect = ("Reinstall Hermes with two new, empty homes." if choice == "fresh"
                   else "Reinstall Hermes and restore both homes from the selected ZIP.")
-        settings = ["Image " + IMAGE, "Cloud Library and Local Safe stay unchanged."]
+        settings = ["Image " + IMAGE, "Existing Library and Safe stay unchanged. Backups-only setup creates empty stores."]
         warnings = ["Ubuntu contacts the image registry to pull the approved image."]
         if choice != "fresh":
             settings.insert(0, "Saved ZIP " + choice)
@@ -691,7 +763,11 @@ def lifecycle_plan(state, nonce, operation, reference, mode, choice):
         entry = CODE / "hcm/managed_service.py" if operation == "remove-managed" else package
         arguments = [str(entry), operation, reference, "--mode", mode]
         target = desktop_removal_target(state)
-        if mode == "delete":
+        if mode == "keep":
+            effect = "Stop managed work and remove managed runtimes, service and Desktop. Keep all five volumes."
+            settings = ["Preserve assignments, private folder archives and existing backups. No new backup."]
+            warnings = ["Managed sessions will close. Local approval and dispatch will be reset."]
+        elif mode == "delete":
             effect = "Uninstall both Hermes environments and delete their data."
             warnings = [DELETE_WARNING.format(update=" The temporary backup for this cancelled update will also be deleted."
                                               if operation == "uninstall-update" else "")]
@@ -901,6 +977,48 @@ def agent_sandbox_plan(state, name, nonce):
             "kind": "agent-sandbox", "name": name, "nonce": nonce, "identity": identity, "target": str(sandbox)}
 
 
+def export_portable(command, destination):
+    """Only the unprivileged owner selects and opens the new output path."""
+    from hcm.publication import atomic_rename, descriptor
+    from hcm.store_files import DIRECTORY
+    import secrets
+
+    if (not destination.is_absolute() or destination.suffix.lower() != ".zip"
+            or destination.parent.resolve(strict=True) != destination.parent):
+        raise ValueError("Select a new absolute ZIP path in an existing directory without links.")
+    with descriptor(destination.parent, DIRECTORY) as directory:
+        if os.path.lexists(destination):
+            raise FileExistsError("Choose a new ZIP name. Existing files are preserved.")
+        temp = ".partial-" + secrets.token_hex(16)
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        created = os.fstat(fd)
+        try:
+            with os.fdopen(fd, "w+b") as output, subprocess.Popen(command, env=ENV, stdout=subprocess.PIPE) as child:
+                header = child.stdout.read(65)
+                if not re.fullmatch(b"[0-9a-f]{64}\n", header):
+                    child.kill()
+                    raise ValueError("Export was cancelled or refused. Recheck the selected backup.")
+                shutil.copyfileobj(child.stdout, output, 1024 * 1024)
+                if child.wait(timeout=60):
+                    raise ValueError("The transfer failed. Recheck the selected backup.")
+                output.flush()
+                os.fsync(output.fileno())
+                output.seek(0)
+                if (hashlib.file_digest(output, "sha256").hexdigest().encode() != header[:64]
+                        or not os.path.samestat(os.fstat(output.fileno()), os.stat(temp, dir_fd=directory, follow_symlinks=False))):
+                    raise ValueError("The exported file changed. Verify destination storage and retry.")
+                atomic_rename(temp, destination.name, directory, directory, 1)
+                os.fsync(directory)
+                return subprocess.CompletedProcess(command, 0, json.dumps({
+                    "size": os.fstat(output.fileno()).st_size, "digest": header[:64].decode()}), "")
+        finally:
+            try:
+                if os.path.samestat(created, os.stat(temp, dir_fd=directory, follow_symlinks=False)):
+                    os.unlink(temp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+
+
 def invoke(args, capture=False, timeout=15, *, stream_stdout=False):
     return subprocess.run(args, env=ENV, text=True, timeout=timeout,
                           stdout=subprocess.PIPE if capture and not stream_stdout else None,
@@ -1104,9 +1222,23 @@ def run(state, code):
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
-            process = invoke([SUDO, "-n", "--", *action],
-                             capture=not stream_install and not interactive,
-                             stream_stdout=stream_managed, timeout=timeout)
+            if operation in {"portable-inspect", "portable-restore"} and not plan.get("backup"):
+                path = Path(input("Absolute path to the trusted portable ZIP: "))
+                if not path.is_absolute():
+                    raise ValueError("Choose the full owner path to the portable ZIP.")
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError("Select an ordinary portable ZIP file.")
+                    process = subprocess.run([SUDO, "-n", "--", *action], env=ENV, stdin=source,
+                                             text=True, timeout=7200)
+            elif operation == "portable-export":
+                path = Path(input("New private ZIP destination (absolute path): "))
+                process = export_portable([SUDO, "-n", "--", *action], path)
+            else:
+                process = invoke([SUDO, "-n", "--", *action],
+                                 capture=not stream_install and not interactive and operation != "portable-recover",
+                                 stream_stdout=stream_managed, timeout=timeout)
             if operation in PROVIDER_OPERATIONS and process.returncode in protected_engine.PROVIDER_RESULTS:
                 raise ProviderOutcome(process.returncode)
             outstanding = operation in {"update", "recover-update", "repair-service"} and process.returncode == UPDATE_CLEANUP_EXIT
@@ -1168,17 +1300,52 @@ def run(state, code):
                 message = "Credential removal verified for " + plan["target"] + "."
             if plan.get("operation") == "dispatch":
                 message = "Protected dispatch policy saved for " + plan["target"] + "."
+            if operation in {"delete-backup", "delete-backups", "delete-retained", "delete-all"}:
+                message = "The reviewed deletion finished. Rescan protected storage to check survivors."
+                if operation in {"delete-retained", "delete-all"}:
+                    recovery_hints(state, {"state": "review-required"})
+            if operation == "portable-inspect":
+                message = "Portable ZIP inspected. No data was replaced."
+            if operation in {"portable-restore", "portable-recover"}:
+                message = "Portable operation finished. Check recovery and sign in again after restore."
+            if operation == "portable-create":
+                receipt = json.loads(process.stdout.strip().splitlines()[-1])
+                result["portable"] = {key: receipt[key] for key in ("id", "name", "size", "digest")}
+            if operation == "portable-export":
+                result["portable"] = {"id": plan["backup"], "exported": True, **json.loads(process.stdout)}
+            if operation in {"portable-create", "portable-export"}:
+                message = ("Portable ZIP verified. Inspect storage to review it." if operation == "portable-create"
+                           else "The private ZIP copy was verified. The managed original remains available.")
+            if operation == "inspect-storage":
+                storage = json.loads(process.stdout)
+                if not isinstance(storage, dict) or type(storage.get("logicalBytes")) is not int:
+                    raise ValueError("Storage inspection failed. Review recovery and rescan.")
+                result["storage"] = storage
+                message = "Online estimate only. Review incomplete categories before relying on totals."
             if operation == "inspect-recovery":
                 recovery = json.loads(process.stdout)
                 if not isinstance(recovery, dict) or not isinstance(recovery.get("state"), str):
                     raise ValueError("The protected recovery records could not be read. Check Activity before retrying.")
-                result["recovery"] = recovery
-                retiring = recovery["state"] == "removed" and retained_status(state) == "removing"
+                result["detailState"] = recovery.get("detailState", recovery["state"])
+                if recovery["state"] in {"removed", "removing", "legacy-removed", "legacy-removing",
+                                         "unstarted", "update", "cleanup", "maintenance", "incident",
+                                         "installed", "absent"}:
+                    result["recovery"] = recovery
+                elif result["detailState"] == "backups-only":
+                    result["backupSetup"] = recovery
+                elif result["detailState"] != "incomplete":
+                    raise ValueError("Recovery requires review. Use a compatible package and check the records again.")
+                retiring = (recovery["state"] == "removed" or recovery.get("mode") == "keep"
+                            and recovery["state"] == "legacy-removed") and retained_status(state) == "removing"
                 if retiring:
                     recovery["clientPending"] = True
+                    if recovery.get("mode") == "keep":
+                        recovery["state"] = "legacy-removing"
+                        recovery["remaining"].append("Desktop cleanup")
                 else:
                     recovery_hints(state, recovery)
-                message = "Recovery records checked. Nothing was changed."
+                message = ("Setup is incomplete. Rescan and review protected setup to verify the remaining steps."
+                           if result["detailState"] == "incomplete" else "Recovery records checked. Nothing was changed.")
             if operation in UNINSTALL_OPERATIONS:
                 from hcm.desktop_client import retire_desktop
                 try:
@@ -1188,16 +1355,19 @@ def run(state, code):
                     raise ValueError("Both environments were removed, but Desktop cleanup is incomplete. Close managed Desktop, "
                                      "check permissions on the user applications directory, then resume the uninstall.") from None
                 recovery_hints(state, removal=("retained", plan.get("removalMode")), updating=False)
+                result["detailState"] = "removed" if plan.get("removalMode") else "legacy-removed"
+                result["removalMode"] = plan.get("removalMode")
                 message = {
                     "backup": "Both environments removed. Their homes are saved in a new private ZIP. Library, Safe, models and earlier backups were kept.",
                     "delete": "Both environments and their data were removed. Library, Safe, models and permanent backups were kept.",
+                    "keep": "Managed software removed. All five volumes, assignments and private archives were kept.",
                 }.get(plan.get("removalMode"), "Managed software removed. Both homes, all stores and private backups are retained.")
             if operation == "reinstall":
                 (state / "managed-retained.json").unlink(missing_ok=True)
                 message = "Retained data verified and the protected service reinstalled. Review Desktop and model setup before launching."
             if operation == "recover-transaction":
                 message = "The interrupted operation returned to the saved state. Review service status before reopening either environment."
-            if operation == "reinstall" and plan.get("choice"):
+            if operation == "reinstall" and plan.get("choice") not in (None, "reuse"):
                 message = ("Hermes reinstalled with new homes. " if plan["choice"] == "fresh" else
                            "Hermes reinstalled and both homes restored. The ZIP was kept. ") + "Dispatch is off. Review Desktop and model setup before launching."
             if operation == "repair-service":

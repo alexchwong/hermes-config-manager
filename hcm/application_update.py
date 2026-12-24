@@ -108,6 +108,12 @@ def install(home, plan, record):
                     os.fsync(output.fileno())
         if (staged / "VERSION").read_text().strip() != package["version"] or identity(path) != plan["identity"]:
             raise ValueError("The package version or target installation no longer matches the review.")
+        if plan.get("rescan"):
+            if (b"def resume_upgrade(" not in (staged / "hcm/application_update.py").read_bytes()
+                    or b"resume_upgrade(" not in (staged / "hcm/server.py").read_bytes()
+                    or release() != package):
+                raise ValueError("This release cannot resume the upgrade safely. Inspect releases separately.")
+            successor = successor_identity(staged)
         progress(record, "Replacing HCM and preserving the previous version…")
         with descriptor(staged / "hcm/icons", DIRECTORY) as icons:
             os.fsync(icons)
@@ -117,6 +123,11 @@ def install(home, plan, record):
             exchange(staged.name, path.name, parent)
             committed = True
             os.fsync(parent)
+        if plan.get("rescan"):
+            if successor_identity(path) != successor:
+                raise ValueError("The installed successor changed. Inspect HCM before continuing.")
+            write_record(record.parent / "upgrade-rescan.json",
+                         {"identity": identity(path), "version": package["version"], "files": successor})
         write_record(record, {"status": "verified", "message": "HCM updated and the previous package was preserved. Relaunch HCM from its standard path."})
     except (OSError, ValueError, KeyError, TypeError, HTTPException, zipfile.BadZipFile) as error:
         message = "The package was not verified. Check the published release and available disk space."
@@ -129,3 +140,32 @@ def install(home, plan, record):
         if staged is not None and not committed:
             shutil.rmtree(staged)
     return committed
+
+
+def successor_identity(path):
+    """Bind an automatic rescan to the installed package, excluding generated state."""
+    digest = hashlib.sha256()
+    for entry in sorted([*(path / name for name in ROOT_FILES), *(path / "hcm").glob("*.*"),
+                         *(path / "hcm/icons").glob("*")]):
+        if not entry.exists():
+            continue
+        if not stat.S_ISREG(entry.lstat().st_mode) or entry.stat().st_size > MAX_PACKAGE:
+            raise ValueError("The replacement package cannot be verified. Inspect it before relaunch.")
+        digest.update(str(entry.relative_to(path)).encode() + b"\0")
+        digest.update(hashlib.sha256(entry.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def resume_upgrade(home, state, version):
+    """One attempt, even on mismatch. No review, action or credential survives relaunch."""
+    from hcm.confinement import private_text
+    hint = state / "upgrade-rescan.json"
+    try:
+        raw = private_text(hint, 1024)
+    except FileNotFoundError:
+        return False
+    hint.unlink()
+    path = target(home)
+    if json.loads(raw) != {"version": version, "identity": identity(path), "files": successor_identity(path)}:
+        raise ValueError("The new installation changed. Inspect HCM before continuing the upgrade.")
+    return True

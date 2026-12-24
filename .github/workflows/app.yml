@@ -199,7 +199,9 @@ jobs:
       - name: Fetch the pinned image before timing provider checks
         id: image
         if: matrix.part != 'files' # That part interrupts the real download.
-        run: docker pull "$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')"
+        run: |
+          PYTHONPATH=. python3 tests/image_storage.py
+          docker pull "$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')"
       - name: Test installed ${{ matrix.part }} on Ubuntu
         id: installed
         run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" bash tests/run-installed-browser.sh --disposable "${{ matrix.part }}"

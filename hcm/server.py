@@ -28,6 +28,58 @@ from hcm.workspace import Workspace, private_directory
 
 
 DELETE_CONFIRMATION_SECONDS = 120
+MANAGED_REVIEW_SECONDS = 600
+
+
+def retention_request(request, job):
+    """Project only the last inspected keep operation. The root entry rechecks the reference."""
+    if request.get("operation") not in {"resume-removal", "reinstall"} or not job:
+        return request
+    from hcm.confinement import private_text
+    try:
+        result = json.loads(private_text(job[1], 512 * 1024))
+    except (ValueError, OSError):
+        return request
+    if not isinstance(result, dict) or result.get("status") != "verified":
+        return request
+    record = result.get("recovery")
+    if not isinstance(record, dict) or record.get("mode") != "keep":
+        return request
+    operation = {"legacy-removing": "resume-removal", "legacy-removed": "reinstall"}.get(record.get("state"))
+    if (operation != request["operation"] or not isinstance(record.get("reference"), str)
+            or not re.fullmatch("[0-9a-f]{64}", record["reference"])):
+        raise ValueError("Check recovery and review the remaining keep-data action.")
+    fields = {"removalMode": "keep"} if operation == "resume-removal" else {"choice": "reuse"}
+    bound = {"operation": operation, "reference": record["reference"], **fields}
+    if any(key not in bound or value != bound[key] for key, value in request.items()):
+        raise ValueError("The retained data review changed. Check recovery again.")
+    return bound
+
+
+def recovery_overview(installation, marker, result):
+    """Project the last inspection for display only. A hint alone requests another inspection."""
+    review = ("Review required", None, None)
+    if not result or result.get("status") != "verified":
+        return review if marker is not None else (installation, None, None)
+    detail = result.get("detailState")
+    if detail in {"uncertain", "incompatible", "backups-only"}:
+        return review
+    if detail == "incomplete":
+        return ("Incomplete", None, None) if installation == "Incomplete" else review
+    record = result.get("recovery", {})
+    if not record and detail in {"removed", "legacy-removed"}:
+        record = {"state": detail, "mode": result.get("removalMode")}
+    status = {"removed": "retained", "legacy-removed": "retained",
+              "removing": "removing", "legacy-removing": "removing"}.get(record.get("state"))
+    if record.get("clientPending"):
+        status = "removing"
+    if not status:
+        return review if marker is not None else (installation, None, None)
+    mode = record.get("mode")
+    if (not isinstance(marker, dict) or marker.get("status") != status or marker.get("mode") != mode
+            or mode not in (None, "backup", "delete", "keep")):
+        return review
+    return installation, status, mode if mode in ("backup", "delete") else None
 
 
 def sudo_terminal():
@@ -70,6 +122,207 @@ def operation_error(error):
     return "The operation failed. Check Activity and rescan the affected component before repeating any steps."
 
 
+def local_connect_request(server, request):
+    """Resolve a single live target before entering the normal protected bind review."""
+    from hcm.managed_service import service_version
+    from hcm.vendor_model import WindowsVendorModel
+    if set(request) - {"operation", "modelVendor", "model"} or service_version() != "current":
+        raise ValueError("Review the current service and select only a Local source and loaded model.")
+    current = workflow_status(server)
+    role, = [row for row in current["environments"] if row["environment"] == "local"]
+    vendor = request.get("modelVendor")
+    model = request.get("model")
+    if not vendor:
+        detected = models.rescan_engines(server.workspace.home)
+        candidates = [row["engine"] for row in detected if not row["detectionOnly"]
+                      and row["serving"] in {"listening", "responding"}]
+        if not candidates and models.listener_identity(server.workspace.home):
+            candidates = ["llmster"]
+        if len(candidates) != 1 or ("WSL2" in server.platform and role.get("modelSource") in WindowsVendorModel.SOURCES):
+            raise ValueError("Select one verified Linux listener or paired Windows helper.")
+        vendor, = candidates
+    if vendor == "llmster":
+        listener = models.listener_status(server.workspace.home, server.workspace.state)
+        if (not listener.get("model") or "loadedCount" in listener
+                or listener.get("authentication") not in {"required", "disabled"}
+                or model is not None and model != listener["model"]):
+            raise ValueError("Verify one loaded llmster model and its authentication before connecting.")
+        model = listener["model"]
+    elif vendor in WindowsVendorModel.SOURCES and "WSL2" in server.platform:
+        if not model and vendor == role.get("modelSource"):
+            model = role.get("model")
+    elif vendor != "lmstudio":
+        raise ValueError("This source is detection-only or unavailable on this host.")
+    if not isinstance(model, str) or not model:
+        raise ValueError("Choose the exact loaded model for this server.")
+    reconnect = role.get("modelConfigured") and role.get("modelSource") == vendor and role.get("model") == model
+    return {"operation": "model-reconnect" if reconnect else "model-bind", "environment": "local",
+            "modelVendor": vendor, "model": model, "reference": current["modelReference"]}
+
+
+def workflow_status(server):
+    """Both store endpoints must report the same protected boundary."""
+    previous = None
+    for store in ("library", "safe"):
+        with server.file_client.request("GET", f"/status?store={store}&path=", server.token) as response:
+            status = json.load(response) if response.status == 200 else {}
+        if (not status.get("checkedAt") or not status.get("reference")
+                or any(status.get(key) for key in ("incident", "folderIssue", "updateCleanup", "updateVerification"))
+                or {row["environment"] for row in status["environments"]} != {"local", "cloud"}
+                or previous and previous != status["reference"]):
+            raise ValueError("Review the managed service, file access and pending recovery before proceeding.")
+        previous = status["reference"]
+    return status
+
+
+def workflow_plan(server, operation, nonce):
+    from hcm import application_update, desktop_client, discovery, managed_service, managed_runtime
+    home, state = server.workspace.home, server.workspace.state
+    setup = operation == "setup"
+    installation = inventory.managed_installation()
+    desktop = desktop_client.installed_package_evidence(state)
+    version = managed_service.service_version() if installation == "Installed" else None
+    parts = {"service": {"installed": version, "available": code_for(managed_service.digests(managed_service.payload()))},
+             "desktop": {"installed": desktop}, "hcm": {"installed": server.app_version},
+             "agent": {"pin": managed_runtime.IMAGE, "eligible": False, "reason": "Pinned runtime is unchanged."}}
+    result = {"operation": operation, "nonce": nonce, "installation": installation,
+              "components": parts, "steps": [], "stage": "review"}
+    steps = result["steps"]
+
+    def pause(reason):
+        return {**result, "stage": "inspect", "reason": reason, "steps": []}
+
+    if setup:
+        problem = desktop_client.display_problem(desktop_client.display_state(os.environ), "WSL2" in server.platform)
+        if problem and not problem.startswith("Install the private X11"):
+            return pause(problem)
+        docker = discovery.docker_evidence()
+        absence = discovery.docker_absence(docker)
+        if absence == "absent":
+            steps.append({**docker_plan(), "nonce": nonce})
+        elif absence != "present" or docker.get("socketState") != "valid":
+            return pause("Check Docker installation, access and systemd. Resume after the host is ready.")
+        if not os.access(desktop_client.BWRAP, os.X_OK):
+            steps.append({**prerequisite_plan("bubblewrap"), "nonce": nonce})
+        if problem:
+            steps.append({**prerequisite_plan("xephyr"), "nonce": nonce})
+        if steps:
+            return result
+        if installation != "Installed":
+            if installation == "Review required":
+                return pause("Inspect recovery records before setup.")
+            job = server.popup
+            detail = None
+            if job and job[0].poll() is not None:
+                from hcm.confinement import private_text
+                prior = json.loads(private_text(job[1], 512 * 1024))
+                if prior.get("status") == "verified":
+                    detail = prior.get("detailState")
+            if detail in {"absent", "incomplete"}:
+                steps.append(managed_plan(state, nonce, "install"))
+            elif detail:
+                return pause("Review the protected " + detail + " state and choose recovery or reinstall.")
+            else:
+                steps.append(managed_plan(state, nonce, "inspect-recovery"))
+            return result
+    else:
+        package = application_update.release()
+        parts["hcm"].update(available=package["version"], eligible=offers_hcm(server.app_version, package["version"]))
+        if parts["hcm"]["eligible"]:
+            target = application_update.target(home)
+            steps.append({"kind": "hcm", "release": package, "identity": application_update.identity(target),
+                          "rescan": True, "target": str(target),
+                          "effect": "Replace HCM, preserve the previous package, relaunch and rescan. Review service and Desktop separately."})
+            return result
+    if installation != "Installed" or version not in {"current", "different"}:
+        return pause("Inspect the protected installation and compatible service package.")
+    status = workflow_status(server)
+    parts["agent"].update(installed=status.get("agentVersion"), image=status.get("image"))
+    if not setup:
+        try:
+            parts["agent"]["available"] = versions.official_hermes_release()[1]
+        except (HTTPException, OSError, TypeError, ValueError):
+            parts["agent"]["available"] = None
+    parts["service"].update(eligible=version == "different" and not setup, reference=status["reference"])
+    if version == "different":
+        if setup:
+            return pause("Review the service upgrade before continuing setup.")
+        steps.append(managed_plan(state, nonce, "update", status["reference"]))
+    if desktop["status"] == "unverified":
+        return pause("Check the Linux Desktop receipt before changing this installation.")
+    if not setup or desktop["status"] == "absent":
+        release = versions.linux_desktop_release()
+        eligible = (desktop["status"] == "absent" if setup else desktop["status"] == "installed" and
+                    versions.comparison("hermes", desktop["version"], release["version"]) == "Newer version available")
+        parts["desktop"].update(eligible=eligible, available=release["version"])
+        if eligible:
+            steps.append({"kind": "desktop", "installedPackage": desktop, "release": release,
+                          "effect": "Verify the official Linux Desktop and keep the previous package."})
+    if not steps:
+        result["stage"] = "complete"
+    return result
+
+
+def review_workflow(server, operation):
+    server.plans.clear()
+    plan = workflow_plan(server, operation, secrets.token_hex(16))
+    if plan["steps"]:
+        server.managed_deadline = time.monotonic() + MANAGED_REVIEW_SECONDS
+        code = code_for(plan)
+        server.plans["workflow"] = (code, plan)
+        return {**plan, "code": code}
+    return plan
+
+
+def execute_workflow(server, plan, record):
+    from hcm import application_update, desktop_client, managed_service
+    state = server.workspace.state
+    done = []
+    try:
+        if workflow_plan(server, plan["operation"], plan["nonce"]) != plan:
+            raise ValueError("The reviewed installation or release changed. Rescan and review again.")
+        for step in plan["steps"]:
+            kind = step["kind"]
+            name = step.get("operation", kind)
+            write_record(record, {"status": "pending", "completed": done, "current": name})
+            if kind == "hcm":
+                server.restart_required = True
+                committed = application_update.install(server.workspace.home, step, record)
+                server.restart_required = committed
+                if committed and json.loads(record.read_text())["status"] == "verified":
+                    server.relaunch = True
+                    server.shutdown()
+                return
+            target = state / ("workflow-step-" + secrets.token_hex(16) + ".json")
+            if kind == "desktop":
+                workflow_status(server)
+                if managed_service.service_version() != "current":
+                    raise ValueError("Verify the service update before installing Desktop.")
+                desktop_client.check_install_receipt(state, step)
+                desktop_client.install_package(state, step, target)
+                if desktop_client.installed_version(state) != step["release"]["version"]:
+                    raise ValueError("Desktop verification failed. Inspect its receipt and previous package.")
+            else:
+                if current_plan(state, step) != step:
+                    raise ValueError("The protected review changed. Rescan before continuing.")
+                code = code_for(step)
+                target = state / f"privilege-{code}.json"
+                write_record(target, {"status": "pending", "plan": step})
+                process = subprocess.Popen([sudo_terminal(), "-T", "Hermes Container Manager",
+                                            "-e", sys.executable, "-m", "hcm.privilege", str(state), code])
+                server.popup = (process, target)
+                process.wait()
+            result = json.loads(target.read_text())
+            if result["status"] != "verified":
+                raise ValueError(result.get("message", "The operation was interrupted. Inspect recovery before retrying."))
+            done.append(name)
+        next_plan = review_workflow(server, plan["operation"])
+        write_record(record, {"status": "verified" if next_plan["stage"] == "complete" else "paused",
+                              "completed": done, "next": next_plan})
+    except (ValueError, RuntimeError, OSError, HTTPException, KeyError, TypeError, subprocess.SubprocessError) as error:
+        write_record(record, {"status": "interrupted", "completed": done, "message": operation_error(error)})
+
+
 class LocalServer(ThreadingHTTPServer):
     def __init__(self, home, state, platform, desktop=None):
         self.token = secrets.token_urlsafe(32)
@@ -77,6 +330,7 @@ class LocalServer(ThreadingHTTPServer):
         self.platform = platform
         self.lock = threading.Lock()
         self.plans = {}
+        self.managed_deadline = 0
         self.deletion = None
         self.popup = None
         self.vendor_job = None
@@ -84,6 +338,8 @@ class LocalServer(ThreadingHTTPServer):
         self.desktop_processes = {}
         self.file_client = managed_files.FileClient(state)
         self.restart_required = False
+        self.relaunch = False
+        self.workflow = {"status": "idle"}
         source = Path(__file__).resolve().parent
         try:
             self.app_version = (source.parent / "VERSION").read_text().strip()
@@ -211,6 +467,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "Terminal is running."),
                              "completedCount": len(result.get("completed", [])),
                              "remainingCount": len(result.get("remaining", initial_steps)),
+                             **({"detailState": result["detailState"]} if result["status"] == "verified" and "detailState" in result else {}),
+                             **({"portable": result["portable"]} if result["status"] == "verified" and "portable" in result else {}),
+                             **({"backupSetup": result["backupSetup"]} if result["status"] == "verified" and "backupSetup" in result else {}),
+                             **({"storage": result["storage"]} if result["status"] == "verified" and "storage" in result else {}),
                              **({"recovery": result["recovery"]} if result["status"] == "verified" and "recovery" in result else {}),
                              **({"failure": result["failure"]} if result["status"] == "failed" and
                                 result.get("failure") in ("backup-rejected", "backup-missing", "backup-changed") else {})})
@@ -270,6 +530,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"backups": maintenance.inventory(self.server.workspace.state)})
             except (OSError, ValueError):
                 self.reply(409, {"error": "The backup inventory could not be read. Check access to the backup directory and review unfinished maintenance before deleting backups."})
+        elif self.path == "/api/workflow/result":
+            current = self.server.workflow
+            self.reply(200, json.loads(current.read_text()) if isinstance(current, Path) else current)
+        elif self.path == "/api/models/rescan":
+            engines = models.rescan_engines(self.server.workspace.home)
+            selected = None
+            try:
+                with self.server.file_client.request("GET", "/status?store=safe&path=", self.server.token) as response:
+                    status = json.load(response) if response.status == 200 else {}
+                if not status.get("incident"):
+                    local = next((item for item in status.get("environments", [])
+                                  if item.get("environment") == "local" and item.get("modelConfigured")), None)
+                    if local:
+                        selected = {"source": local.get("modelSource"), "model": local.get("model"),
+                                    "active": local.get("modelReady") is True,
+                                    "reconnectRequired": local.get("reconnectRequired") is True}
+            except (OSError, HTTPException, ValueError):
+                pass
+            self.reply(200, {"engines": engines, "protectedSelection": selected})
         elif self.path == "/api/models":
             try:
                 result = models.status(self.server.workspace.state, self.server.workspace.home)
@@ -315,14 +594,27 @@ class Handler(BaseHTTPRequestHandler):
             desktop_version = desktop["version"]
             from hcm.managed_service import CODE, STATE, service_version
             managed_installation = inventory.managed_installation()
-            retained = removal_mode = None
+            marker = result = None
             try:
                 marker = json.loads(private_text(state / "managed-retained.json", 128))
-                if marker.get("status") in {"removing", "retained"}:
-                    retained = marker["status"]
-                    removal_mode = marker.get("mode") if marker.get("mode") in {"backup", "delete"} else None
-            except (OSError, AttributeError, ValueError):
+                if not isinstance(marker, dict):
+                    marker = {}
+            except FileNotFoundError:
                 pass
+            except (OSError, ValueError):
+                marker = {}
+            # Re-read the terminal result even after a lost HTTP acknowledgement.
+            job = self.server.popup
+            if job:
+                try:
+                    result = json.loads(private_text(job[1], 512 * 1024))
+                    if not isinstance(result, dict) or not isinstance(result.get("recovery", {}), dict):
+                        result = None
+                except (OSError, ValueError):
+                    pass
+            if managed_installation == "Missing" and os.path.lexists(STATE) and marker is None:
+                managed_installation = "Review required"
+            managed_installation, retained, removal_mode = recovery_overview(managed_installation, marker, result)
             desktop_display = display_state(os.environ)
             self.reply(200, {
                 "platform": self.server.platform,
@@ -350,6 +642,12 @@ class Handler(BaseHTTPRequestHandler):
             })
         else:
             self.reply(404, {"error": "Unknown route. Reload the page from the current HCM launch URL."})
+
+    def check_managed_review(self):
+        if time.monotonic() >= self.server.managed_deadline:
+            self.server.plans.pop("managed", None)
+            self.server.deletion = None
+            raise ValueError("The managed review expired. Review the current plan again.")
 
     def do_POST(self):
         if not self.allowed(api=True):
@@ -383,7 +681,27 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             if not isinstance(request, dict):
                 raise ValueError("Expected a JSON object. Reload HCM and submit the form again.")
-            if self.path in ("/api/managed/desktop/stop", "/api/managed/desktop/restart"):
+            if self.path == "/api/workflow/plan":
+                if set(request) != {"operation"} or request["operation"] not in ("setup", "upgrade"):
+                    raise ValueError("Choose setup or upgrade.")
+                self.server.workflow = review_workflow(self.server, request["operation"])
+                self.reply(200, self.server.workflow)
+            elif self.path in ("/api/workflow/apply", "/api/workflow/cancel"):
+                approved = self.server.plans.pop("workflow", None)
+                if (not approved or request != {"code": approved[0]} or time.monotonic() >= self.server.managed_deadline):
+                    raise ValueError("Review the current workflow again.")
+                if self.path.endswith("/cancel"):
+                    self.server.workflow = {"status": "cancelled"}
+                    self.reply(200, self.server.workflow)
+                else:
+                    record = self.server.workspace.state / ("workflow-" + approved[0] + ".json")
+                    write_record(record, {"status": "pending"})
+                    self.server.workflow = record
+                    worker = threading.Thread(target=execute_workflow, args=(self.server, approved[1], record))
+                    self.server.vendor_job = (worker, record)
+                    worker.start()
+                    self.reply(202, {"status": "pending"})
+            elif self.path in ("/api/managed/desktop/stop", "/api/managed/desktop/restart"):
                 role, reference = request.get("environment"), request.get("reference")
                 operation = self.path.rsplit("/", 1)[1]
                 if (role not in ("cloud", "local") or set(request) != {"environment", "reference"}
@@ -845,6 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (set(request) != {"code"} or approved is None or request["code"] != approved[0]
                         or approved[1].get("removalMode") != "delete"):
                     raise ValueError("Review the uninstall again before deleting data.")
+                self.check_managed_review()
                 token = secrets.token_urlsafe(32)
                 self.server.deletion = (token, approved[0], time.monotonic() + DELETE_CONFIRMATION_SECONDS)
                 self.reply(200, {"confirmation": token})
@@ -854,6 +1173,11 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
+                    if request.get("operation") == "inspect-storage" and set(request) != {"operation"}:
+                        raise ValueError("Inspect storage without selecting a change.")
+                    if request.get("operation") == "model-connect":
+                        request = local_connect_request(self.server, request)
+                    request = retention_request(request, self.server.popup)
                     vendor = request.get("modelVendor")
                     if vendor in ("windows-lmstudio", "windows-llmster") and "WSL2" not in self.server.platform:
                         raise ValueError("Review Windows model pairing from the managed Ubuntu WSL2 distribution.")
@@ -887,6 +1211,9 @@ class Handler(BaseHTTPRequestHandler):
                 code = code_for(plan)
                 self.server.plans.clear()
                 self.server.plans[kind] = (code, plan)
+                if kind == "managed":
+                    self.server.deletion = None
+                    self.server.managed_deadline = time.monotonic() + MANAGED_REVIEW_SECONDS
                 self.reply(200, {"code": code, **plan})
             elif self.path in ("/api/managed/apply", "/api/docker/apply", "/api/wsl/apply", "/api/wsl-restore/apply",
                                "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply", "/api/ssh-remove/apply", "/api/legacy-model-migrate/apply", "/api/legacy-gateway-migrate/apply"):
@@ -894,6 +1221,8 @@ class Handler(BaseHTTPRequestHandler):
                 approved = self.server.plans.get(kind)
                 if approved is None or request.get("code") != approved[0]:
                     raise ValueError("Review this plan before confirming.")
+                if kind == "managed":
+                    self.check_managed_review()
                 code, plan = approved
                 deletion, self.server.deletion = self.server.deletion, None
                 if kind == "managed" and plan.get("removalMode") == "delete" and (
@@ -901,7 +1230,7 @@ class Handler(BaseHTTPRequestHandler):
                         or not hmac.compare_digest(deletion[0].encode(), str(request.get("confirmation", "")).encode())):
                     self.server.plans.pop(kind)
                     raise ValueError("The deletion confirmation expired or was already used. Review the uninstall again.")
-                if kind == "managed" and plan.get("operation") == "cloud-provider-online" and request.get("confirmation") != "cloud-online":
+                if kind == "managed" and plan.get("operation") in {"cloud-provider-online", "cloud-add-openrouter"} and request.get("confirmation") != "cloud-online":
                     raise ValueError("Review and confirm network access for Cloud sign-in.")
                 if kind == "managed" and plan.get("approval", {}).get("authentication") == "disabled":
                     if plan["approval"]["service"] != "current" or request.get("confirmation") != "local-only":
@@ -1141,6 +1470,12 @@ def serve(home, state, label, no_open, desktop=None, *, windows=False):
     for name in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(name, end)
     with LocalServer(home, state, label, desktop) as server:
+        from hcm.application_update import resume_upgrade
+        try:
+            if resume_upgrade(home, state, server.app_version):
+                server.workflow = review_workflow(server, "upgrade")
+        except (ValueError, OSError, RuntimeError, HTTPException, KeyError):
+            server.workflow = {"stage": "inspect", "reason": "Inspect HCM and rescan after the package update."}
         url = f"http://{server.authority}/#{server.token}"
         with session_handoff(state, url):
             print(url, flush=True)
@@ -1151,6 +1486,14 @@ def serve(home, state, label, no_open, desktop=None, *, windows=False):
                 if not no_open:
                     open_browser(url, label)
             server.serve_forever()
+        if server.relaunch:
+            from hcm.application_update import target
+            launcher = str(target(home) / "hermes-config-manager")
+            try:
+                os.execv(launcher, [launcher, *sys.argv[1:]])
+            except OSError:
+                (state / "upgrade-rescan.json").unlink(missing_ok=True)
+                raise ValueError("HCM changed but relaunch failed. Inspect the standard installation and restart it.") from None
     return 0
 
 

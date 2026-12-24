@@ -102,6 +102,7 @@ else
         echo "This test requires a fresh service and a disposable owner." >&2
         exit 2
     fi
+    PYTHONPATH=. python3 tests/image_storage.py
     mkdir -m 0755 "$fixture"
     cat "$boot_id" >"$fixture/boot-id"
     systemctl is-active --quiet docker
@@ -185,11 +186,21 @@ fi
 run_lifecycle() {
     "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" "$@"
 }
+if [ "$part" = files ] && ! "$after_reboot"; then
+    run_lifecycle --keep
+fi
 if [ "$part" = failure-recovery ]; then
     run_lifecycle --failure-recovery
     exit 0
 fi
 if [ "$part" = upgrade-maintenance ]; then
+    begin_group 'Replace HCM and cancel the fresh service review'
+    cp tests/installed_self_update.py tests/workflow_client.py "$fixture/"
+    chmod 0644 "$fixture/installed_self_update.py" "$fixture/workflow_client.py" "$fixture/candidate.zip"
+    before=$(systemctl show "$unit" -p MainPID -p ActiveEnterTimestampMonotonic)
+    runuser -u "$owner" -- env DISPLAY=:99 python3 "$fixture/installed_self_update.py" "$fixture/candidate.zip" review
+    test "$before" = "$(systemctl show "$unit" -p MainPID -p ActiveEnterTimestampMonotonic)"
+    end_group
     begin_group 'Check current UI against older service'
     start_browser
     browser_test --compatibility older-service

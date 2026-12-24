@@ -56,6 +56,117 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(code, status, response)
         return response
 
+    def test_portable_zip_rechecks_each_store_and_rejects_malicious_members(self):
+        from hcm import managed_backup as backup
+
+        roots = {name: self.root / name for name in backup.PORTABLE_SOURCES}
+        for source in backup.HOMES:
+            home = roots[source]
+            home.mkdir()
+            (home / "config.yaml").write_text("model: {default: model1, api_key: private-marker}")
+            (home / "auth.json").write_bytes(b"private-marker")
+            (home / "history.txt").write_text("ordinary")
+            (home / "cron").mkdir()
+            (home / "cron/jobs.json").write_bytes(b"schedule")
+        for store in ("library", "safe"):
+            (roots[store] / "changed").rmdir()
+            (roots[store] / "retired" / "private.txt").write_text(store + "-only-copy")
+            (roots[store] / "retired" / "auth.json").write_text("private-marker")
+            approval = self.action("archive", store=store)["approval"]
+            self.action("archive", store=store, approval=approval)
+        assignments = {role + "/default": {"profile": self.profiles[role]["default"],
+                                            "folder": backup.identity(roots[store] / "default")}
+                       for store, role in managed_folders.ROLES.items()}
+        stream = io.BytesIO()
+        with patch.object(managed_runtime, "private_path_batch", side_effect=lambda paths: [False]*len(paths)):
+            manifest, disclosure = backup.portable_zip(stream, roots, self.profiles, self.fixture.broker.stores,
+                                                       assignments, self.root)
+            binding = {"owner": os.getuid(), "installation": "a"*32, "runtime": managed_runtime.IMAGE}
+            def publish(approve):
+                return backup.create_portable(self.root, binding, roots, self.profiles, self.fixture.broker.stores,
+                                              assignments, approve)
+            with self.assertRaises(backup.BackupRejected):
+                publish(lambda *_: False)
+            self.assertFalse(list((self.root / "backups").iterdir()))
+            receipt = publish(lambda *_: True)
+            with backup.checked_portable(self.root, receipt["id"], binding) as (payload, _, saved, reviewed):
+                self.assertEqual(saved, manifest)
+                self.assertEqual(reviewed["cloud-home"]["auth.json"], "exclude")
+                self.assertEqual(reviewed["local-home"]["config.yaml"]["dropped"], ["model.api_key"])
+                self.assertTrue(payload.read(2) == b"PK")
+            inventory = backup.archive_inventory(self.root, "a"*32, os.getuid(), {managed_runtime.IMAGE})
+            self.assertEqual(inventory["portable"][0]["id"], receipt["id"])
+            self.assertFalse(inventory["archives"])
+            def drift(*_):
+                (roots["cloud-home"] / "history.txt").write_text("changed")
+                return True
+            with self.assertRaises(backup.BackupRejected):
+                publish(drift)
+            self.assertEqual(len(list((self.root / "backups").iterdir())), 2)
+            observed, decisions = backup.check_portable(stream, self.root, 1000000)
+            self.assertEqual(observed, manifest)
+            stage = self.root / "destination"
+            stage.mkdir(mode=0o700)
+            restored = backup.stage_portable(stream, stage, self.fixture.broker.stores, observed, decisions)
+            self.assertEqual(set(restored), set(managed_runtime.VOLUMES))
+            for source in backup.HOMES:
+                self.assertFalse((restored[source] / "auth.json").exists())
+                self.assertFalse((restored[source] / "cron/jobs.json").exists())
+                self.assertEqual((stage / "held" / source / "cron/jobs.json").read_bytes(), b"schedule")
+                self.assertEqual((restored[source] / "history.txt").read_text(), "ordinary")
+            for store in ("library", "safe"):
+                self.assertEqual(len(list((restored[store] / ".staging").glob("*.zip"))), 2)
+                self.assertFalse(list((restored[store] / "files").rglob("*.zip")))
+            self.assertFalse(list((restored["copy"] / "current").rglob("*.zip")))
+            again = io.BytesIO()
+            fresh = {**roots, **{key: restored[key] for key in backup.HOMES}}
+            backup.portable_zip(again, fresh, self.profiles, self.fixture.broker.stores,
+                                assignments, self.root, stage / "held")
+            checked, classification = backup.check_portable(again, self.root, 1000000)
+            for source in backup.HOMES:
+                self.assertEqual(classification[source]["cron/jobs.json"], "hold")
+                (fresh[source] / "cron").mkdir()
+                (fresh[source] / "cron/jobs.json").write_bytes(b"different")
+            with self.assertRaises(backup.BackupRejected):
+                backup.portable_plan(fresh, self.profiles, manifest["folders"], stage / "held")
+            self.assertEqual(len(manifest["private"]), 2)
+            for source in backup.HOMES:
+                self.assertEqual(decisions[source]["cron/jobs.json"], "hold")
+                self.assertEqual(disclosure[source]["config.yaml"]["dropped"], ["model.api_key"])
+                self.assertEqual(disclosure[source]["auth.json"], "exclude")
+            with zipfile.ZipFile(stream) as archive:
+                body = {name: archive.read(name) for name in archive.namelist()}
+                for item in body.values():
+                    self.assertNotIn(b"private-marker", item)
+                for index, record in enumerate(manifest["private"]):
+                    with zipfile.ZipFile(io.BytesIO(body[f"private/{index:08d}"])) as folder:
+                        self.assertEqual(folder.read("retired/private.txt"), (record["store"] + "-only-copy").encode())
+                        self.assertNotIn("retired/auth.json", folder.namelist())
+            with self.assertRaises(backup.BackupRejected):
+                backup.check_portable(stream, self.root, 1)
+            for attack in ("extra", "digest", "private", "unknown pin", "duplicate field", "parent"):
+                altered = io.BytesIO()
+                data = dict(body)
+                header = json.loads(data["manifest.json"])
+                if attack == "extra":
+                    data["undeclared"] = b"bad"
+                elif attack == "digest":
+                    data["cloud-home/00000001"] = b"replaced"
+                elif attack == "private":
+                    header["trees"]["local-home"][1]["path"] = "auth.json"
+                elif attack == "unknown pin":
+                    header["runtime"] = "unknown"
+                elif attack == "parent":
+                    header["trees"]["safe"][1]["path"] = "../outside"
+                data["manifest.json"] = json.dumps(header).encode()
+                if attack == "duplicate field":
+                    data["manifest.json"] = b'{"format":1,' + data["manifest.json"][1:]
+                with zipfile.ZipFile(altered, "w") as archive:
+                    for name, blob in data.items():
+                        archive.writestr(name, blob)
+                with self.subTest(attack=attack), self.assertRaises(backup.BackupRejected):
+                    backup.check_portable(altered, self.root, 1000000)
+
     def test_states_and_cleanup(self):
         listing = self.request("GET", "list", "library")[1]
         self.assertEqual({row["name"]: row["folderStatus"] for row in listing["entries"]},
@@ -80,6 +191,67 @@ class FolderTests(unittest.TestCase):
         guide.hardlink_to(self.base / "other/README.md")
         cleanup()
         self.assertTrue(guide.exists())
+
+    def test_private_portable_archive_keeps_only_admitted_bytes_in_both_stores(self):
+        import hashlib
+
+        for store in ("library", "safe"):
+            folder = self.root / store / "retired"
+            (folder / "auth.json").write_text("must not escape")
+            (folder / "record.txt").write_text("only surviving copy")
+            approval = self.action("archive", store=store)["approval"]
+            self.action("archive", store=store, approval=approval)
+            original, = (self.root / (store + "-stage")).iterdir()
+            before = original.read_bytes()
+            files = self.fixture.broker.stores[store]
+            with patch.object(managed_runtime, "private_path_batch", side_effect=lambda batch: [False]*len(batch)):
+                with managed_folders.portable_folder(files, store, original.name, self.root) as (stream, info, private):
+                    self.assertNotEqual(info["id"], original.name)
+                    self.assertEqual(info["store"], store)
+                    self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), info["sha256"])
+                    self.assertEqual(private["retired/auth.json"], "exclude")
+                    self.assertEqual(private["retired/record.txt"], "warn")
+                    with zipfile.ZipFile(stream) as archive:
+                        self.assertNotIn("retired/auth.json", archive.namelist())
+                        self.assertEqual(archive.read("retired/record.txt"), b"only surviving copy")
+            self.assertEqual(original.read_bytes(), before)
+
+    def test_verified_subtotals_stay_with_each_store(self):
+        from hcm.managed_backup import StorageUsage
+
+        usage = StorageUsage()
+        total = 0
+        for key in ("library", "safe"):
+            files = self.fixture.broker.stores[key]
+            approval = self.action("archive", store=key)["approval"]
+            self.action("archive", store=key, approval=approval)
+            stage = self.root / (key + "-stage")
+            archive, = stage.iterdir()
+            size = archive.stat().st_size
+            total += size
+            usage.scan(key, stage)
+            self.assertEqual(managed_folders.archive_usage(files), {"bytes": size, "count": 1, "unverified": 0})
+            self.assertEqual(usage.result()["categories"][key], size)
+            (stage / "unknown").write_bytes(b"unknown")
+            self.assertEqual(managed_folders.archive_usage(files)["unverified"], 1)
+            with archive.open("r+b") as stream:
+                stream.write(b"XX")
+            self.assertEqual(managed_folders.archive_usage(files), {"bytes": 0, "count": 0, "unverified": 2})
+            self.assertTrue(archive.exists())
+        self.assertEqual(usage.result()["logicalBytes"], total)
+
+    def test_held_archive_preserved_without_extracting_automatic_controls(self):
+        (self.folder / "cron").mkdir()
+        (self.folder / "cron/jobs.json").write_bytes(b"held-control")
+        self.action("archive", approval=self.action("archive")["approval"])
+        identifier = self.request("GET", "list", "library")[1]["folderArchives"][0]["id"]
+        review = self.action("restore", identifier)["approval"]
+        managed_guard.durable_record(self.lifecycle.journal.with_name("restored-auth.json"),
+                                     {"heldArchives": [managed_guard.reference("library/" + identifier)]})
+        self.action("restore", identifier, approval=review, status=409)
+        self.action("restore", identifier, status=409)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.request("GET", "folder-zip", "library", identifier)[0], 200)
 
     def test_archive_download_restore(self):
         approval = self.action("archive")["approval"]

@@ -15,15 +15,29 @@ for suite in ui actions files model_loading; do PYTHONPATH=. python3 "tests/brow
 
 The actions suite includes decision tests for component reviews, service update returns, session references and Local approval. Regression cases cover unavailable status, cancelled update returns, same-date snapshot selection, refusal and timeout handling, display recovery and Windows source settings. File tests hold a Safe upload while opening Cloud Imports, then verify navigation after the transfer closes. The installed upgrade tests check the older-service link and both uninstall choices. See [owner validation](../docs/owner-validation.md) for live terminal and ZIP checks.
 
+## Docker storage for the pinned Hermes image
+
+Use a local, disposable Docker engine. Before a manual pull run `PYTHONPATH=. python3 tests/image_storage.py`.
+The worker, installed Ubuntu and WSL2 harnesses and the corresponding vendor jobs check the Docker filesystem
+before staging the image. Use overlay2 or overlayfs. Reserve at least 9 GiB free for a cold pull or 3 GiB
+with the pin cached, plus space for other packages and fixtures. These are test budgets. VFS copies every parent
+layer and the writable container tree, and exhausted a 32 GB volume on this pin. The guard refuses VFS before
+pulling. It leaves the existing Docker daemon, other images and volumes alone.
+
+For local diagnosis on VFS, install the verified `crane` CLI from google/go-containerregistry (tested with v0.20.6).
+Run `PYTHONPATH=. python3 tests/local_vfs_policy.py` with at least 20 GiB free and 6 GiB available for temporary
+files. This exports the pinned platform manifest once and imports a single disposable filesystem for isolated
+Python probes. The helper removes its own image after the check. The merged image has a different image ID.
+Only the original digest qualifies for the installed tests and CI. Do not use the merged copy to install HCM.
+
 ## CI actions
 
-Every push to `devel` runs the app and vendor workflows in full. The macOS feasibility workflow runs only its short job. Commit messages do not select tests. Integration jobs start after their prerequisites pass. PRs targeting `devel` or `main` run foundation checks only. Diagnostic branches (`diag/*`) are excluded.
+Every push to `devel` runs the app and vendor workflows in full. Commit messages do not select tests. Integration jobs start after their prerequisites pass. PRs targeting `devel` or `main` run foundation checks only. Diagnostic branches (`diag/*`) are excluded.
 
 | Action | Area |
 | --- | --- |
 | [App and managed service](../.github/workflows/app.yml) | The HCM app, privileges, stores, isolation and the installed service |
 | [Models and vendor software](../.github/workflows/vendors.yml) | Real LM Studio, llmster and Hermes Desktop: installation, routing and generation |
-| [macOS feasibility](../.github/workflows/macos-feasibility.yml) | An experiment separate from the app: a disposable ARM64 Linux guest under QEMU on a hosted Mac |
 
 For diagnostics, use **Run workflow** and select integration groups. Foundation checks still run. A newer push cancels superseded runs. Inspect the first failed step and available `diagnostics-*` artifacts before rerunning only the affected jobs.
 
@@ -87,27 +101,11 @@ Each platform runs five independent parts on fresh hosts. Only `upgrade-maintena
 | `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
 | `windows-vendors-wsl` | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
 
-## macOS feasibility
+## Retired macOS feasibility experiment
 
-An experiment to decide whether software emulation is a usable route to macOS support. It tests neither the app nor its isolation.
-
-| Job | Length | Coverage and command | Host |
-| --- | --- | --- | --- |
-| `short` | Short, every push | `python3 tests/macos_feasibility_checks.py` — outcome rules, unknown times, cleanup and evidence filtering with a simulated guest, and the turn checks with a scripted agent | Ubuntu |
-| `experiment` | Long, manual, up to 60 minutes | `python3 tests/macos_feasibility.py` — stage A boots a pinned Ubuntu guest twice under QEMU TCG. Stage B installs the Hermes source revision HCM pins and times six real file reads through `tests/macos_feasibility_probe.py` and a scripted model | Hosted ARM64 Mac |
-
-To start the experiment, open Actions → **macOS feasibility · Re-run all jobs** → the run for the exact commit → **Re-run all jobs**. Any re-run of that workflow starts it, so never automate its retries. To repeat it, re-run the same run again for a fresh Mac. A newer push cancels it: discard that attempt, wait for the newer short job, then re-run the original commit.
-
-Read the run summary, or `result.json` in the `macos-feasibility-<attempt>` artifact. Boot times run from starting QEMU to a verified ordinary session, including cloud-init. Installation time includes downloads. Agent start-up is the time to import and construct the agent, separate from the first call. The estimated first answer after a restart adds repeat boot, agent start-up and first call. It leaves out installation, other setup and real model generation. A time that was not measured is `unknown`. After a failure, the report keeps every good result before it and shows how long the failed step ran. The job log shows each step as it runs, then the same report.
-
-| Result | Meaning |
-| --- | --- |
-| `PASS` | Every check and time of that stage is present |
-| `FAIL` | A check failed, execution broke or a step used up its time. A timeout alone does not show an outage |
-| `BLOCKED` | Separate evidence shows that a host, tool or download was unavailable |
-| `NOT RUN` | The stage never started |
-
-The job is green only when both stages pass and cleanup is complete.
+The hosted workflow and its Ubuntu prerequisite are retired. The historical scripts remain for reference.
+Run `python3 tests/macos_feasibility_checks.py` for the simulated checks only. The experiment requires
+a disposable hosted Mac and does not qualify HCM.
 
 ## Cloud network trial
 
@@ -142,3 +140,34 @@ The native Desktop chat check uses the actual upstream Hermes Light renderer wit
 
 
 Docker decision checks cover clean absence, interrupted or uncertain discovery, the copy-only residual configuration case, engine-wide counts, retired removal requests and isolated non-Docker package transactions. The Ubuntu popup expects the guarded install command and still exercises real authentication and installation.
+
+## Managed workflows
+
+Run the short Python fixtures through the offline suite. Run the compatibility check against the
+pre-change package with `PYTHONPATH=/path/to/previous/package python3 -B tests/retention_compatibility.py`.
+Use an ordinary owner. The check compares files before and after each rejected legacy write.
+
+For interactive checks on a disposable installation, run `python3 tests/workflow_client.py` and
+enter the private session URL at the hidden prompt. The test client stays outside the package.
+For an individual operation use `WorkflowClient` from that module with the same hidden input.
+Its `managed(operation, approve, **fields)` calls the authenticated plan, apply and result routes.
+The callback must show the exact plan and obtain the owner's consent. Never put a session URL,
+key, terminal response, server file path or login material in scripts, arguments or logs.
+
+| Operation | Review and expected outcome |
+| --- | --- |
+| `workflow("setup", approve)` or `workflow("upgrade", approve)` | Review missing prerequisites, verified components and interruptions. After HCM replacement use the new session and read `workflow/result`. Cancel or approve with the new code only. |
+| `inspect-recovery`, `inspect-storage` | Compare protected state, locations and totals. Unknown or incomplete items require inspection. |
+| `remove-managed`, `reinstall` | Supply the current reference and explicit `removalMode="keep"` or `choice="reuse"`. For backups-only use fresh or a verified legacy ZIP ID. |
+| `portable-create`, `portable-export` | Review private warnings. Export by backup ID to a new owner file. Compare the digest and size. |
+| `portable-inspect`, `portable-restore`, `portable-recover` | Choose a managed backup ID or select the external file in the private terminal. Verify both roles stay stopped, controls remain held and old sign-in fails. |
+| `delete-backup`, `delete-backups`, `delete-retained`, `delete-all` | Supply a backup ID only for one item. Inspect the entire list in the terminal. Cancel first. Compare all survivors after approval. |
+| `cloud-add-openrouter`, `cloud-select-default` | Use the Cloud provider reference and exact profile. Only the first operation contacts OpenRouter for key verification. Use an authorised disposable key outside CI. Verify the prior default and switch back between registered custom choices. |
+| `model-connect` | Verify a single loaded llmster target, or specify the source and model. Pair Windows privately. Ollama and llama.cpp remain detection-only. |
+
+The long installed files and failure-recovery jobs exercise keep and reuse, portable restore,
+legacy survivor recovery and deletion with disposable data. Upgrade-maintenance runs
+`installed_self_update.py` against two complete packages and intercepts release transport outside
+the application. The Ubuntu and WSL2 jobs require real systemd and Docker. The isolated vendor
+Desktop probes use synthetic data without live provider credentials. Follow the owner checks for
+fresh sign-in and native engine evidence.

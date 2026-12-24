@@ -198,6 +198,74 @@ def private_cli_models(home):
     } for row in downloaded]
 
 
+def engine_listing(loopback, path):
+    """Only fixed, anonymous local discovery requests. Never follow a redirect."""
+    from hcm.vendor_model import DISCOVERY_LIMIT
+
+    with loopback.connection() as client:
+        client.sock.settimeout(2)
+        client.request("GET", path, headers={"Connection": "close"})
+        with client.getresponse() as response:
+            if response.status != 200 or response.headers.get_content_type() != "application/json":
+                return {}
+            data = response.read(DISCOVERY_LIMIT + 1)
+            if len(data) > DISCOVERY_LIMIT:
+                return {}
+            value = json.loads(data)
+            return value if isinstance(value, dict) else {}
+
+
+def rescan_engines(home):
+    """Discovery evidence is separate from the protected model binding."""
+    from hcm.managed_inference import listener_process
+    from hcm.model_channel import VerifiedLoopback
+
+    engines = []
+    for port, names in ((1234, {"llmster": "llmster", "lm-studio": "lmstudio"}),
+                        (11434, {"ollama": "ollama"}), (8080, {"llama-server": "llama.cpp"})):
+        row = {"engine": next(iter(names.values())) if len(names) == 1 else "lmstudio",
+               "platform": "linux", "serving": "unknown", "version": None, "models": None,
+               "detectionOnly": port != 1234}
+        engines.append(row)
+        try:
+            pid = listener_process(os.getuid(), port)
+            executable = Path(os.readlink(f"/proc/{pid}/exe"))
+            info = executable.stat()
+            if (executable.name not in names or info.st_uid not in {0, os.getuid()}
+                    or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode)):
+                continue
+            if executable.name == "llmster" and executable != home / ".lmstudio/bin/llmster" and not (
+                    executable.is_relative_to(home / ".lmstudio/llmster")):
+                continue
+            route = VerifiedLoopback(pid, executable, port, exclusive=True)
+            try:
+                version = None
+                if port == 11434:
+                    version = engine_listing(route, "/api/version").get("version")
+                    path, collection, field = "/api/tags", "models", "name"
+                elif port == 8080:
+                    path, collection, field = "/v1/models", "data", "id"
+                else:
+                    path, collection, field = "/api/v1/models", "models", "key"
+                entries = engine_listing(route, path).get(collection)
+                route.verify_binding()
+                if listener_process(os.getuid(), port) != pid:
+                    continue
+                row.update(engine=names[executable.name], serving="listening")
+                if isinstance(version, str) and re.fullmatch(r"[0-9][0-9a-zA-Z.+-]{0,47}", version):
+                    row["version"] = version
+                if isinstance(entries, list):
+                    keys = {entry[field] for entry in entries if isinstance(entry, dict)
+                            and isinstance(entry.get(field), str) and NATIVE_MODEL_KEY.fullmatch(entry[field])
+                            and ".." not in entry[field] and (port != 1234 or entry.get("type") == "llm")}
+                    row.update(serving="responding", models=sorted(keys)[:256], truncated=len(keys) > 256)
+            finally:
+                route.close()
+        except (OSError, ValueError, IndexError, RuntimeError, http.client.HTTPException):
+            continue
+    return engines
+
+
 def detect(home):
     controls = {"parallel": parallel_supported(home), "generation": generation_supported(home)}
     owner = listener_identity(home)

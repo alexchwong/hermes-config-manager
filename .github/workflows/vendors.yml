@@ -108,6 +108,7 @@ jobs:
         id: entrypoints
         run: |
           image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
+          PYTHONPATH=. python3 tests/image_storage.py
           docker pull "$image"
           docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" --version
           docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes "$image" gateway run --help
@@ -181,6 +182,7 @@ jobs:
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           sudo systemctl is-active --quiet docker
+          PYTHONPATH=. python3 tests/image_storage.py
           sudo chmod 0600 /run/docker.sock
           if /usr/bin/docker --host unix:///run/docker.sock info >/dev/null 2>&1; then
             echo 'The owner unexpectedly has direct access to the system Docker socket.' >&2

@@ -95,6 +95,50 @@ class ManagedFilesTest(unittest.TestCase):
         self.fixture = FilesFixture(Path(directory.name))
         self.addCleanup(self.fixture.close)
 
+    def test_transfer_excludes_maintenance_and_session_changes(self):
+        from hcm import managed_service as service, protected_engine
+
+        fixture = self.fixture
+        fixture.broker.transfer_lock = service.file_access
+        (fixture.directory / "safe/table.csv").write_bytes(b"original")
+        entered, release, changed = threading.Event(), threading.Event(), threading.Event()
+        response = []
+
+        def hold(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            stream(*args, **kwargs)
+
+        def download():
+            response.append(fixture.request("GET", "download", "safe", "table.csv")[:2])
+
+        change = service.session_action(changed.set)
+        with (patch.object(service, "STATE", fixture.directory),
+              patch.object(service, "RETAINED", fixture.directory / "retained.json"),
+              patch("hcm.managed_files.stream", hold)):
+            worker = threading.Thread(target=download)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaises(protected_engine.EngineRefused), service.state_lock():
+                    self.fail("maintenance overlapped a transfer")
+                with self.assertRaises(protected_engine.EngineRefused):
+                    change()
+                self.assertFalse(changed.is_set())
+            finally:
+                release.set()
+                worker.join(6)
+            self.assertEqual(response, [(200, b"original")])
+            with service.state_lock():
+                self.assertEqual(fixture.request("GET", "list")[0], 409)
+            change()
+            self.assertTrue(changed.is_set())
+            (fixture.directory / service.DATA_JOURNAL).touch()
+            self.assertEqual(fixture.request("GET", "list")[0], 409)
+            with self.assertRaises(PermissionError):
+                change()
+
     def test_archive_and_delete_reviewed_selection(self):
         root = self.fixture.directory / "safe"
         (root / "one/empty").mkdir(parents=True)

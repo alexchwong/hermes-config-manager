@@ -560,6 +560,118 @@ class Lifecycle:
         target = self.backup.reserve_archive(PROTECTED, "uninstall")
         return self.backup.create_archive(PROTECTED, target, roots, {**binding, **changes})
 
+    def approve_private(self, args, answers, source=None):
+        """Drive only a disposable synthetic operation. Keep the private disclosure out of logs."""
+        import errno
+        import pty
+        import select
+        import signal
+        pid, fd = pty.fork()
+        if not pid:
+            if source:
+                os.dup2(os.open(source, os.O_RDONLY), 0)
+            os.execve(PYTHON, [PYTHON, "-I", str(self.package / "hcm/managed_service.py"), *map(str, args)], self.env)
+        buffer = b""
+        deadline = time.monotonic() + 1200
+        try:
+            while time.monotonic() < deadline:
+                if not select.select([fd], [], [], 2)[0]:
+                    continue
+                try:
+                    data = os.read(fd, 8192)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not data:
+                    break
+                buffer = (buffer + data)[-16384:]
+                if b"Type MORE to review the next page." in buffer:
+                    os.write(fd, b"MORE\n")
+                    buffer = b""
+                elif answers and ("Type " + answers[0] + " to proceed.").encode() in buffer:
+                    os.write(fd, answers.pop(0).encode() + b"\n")
+                    buffer = b""
+            else:
+                raise TimeoutError("Private terminal did not finish " + args[0])
+            _, code = os.waitpid(pid, 0)
+            pid = None
+            assert code == 0 and not answers, (args[0], code, len(answers))
+        finally:
+            os.close(fd)
+            if pid and not os.waitpid(pid, os.WNOHANG)[0]:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+    def retained_round_trip(self, *, portable=False):
+        status = self.status()
+        assert not any(item["running"] for item in status["environments"])
+        before = self.backups()
+        roots = [self.volumes / volume / "_data" for volume in self.runtime.VOLUMES.values()]
+        identities = [self.backup.identity(path) for path in roots]
+        if portable:
+            for role in ("cloud", "local"):
+                path = self.home(role) / "transfer-marker"
+                path.write_text(role)
+                os.chown(path, *self.runtime.AGENT)
+        self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", "keep", package=CODE)
+        record = self.records()
+        assert record["state"] == "legacy-removed" and record["mode"] == "keep"
+        assert self.backups() == before and not self.active()
+        assert [self.backup.identity(path) for path in roots] == identities
+        report = json.loads(self.call("inspect-storage"))
+        assert report["detailState"] == "retained" and report["logicalBytes"] > 0
+        if portable:
+            self.approve_private(["portable-create"], ["CREATE"])
+            item, = self.records()["portable"]
+            archive, receipt = self.backup.portable_record(PROTECTED, item["id"])
+            assert archive.stat().st_size == receipt["size"]
+        self.reinstall("reuse")
+        assert [self.backup.identity(path) for path in roots] == identities
+        if portable:
+            for role in ("cloud", "local"):
+                (self.home(role) / "transfer-marker").write_text("newer")
+            self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE"], archive)
+            assert not (PROTECTED / self.service.DATA_JOURNAL).exists()
+            assert all(self.backup.identity(path) != old for path, old in zip(roots, identities, strict=True))
+            current = self.status()
+            assert all(not item["running"] for item in current["environments"])
+            assert not next(item for item in current["environments"] if item["environment"] == "cloud")["actionReference"]
+            for role in ("cloud", "local"):
+                marker = self.home(role) / "transfer-marker"
+                assert marker.read_text() == role
+                marker.unlink()
+            self.approve_private(["delete-backup", "--backup", item["id"]], ["DELETE"])
+        assert self.backups() == before
+
+    def backups_only_setup(self):
+        before = self.backups()
+        paths = [self.volumes / volume / "_data" for volume in self.runtime.VOLUMES.values()]
+        for role in ("cloud", "local"):
+            marker = self.home(role) / "legacy-marker"
+            marker.write_text(role)
+            os.chown(marker, *self.runtime.AGENT)
+        self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", "backup", package=CODE)
+        identifier, = [entry["id"] for entry in self.records()["archives"]
+                       if not any(entry["id"] in name for name in before)]
+        saved = self.backups()
+        self.approve_private(["delete-retained"], ["DELETE RETAINED DATA"])
+        record = self.records()
+        assert record["detailState"] == "backups-only" and record["state"] == "review-required"
+        assert self.backups() == saved and not any(path.exists() for path in paths)
+        report = json.loads(self.call("inspect-storage"))
+        assert report["detailState"] == "backups-only" and not report["locations"]
+        self.approve_private(["reinstall", self.state, "--choice", identifier, "--reference", record["reference"]],
+                             ["SETUP"])
+        assert self.backups() == saved and all(path.exists() for path in paths)
+        assert not any(item["running"] for item in self.status()["environments"])
+        for role in ("cloud", "local"):
+            marker = self.home(role) / "legacy-marker"
+            assert marker.read_text() == role
+            marker.unlink()
+        self.approve_private(["delete-backup", "--backup", identifier], ["DELETE"])
+        assert self.backups() == before
+
     def prepare_recovery(self):
         # Recovery no longer inherits documents and backups from profiles().
         guides = self.seed_documents()
@@ -774,9 +886,12 @@ if __name__ == "__main__":
     mode.add_argument("--baseline", type=Path)
     mode.add_argument("--upgrade-maintenance", action="store_true")
     mode.add_argument("--failure-recovery", action="store_true")
+    mode.add_argument("--keep", action="store_true")
     arguments = parser.parse_args()
     lifecycle = Lifecycle(arguments.owner, arguments.package.resolve(strict=True))
-    if arguments.baseline:
+    if arguments.keep:
+        timed("Keep and reattach the same five volumes", lifecycle.retained_round_trip)
+    elif arguments.baseline:
         timed("Interrupt, roll back and complete upgrade", lifecycle.mixed_version_update,
               arguments.baseline.resolve(strict=True))
     elif arguments.upgrade_maintenance:
@@ -784,6 +899,8 @@ if __name__ == "__main__":
         timed("Verify uninstall refusals", lifecycle.refusals)
         timed("Verify profile preservation", lifecycle.profiles)
     else:
+        timed("Keep, restore portable data and delete the reviewed ZIP", lambda: lifecycle.retained_round_trip(portable=True))
+        timed("Recover both legacy homes after retained store deletion", lifecycle.backups_only_setup)
         preserved = timed("Seed profiles, both stores and a prior backup", lifecycle.prepare_recovery)
         for label, check in (("Verify incomplete removal", lifecycle.incomplete_removal),
                              ("Verify failed backup", lifecycle.failed_backup),

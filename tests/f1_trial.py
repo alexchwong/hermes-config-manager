@@ -373,6 +373,13 @@ def require_disposable():
         raise SystemExit("Refused. This changes the firewall, Docker and routes, so it only runs as root in the Linux that wsl-f1-trial.ps1 creates.")
 
 
+def check_image_storage():
+    # The WSL trial copies just this file. Keep its cold-pull limit in sync with image_storage.py.
+    driver, root = run("docker", "info", "--format", "{{.Driver}} {{.DockerRootDir}}").split(" ", 1)
+    if driver == "vfs" or not Path(root).is_absolute() or shutil.disk_usage(root).free < 9 * 1024**3:
+        raise SystemExit("Use overlay2 or overlayfs with 9 GiB free for Hermes, or use -Quick.")
+
+
 def setup(quick):
     print("Installing Docker and test tools. This can take a few minutes.", flush=True)
     needed = {"docker": "docker.io", "nft": "nftables", "ip": "iproute2"}
@@ -391,6 +398,7 @@ def setup(quick):
     if quick:
         small_image()
     else:
+        check_image_storage()
         print("Downloading the approved Hermes image. It is large.", flush=True)
         if subprocess.run(["docker", "pull", IMAGE], timeout=7200).returncode:
             raise SystemExit("The Hermes image did not download. Check the connection and run again, or add -Quick to test with a small image.")

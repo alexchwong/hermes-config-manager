@@ -1,6 +1,6 @@
 """Boot a disposable ARM64 Linux guest under QEMU TCG on a hosted Mac, run Hermes in it and report bounded evidence.
 
-Hosted use only: the workflow "macOS feasibility · Re-run all jobs" runs it. See tests/README.md.
+Historical hosted experiment. The GitHub Actions workflow is retired. See tests/README.md.
 """
 from contextlib import contextmanager
 import hashlib

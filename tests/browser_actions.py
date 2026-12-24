@@ -351,7 +351,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 response = route.fetch()
                 installation = package_state.get("installation", "Installed")
                 route.fulfill(json={**response.json(), "managedServiceInstalled": installation == "Installed",
-                                    "managedInstallation": installation,
+                                    "managedInstallation": installation, "managedRetained": package_state.get("retained"),
+                                    "managedRemovalMode": None,
                                     "managedDesktop": package_state["installed"], "clientIsolation": True, "serviceVersion": "current",
                                     "desktopDisplay": "wayland", "x11IsolationRequired": False})
 
@@ -372,6 +373,16 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 click("Rescan")
                 expect(p.get_by_role("button", name="Resume installation")).to_have_count(0)
                 expect(p.get_by_role("button", name="Review protected setup")).to_have_count(0)
+                for status, heading, button, operation in (
+                        ("removing", "Removal interrupted", "Review remaining items", "resume-removal"),
+                        ("retained", "Retained installation found", "Review reinstall", "reinstall")):
+                    package_state.update(installation="Incomplete", retained=status)
+                    p.reload()
+                    expect(p.get_by_role("heading", name=heading)).to_be_visible()
+                    expect(p.get_by_role("region", name="Setup step")).not_to_contain_text("Deleted")
+                    test(button, "managed", operation=operation)
+                    assert actions[-1][1] == {"operation": operation}
+                package_state.pop("retained")
                 package_state["installation"] = "Incomplete"
                 click("Rescan")
                 expect(p.get_by_role("heading", name="Finish installing Hermes")).to_be_visible()
@@ -692,6 +703,16 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             assert actions[-1][1] == {"operation": "uninstall-update", "reference": "9" * 64, "removalMode": "delete"}
             click("Cancel")
             assert len(removals) == 3 and all("confirmation" not in item or not item["confirmation"] for item in removals[1:])
+            for status, label, operation in (("legacy-removing", "Review remaining items", "resume-removal"),
+                                             ("legacy-removed", "Review reinstall", "reinstall")):
+                records.clear()
+                records.update(state=status, mode="keep", reference="b"*64, remaining=[], **inventory)
+                overview.update(managedRetained="retained" if status == "legacy-removed" else "removing",
+                                managedRemovalMode=None)
+                click("Check recovery records")
+                click("Confirm")
+                test(label, "managed", operation=operation)
+                assert actions[-1][1] == {"operation": operation}
             for route, handler in (("files/status?*", status_route), ("overview", overview_route), ("managed/confirm-delete", confirm),
                                    ("managed/plan", warning_plan), ("managed/apply", removal_applied)):
                 p.unroute("**/api/" + route, handler)

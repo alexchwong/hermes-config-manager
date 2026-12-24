@@ -45,3 +45,24 @@ class ApplicationUpdateTest(unittest.TestCase):
             self.assertEqual((previous / "VERSION").read_text(), "0.1.0")
             self.assertEqual((previous / "report").read_text(), "previous private report")
             self.assertEqual(json.loads(record.read_text())["status"], "verified")
+
+    def test_successor_rescan_is_single_use_and_refuses_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            package = home / "app"
+            (package / "hcm").mkdir(parents=True)
+            module = package / "hcm/server.py"
+            module.write_text("original")
+            hint = home / "upgrade-rescan.json"
+            with patch.object(application_update, "target", return_value=package):
+                def issue():
+                    hint.write_text(json.dumps({"version": "1.1.0", "identity": application_update.identity(package),
+                                                "files": application_update.successor_identity(package)}))
+                issue()
+                self.assertTrue(application_update.resume_upgrade(home, home, "1.1.0"))
+                self.assertFalse(application_update.resume_upgrade(home, home, "1.1.0"))
+                issue()
+                module.write_text("changed")
+                with self.assertRaises(ValueError):
+                    application_update.resume_upgrade(home, home, "1.1.0")
+                self.assertFalse(hint.exists())

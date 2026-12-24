@@ -1,5 +1,5 @@
 """Owner File Browser transport over the protected service's Unix socket."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 import hmac
@@ -204,7 +204,8 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, path, owner, token, stores, preflight, quiesce, file_owner,
-                 status=None, supervise=None, mutation_lock=None, reserved=None, gated=None, lifecycle=None):
+                 status=None, supervise=None, mutation_lock=None, reserved=None, gated=None, lifecycle=None,
+                 transfer_lock=nullcontext):
         if owner <= 0 or len(token) != 43 or not token.isascii() or set(stores) != STORES:
             raise ValueError("Invalid file service configuration. Open HCM as the original owner and verify protected service setup in Agents.")
         self.path = path
@@ -220,6 +221,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
         self.tickets = {}
         self.lock = mutation_lock if mutation_lock is not None else threading.RLock()
         self.reserved = reserved or (lambda _: {"default"})
+        self.transfer_lock = transfer_lock
         self.gated = gated or (lambda: False)
         self.lifecycle = lifecycle
         self.folder_reviews = {}
@@ -317,6 +319,7 @@ class FileHandler(BaseHTTPRequestHandler):
                 or not hmac.compare_digest(secret_header(self.headers, "X-HCM-Service-Key"), service.token)):
             self.reply(403, {"error": "Owner authorisation is required. Open HCM as the original owner and verify protected service setup in Agents."})
             return
+        access = ExitStack()
         try:
             operation, store, relative = file_request(self.command, self.path)
             source = self.rfile
@@ -331,6 +334,7 @@ class FileHandler(BaseHTTPRequestHandler):
                     raise ValueError("Runtime evidence is unavailable. Stop transfers and review the protected environment in Agents before continuing.")
                 self.reply(200, service.status())
                 return
+            access.enter_context(service.transfer_lock())
             if service.revoked.is_set():
                 raise PermissionError("The managed boundary requires review. Stop transfers and review the protected environment in Agents before continuing.")
             if service.gated():
@@ -431,6 +435,8 @@ class FileHandler(BaseHTTPRequestHandler):
             self.reply(409, {"error": str(error), "outcome": "refused"})
         except (OSError, RuntimeError, ValueError):
             self.reply(409, {"error": "The file operation was refused. Check the protected environment in Agents and reopen the store before retrying."})
+        finally:
+            access.close()
 
     def maintain_folder(self, store, name, session):
         service = self.server

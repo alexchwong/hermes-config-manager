@@ -66,6 +66,39 @@ class LocalSessionTest(unittest.TestCase):
             self.assertNotIn("private detail", reply["error"])
             gateway.assert_called_once()
 
+    def test_grouped_upgrade_consumes_one_review_and_rescans(self):
+        from hcm import server
+        self.server.app_version = "0.1.0"
+        request = lambda action, data: self.request("/api/workflow/" + action, "POST", data, **self.auth())
+        package = {"version": "0.1.0"}
+        self.enterContext(patch("hcm.application_update.release", return_value=package))
+        self.enterContext(patch("hcm.inventory.managed_installation", return_value="Installed"))
+        version = self.enterContext(patch("hcm.managed_service.service_version", return_value="different"))
+        desktop = self.enterContext(patch.object(desk, "installed_package_evidence",
+                                   return_value={"version": "1.0.0", "status": "installed"}))
+        self.enterContext(patch.object(server, "workflow_status", return_value={"reference": "a"*64}))
+        self.enterContext(patch("hcm.versions.official_hermes_release", return_value=({}, "1.2.3")))
+        release = self.enterContext(patch("hcm.versions.linux_desktop_release", return_value=self.release("1.1.0", b"x")))
+        status, plan = request("plan", {"operation": "upgrade"})
+        self.assertEqual(status, 200, plan)
+        self.assertEqual([step["kind"] for step in plan["steps"]], ["managed", "desktop"])
+        code = {"code": plan["code"]}
+        self.assertEqual(request("cancel", code)[0], 200)
+        self.assertEqual(request("apply", code)[0], 409)
+        _, plan = request("plan", {"operation": "upgrade"})
+        release.return_value = self.release("1.1.0", b"changed")
+        with patch.object(server.subprocess, "Popen") as process:
+            self.assertEqual(request("apply", {"code": plan["code"]})[0], 202)
+            self.server.vendor_job[0].join(5)
+            self.assertEqual(self.request("/api/workflow/result", **self.auth())[1]["status"], "interrupted")
+            process.assert_not_called()
+        version.return_value = "current"
+        desktop.return_value = {"status": "installed", "version": "1.1.0"}
+        _, done = request("plan", {"operation": "upgrade"})
+        self.assertEqual(done["stage"], "complete")
+        self.assertNotIn("code", done)
+        self.assertFalse(self.server.plans)
+
     def test_release_check_keeps_plan_and_matches_update(self):
         from hcm import application_update, managed_service
         locations = self.request("/api/overview", **self.auth())[1]["locations"]
@@ -103,6 +136,53 @@ class LocalSessionTest(unittest.TestCase):
             with patch("hcm.versions.linux_desktop_release", side_effect=ValueError):
                 self.assertNotIn("url", check(app="desktop-linux")[1])
             self.assertIn("held", self.server.plans)
+
+    def test_recovery_overview_requires_matching_inspection_after_lost_reply(self):
+        marker = self.server.workspace.state / "managed-retained.json"
+        record = self.server.workspace.state / "privilege-result.json"
+
+        def overview():
+            status, result = self.request("/api/overview", **self.auth())
+            self.assertEqual(status, 200)
+            return result["managedInstallation"], result["managedRetained"], result["managedRemovalMode"]
+
+        review = ("Review required", None, None)
+        with patch("hcm.server.inventory.managed_installation", return_value="Missing"):
+            priv.write_record(marker, {"status": "retained", "mode": "delete"})
+            self.assertEqual(overview(), review)
+            self.server.popup = (None, record)
+            for status, state in (("removing", "legacy-removing"), ("retained", "legacy-removed")):
+                priv.write_record(marker, {"status": status, "mode": "keep"})
+                priv.write_record(record, {"status": "verified", "recovery": {"state": state, "mode": "keep"}})
+                self.assertEqual(overview(), ("Missing", status, None))
+                priv.write_record(marker, {"status": status, "mode": "delete"})
+                self.assertEqual(overview(), review)
+            for mode in ("backup", "delete"):
+                priv.write_record(marker, {"status": "retained", "mode": mode})
+                priv.write_record(record, {"status": "verified", "recovery": {"state": "removed", "mode": mode}})
+                self.assertEqual(overview(), ("Missing", "retained", mode))
+            for detail in ("uncertain", "incompatible", "backups-only"):
+                priv.write_record(record, {"status": "verified", "detailState": detail})
+                self.assertEqual(overview(), review)
+            priv.write_record(record, {"status": "verified", "detailState": "incomplete"})
+            with patch("hcm.server.inventory.managed_installation", return_value="Incomplete"):
+                self.assertEqual(overview(), ("Incomplete", None, None))
+
+    def test_bare_keep_actions_bind_to_exact_recovery_without_snapshot_fallback(self):
+        record = self.server.workspace.state / "privilege-result.json"
+        self.server.popup = (unittest.mock.Mock(poll=lambda: 0), record)
+        for state, operation, key, value in (("legacy-removing", "resume-removal", "removalMode", "keep"),
+                                              ("legacy-removed", "reinstall", "choice", "reuse")):
+            priv.write_record(record, {"status": "verified", "recovery": {"state": state, "mode": "keep",
+                                                                         "reference": "a" * 64}})
+            with patch("hcm.server.sudo_terminal", return_value="/usr/bin/xterm"):
+                code, plan = self.request("/api/managed/plan", "POST", {"operation": operation}, **self.auth())
+                self.assertEqual(code, 200, plan)
+                self.assertEqual(plan[key], value)
+                self.assertEqual(plan["reference"], "a" * 64)
+                for changed in ({"reference": "b" * 64}, {"removalMode": "delete"}, {"choice": "fresh"}):
+                    code, _ = self.request("/api/managed/plan", "POST", {"operation": operation, **changed}, **self.auth())
+                    self.assertEqual(code, 409)
 
     def test_desktop_overview_evidence(self):
         state = self.server.workspace.state
@@ -330,6 +410,43 @@ class LocalSessionTest(unittest.TestCase):
             groups.assert_not_called()
             popup.assert_not_called()
 
+    @patch("hcm.server.sudo_terminal", new=lambda: "/usr/bin/xterm")
+    def test_workflow_client_reads_only_verified_storage(self):
+        from workflow_client import WorkflowClient
+
+        with self.assertRaises(ValueError):
+            WorkflowClient("http://localhost:1234/#" + self.server.token)
+        client = WorkflowClient("http://" + self.server.authority + "/#" + self.server.token)
+        with patch("hcm.server.subprocess.Popen") as launch:
+            self.assertIsNone(client.storage(lambda _: False))
+            launch.assert_not_called()
+
+        def finish(*_):
+            process, record = self.server.popup
+            priv.write_record(record, {"status": "verified", "storage": {"logicalBytes": 14}})
+            process.poll.return_value = 0
+
+        with (patch("hcm.server.subprocess.Popen") as launch, patch("workflow_client.time.sleep", finish)):
+            launch.return_value.poll.return_value = None
+            self.assertEqual(client.storage(lambda _: True), {"logicalBytes": 14})
+            launch.assert_called_once()
+        with patch("hcm.models.rescan_engines", return_value=[]) as scan:
+            self.assertEqual(self.request("/api/models/rescan")[0], 403)
+            scan.assert_not_called()
+            self.assertEqual(client.request("models/rescan"), {"engines": [], "protectedSelection": None})
+
+    @patch("hcm.server.sudo_terminal", new=lambda: "/usr/bin/xterm")
+    def test_expired_managed_review_cannot_be_replayed(self):
+        _, plan = self.request("/api/managed/plan", "POST",
+                               dict(operation="update", reference="a" * 64), **self.auth())
+        with patch("hcm.server.subprocess.Popen") as launch:
+            self.server.managed_deadline = 0
+            for _ in range(2):
+                status, _ = self.request("/api/managed/apply", "POST", {"code": plan["code"]}, **self.auth())
+                self.assertEqual(status, 409)
+                self.assertNotIn("managed", self.server.plans)
+            launch.assert_not_called()
+
     def test_managed_apply_conflict_only_before_launch(self):
         from hcm.server import Handler
 
@@ -534,6 +651,7 @@ class LocalSessionTest(unittest.TestCase):
         code = "a" * 64
         plan = {"operation": "model-bind", "approval": {"authentication": "disabled", "service": "legacy"}}
         self.server.plans["managed"] = (code, plan)
+        self.server.managed_deadline = float("inf")
         with (patch("hcm.server.subprocess.Popen") as terminal, patch("hcm.server.sudo_terminal", return_value="/usr/bin/xterm"),
               patch("hcm.server.current_plan", return_value=plan)):
             approve = {"code": code, "confirmation": "local-only"}

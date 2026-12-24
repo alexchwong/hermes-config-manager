@@ -287,6 +287,38 @@ class LocalModelAuthorityTest(unittest.TestCase):
                     session.test_local("a" * 64)
                 self.assertEqual(raised.exception.code, code)
 
+    def test_switch_refuses_drift_or_unproven_stop_in_both_directions(self):
+        from hcm import managed_service as service
+
+        for source, target in (("cloud", "local"), ("local", "cloud")):
+            for failure in ("cancel", "drift", "still-running", "paused", "restart", "stop-error", "start-error"):
+                with self.subTest(source=source, failure=failure):
+                    guard = Mock(lock=nullcontext(), expected={"roles": {source: source, target: target}})
+                    session = service.RunningModel(guard)
+                    session.role = source
+                    session.approval = (source, 12, "start")
+                    plan = {"actionReference": "new", "switchReference": "review", "launchReason": None}
+                    latest = dict(plan, switchReference="changed") if failure == "drift" else plan
+                    session.plan = Mock(side_effect=[(plan, {}, None), (latest, {}, None)])
+                    session.prepare_guidance = Mock()
+                    session.local_target = Mock()
+                    session.start = Mock(side_effect=PermissionError("start failed"))
+                    session.observed = Mock(return_value={
+                        role: {"Id": role, "State": {"Running": role == source and failure == "still-running",
+                                                     "Paused": failure == "paused", "Restarting": failure == "restart"}}
+                        for role in (source, target)})
+                    if failure == "stop-error":
+                        session.work.callback(Mock(side_effect=PermissionError("stop failed")))
+                    with self.assertRaises(PermissionError):
+                        session.desktop_gateway(target, start=True, reference="new",
+                                                switch=None if failure == "cancel" else "review")
+                    if failure in ("cancel", "drift"):
+                        self.assertEqual(session.role, source)
+                        self.assertIsNotNone(session.approval)
+                    else:
+                        self.assertIsNone(session.approval)
+                    self.assertEqual(session.start.call_count, int(failure == "start-error"))
+
     def test_switch_rechecks_the_reviewed_tasks_even_when_count_is_unchanged(self):
         from unittest.mock import Mock
         from hcm import managed_service as service

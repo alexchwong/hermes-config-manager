@@ -2,6 +2,7 @@
 # Use a disposable Docker engine and the pinned Hermes image, or a local copy.
 set -eu
 cd "$(dirname "$0")/.."
+PYTHONPATH=. python3 tests/image_storage.py
 fixture=$(mktemp -d)
 volume=hcm-worker-test-$$
 agent=$volume-agent

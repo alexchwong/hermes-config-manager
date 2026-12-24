@@ -131,6 +131,59 @@ def run_engine(*arguments, timeout=30, payload=None, show_pull_output=False):
     return result.stdout or b""
 
 
+def portable_header(header):
+    """The two-home format and the portable format have independent version numbers."""
+    if (not isinstance(header, dict) or header.get("kind") != "hcm-portable"
+            or any(type(header.get(key)) is not int or header[key] != 1 for key in ("format", "layout"))
+            or header.get("runtime") != IMAGE
+            or IMAGE != "docker.io/nousresearch/hermes-agent@sha256:31757ca295c4f050a47c2712bf9f2dcb5bc5d0ce3478c9709aa730d81388638b"):
+        raise ValueError("This portable format, layout and Hermes version have not been verified together.")
+
+
+# Runs only inside the fixed image with synthetic roots. No user configuration or code is mounted.
+PRIVATE_PATH_CHECK = """
+import json, sys
+from pathlib import PurePosixPath
+sys.path.insert(0, "/opt/hermes")
+from hermes_cli.profiles import PROFILE_CREDENTIAL_PATHS, profile_path_is_private
+from hermes_cli.home_data_layout import is_proxy_token_path
+from agent.file_safety import is_credential_name
+
+known = {str(value).rstrip("/") for value in PROFILE_CREDENTIAL_PATHS}
+def private(relative):
+    path = PurePosixPath(relative)
+    return bool(known.intersection([relative, *(str(p) for p in path.parents)])
+                or profile_path_is_private(path.parts) or is_proxy_token_path(path.parts)
+                or any(is_credential_name(component) for component in path.parts))
+
+print(json.dumps([private(relative) for relative in json.load(sys.stdin)]))
+"""
+
+
+def private_path_batch(paths):
+    """Evaluate relative names, one batch per verified root. A false result is not export approval."""
+    if (not isinstance(paths, list) or not 1 <= len(paths) <= 512
+            or any(not isinstance(path, str) or "\\" in path or "\x00" in path
+                   or any(part in ("", ".", "..") for part in path.split("/")) for path in paths)):
+        raise ValueError("Invalid relative paths in private storage review.")
+    payload = json.dumps(paths).encode()
+    if len(payload) > 65536:
+        raise ValueError("Reduce the private path review batch.")
+    output = run_engine(
+        "run", "--rm", "--pull", "never", "-i", "--network", "none", "--read-only", "--user", "10000:10000",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
+        "--env", "HOME=/tmp", "--env", "HERMES_HOME=/tmp/empty",
+        "--entrypoint", "/opt/hermes/.venv/bin/python", IMAGE, "-I", "-c", PRIVATE_PATH_CHECK,
+        payload=payload, timeout=30)
+    try:
+        result = json.loads(output)
+    except (ValueError, RecursionError):
+        raise RuntimeRefused("Hermes returned an invalid path review. Check the installed image.") from None
+    if not isinstance(result, list) or len(result) != len(paths) or any(type(item) is not bool for item in result):
+        raise RuntimeRefused("Hermes private path checks were inconclusive. No portable operation is available.")
+    return result
+
+
 def inspect(kind, name):
     # Use the existing root-owned engine socket for read-only inspection.
     # The service chooses every identifier and method, including the API version.
@@ -650,14 +703,14 @@ class ManagedDocker:
             arguments.extend(("--label", "io.hermes-config-manager.migration=" + transaction))
         run_engine(*arguments, image or IMAGE, *GATEWAY_ARGS)
 
-    def prepare(self, *, retained=False, created=None, remember=None):
+    def prepare(self, *, retained=False, created=None, remember=None, reuse=False, all_new=False):
         """Create missing resources. After an uninstall, accept only recorded new volumes."""
         root = verify_daemon(self.owner)
         image = self.image()
         print("Checking the two homes and three storage volumes.", flush=True)
         existing = set(run_engine("volume", "ls", "--format", "{{.Name}}").decode().splitlines())
         for key, name in VOLUMES.items():
-            tracked = created is not None and key in REMOVED_VOLUMES
+            tracked = created is not None and (all_new or key in REMOVED_VOLUMES)
             if name not in existing:
                 if retained and not tracked:
                     raise RuntimeRefused("A retained volume is missing. Preserve the original data and review the backup before reinstalling.")
@@ -676,10 +729,10 @@ class ManagedDocker:
                             raise RuntimeRefused("A managed volume appeared outside this reinstall. Preserve it for review.")
                         remember(key, found)
             if key in {"library", "safe"}:
-                self.prepare_file_volume(volume)
+                self.prepare_file_volume(volume, reuse=reuse)
             elif key.endswith("-home"):
                 with descriptor(volume, DIRECTORY) as home:
-                    if os.fstat(home).st_uid == 0 and not os.listdir(home):
+                    if not reuse and os.fstat(home).st_uid == 0 and not os.listdir(home):
                         os.fchown(home, *AGENT)
                         os.fchmod(home, 0o700)
                     found = os.fstat(home)
@@ -688,7 +741,7 @@ class ManagedDocker:
             elif key == "copy":
                 with descriptor(volume, DIRECTORY) as copy:
                     found = os.fstat(copy)
-                    if found.st_uid == 0 and not os.listdir(copy):
+                    if not reuse and found.st_uid == 0 and not os.listdir(copy):
                         os.fchown(copy, *AGENT)
                         os.fchmod(copy, 0o755)
                     found = os.fstat(copy)
@@ -754,15 +807,16 @@ class ManagedDocker:
             run_engine("start", container["Id"])
         return container["Id"]
 
-    def prepare_file_volume(self, volume):
+    def prepare_file_volume(self, volume, *, reuse=False):
         with descriptor(volume, DIRECTORY) as root:
             for name, uid, gid in (("files", *AGENT), (".staging", 0, 0)):
                 created = False
-                try:
-                    os.mkdir(name, mode=0o700, dir_fd=root)
-                    created = True
-                except FileExistsError:
-                    pass
+                if not reuse:
+                    try:
+                        os.mkdir(name, mode=0o700, dir_fd=root)
+                        created = True
+                    except FileExistsError:
+                        pass
                 with descriptor(name, DIRECTORY, root) as section:
                     if mount_identity(section) != mount_identity(root):
                         raise RuntimeRefused("A managed file directory crosses a mount. Keep the environment stopped. Review mounts and permissions against the approved installation in Agents before recovery.")
@@ -924,3 +978,55 @@ class ManagedDocker:
             verify(True)
             run_engine("unpause", identity[0], timeout=10)
             verify(False)
+
+
+# Executed by the pin, without a network. Return comparisons, never configuration values.
+CHOICE_REVIEW = """
+import contextlib, hashlib, json, os, sys
+sys.path.insert(0, "/opt/hermes")
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+    from hermes_cli.config import get_config_path, load_env
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+    store = ConfigStore.for_path(get_config_path())
+    choices = []
+    for layer in (ConfigLayer.RAW, ConfigLayer.EFFECTIVE):
+        value = store.read(layer, on_error=OnReadError.RAISE, backup=False)
+        model = value.get("model") or {}
+        if not isinstance(model, dict):
+            raise ValueError()
+        others = {k:v for k,v in value.items() if k in ("providers", "fallback_model", "fallback_providers",
+                  "custom_providers", "model_profiles", "named_models", "auxiliary", "plugins")}
+        custom = value.get("custom_providers") or []
+        represented = any(isinstance(row, dict) and row.get("base_url") == model.get("base_url")
+                          and row.get("model") == model.get("default")
+                          and row.get("api_mode") == model.get("api_mode")
+                          and not any(model.get(k) and model.get(k) != row.get(k)
+                                      for k in ("api_key", "key_env", "api_key_env", "api_base"))
+                          for row in custom)
+        provider = model.get("provider")
+        known = provider if provider in ("openrouter", "ollama", "custom") else "unknown"
+        choices.append(dict(provider=known, model=fingerprint(model), routes=fingerprint(others),
+                       registered=represented, automatic=any(others.get(k) for k in
+                       ("fallback_model", "fallback_providers", "named_models", "model_profiles", "auxiliary")),
+                       inline=any(model.get(k) for k in ("base_url", "api_base", "api_key", "api_key_env", "key_env"))))
+    env = load_env()
+    result = dict(choices=choices, env=fingerprint(env), override=any(k in env for k in
+                  ("HERMES_INFERENCE_PROVIDER", "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENAI_BASE_URL")))
+print(json.dumps(result))
+"""
+
+
+def choice_review(home):
+    data = run_engine("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges", "--user", f"{AGENT[0]}:{AGENT[1]}",
+                      "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
+                      "--mount", f"type=bind,src={home},dst=/opt/data,readonly",
+                      "--mount", f"type=bind,src={POLICY / 'cloud'},dst=/etc/hermes,readonly",
+                      "--env", "HOME=/opt/data", "--entrypoint", "/opt/hermes/.venv/bin/python", IMAGE,
+                      "-I", "-c", CHOICE_REVIEW, timeout=30)
+    result = json.loads(data)
+    if len(result["choices"]) != 2:
+        raise RuntimeRefused("Review the Cloud configuration before making a change.")
+    return result

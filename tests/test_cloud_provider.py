@@ -136,3 +136,105 @@ class CloudPickerTest(unittest.TestCase):
         plan = privilege.managed_plan(*args, "cloud")
         self.assertEqual(privilege.current_plan(self.root, plan), plan)
         self.assertEqual(plan["actions"][0][-2], "cloud-provider-online")
+
+
+class PickerPromptTest(unittest.TestCase):
+    def test_private_cursor_codes_and_redraw_are_not_new_questions(self):
+        from pinned_picker import answer
+
+        prompt = b"  (o) 39. probebeta (127.0.0.1:18902/v1)\r\n  Choice [default 38]:\x1b[?25h"
+        self.assertEqual(answer(prompt, None, 0), b"\x03")
+        self.assertEqual(answer(prompt, "probebeta", 0), b"39\r")
+        for target in (None, "probebeta"):
+            self.assertIsNone(answer(prompt, target, 1))
+        options = prompt + b"\r\n1. probebetamodel\r\n"
+        self.assertIsNone(answer(options, "probebeta", 1))
+        self.assertEqual(answer(options + b"Choice [1-2]: ", "probebeta", 1), b"1\r")
+
+
+class StagedProviderTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.home = self.root / "cloud-home"
+        self.home.mkdir()
+        self.enterContext(patch.object(service, "STATE", self.root))
+        self.enterContext(patch.object(runtime, "AGENT", (os.getuid(), os.getgid())))
+        self.enterContext(patch.object(service.managed_profiles, "AGENT", runtime.AGENT))
+        self.enterContext(patch.object(runtime, "verify_daemon", return_value=self.root))
+        self.agent = Mock(owner=1000, installation="a"*32)
+        self.agent.profiles.return_value = {"default": [1, 2, 3]}
+        self.agent.volume.return_value = self.home
+        self.agent.network.return_value = "f"*64
+        self.agent.cloud_provider.return_value = ((), "configured", None)
+        self.guard = Mock(runtime=self.agent, expected={"owner": 1000})
+        self.enterContext(patch.object(service.managed_guard, "inventory", return_value=self.guard.expected))
+        self.choice = {"env": "settings", "override": False, "choices": [
+            dict(provider="openrouter", model="default", automatic=False, inline=False, routes="original")
+            for _ in range(2)]}
+        self.enterContext(patch.object(runtime, "choice_review", return_value=self.choice))
+        policy = self.root / "policy"
+        policy.write_bytes(b"{}")
+        self.enterContext(patch.object(service, "policy_paths", return_value={"cloud": policy}))
+        self.policy = self.root / service.PORTABLE_AUTH
+        service.managed_guard.durable_record(self.policy, {"generation": "b"*32, "pending": {"cloud": ["default"]}})
+        self.accepted = self.enterContext(patch.object(service, "verify_new_key"))
+        self.command = self.enterContext(patch.object(service.subprocess, "run", side_effect=self.command))
+
+    def command(self, args, **kwargs):
+        mounts = [item for item in args if item.startswith("type=bind")]
+        self.assertEqual(len(mounts), 2)
+        source = Path(mounts[0].split(",")[1][4:])
+        self.assertNotEqual(source, self.home)
+        self.assertNotIn("private-value", str(args))
+        self.assertEqual(args[args.index("--network")+1], "none")
+        (source / "auth.json").write_text('{"new":"private-value"}')
+        return CompletedProcess(args, 0)
+
+    def test_fresh_proof_is_required_and_bound_to_profile_settings_and_generation(self):
+        with self.assertRaises(PermissionError):
+            service.check_restored_cloud(self.agent)
+        self.accepted.side_effect = PermissionError("not accepted")
+        with self.assertRaises(PermissionError):
+            service.stage_cloud_settings(self.guard, "cloud-add-openrouter", "default", "dumb")
+        self.assertFalse((self.home / "auth.json").exists())
+        self.accepted.side_effect = None
+        self.assertEqual(service.stage_cloud_settings(self.guard, "cloud-add-openrouter", "default", "dumb"), 0)
+        self.assertNotIn("private-value", self.policy.read_text())
+        service.check_restored_cloud(self.agent)
+        self.choice["choices"][1]["automatic"] = True
+        with self.assertRaises(PermissionError):
+            service.check_restored_cloud(self.agent)
+        self.choice["choices"][1]["automatic"] = False
+        policy = service.managed_guard.private_record(self.policy)
+        for change in ({"generation": "c"*32}, {"verified": {"different": policy["verified"]["default"]}}):
+            service.managed_guard.durable_record(self.policy, {**policy, **change})
+            with self.assertRaises(PermissionError):
+                service.check_restored_cloud(self.agent)
+        service.managed_guard.durable_record(self.policy, policy)
+        (self.home / "auth.json").write_bytes(b"{}")
+        with self.assertRaises(PermissionError):
+            service.check_restored_cloud(self.agent)
+
+    def test_cancel_or_failed_final_check_does_not_publish_settings(self):
+        self.command.side_effect = None
+        self.command.return_value = CompletedProcess([], 130)
+        self.assertEqual(service.stage_cloud_settings(self.guard, "cloud-add-openrouter", "default", "dumb"),
+                         engine.PROVIDER_CANCELLED)
+        self.accepted.assert_not_called()
+        self.command.side_effect = type(self).command.__get__(self)
+        self.agent.cloud_provider.return_value = ((), "invalid", None)
+        with self.assertRaises(engine.EngineRefused):
+            service.stage_cloud_settings(self.guard, "cloud-add-openrouter", "default", "dumb")
+        self.assertFalse((self.home / "auth.json").exists())
+        self.assertNotIn("verified", service.managed_guard.private_record(self.policy))
+        self.assertFalse((self.root / service.DATA_JOURNAL).exists())
+
+    def test_picker_must_preserve_prior_declared_route_and_authentication(self):
+        original = {"auth.json": b"{}", "config.yaml": b"old"}
+        before = {**self.choice, "choices": [dict(provider="custom", registered=True, routes="all", model="a")]*2}
+        after = {**self.choice, "choices": [dict(provider="custom", registered=True, routes="all", model="b")]*2}
+        staged = {**original, "config.yaml": b"updated"}
+        self.assertTrue(service.provider_change("cloud-select-default", before, after, original, staged))
+        self.assertFalse(service.provider_change("cloud-select-default", before, after, original, {}))
+        after["choices"][1]["registered"] = False
+        self.assertFalse(service.provider_change("cloud-select-default", before, after, original, staged))

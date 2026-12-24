@@ -256,6 +256,30 @@ class LocalLaunch(unittest.TestCase):
                                            model_vendor="llmster", model="sample")
         self.call.assert_not_called()
 
+    def test_connect_defaults_only_for_a_unique_live_server(self):
+        from hcm import server
+        from types import SimpleNamespace
+        app = SimpleNamespace(workspace=SimpleNamespace(home=self.home, state=self.home), platform="Native Ubuntu")
+        role = dict(environment="local", modelSource="llmster", modelConfigured=False, model="sample")
+        self.enterContext(patch.object(server, "workflow_status", return_value={
+            "environments": [role], "modelReference": "a"*64}))
+        self.enterContext(patch.object(managed_service, "service_version", return_value="current"))
+        row = dict(engine="llmster", serving="responding", detectionOnly=False)
+        scan = self.enterContext(patch.object(models, "rescan_engines", return_value=[row]))
+        action = {"operation": "model-connect"}
+        self.assertEqual(server.local_connect_request(app, action), {
+            "operation": "model-bind", "model": "sample", "environment": "local",
+            "modelVendor": "llmster", "reference": "a"*64})
+        role["modelConfigured"] = True
+        self.assertEqual(server.local_connect_request(app, action)["operation"], "model-reconnect")
+        scan.return_value = [row, {**row, "engine": "lmstudio"}]
+        with self.assertRaises(ValueError):
+            server.local_connect_request(app, action)
+        for invalid in ({"modelVendor": "ollama"}, {"modelVendor": "windows-llmster"}, {"port": 8888}):
+            with self.assertRaises(ValueError):
+                server.local_connect_request(app, {**action, **invalid})
+        self.call.assert_not_called()
+
     def test_review_binds_process_and_model_without_adopting_server(self):
         self.enterContext(patch.object(managed_service, "CODE", self.home))
         args = (self.home, "nonce", "model-bind", "a" * 64)
@@ -385,3 +409,41 @@ class LocalLaunch(unittest.TestCase):
                 with desktop_client.private_display(directory, role):
                     args = proc.call_args.args[0]
                     self.assertEqual(args[args.index("-title") + 1], "HCM " + role.title())
+
+
+class EngineRescan(unittest.TestCase):
+    def test_detection_only_and_fixed_anonymous_paths(self):
+        home = Path("/home/fixture")
+        listings = {"/api/version": {"version": "0.12.1"},
+                    "/api/tags": {"models": [{"name": "example:7b"}, {"name": "other"}, {"name": "../hidden"}]},
+                    "/api/v1/models": {"models": [{"type": "llm", "key": "model"}]},
+                    "/v1/models": {"data": []}}
+        names = {1234: home / ".lmstudio/bin/llmster", 11434: Path("/usr/bin/ollama"),
+                 8080: Path("/usr/bin/llama-server")}
+        info = Path(__file__).stat()
+        with (patch("hcm.managed_inference.listener_process", side_effect=lambda _, port: port),
+              patch("os.readlink", side_effect=lambda path: str(names[int(path.split("/")[2])])),
+              patch.object(Path, "stat", return_value=info),
+              patch("hcm.model_channel.VerifiedLoopback") as route,
+              patch.object(models, "engine_listing", side_effect=lambda _, path: listings[path]) as request):
+            lm, ollama, llama = models.rescan_engines(home)
+            self.assertEqual(lm["models"], ["model"])
+            self.assertEqual(ollama["version"], "0.12.1")
+            self.assertEqual(ollama["models"], ["example:7b", "other"])
+            self.assertEqual(llama["models"], [])
+            self.assertTrue(ollama["detectionOnly"] and llama["detectionOnly"])
+            self.assertEqual(route.return_value.close.call_count, 3)
+            request.reset_mock()
+            names.update({key: Path("/usr/bin/unknown") for key in names})
+            self.assertTrue(all(row["serving"] == "unknown" for row in models.rescan_engines(home)))
+            request.assert_not_called()
+
+    def test_changed_process_discards_discovery(self):
+        info = Path(__file__).stat()
+        with (patch("hcm.managed_inference.listener_process", side_effect=[ValueError(), 30, 31, ValueError()]),
+              patch("os.readlink", return_value="/usr/bin/ollama"), patch.object(Path, "stat", return_value=info),
+              patch("hcm.model_channel.VerifiedLoopback"),
+              patch.object(models, "engine_listing", return_value={"version": "1.0", "models": []})):
+            row = models.rescan_engines(Path("/home/fixture"))[1]
+            self.assertIsNone(row["version"])
+            self.assertIsNone(row["models"])

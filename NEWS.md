@@ -1,5 +1,12 @@
 # Development
 
+- Managed reviews expire after ten minutes. Reopen the review before confirming an expired plan.
+- Active File Browser transfers block competing maintenance and gateway changes.
+- Keep both homes and all managed stores during removal, then reuse the same data during setup.
+- Inspect storage, review unencrypted portable backups, and restore without importing saved sign-ins.
+- Review one backup, all managed backups or retained data separately before permanent deletion.
+- A local engine rescan distinguishes discovery from approval to use a model.
+
 - Hermes Config Manager is now Hermes Container Manager. Commands, paths and data are unchanged.
 - File Browser shows files sooner while slower status checks finish.
 - New Cloud containers look up website names through Quad9. Use Replace containers to apply this to an existing installation.

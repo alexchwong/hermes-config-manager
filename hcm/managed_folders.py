@@ -100,6 +100,93 @@ def verified_zip(files, identifier):
             yield source, info.st_size
 
 
+def checked_folder_members(identifier, archive):
+    name = ARCHIVE.fullmatch(identifier)[1]
+    entries = archive.infolist()
+    if not entries or len(entries) > MAX_MOVED_ENTRIES or entries[-1].filename != name + "/":
+        raise FileRequestError("Unexpected folder archive layout.")
+    remaining = MAX_UPLOAD
+    directories = {()}
+    seen = set()
+    for member in reversed(entries):
+        parts = tuple(components(member.filename.removesuffix("/")))
+        remaining -= member.file_size
+        if (not parts or parts[0] != name or remaining < 0 or parts in seen or (member.is_dir() and member.file_size)
+                or parts[:-1] not in directories or member.flag_bits & 1
+                or member.orig_filename != member.filename
+                or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                or stat.S_IFMT(member.external_attr >> 16) not in
+                (0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG)):
+            raise FileRequestError("Unexpected folder archive member.")
+        seen.add(parts)
+        if member.is_dir():
+            directories.add(parts)
+    if archive.testzip() is not None:
+        raise FileRequestError("Folder archive contents changed.")
+    return entries
+
+
+@contextmanager
+def portable_folder(files, store, identifier, scratch):
+    """Rebuild a verified private copy without source metadata or excluded members."""
+    from hcm.managed_backup import portable_policy, portable_settings
+
+    with verified_zip(files, identifier) as (source, _), zipfile.ZipFile(source) as archive:
+        entries = checked_folder_members(identifier, archive)
+        folder, timestamp, _ = ARCHIVE.fullmatch(identifier).groups()
+        paths = [member.filename.removesuffix("/") for member in entries]
+        decisions = portable_policy(store, paths, folder_archive=True)
+        if decisions[folder] == "exclude":
+            raise FileRequestError("Folder identity conflicts with a private path. Review the archive before export.")
+        with tempfile.TemporaryFile(dir=scratch) as output:
+            with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as rebuilt:
+                for member, path in zip(entries, paths, strict=True):
+                    if decisions[path] == "exclude":
+                        continue
+                    # Rebuilding strips comments, extra fields and unsupported permissions.
+                    info = zipfile.ZipInfo(member.filename)
+                    if member.is_dir():
+                        info.external_attr = (stat.S_IFDIR | 0o700) << 16
+                        rebuilt.writestr(info, b"")
+                    else:
+                        info.external_attr = (stat.S_IFREG | 0o600) << 16
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        with archive.open(member) as src, rebuilt.open(info, "w") as dst:
+                            if decisions[path] == "settings":
+                                clean, dropped = portable_settings(src.read(512 * 1024 + 1))
+                                dst.write(clean)
+                                decisions[path] = {"dropped": dropped}
+                            else:
+                                shutil.copyfileobj(src, dst, 1024 * 1024)
+                    if output.tell() > MAX_ARCHIVE:
+                        raise FileRequestError("Filtered folder archive exceeds the supported size. Review storage.")
+            size = output.tell()
+            if size > MAX_ARCHIVE:
+                raise FileRequestError("Filtered folder archive exceeds the supported size. Review storage.")
+            output.seek(0)
+            digest = hashlib.file_digest(output, "sha256").hexdigest()
+            new_id = f"folder-{folder}-{timestamp}-{digest}.zip"
+            with zipfile.ZipFile(output) as check:
+                checked_folder_members(new_id, check)
+            output.seek(0)
+            yield output, {"store": store, "folder": folder, "time": int(timestamp), "id": new_id,
+                           "size": size, "sha256": digest}, decisions
+
+
+def archive_usage(files):
+    """Verify the private subtotal independently of normal File Browser listings."""
+    total = count = unknown = 0
+    for identifier in os.listdir(files.staging):
+        try:
+            with verified_zip(files, identifier) as (source, size), zipfile.ZipFile(source) as archive:
+                checked_folder_members(identifier, archive)
+                total += size
+                count += 1
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, EOFError):
+            unknown += 1
+    return {"bytes": total, "count": count, "unverified": unknown}
+
+
 def save_zip(files, item, reference):
     with files.archive([item], reference) as (source, size):
         digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -224,6 +311,12 @@ class Lifecycle:
             if (not match or match[1] != name or name in profiles or name in known
                     or os.path.lexists(f"/proc/self/fd/{files.root}/{name}")):
                 raise FileRequestError("Restore requires the original name to be free of folders and profiles in this store.")
+            policy = self.journal.with_name("restored-auth.json")
+            if os.path.lexists(policy):
+                held = managed_guard.private_record(policy).get("heldArchives", [])
+                if managed_guard.reference(store + "/" + target) in held:
+                    raise FileRequestError("This imported folder contains inactive controls. Keep the ZIP private. "
+                                           "Automatic extraction is blocked until safe isolation is verified.")
             with verified_zip(files, target) as (source, size):
                 return {"identity": signature(os.fstat(source.fileno())), "bytes": size}
         if classify(files, name, profiles, known) != "retained":

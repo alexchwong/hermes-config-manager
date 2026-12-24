@@ -233,6 +233,26 @@ class LifecyclePlanTest(unittest.TestCase):
         self.assertEqual(plan, current_plan(self.state, plan))
         return plan
 
+    def test_portable_operations_never_pass_owner_path_to_the_privileged_entry(self):
+        import sys
+        from hcm.privilege import export_portable
+        for operation, backup in (("portable-create", None), ("portable-export", "b" * 32)):
+            plan = self.plan(operation, reference=None, backup=backup)
+            self.assertNotIn(str(self.state), " ".join(plan["actions"][0]))
+        with self.assertRaises(ValueError):
+            self.plan("portable-export", reference=None, backup="/tmp/external.zip")
+        script = "import hashlib,sys; data=b'fixture'; print(hashlib.sha256(data).hexdigest(),flush=True); sys.stdout.buffer.write(data)"
+        dest = self.state / "copy.zip"
+        with self.assertRaises(ValueError):
+            export_portable([sys.executable, "-c", script.replace("write(data)", "write(data[:1])")], dest)
+        self.assertFalse(dest.exists())
+        self.assertFalse(list(self.state.glob(".partial-*")))
+        export_portable([sys.executable, "-c", script], dest)
+        self.assertEqual(dest.read_bytes(), b"fixture")
+        self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(FileExistsError):
+            export_portable([sys.executable, "-c", script], dest)
+
     def test_modes_are_explicit_and_paths_are_never_accepted(self):
         from hcm.managed_service import CODE
         action = self.plan("remove-managed", mode="delete")["actions"][0]

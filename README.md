@@ -239,6 +239,36 @@ Ubuntu package installs and the protected Hermes image download show their live 
 ## Development
 
 See [DEVEL.md](DEVEL.md) for local offline tests, CI qualification and the candidate ZIP.
+Check the [Docker storage guidance](tests/README.md#docker-storage-for-the-pinned-hermes-image) before staging Hermes.
+The development storage inspection reports logical bytes, including private folder ZIPs within their stores.
+A running workload can change these totals. Shared bytes and incomplete categories need separate review.
+Existing uninstall ZIPs can contain credentials and are unencrypted. Keep them private.
+
+### Managed workflow previews
+
+The replacement screens are still pending. The authenticated development operations are described in
+[the test guide](tests/README.md#managed-workflows). Use disposable installations for qualification.
+The existing Setup, Backup and recovery, and provider controls remain available.
+
+Keeping data during removal preserves both homes, Library, Safe, the publication copy, folder assignments
+and private archives. Reinstall with reuse to reattach them. Check recovery after an interruption.
+Finish Desktop cleanup before deleting retained data. A purge also destroys private folder archives,
+including the only copy of a folder. Copies in surviving backups can remain. External exports and
+independent installations stay outside managed deletion. Deletion does not revoke provider access
+or guarantee media sanitisation.
+
+A portable ZIP includes both homes and the two original stores. HCM rebuilds the publication copy.
+Only supported preferences transfer. Review the private list of omitted settings, excluded credentials
+and inactive controls before approving. Files and chats can still contain secrets. Store the unencrypted
+ZIP privately and restore only trusted files. Restoring replaces newer working data. Review local model
+access separately, and sign in again before using a restored Cloud choice. Unsupported sign-in methods,
+unknown fallbacks and imported automatic controls remain blocked. The legacy two-home restore can
+restore saved credentials and never reconstructs purged stores.
+
+If a restore stops, preserve the original ZIP and use the matching application version to inspect
+recovery. Resume preparation with the same ZIP. After the generation switch begins, recovery uses
+the recorded decision to reverse or finish it. If only activation remains, retry service activation.
+Leave both environments stopped on an identity mismatch.
 
 
 ### Docker in Setup and Components

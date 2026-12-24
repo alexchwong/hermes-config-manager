@@ -10,6 +10,13 @@ Use one candidate ZIP after the implementation audit. Record its SHA-256, commit
 
 ## Operations and recovery
 
+- Hold a large download open. Attempt a gateway switch and maintenance through separate clients.
+  Verify both refuse before interruption. Finish the transfer, compare the bytes and review again.
+- Compare online storage totals with known hard links, two private folder archives and a damaged copy.
+  Count the private archives within their stores once. Confirm that a damaged backup remains protected.
+- Rescan with only Ollama or llama.cpp listening. Confirm detection alone cannot authorise inference.
+  After changing the process, review the new evidence before trying any supported connection.
+
 Repeat each check on native Ubuntu and Windows 11 with Ubuntu WSL2, disposable data and a private terminal.
 
 - Stop a real running session from its card. Launch it again, restart from the card and verify the correct role reconnects.
