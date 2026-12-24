@@ -166,7 +166,12 @@ key, terminal response, server file path or login material in scripts, arguments
 | `model-connect` | Verify a single loaded llmster target, or specify the source and model. Pair Windows privately. Ollama and llama.cpp remain detection-only. |
 
 The long installed files and failure-recovery jobs exercise keep and reuse, portable restore,
-legacy survivor recovery and deletion with disposable data. Upgrade-maintenance runs
+legacy survivor recovery and deletion with disposable data. Failure-recovery checks the private
+controls export, grouped exclusions, interruption before and after staging, the first approved
+launch of each gateway and the scheduler's positive control. Recovery holds an authenticated
+download open during Stop and probes unverified loopback claims from another account. Desktop
+uses the official app and a confined client for authenticated provider requests. The provider
+buttons and live credentials still need owner checks. Upgrade-maintenance runs
 `installed_self_update.py` against two complete packages and intercepts release transport outside
 the application. The Ubuntu and WSL2 jobs require real systemd and Docker. The isolated vendor
 Desktop probes use synthetic data without live provider credentials. Follow the owner checks for

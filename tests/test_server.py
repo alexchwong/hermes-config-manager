@@ -436,6 +436,29 @@ class LocalSessionTest(unittest.TestCase):
             self.assertEqual(client.request("models/rescan"), {"engines": [], "protectedSelection": None})
 
     @patch("hcm.server.sudo_terminal", new=lambda: "/usr/bin/xterm")
+    def test_inspection_plan_apply_and_result(self):
+        from workflow_client import WorkflowClient
+        client = WorkflowClient("http://" + self.server.authority + "/#" + self.server.token)
+        rows = [dict(profile=name, raw="openrouter", selected="openrouter", state="configured")
+                for name in ("default", "work")]
+
+        def finish(*_):
+            process, record = self.server.popup
+            priv.write_record(record, {"status": status, "providers": providers})
+            process.poll.return_value = 0
+
+        with patch("hcm.server.subprocess.Popen") as launch, patch("workflow_client.time.sleep", finish):
+            self.assertIsNone(client.managed("inspect-cloud", lambda _: False))
+            launch.assert_not_called()
+            for status, providers, expected in (("verified", rows, rows), ("failed", rows, []),
+                    ("verified", [dict(rows[0], token="secret-canary")], [])):
+                launch.reset_mock(return_value=True)
+                launch.return_value.poll.return_value = None
+                result = client.managed("inspect-cloud", lambda plan: True)
+                self.assertEqual(result.get("providers", []), expected)
+                self.assertNotIn("secret-canary", json.dumps(result))
+
+    @patch("hcm.server.sudo_terminal", new=lambda: "/usr/bin/xterm")
     def test_expired_managed_review_cannot_be_replayed(self):
         _, plan = self.request("/api/managed/plan", "POST",
                                dict(operation="update", reference="a" * 64), **self.auth())

@@ -464,6 +464,130 @@ def verify_cloud_provider_terminal(owner, cloud):
                 replace_private(path, data, 0o600, managed_runtime.AGENT)
 
 
+def inspect_as_owner(owner):
+    # Only substitute the graphical terminal. Feed the actual installed
+    # operation result into the packaged server as the unprivileged owner.
+    rows = subprocess.run(command(owner, "inspect-cloud"), check=True, capture_output=True, timeout=180)
+    program = (Path(__file__).with_name("workflow_client.py").read_text().split('if __name__')[0] + """
+import sys, threading
+from pathlib import Path
+from unittest.mock import patch
+from hcm.server import LocalServer
+from hcm.privilege import write_record
+data = json.load(sys.stdin)
+assert data and any(row["profile"] == "default" for row in data)
+home = Path.home()
+with LocalServer(home, home / ".local/state/hermes-config-manager", "Ubuntu") as server:
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        def finish(*args):
+            process, path = server.popup
+            write_record(path, {"status": "verified", "providers": data})
+            process.poll.return_value = 0
+        client = WorkflowClient("http://" + server.authority + "/#" + server.token)
+        with patch("hcm.server.sudo_terminal", return_value="/usr/bin/xterm"), patch(
+                "hcm.server.subprocess.Popen") as launch, patch("time.sleep", finish):
+            launch.return_value.poll.return_value = None
+            result = client.managed("inspect-cloud", lambda plan: True)
+            assert result["providers"] == data
+    finally:
+        server.shutdown()
+        thread.join()
+""")
+    subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", program],
+                   input=rows.stdout, check=True, timeout=40, cwd=candidate_source())
+    print("PASS installed inspection rows through the owner's authenticated workflow", flush=True)
+
+
+def check_detection_only(owner):
+    import http.server
+    import threading
+    from contextlib import ExitStack
+
+    class Claim(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert not self.headers.get("Authorization")
+            bodies = {"/api/version": {"version": "1.2.3"}, "/api/tags": {"models": [{"name": "sample"}]},
+                      "/v1/models": {"data": [{"id": "sample"}]}}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(bodies[self.path]).encode())
+
+        def log_message(self, *_):
+            pass
+
+    probe = """
+from pathlib import Path
+from hcm.models import rescan_engines
+_, ollama, llama = rescan_engines(Path.home())
+for row in (ollama, llama):
+    assert row["detectionOnly"] and row["verified"] is False
+    assert row["models"] is None and row["claimedModels"] == ["sample"]
+assert ollama["claimedVersion"] == "1.2.3" and ollama["version"] is None
+"""
+    with ExitStack() as stack:
+        for port in (11434, 8080):
+            server = stack.enter_context(http.server.HTTPServer(("127.0.0.1", port), Claim))
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+        subprocess.run(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", probe],
+                       check=True, timeout=30, cwd=candidate_source())
+    print("PASS other-user listeners expose only unverified detection claims", flush=True)
+
+
+def stop_during_transfer(owner):
+    from hcm.managed_service import state_lock, protected_engine
+    runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])
+    root = managed_runtime.verify_daemon(owner.pw_uid)
+    source = runtime.volume(root, "safe") / "files/hcm-stop-test.bin"
+    data = bytes(range(256)) * 16384
+    with source.open("xb") as output:
+        output.write(data)
+        os.fchown(output.fileno(), *managed_runtime.AGENT)
+    program = """
+import secrets, select, sys
+from pathlib import Path
+from hcm.managed_files import FileClient
+client = FileClient(Path.home() / ".local/state/hermes-config-manager")
+with client.request("GET", "/download?store=safe&path=hcm-stop-test.bin", secrets.token_urlsafe(32)) as reply:
+    assert reply.status == 200
+    first = bytearray(reply.read(1))
+    print("ready", flush=True)
+    while not select.select([sys.stdin], [], [], 3)[0]:
+        chunk = reply.read(131072)
+        assert chunk, "Download completed before Stop"
+        first.extend(chunk)
+    assert sys.stdin.readline() == "continue\\n"
+    assert first + reply.read() == bytes(range(256)) * 16384
+"""
+    try:
+        activate_role(owner, "cloud")
+        with subprocess.Popen(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c", program],
+                              cwd=candidate_source(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as transfer:
+            try:
+                assert select.select([transfer.stdout], [], [], 40)[0] and transfer.stdout.readline().strip() == "ready"
+                for stopped in (False, True):
+                    try:
+                        with state_lock():
+                            raise AssertionError("Maintenance entered during a download")
+                    except protected_engine.EngineRefused:
+                        pass
+                    if not stopped:
+                        activate_role(owner, "cloud", endpoint="stop")
+                assert not role_status(owner)["running"]
+            finally:
+                transfer.communicate("continue\n", timeout=45)
+            assert transfer.returncode == 0
+        print("PASS Stop during authenticated Safe download, maintenance excluded and all bytes matched", flush=True)
+    finally:
+        source.unlink()
+
+
 def review_paused_cloud_writer(owner, cloud):
     activate_role(owner, "cloud")
     managed_runtime.run_engine("pause", cloud)
@@ -576,7 +700,7 @@ def wait_for_profiles(owner):
     raise AssertionError("The service did not assign both default profiles.")
 
 
-def restored_schedule(identity):
+def restored_schedule(owner, role, identity):
     # The first separately approved gateway launch must see a paused imported
     # job, even once its due time passes. An enabled control proves the tick.
     script = """
@@ -593,6 +717,7 @@ assert (home / "skills/transfer/SKILL.md").is_file()
 assert not (home / "plugins/transfer").exists()
 assert not (home / "hooks/transfer").exists()
 assert not (home / "ran-imported").exists()
+(home / "ran-control").unlink(missing_ok=True)
 due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=3)
 create_job(prompt="", schedule=due.isoformat(), script="control.py", no_agent=True, deliver="local")
 time.sleep(4)
@@ -603,8 +728,12 @@ job, = [item for item in jobs if item.get("script") == "imported.py"]
 assert not job["enabled"] and job["state"] == "paused" and not job.get("last_run_at")
 assert not (home / "ran-imported").exists()
 """
-    subprocess.run(["docker", "exec", "-i", identity, "/opt/hermes/.venv/bin/python", "-I", "-"],
-                   input=script, text=True, check=True, timeout=75)
+    for restart in (False, True):
+        if restart:
+            activate_role(owner, role, restart=True)
+        subprocess.run(["docker", "exec", "-i", identity, "/opt/hermes/.venv/bin/python", "-I", "-"],
+                       input=script, text=True, check=True, timeout=75)
+    print(f"PASS {role} scheduler control fired while imported job stayed paused through restart", flush=True)
 
 
 def exercise(owner, identity, source, part, reboot=None):
@@ -640,7 +769,7 @@ def exercise(owner, identity, source, part, reboot=None):
             if part == "--restored-schedule":
                 binding(owner, source, port, pid, target)
                 try:
-                    restored_schedule(identity)
+                    restored_schedule(owner, "local", identity)
                 finally:
                     subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
                                    check=True, timeout=220)
@@ -784,6 +913,9 @@ def main():
         return exercise(owner, roles["local"], "llmster", part, reboot=part)
     desktop_error = exercise(owner, roles["local"], "lmstudio" if part == "--recovery" else "llmster", part)
     if part == "--recovery":
+        inspect_as_owner(owner)
+        check_detection_only(owner)
+        stop_during_transfer(owner)
         # Starting Cloud first gives the provider terminal an initialized home.
         review_paused_cloud_writer(owner, roles["cloud"])
         verify_cloud_provider_terminal(owner, roles["cloud"])

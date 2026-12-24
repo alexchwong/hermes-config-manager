@@ -707,7 +707,7 @@ class Lifecycle:
         target = self.backup.reserve_archive(PROTECTED, "uninstall")
         return self.backup.create_archive(PROTECTED, target, roots, {**binding, **changes})
 
-    def approve_private(self, args, answers, source=None, *, cut=False):
+    def approve_private(self, args, answers, source=None, *, cut=False, output=None):
         """Drive only a disposable synthetic operation. Keep the private disclosure out of logs."""
         import errno
         import pty
@@ -717,7 +717,16 @@ class Lifecycle:
         if not pid:
             if source:
                 os.dup2(os.open(source, os.O_RDONLY), 0)
-            prefix = ["-c", CUT_PREPARATION if cut == "prepare" else CUT_SWITCH] if cut else []
+            if output:
+                os.dup2(output.fileno(), 1)
+            probe = CUT_PREPARATION if cut == "prepare" else CUT_SWITCH
+            if cut == "prepared":
+                probe = probe.replace('if isinstance(args, list) and args[3:4] == ["portable-handoff"]:',
+                                      'if isinstance(args, list) and args[3:4] == ["portable-handoff"]:\n        os._exit(73)')
+            if cut == "staging":
+                probe = probe.replace("managed_backup.exchange_generation = stop",
+                                      "managed_backup.stage_portable = lambda *args: os._exit(73)")
+            prefix = ["-c", probe] if cut else []
             os.execve(PYTHON, [PYTHON, "-I", *prefix, str(self.package / "hcm/managed_service.py"), *map(str, args)], self.env)
         buffer = b""
         deadline = time.monotonic() + 1200
@@ -739,6 +748,9 @@ class Lifecycle:
                     buffer = b""
                 elif b"Type MORE to review the next page." in buffer:
                     os.write(fd, b"MORE\n")
+                    buffer = b""
+                elif answers and answers[0] == "CONTROLS" and b"Alternatively type CONTROLS" in buffer:
+                    os.write(fd, answers.pop(0).encode() + b"\n")
                     buffer = b""
                 elif answers and ("Type " + answers[0] + " to proceed.").encode() in buffer:
                     os.write(fd, answers.pop(0).encode() + b"\n")
@@ -812,16 +824,45 @@ class Lifecycle:
         report = json.loads(self.call("inspect-storage"))
         assert report["detailState"] == "retained" and report["logicalBytes"] > 0
         if portable:
+            cache = self.home("cloud") / "home"
+            cache.mkdir(mode=0o700)
+            os.chown(cache, *self.runtime.AGENT)
+            for index in range(6000):
+                child = cache / ("x" * 64 + str(index))
+                child.touch()
+                os.chown(child, *self.runtime.AGENT)
             self.approve_private(["portable-create"], ["CREATE"])
             item, = self.records()["portable"]
             archive, receipt = self.backup.portable_record(PROTECTED, item["id"])
             assert archive.stat().st_size == receipt["size"]
+            assert receipt["losses"]["cloud-home"]["home"] == {"excluded": 6001}
+            shutil.rmtree(cache)
+            import tempfile
+            import hashlib
+            with tempfile.TemporaryFile() as transfer:
+                self.approve_private(["portable-export", "--backup", item["id"]],
+                                     ["CONTROLS", "EXPORT"], output=transfer)
+                transfer.seek(0)
+                digest = transfer.readline().strip().decode()
+                assert hashlib.sha256(transfer.read()).hexdigest() == digest
+                with zipfile.ZipFile(transfer) as controls:
+                    for role in ("cloud", "local"):
+                        for group in ("hooks", "plugins"):
+                            suffix = f"{role}-home/{group}/transfer/probe.txt"
+                            member, = [name for name in controls.namelist() if name.endswith(suffix)]
+                            assert controls.read(member) == role.encode()
         self.reinstall("reuse")
         assert [self.backup.identity(path) for path in roots] == identities
         if portable:
             for role in ("cloud", "local"):
                 (self.home(role) / "transfer-marker").write_text("newer")
             prior = self.policies()
+            for phase, approval in (("prepared", "CANCEL"), ("staging", "RECOVER")):
+                self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE"], archive, cut=phase)
+                assert not self.active() and self.records()["phase"] == phase
+                self.approve_private(["portable-recover", self.state], [approval])
+                assert self.active() and [self.backup.identity(path) for path in roots] == identities
+                assert not any(item["running"] for item in self.status()["environments"])
             self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE"], archive, cut=True)
             journal = self.guard.private_record(PROTECTED / self.service.DATA_JOURNAL)
             assert journal["phase"] == "switching" and len(journal["exchanged"]) == 2
@@ -860,7 +901,7 @@ class Lifecycle:
             identities = self.guard.private_record(PROTECTED / "boundary.json")["roles"]
             activate_role(self.owner, "cloud")
             try:
-                restored_schedule(identities["cloud"])
+                restored_schedule(self.owner, "cloud", identities["cloud"])
             finally:
                 activate_role(self.owner, "cloud", endpoint="stop")
             exercise(self.owner, identities["local"], "lmstudio", "--restored-schedule")
@@ -919,7 +960,19 @@ class Lifecycle:
 
         def purge(scope, phrase):
             self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", "keep", package=CODE)
+            import socket
+            home = self.home("cloud")
+            link = home / "outside-link"
+            link.symlink_to(external)
+            os.lchown(link, *self.runtime.AGENT)
+            stale = home / "gateway.sock"
+            if not os.path.lexists(stale):
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.bind(str(stale))
+                os.chown(stale, *self.runtime.AGENT)
+            assert stale.is_socket()
             self.approve_private([scope], [phrase])
+            assert external.is_file()
             assert all(not path.exists() for path in paths)
             assert self.records()["detailState"] == "backups-only"
 

@@ -952,6 +952,14 @@ class PortableSwitchTest(unittest.TestCase):
         with self.assertRaises(managed_service.protected_engine.EngineRefused):
             run()
         (directory / "foreign").unlink()
+        with self.assertRaises(managed_service.protected_engine.EngineRefused):
+            run()  # No intent preceded this directory, even though it is empty.
+        directory.rmdir()
+        with patch.object(Path, "mkdir", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                run()
+        record = managed_guard.private_record(self.state / managed_service.DATA_JOURNAL)
+        directory.mkdir(mode=0o700)
         run()
         self.assertTrue(all((root / "marker").read_text() == "new" for root in self.roots.values()))
 

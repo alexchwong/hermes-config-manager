@@ -903,6 +903,8 @@ def archive_inventory(state, installation, owner, runtimes):
         return result
     for path in sorted(private_directory(parent).iterdir()):
         name = path.name
+        if name.endswith(".zip.review") and attached_review(path):
+            continue
         if name.endswith(".zip.json") or name.startswith(".partial-"):
             if name.startswith(".partial-") or not os.path.lexists(path.with_suffix("")):
                 result["unverified"] += 1
@@ -1050,6 +1052,8 @@ def inspect_backups(state, usage, boundary, runtimes, volume_keys, units):
                 category = "temporary" if purpose == "update" else "uninstall"
                 items.append({"id": match[2], "kind": category, "created": record["created"],
                               "compatible": supported, "size": record["size"], "digest": record["digest"]})
+            elif name.endswith(".zip.review") and attached_review(path):
+                category = "records"
             elif (name.endswith(".zip.json") and ARCHIVE_NAME.fullmatch(name[:-5])
                   and os.path.lexists(path.with_suffix("")) and stat.S_ISREG(path.lstat().st_mode)):
                 category = "records"
@@ -1069,6 +1073,48 @@ def inspect_backups(state, usage, boundary, runtimes, volume_keys, units):
 
 PORTABLE_SOURCES = (*HOMES, "library", "safe")
 MANIFEST_LIMIT = 32 * 1024**2
+RECEIPT_LIMIT = 512 * 1024
+
+
+def loss_summary(rows):
+    excluded = {}
+    for path, action in rows.items():
+        if isinstance(action, dict):
+            yield path, action
+        elif action == "exclude":
+            root = path
+            while "/" in root and rows.get(root.rpartition("/")[0]) == "exclude":
+                root = root.rpartition("/")[0]
+            excluded[root] = excluded.get(root, 0) + 1
+    for root, count in excluded.items():
+        yield root, "exclude" if count == 1 else {"excluded": count}
+
+
+def review_inventory(path, record):
+    if "review" not in record:
+        return record.get("losses", {})
+    with descriptor(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW) as fd:
+        info = os.fstat(fd)
+        if (info.st_uid != os.geteuid() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > MANIFEST_LIMIT):
+            raise rejected("Unsafe private review inventory.")
+        body = os.read(fd, info.st_size + 1)
+    if hashlib.sha256(body).hexdigest() != record["review"]:
+        raise rejected("The private review inventory changed.")
+    return json.loads(body)
+
+
+def attached_review(path):
+    name = path.name.removesuffix(".review")
+    if not name.startswith("portable-") or not ARCHIVE_NAME.fullmatch(name):
+        return False
+    try:
+        record = private_record(path.with_suffix(".json"))
+        return ("review" in record and record["name"] == name and path.with_suffix("").exists()
+                and isinstance(review_inventory(path, record), dict))
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+
 
 
 def portable_header():
@@ -1457,9 +1503,9 @@ def checked_portable(state, identifier, binding):
             if record["format"] != manifest["format"]:
                 raise rejected("The portable format differs from the protected receipt. Review the selected backup.")
             stream.seek(0)
-            for source, changes in record.get("losses", {}).items():
+            for source, changes in review_inventory(path.with_suffix(".zip.review"), record).items():
                 for relative, action in changes.items():
-                    if action != "exclude" and not (isinstance(action, dict) and "dropped" in action):
+                    if action != "exclude" and not (isinstance(action, dict) and ("dropped" in action or "excluded" in action)):
                         raise rejected("Invalid private disclosure. Review the managed ZIP again.")
                     disclosure.setdefault(source, {})[relative] = action
             yield stream, record, manifest, disclosure
@@ -1476,6 +1522,7 @@ def create_portable(state, binding, roots, profiles, stores, assignments, approv
                 for files in (stores["library"], stores["safe"]) for name in os.listdir(files.staging))
     require_space([(state, need * 2 + MANIFEST_LIMIT)])
     published = False
+    review = None
     handle = os.open(partial, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(handle, "w+b") as output:
@@ -1489,12 +1536,13 @@ def create_portable(state, binding, roots, profiles, stores, assignments, approv
                       "size": os.fstat(output.fileno()).st_size, "file": file_identity(output.fileno()),
                       "digest": file_digest(output.fileno())}
             # The protected receipt retains exclusions that cannot be derived from the filtered ZIP.
-            record["losses"] = {source: {path: decision for path, decision in rows.items()
-                                        if isinstance(decision, dict) or (decision == "exclude" and
-                                            rows.get(path.rpartition("/")[0]) != "exclude")}
-                                for source, rows in disclosure.items()}
-            if len(json.dumps(record, sort_keys=True).encode()) > 512 * 1024:
-                raise rejected("Private disclosure exceeds the protected receipt limit. Review settings and exclusions.")
+            record["losses"] = {source: dict(loss_summary(rows)) for source, rows in disclosure.items()}
+            if len(json.dumps(record, sort_keys=True).encode()) > RECEIPT_LIMIT:
+                detail = record.pop("losses")
+                body = json.dumps(detail, sort_keys=True, allow_nan=False).encode()
+                if len(body) > MANIFEST_LIMIT:
+                    raise rejected("Private disclosure exceeds the review inventory limit.")
+                record["review"] = hashlib.sha256(body).hexdigest()
             if not approve(record, disclosure):
                 raise rejected("Portable backup cancelled. No ZIP was published.")
             folders = portable_folders(stores, profiles, assignments)
@@ -1518,6 +1566,12 @@ def create_portable(state, binding, roots, profiles, stores, assignments, approv
             atomic_rename(partial.name, final.name, parent, parent, 1)
             published = True
             os.fsync(parent)
+        if "review" in record:
+            target_review = receipt.with_suffix(".review")
+            if os.path.lexists(target_review):
+                raise rejected("The private review path is occupied.")
+            review = target_review
+            durable_record(review, detail)
         durable_record(receipt, record)
         return record
     except BaseException:
@@ -1525,6 +1579,8 @@ def create_portable(state, binding, roots, profiles, stores, assignments, approv
         if published:
             final.unlink(missing_ok=True)
             receipt.unlink(missing_ok=True)
+            if review:
+                review.unlink(missing_ok=True)
         raise
 
 
@@ -1760,6 +1816,9 @@ def permanent_inventory(state, boundary, runtimes, volume_keys, units):
                 raise rejected("The backup selection changed.")
             files = [names[0], names[0].with_suffix(".zip.json")]
             binding = private_record(files[1])
+            if item["kind"] == "portable" and "review" in binding:
+                files.append(files[1].with_suffix(".review"))
+                review_inventory(files[-1], binding)
             if binding.get("file") != deletion_identity(files[0])["file"]:
                 raise rejected("The backup file identity differs from its receipt.")
         if any(binding[k] != boundary[k] for k in ("owner", "installation")):

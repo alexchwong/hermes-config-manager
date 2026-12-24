@@ -13,6 +13,12 @@ from workflow_client import WorkflowClient
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_review_counts_excluded_descendants(self):
+        rows = {"home": "exclude", "home/cache": "exclude", "home/cache/auth.json": "exclude",
+                "project/auth.json": "exclude", "home.txt": "warn"}
+        self.assertEqual(dict(backup.loss_summary(rows)),
+                         {"home": {"excluded": 3}, "project/auth.json": "exclude"})
+
     def test_working_files(self):
         paths = ['project/config.json', 'scripts/build.py', 'skills/readme', 'hooks/post', 'auth.json']
         with patch.object(runtime, 'private_path_batch', return_value=[False]*len(paths)):

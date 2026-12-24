@@ -1237,9 +1237,10 @@ def review_portable(record, disclosure, phrase):
     def summary():
         for source, paths in disclosure.items():
             counts = {}
+            for path, action in managed_backup.loss_summary(paths):
+                yield source, path, action
             for path, action in paths.items():
-                parent = path.rpartition("/")[0]
-                if action == "exclude" and paths.get(parent) == "exclude":
+                if action == "exclude" or isinstance(action, dict):
                     continue
                 if action == "warn" and not re.search(r"token|passw|credential|auth|key|secret|cookie", path, re.I):
                     folder = path.split("/", 1)[0] if "/" in path else "."
@@ -2741,7 +2742,8 @@ def recover_portable(owner_state):
             no_volume_writers()
             directory = portable_transaction(record)
             if os.path.lexists(directory):
-                if record["phase"] != "prepared" or os.listdir(managed_backup.private_directory(directory)):
+                if (record["phase"] != "prepared" or not record.get("old") or directory.is_mount()
+                        or os.listdir(managed_backup.private_directory(directory))):
                     protected_engine.refuse("recovery-changed")
                 directory.rmdir()
             (STATE / DATA_JOURNAL).unlink()
@@ -2880,13 +2882,15 @@ def switch_portable(guard, root, roots, stream, manifest, decisions, digest, *, 
     directory = portable_transaction(record)
     record["old"] = {key: managed_backup.tree_digest(path) for key, path in roots.items()}
     if prepared:
-        if prepared.get("before") != guard.expected:
+        if (prepared.get("before") != guard.expected or prepared.get("old", record["old"]) != record["old"]
+                or ("old" not in prepared and os.path.lexists(directory))):
             protected_engine.refuse("recovery-changed")
         portable_checkpoint(record, "prepared")
     try:
         directory.mkdir(mode=0o700)
     except FileExistsError:
-        if not prepared or os.listdir(managed_backup.private_directory(directory)) or directory.is_mount():
+        if (not prepared or not prepared.get("old") or directory.is_mount()
+                or os.listdir(managed_backup.private_directory(directory))):
             protected_engine.refuse("recovery-changed")
     record["directory"] = managed_backup.identity(directory)
     portable_checkpoint(record, "staging")

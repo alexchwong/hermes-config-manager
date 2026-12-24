@@ -100,6 +100,20 @@ class FolderTests(unittest.TestCase):
             inventory = backup.archive_inventory(self.root, "a"*32, os.getuid(), {managed_runtime.IMAGE})
             self.assertEqual(inventory["portable"][0]["id"], receipt["id"])
             self.assertFalse(inventory["archives"])
+            with patch.object(backup, "RECEIPT_LIMIT", 550, create=True):
+                extra = publish(lambda *_: True)
+            detail = self.root / "backups" / (extra["name"] + ".review")
+            self.assertTrue(detail.exists())
+            with backup.checked_portable(self.root, extra["id"], binding) as (_, _, _, rows):
+                self.assertEqual(rows["cloud-home"]["auth.json"], "exclude")
+            targets = backup.permanent_inventory(self.root, binding, {managed_runtime.IMAGE}, (), ())
+            self.assertIn(detail.name, targets[extra["id"]]["objects"])
+            detail.write_bytes(b"{}")
+            with self.assertRaises(backup.BackupRejected):
+                with backup.checked_portable(self.root, extra["id"], binding):
+                    self.fail("accepted changed private disclosure")
+            for name in targets[extra["id"]]["objects"]:
+                (self.root / "backups" / name).unlink()
             def drift(*_):
                 (roots["cloud-home"] / "history.txt").write_text("changed")
                 return True
