@@ -5,6 +5,7 @@ It publishes assertion outcomes and times only, never messages. See tests/README
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -93,8 +94,7 @@ class ScriptedModel:
 
 
 def measure(model, agent, workspace):
-    """Run six independent turns with one agent. Setup and file creation are not timed."""
-    turns = []
+    """Yield six independent turns of one agent. Setup and file creation are not timed."""
     for index in range(TURNS):
         value, path = secrets.token_hex(16), Path(workspace) / f"turn-{index}-{secrets.token_hex(4)}.txt"
         path.write_text(value + "\n")
@@ -106,27 +106,51 @@ def measure(model, agent, workspace):
         calls = seen.pop("calls")
         seen["route"] = (seen["route"] and calls == 2 and getattr(agent, "model", None) == MODEL
                          and str(getattr(agent, "base_url", "")).rstrip("/") == model.url)
-        turns.append({**seen, "completed": result.get("completed") is True, "answer": result.get("final_response") == value,
-                      "process": os.getpid(), "seconds": round(elapsed, 3)})
-    return turns
+        yield {**seen, "completed": result.get("completed") is True, "answer": result.get("final_response") == value,
+               "process": os.getpid(), "seconds": round(elapsed, 3)}
+
+
+def publish(name, value):
+    """Report each result at once, so a later failure cannot lose it."""
+    print("\n" + PREFIX + json.dumps({name: value}), flush=True)
+
+
+def read(output):
+    """Collect the results in the probe's output. An unfinished last line is not a result."""
+    evidence = {"startup": None, "turns": []}
+    for line in output.splitlines(keepends=True):
+        if line.startswith(PREFIX) and line.endswith("\n"):
+            item = json.loads(line[len(PREFIX):])
+            if "turn" in item:
+                evidence["turns"].append(item["turn"])
+            else:
+                evidence.update(item)
+    return evidence
+
+
+def valid_time(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
 def judge(evidence):
-    """Return the first problem, or None when all six turns are complete and from one process."""
-    turns = evidence.get("turns") or []
-    if len(turns) != TURNS:
-        return f"Only {len(turns)} of {TURNS} turns finished."
+    """Return how many turns are good before the first problem, and that problem if there is one."""
+    turns, process = evidence["turns"], None
     for number, turn in enumerate(turns, 1):
-        for check in CHECKS:
-            if turn.get(check) is not True:
-                return f"Turn {number} failed its {check} check."
-        if type(turn.get("seconds")) not in (int, float):
-            return f"Turn {number} has no time."
-    if len({turn.get("process") for turn in turns}) != 1:
-        return "The agent process restarted between turns."
-    if type(evidence.get("startup")) not in (int, float):
-        return "Agent start-up has no time."
-    return None
+        process = turn.get("process") if number == 1 else process
+        problem = next((f"failed its {check} check" for check in CHECKS if turn.get(check) is not True), None)
+        if type(turn.get("process")) is not int:
+            problem = problem or "has no process ID"
+        elif turn["process"] != process:
+            problem = problem or "ran in a restarted agent process"
+        if not valid_time(turn.get("seconds")):
+            problem = problem or "has no valid time"
+        if problem:
+            return number - 1, f"Turn {number} {problem}."
+    if len(turns) != TURNS:
+        return len(turns), f"{len(turns)} of {TURNS} turns finished."
+    if not valid_time(evidence["startup"]):
+        return len(turns), "Agent start-up has no valid time."
+    return len(turns), None
 
 
 def main():
@@ -143,8 +167,9 @@ def main():
     from run_agent import AIAgent
     agent = AIAgent(base_url=model.url, api_key="placeholder", model=MODEL, enabled_toolsets=["file"],
                     quiet_mode=True, skip_memory=True, skip_background_review=True)
-    startup = round(time.monotonic() - begun, 3)
-    print("\n" + PREFIX + json.dumps({"startup": startup, "turns": measure(model, agent, workspace)}), flush=True)
+    publish("startup", round(time.monotonic() - begun, 3))
+    for turn in measure(model, agent, workspace):
+        publish("turn", turn)
     os._exit(0)  # The disposable guest is about to stop. Do not wait for the agent's helpers.
 
 

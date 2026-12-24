@@ -98,7 +98,7 @@ An experiment to decide whether software emulation is a usable route to macOS su
 
 To start the experiment, open Actions → **macOS feasibility · Re-run all jobs** → the run for the exact commit → **Re-run all jobs**. Any re-run of that workflow starts it, so never automate its retries. To repeat it, re-run the same run again for a fresh Mac. A newer push cancels it: discard that attempt, wait for the newer short job, then re-run the original commit.
 
-Read the run summary, or `result.json` in the `macos-feasibility-<attempt>` artifact. Boot times run from starting QEMU to a verified ordinary session, including cloud-init. Installation time includes downloads. Agent start-up is the time to import and construct the agent, separate from the first call. The estimated first answer after a restart adds repeat boot, agent start-up and first call. It leaves out installation, other setup and real model generation. A time that was not measured is `unknown`. The job log shows each step as it runs, then the same report.
+Read the run summary, or `result.json` in the `macos-feasibility-<attempt>` artifact. Boot times run from starting QEMU to a verified ordinary session, including cloud-init. Installation time includes downloads. Agent start-up is the time to import and construct the agent, separate from the first call. The estimated first answer after a restart adds repeat boot, agent start-up and first call. It leaves out installation, other setup and real model generation. A time that was not measured is `unknown`. After a failure, the report keeps every good result before it and shows how long the failed step ran. The job log shows each step as it runs, then the same report.
 
 | Result | Meaning |
 | --- | --- |

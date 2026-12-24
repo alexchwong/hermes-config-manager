@@ -31,6 +31,11 @@ BOOT_LIMIT = 10 * 60
 SHUTDOWN_LIMIT = 3 * 60
 INSTALL_LIMIT = 30 * 60
 MARKER = "/home/ubuntu/feasibility-marker"
+PROVISION = ("command -v git >/dev/null && command -v curl >/dev/null || "
+             "{ sudo apt-get update -qq && sudo apt-get install -y -qq git curl; } >/dev/null 2>&1")
+# Git exits 128 for every fetch failure. These messages match curl codes 6, 7 and 22.
+GIT_OUTAGE = re.compile(r"Could not resolve host|Could(?:n't| not) connect to server|Connection refused|"
+                        r"requested URL returned error: [45]\d\d")
 SERIAL_MILESTONES = {"kernel": b"Linux version", "systemd": b"systemd[1]", "cloudInit": b"cloud-init", "login": b"login:"}
 
 
@@ -45,17 +50,22 @@ class Blocked(Exception):
 class TimedOut(Failed):
     """An active step used up its time. This alone is not evidence of an outage."""
 
+    def __init__(self, message, output=""):
+        super().__init__(message)
+        self.output = output  # What the command had printed. For parsing only, never for publication.
+
 
 class Report:
     """One result object for both the Actions summary and the JSON artifact."""
 
     def __init__(self, clock=time.monotonic):
         self.clock, self.started = clock, clock()
-        self.active = None
+        self.active = self.failed_after = None
         self.data = {
             "run": {name: os.environ.get(variable, "local") for name, variable in
                     (("sha", "GITHUB_SHA"), ("id", "GITHUB_RUN_ID"), ("attempt", "GITHUB_RUN_ATTEMPT"))},
-            "stages": {name: {"status": "NOT RUN", "firstFailure": None, "failedStep": None, "lastSuccess": None}
+            "stages": {name: {"status": "NOT RUN", "firstFailure": None, "failedStep": None,
+                              "failedStepSeconds": None, "lastSuccess": None}
                        for name in ("A", "B")},
             "seconds": {name: None for name in
                         ("firstBoot", "repeatBoot", "hermesInstall", "agentStartup", "firstCall", "laterCallsMedian",
@@ -70,7 +80,11 @@ class Report:
     def step(self, name):
         self.active, begun = name, self.clock()
         print(f"[{begun - self.started:6.0f} s] {name} ...", flush=True)
-        yield
+        try:
+            yield
+        except BaseException:
+            self.failed_after = round(self.clock() - begun, 1)
+            raise
         seconds = round(self.clock() - begun, 1)
         self.data["steps"].append({"name": name, "seconds": seconds})
         print(f"[{self.clock() - self.started:6.0f} s] {name}: done in {seconds} s", flush=True)
@@ -94,7 +108,7 @@ class Report:
         steps = self.data["steps"][first:]
         entry["lastSuccess"] = steps[-1]["name"] if steps else None
         if entry["status"] != "PASS":
-            entry["failedStep"] = self.active
+            entry.update(failedStep=self.active, failedStepSeconds=self.failed_after)
             self.data["nextCheck"] = f"Inspect stage {name}, step: {self.active}."
         print(f"Stage {name}: {entry['status']}" + (f". {entry['firstFailure']}" if entry["firstFailure"] else ""), flush=True)
         self.save()
@@ -120,10 +134,12 @@ class Report:
         data = self.data
         known = lambda value: "unknown" if value is None else str(value)
         lines = [f"# macOS feasibility · attempt {data['run']['attempt']}", ""]
-        lines += ["| Stage | Result | First failure | Failed step | Last success |", "| --- | --- | --- | --- | --- |"]
+        lines += ["| Stage | Result | First failure | Failed step | Its seconds | Last success |",
+                  "| --- | --- | --- | --- | --- | --- |"]
         for name, entry in data["stages"].items():
             lines.append(f"| {name} | {entry['status']} | {entry['firstFailure'] or '-'} | "
-                         f"{entry['failedStep'] or '-'} | {entry['lastSuccess'] or '-'} |")
+                         f"{entry['failedStep'] or '-'} | "
+                         f"{'-' if entry['failedStepSeconds'] is None else entry['failedStepSeconds']} | {entry['lastSuccess'] or '-'} |")
         lines += ["", "| Measurement | Seconds |", "| --- | --- |"]
         lines += [f"| {name} | {known(value)} |" for name, value in data["seconds"].items()]
         lines += ["", "The estimate is repeat boot + agent start-up + first call, with Hermes already installed. "
@@ -152,15 +168,20 @@ class Lab:
         self.directory = Path(tempfile.mkdtemp(prefix="hcm-macos-", dir=os.environ.get("RUNNER_TEMP")))
         self.process = self.port = None
 
-    def run(self, command, limit, data=None, **options):
+    def allow(self, limit):
         limit = min(limit, self.report.remaining())
         if limit <= 0:
-            raise TimedOut("The experiment used up its overall time.")
+            raise TimedOut("No time was left for this step.")
+        return limit
+
+    def run(self, command, limit, data=None, **options):
+        limit = self.allow(limit)
         try:
             return subprocess.run(command, input=data or "", capture_output=True, text=True,
                                   errors="replace", timeout=limit, **options)
-        except subprocess.TimeoutExpired:
-            raise TimedOut("The step ran out of time. The cause is not established.") from None
+        except subprocess.TimeoutExpired as error:
+            raise TimedOut("The step ran out of time. The cause is not established.",
+                           (error.output or b"").decode(errors="replace")) from None  # Bytes even in text mode.
 
     def output(self, command, limit=30):
         result = self.run(command, limit)
@@ -311,7 +332,7 @@ def check_guest(report, lab, boot):
             raise Failed("cloud-init did not finish.")  # 2 means finished with recoverable warnings.
     with report.step(f"{boot}: check identity"):
         answer = lab.ssh(f"printf %s {challenge} | sha256sum | cut -d' ' -f1; uname -s; uname -m; id -u; "
-                         ". /etc/os-release; echo $ID; echo $VERSION_ID; uname -r; systemd-detect-virt", max(1, min(60, left())))
+                         ". /etc/os-release; echo $ID; echo $VERSION_ID; uname -r; systemd-detect-virt", min(60, left()))
         lines = answer.stdout.split()
         expected = [hashlib.sha256(challenge.encode()).hexdigest(), "Linux", "aarch64"]
         if lines[:3] != expected or lines[4:6] != ["ubuntu", "26.04"] or not re.fullmatch(r"[1-9]\d*", lines[3]):
@@ -359,19 +380,24 @@ def stage_a(report, lab):
 def stage_b(report, lab):
     begun = report.clock()
 
+    def left():
+        return INSTALL_LIMIT - (report.clock() - begun)
+
     def guest(command, problem, data=None):
-        answer = lab.ssh(command, max(1, INSTALL_LIMIT - (report.clock() - begun)), data)
+        answer = lab.ssh(command, left(), data)
         if answer.returncode:
             raise Failed(problem)
         return answer.stdout.strip()
 
     with report.step("provide checkout tools"):
-        guest("command -v git curl >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq git curl; } >/dev/null 2>&1",
-              "Could not provide git and curl in the guest.")
+        guest(PROVISION, "Could not provide git and curl in the guest.")
     with report.step("fetch the pinned Hermes source"):
-        guest("git init -q hermes-agent && cd hermes-agent && git fetch -q --depth 1 "
-              f"https://github.com/NousResearch/hermes-agent.git {HERMES_COMMIT} && git checkout -q FETCH_HEAD",
-              "Could not fetch the pinned Hermes source.")
+        fetched = lab.ssh("git init -q hermes-agent && cd hermes-agent && git fetch -q --depth 1 "
+                          f"https://github.com/NousResearch/hermes-agent.git {HERMES_COMMIT} && git checkout -q FETCH_HEAD", left())
+        if fetched.returncode == 128 and GIT_OUTAGE.search(fetched.stderr):
+            raise Blocked("The pinned Hermes source was unavailable.")
+        if fetched.returncode:
+            raise Failed("Could not fetch the pinned Hermes source.")
         if guest("cd hermes-agent && git rev-parse HEAD && git status --porcelain", "Could not read the checkout.") != HERMES_COMMIT:
             raise Failed("The Hermes checkout does not match its pin.")
         report.data["hermes"]["commit"] = HERMES_COMMIT
@@ -383,7 +409,7 @@ def stage_b(report, lab):
         if (len(pin) != 2 or not re.fullmatch(r"[0-9a-f]{64}", pin[1]) or
                 not re.fullmatch(r"https://github\.com/astral-sh/uv/releases/download/[\d.]+/uv-aarch64-unknown-linux-gnu\.tar\.gz", pin[0])):
             raise Failed("The pinned uv release was not recognised.")
-        fetched = lab.ssh(f"curl -fsSL -o uv.tar.gz {pin[0]}", max(1, INSTALL_LIMIT - (report.clock() - begun)))
+        fetched = lab.ssh(f"curl -fsSL -o uv.tar.gz {pin[0]}", left())
         if fetched.returncode in (6, 7, 22):
             raise Blocked(f"The pinned uv download was unavailable (curl {fetched.returncode}).")
         if fetched.returncode:
@@ -403,20 +429,25 @@ def stage_b(report, lab):
     with report.step("run six Hermes tool turns"):
         if lab.ssh("cat > probe.py", 60, Path(probe.__file__).read_text(encoding="utf-8")).returncode:
             raise Failed("Could not copy the probe.")
-        # Exit status is checked through the evidence: a missing line means the probe did not finish.
-        output = lab.ssh("hermes-agent/.venv/bin/python probe.py 2>/dev/null", 15 * 60).stdout
-        found = [line for line in output.splitlines() if line.startswith(probe.PREFIX)]
-        if len(found) != 1:
-            raise Failed("The Hermes probe did not report its evidence.")
-        evidence = json.loads(found[0][len(probe.PREFIX):])
-        problem = probe.judge(evidence)
-        if problem:
-            raise Failed(problem)
-        calls = [turn["seconds"] for turn in evidence["turns"]]
-        report.data["checks"]["toolTurns"] = f"{len(calls)}/{probe.TURNS}"
+        # The turns decide the result, not the exit status: a probe that stops early leaves turns missing.
+        timeout = None
+        try:
+            output = lab.ssh("hermes-agent/.venv/bin/python probe.py 2>/dev/null", 15 * 60).stdout
+        except TimedOut as error:
+            output, timeout = error.output, error
+        evidence = probe.read(output)
+        good, problem = probe.judge(evidence)
+        calls = [turn["seconds"] for turn in evidence["turns"][:good]]
+        times = report.data["seconds"]
+        report.data["checks"]["toolTurns"] = f"{good}/{probe.TURNS}"
+        if probe.valid_time(evidence["startup"]):
+            times["agentStartup"] = evidence["startup"]
+        if calls:
+            times.update(firstCall=calls[0], laterCalls=calls[1:] or None)
+        if timeout or problem:
+            raise timeout or Failed(problem)
         report.data["checks"]["perTurn"] = " ".join(probe.CHECKS)
-        report.data["seconds"].update(agentStartup=evidence["startup"], firstCall=calls[0], laterCalls=calls[1:],
-                                      laterCallsMedian=round(statistics.median(calls[1:]), 3), laterCallsMaximum=max(calls[1:]))
+        times.update(laterCallsMedian=round(statistics.median(calls[1:]), 3), laterCallsMaximum=max(calls[1:]))
 
 
 STAGES = {"A": stage_a, "B": stage_b}
@@ -434,6 +465,8 @@ def experiment(report, lab):
             report.data["cleanup"] = lab.close()
         except Exception as error:
             report.data["cleanup"] = {"guest": f"cleanup raised {type(error).__name__}", "complete": False}
+        if not report.data["cleanup"]["complete"] and not report.data["nextCheck"]:
+            report.data["nextCheck"] = "Inspect cleanup. The guest or its files may have been left behind."
         report.publish()
     return 0 if report.green() else 1
 
