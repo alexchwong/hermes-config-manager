@@ -1,4 +1,4 @@
-"""Boot a disposable ARM64 Linux guest under QEMU TCG on a hosted Mac and report bounded evidence.
+"""Boot a disposable ARM64 Linux guest under QEMU TCG on a hosted Mac, run Hermes in it and report bounded evidence.
 
 Hosted use only: the workflow "macOS feasibility · Re-run all jobs" runs it. See tests/README.md.
 """
@@ -13,18 +13,23 @@ import secrets
 import shutil
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
 
+import macos_feasibility_probe as probe
+
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_NAME = "ubuntu-26.04-server-cloudimg-arm64.img"
 IMAGE_BASE = "https://cloud-images.ubuntu.com/releases/resolute/release-20261212/"
 IMAGE_SHA256 = "7fd0f52ad740e2ab1b174b3019eded655ed9334a5815098eb0e8c0056b9ee950"
+HERMES_COMMIT = "bfc3c81caa2837c53baa6930c3c9a458b1c0acc0"
 BUDGET = 54 * 60  # The job stops at 60 minutes. Leave time for cleanup and publication.
 BOOT_LIMIT = 10 * 60
 SHUTDOWN_LIMIT = 3 * 60
+INSTALL_LIMIT = 30 * 60
 MARKER = "/home/ubuntu/feasibility-marker"
 SERIAL_MILESTONES = {"kernel": b"Linux version", "systemd": b"systemd[1]", "cloudInit": b"cloud-init", "login": b"login:"}
 
@@ -44,17 +49,18 @@ class TimedOut(Failed):
 class Report:
     """One result object for both the Actions summary and the JSON artifact."""
 
-    def __init__(self, stages, clock=time.monotonic):
-        self.clock, self.started, self.stages = clock, clock(), stages
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.started = clock, clock()
         self.active = None
         self.data = {
-            "scope": "+".join(stages),
             "run": {name: os.environ.get(variable, "local") for name, variable in
                     (("sha", "GITHUB_SHA"), ("id", "GITHUB_RUN_ID"), ("attempt", "GITHUB_RUN_ATTEMPT"))},
             "stages": {name: {"status": "NOT RUN", "firstFailure": None, "failedStep": None, "lastSuccess": None}
                        for name in ("A", "B")},
-            "seconds": {name: None for name in ("firstBoot", "repeatBoot")},
-            "steps": [], "host": {}, "guest": {}, "checks": {}, "cleanup": None, "nextCheck": None,
+            "seconds": {name: None for name in
+                        ("firstBoot", "repeatBoot", "hermesInstall", "agentStartup", "firstCall", "laterCallsMedian",
+                         "laterCallsMaximum", "laterCalls", "estimatedFirstAnswerAfterRestart")},
+            "steps": [], "host": {}, "guest": {}, "hermes": {}, "checks": {}, "cleanup": None, "nextCheck": None,
         }
 
     def remaining(self):
@@ -63,8 +69,11 @@ class Report:
     @contextmanager
     def step(self, name):
         self.active, begun = name, self.clock()
+        print(f"[{begun - self.started:6.0f} s] {name} ...", flush=True)
         yield
-        self.data["steps"].append({"name": name, "seconds": round(self.clock() - begun, 1)})
+        seconds = round(self.clock() - begun, 1)
+        self.data["steps"].append({"name": name, "seconds": seconds})
+        print(f"[{self.clock() - self.started:6.0f} s] {name}: done in {seconds} s", flush=True)
         self.active = None
 
     @contextmanager
@@ -87,17 +96,21 @@ class Report:
         if entry["status"] != "PASS":
             entry["failedStep"] = self.active
             self.data["nextCheck"] = f"Inspect stage {name}, step: {self.active}."
+        print(f"Stage {name}: {entry['status']}" + (f". {entry['firstFailure']}" if entry["firstFailure"] else ""), flush=True)
         self.save()
 
     def passed(self, name):
         return self.data["stages"][name]["status"] == "PASS"
 
     def green(self):
-        """Every stage built at this commit passed and nothing was left behind."""
+        """Both stages passed and nothing was left behind."""
         cleanup = self.data["cleanup"]
-        return all(self.passed(name) for name in self.stages) and bool(cleanup and cleanup["complete"])
+        return all(self.passed(name) for name in ("A", "B")) and bool(cleanup and cleanup["complete"])
 
     def save(self):
+        times = self.data["seconds"]
+        terms = [times[name] for name in ("repeatBoot", "agentStartup", "firstCall")]
+        times["estimatedFirstAnswerAfterRestart"] = None if None in terms else round(sum(terms), 1)
         target = ROOT / "report/macos-feasibility/result.json"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(self.data, indent=2) + "\n", encoding="utf-8")
@@ -107,15 +120,15 @@ class Report:
         data = self.data
         known = lambda value: "unknown" if value is None else str(value)
         lines = [f"# macOS feasibility · attempt {data['run']['attempt']}", ""]
-        if "B" not in self.stages:
-            lines += ["**Stage A only. Not acceptance evidence.**", ""]
         lines += ["| Stage | Result | First failure | Failed step | Last success |", "| --- | --- | --- | --- | --- |"]
         for name, entry in data["stages"].items():
             lines.append(f"| {name} | {entry['status']} | {entry['firstFailure'] or '-'} | "
                          f"{entry['failedStep'] or '-'} | {entry['lastSuccess'] or '-'} |")
         lines += ["", "| Measurement | Seconds |", "| --- | --- |"]
         lines += [f"| {name} | {known(value)} |" for name, value in data["seconds"].items()]
-        for title in ("host", "guest", "checks", "cleanup"):
+        lines += ["", "The estimate is repeat boot + agent start-up + first call, with Hermes already installed. "
+                  "It excludes installation, other setup between the steps and real model generation."]
+        for title in ("host", "guest", "hermes", "checks", "cleanup"):
             lines += ["", f"**{title}** · " + (", ".join(f"{k}: {v}" for k, v in (data[title] or {}).items()) or "none")]
         lines += ["", "| Step | Seconds |", "| --- | --- |"]
         lines += [f"| {step['name']} | {step['seconds']} |" for step in data["steps"]]
@@ -128,8 +141,7 @@ class Report:
         if target:
             with open(target, "a", encoding="utf-8") as output:
                 output.write(self.summary())
-        else:
-            print(self.summary())
+        print(self.summary(), flush=True)
 
 
 class Lab:
@@ -140,12 +152,12 @@ class Lab:
         self.directory = Path(tempfile.mkdtemp(prefix="hcm-macos-", dir=os.environ.get("RUNNER_TEMP")))
         self.process = self.port = None
 
-    def run(self, command, limit, **options):
+    def run(self, command, limit, data=None, **options):
         limit = min(limit, self.report.remaining())
         if limit <= 0:
             raise TimedOut("The experiment used up its overall time.")
         try:
-            return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            return subprocess.run(command, input=data or "", capture_output=True, text=True,
                                   errors="replace", timeout=limit, **options)
         except subprocess.TimeoutExpired:
             raise TimedOut("The step ran out of time. The cause is not established.") from None
@@ -240,11 +252,11 @@ class Lab:
     def alive(self):
         return self.process is not None and self.process.poll() is None
 
-    def ssh(self, command, limit):
+    def ssh(self, command, limit, data=None):
         return self.run(["ssh", "-F", "/dev/null", "-i", str(self.directory / "key"), "-p", str(self.port),
                          "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=20",
                          "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={self.directory / 'known'}",
-                         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "ubuntu@127.0.0.1", command], limit)
+                         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "ubuntu@127.0.0.1", command], limit, data)
 
     def wait_exit(self, limit):
         try:
@@ -344,12 +356,75 @@ def stage_a(report, lab):
         report.data["guest"]["serialMilestones"] = lab.milestones()
 
 
-STAGES = {"A": stage_a}
+def stage_b(report, lab):
+    begun = report.clock()
+
+    def guest(command, problem, data=None):
+        answer = lab.ssh(command, max(1, INSTALL_LIMIT - (report.clock() - begun)), data)
+        if answer.returncode:
+            raise Failed(problem)
+        return answer.stdout.strip()
+
+    with report.step("provide checkout tools"):
+        guest("command -v git curl >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq git curl; } >/dev/null 2>&1",
+              "Could not provide git and curl in the guest.")
+    with report.step("fetch the pinned Hermes source"):
+        guest("git init -q hermes-agent && cd hermes-agent && git fetch -q --depth 1 "
+              f"https://github.com/NousResearch/hermes-agent.git {HERMES_COMMIT} && git checkout -q FETCH_HEAD",
+              "Could not fetch the pinned Hermes source.")
+        if guest("cd hermes-agent && git rev-parse HEAD && git status --porcelain", "Could not read the checkout.") != HERMES_COMMIT:
+            raise Failed("The Hermes checkout does not match its pin.")
+        report.data["hermes"]["commit"] = HERMES_COMMIT
+    with report.step("fetch and verify uv"):
+        pin = guest("python3 -", "Could not read the pinned uv release.", data=(
+            "import json\n"
+            "item = json.load(open('hermes-agent/pm/lock.json'))['packages']['uv']['artifacts']['linux-arm64']\n"
+            "print(item['url'], item['sha256'])\n")).split()
+        if (len(pin) != 2 or not re.fullmatch(r"[0-9a-f]{64}", pin[1]) or
+                not re.fullmatch(r"https://github\.com/astral-sh/uv/releases/download/[\d.]+/uv-aarch64-unknown-linux-gnu\.tar\.gz", pin[0])):
+            raise Failed("The pinned uv release was not recognised.")
+        fetched = lab.ssh(f"curl -fsSL -o uv.tar.gz {pin[0]}", max(1, INSTALL_LIMIT - (report.clock() - begun)))
+        if fetched.returncode in (6, 7, 22):
+            raise Blocked(f"The pinned uv download was unavailable (curl {fetched.returncode}).")
+        if fetched.returncode:
+            raise Failed(f"The uv download broke (curl {fetched.returncode}).")
+        if guest("sha256sum uv.tar.gz | cut -d' ' -f1", "Could not check uv.") != pin[1]:
+            raise Failed("The uv archive does not match its pinned digest.")
+        guest("mkdir -p uv && tar -xzf uv.tar.gz -C uv --strip-components=1", "Could not unpack uv.")
+    with report.step("install Hermes"):
+        guest("cd hermes-agent && ../uv/uv sync --frozen --python 3.14 >/dev/null 2>&1", "The Hermes installation failed.")
+        facts = guest("cd hermes-agent && sha256sum uv.lock | cut -d' ' -f1 && .venv/bin/python -c 'import platform, sys; "
+                      "from importlib.metadata import version; print(platform.python_version(), sys.executable, version(\"hermes-agent\"))'",
+                      "The installed Hermes could not be identified.").split()
+        if len(facts) != 4 or not facts[1].startswith("3.14.") or not all(re.fullmatch(r"[\w./+-]{1,120}", fact) for fact in facts):
+            raise Failed("The installed Hermes was not recognised.")
+        report.data["hermes"].update(zip(("lockSha256", "python", "executable", "declaredVersion"), facts))
+        report.data["seconds"]["hermesInstall"] = round(report.clock() - begun, 1)
+    with report.step("run six Hermes tool turns"):
+        if lab.ssh("cat > probe.py", 60, Path(probe.__file__).read_text(encoding="utf-8")).returncode:
+            raise Failed("Could not copy the probe.")
+        # Exit status is checked through the evidence: a missing line means the probe did not finish.
+        output = lab.ssh("hermes-agent/.venv/bin/python probe.py 2>/dev/null", 15 * 60).stdout
+        found = [line for line in output.splitlines() if line.startswith(probe.PREFIX)]
+        if len(found) != 1:
+            raise Failed("The Hermes probe did not report its evidence.")
+        evidence = json.loads(found[0][len(probe.PREFIX):])
+        problem = probe.judge(evidence)
+        if problem:
+            raise Failed(problem)
+        calls = [turn["seconds"] for turn in evidence["turns"]]
+        report.data["checks"]["toolTurns"] = f"{len(calls)}/{probe.TURNS}"
+        report.data["checks"]["perTurn"] = " ".join(probe.CHECKS)
+        report.data["seconds"].update(agentStartup=evidence["startup"], firstCall=calls[0], laterCalls=calls[1:],
+                                      laterCallsMedian=round(statistics.median(calls[1:]), 3), laterCallsMaximum=max(calls[1:]))
 
 
-def experiment(report, lab, stages=None):
+STAGES = {"A": stage_a, "B": stage_b}
+
+
+def experiment(report, lab):
     try:
-        for name, run in (stages or STAGES).items():
+        for name, run in STAGES.items():
             with report.stage(name):
                 run(report, lab)
             if not report.passed(name):
@@ -372,5 +447,5 @@ def interrupted(*_):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
-    evidence = Report(tuple(STAGES))
+    evidence = Report()
     sys.exit(experiment(evidence, Lab(evidence)))

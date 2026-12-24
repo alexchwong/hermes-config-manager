@@ -93,12 +93,12 @@ An experiment to decide whether software emulation is a usable route to macOS su
 
 | Job | Length | Coverage and command | Host |
 | --- | --- | --- | --- |
-| `short` | Short, every push | `python3 tests/macos_feasibility_checks.py` — outcome rules, unknown times, cleanup and evidence filtering with a simulated guest | Ubuntu |
-| `experiment` | Long, manual, up to 60 minutes | `python3 tests/macos_feasibility.py` — stage A boots a pinned Ubuntu guest twice under QEMU TCG | Hosted ARM64 Mac |
+| `short` | Short, every push | `python3 tests/macos_feasibility_checks.py` — outcome rules, unknown times, cleanup and evidence filtering with a simulated guest, and the turn checks with a scripted agent | Ubuntu |
+| `experiment` | Long, manual, up to 60 minutes | `python3 tests/macos_feasibility.py` — stage A boots a pinned Ubuntu guest twice under QEMU TCG. Stage B installs the Hermes source revision HCM pins and times six real file reads through `tests/macos_feasibility_probe.py` and a scripted model | Hosted ARM64 Mac |
 
 To start the experiment, open Actions → **macOS feasibility · Re-run all jobs** → the run for the exact commit → **Re-run all jobs**. Any re-run of that workflow starts it, so never automate its retries. To repeat it, re-run the same run again for a fresh Mac. A newer push cancels it: discard that attempt, wait for the newer short job, then re-run the original commit.
 
-Read the run summary, or `result.json` in the `macos-feasibility-<attempt>` artifact. Boot times run from starting QEMU to a verified ordinary session, including cloud-init. A time that was not measured is `unknown`.
+Read the run summary, or `result.json` in the `macos-feasibility-<attempt>` artifact. Boot times run from starting QEMU to a verified ordinary session, including cloud-init. Installation time includes downloads. Agent start-up is the time to import and construct the agent, separate from the first call. The estimated first answer after a restart adds repeat boot, agent start-up and first call. It leaves out installation, other setup and real model generation. A time that was not measured is `unknown`. The job log shows each step as it runs, then the same report.
 
 | Result | Meaning |
 | --- | --- |
@@ -107,7 +107,7 @@ Read the run summary, or `result.json` in the `macos-feasibility-<attempt>` arti
 | `BLOCKED` | Separate evidence shows that a host, tool or download was unavailable |
 | `NOT RUN` | The stage never started |
 
-The job is green only when every stage passes and cleanup is complete.
+The job is green only when both stages pass and cleanup is complete.
 
 ## Cloud network trial
 
