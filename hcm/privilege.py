@@ -421,7 +421,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "nonce": nonce, "target": "Portable backup", "settings": [IMAGE],
                 "warnings": ["Unencrypted ZIP. Files and chats may contain secrets. Review privately before continuing."]}
 
-    if mode is not None or choice is not None or operation in {"inspect-storage", "inspect-recovery", "recover-update", "uninstall-update"}:
+    if mode is not None or choice is not None or operation in {"inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update"}:
         return lifecycle_plan(state, nonce, operation, reference, mode, choice)
     if operation in {"remove-managed", "resume-removal", "reinstall", "recover-transaction"}:
         from hcm.desktop_client import desktop_removal_target
@@ -720,15 +720,20 @@ def lifecycle_plan(state, nonce, operation, reference, mode, choice):
     from hcm.managed_service import CODE
 
     package = Path(__file__).resolve().with_name("managed_service.py")
-    if operation not in {"inspect-storage", "inspect-recovery"} and (not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference)):
+    if operation not in {"inspect-cloud", "inspect-storage", "inspect-recovery"} and (not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference)):
         raise ValueError("Rescan or check the recovery records before reviewing this change.")
     deleting = operation in UNINSTALL_OPERATIONS
-    if (operation not in UNINSTALL_OPERATIONS | {"inspect-storage", "inspect-recovery", "recover-update", "reinstall"}
+    if (operation not in UNINSTALL_OPERATIONS | {"inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "reinstall"}
             or deleting and mode not in ({"delete"} if operation == "uninstall-update" else {"backup", "delete", "keep"})
             or not deleting and mode is not None or (choice is not None) != (operation == "reinstall")):
         raise ValueError("Review the current installation and choose the change again.")
     settings, warnings, target = [], [], None
-    if operation == "inspect-storage":
+    if operation == "inspect-cloud":
+        if reference is not None:
+            raise ValueError("Inspect Cloud without a change reference.")
+        arguments = [str(package), operation]
+        effect = "Read selected Cloud providers and local sign-in evidence. No network or changes."
+    elif operation == "inspect-storage":
         if reference is not None:
             raise ValueError("Inspect storage without a change reference.")
         arguments = [str(package), operation]
@@ -1316,6 +1321,9 @@ def run(state, code):
             if operation in {"portable-create", "portable-export"}:
                 message = ("Portable ZIP verified. Inspect storage to review it." if operation == "portable-create"
                            else "The private ZIP copy was verified. The managed original remains available.")
+            if operation == "inspect-cloud":
+                result["providers"] = json.loads(process.stdout)
+                message = "Local Cloud settings only. Saved credentials do not prove live acceptance."
             if operation == "inspect-storage":
                 storage = json.loads(process.stdout)
                 if not isinstance(storage, dict) or type(storage.get("logicalBytes")) is not int:

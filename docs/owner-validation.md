@@ -8,6 +8,10 @@ Use one candidate ZIP after the implementation audit. Record its SHA-256, commit
 4. At 1,340 and 420 px check the six workflow groups, keyboard focus, touch and failure recovery. Upload only to a selected root, review replacements, queue imports, same-store moves and single downloads from one tab, try a second tab, and compare bytes. Check Stop, lost responses, replacement review and publication separately. Select 205 eligible files once and verify all bytes and modes with no writer pause over ten seconds. Interrupt publication and verify the previous generation stays readable.
 5. Exercise mixed UI and service versions, service rollback, equivalent image migration, corrupt backup refusal, interrupted restore and retained-data reinstall. Verify independent files, credentials and old and current data generations. Record gaps before one owner decision for the exact package.
 
+## Phase 1 private inspection
+
+Use the extracted launcher and the test-only `WorkflowClient` from the source tree on a disposable host. Supply its loopback launch URL through a private prompt. Review `client.managed("inspect-cloud", approve)` with the existing privilege terminal. Read the returned `providers` list for the raw and effective provider labels on each profile. A saved credential only describes local evidence. Never put credentials or a session URL in the log. After a portable restore, check that opening Cloud refuses before any Local interruption. Only an authorised fresh sign-in outside CI can qualify live acceptance.
+
 ## Operations and recovery
 
 - Hold a large download open. Attempt a gateway switch and maintenance through separate clients.

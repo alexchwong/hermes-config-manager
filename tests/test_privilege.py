@@ -233,6 +233,12 @@ class LifecyclePlanTest(unittest.TestCase):
         self.assertEqual(plan, current_plan(self.state, plan))
         return plan
 
+    def test_inspect_cloud_is_read_only(self):
+        plan = self.plan("inspect-cloud", reference=None)
+        self.assertEqual(plan["actions"][0][-1], "inspect-cloud")
+        with self.assertRaises(ValueError):
+            self.plan("inspect-cloud")
+
     def test_portable_operations_never_pass_owner_path_to_the_privileged_entry(self):
         import sys
         from hcm.privilege import export_portable

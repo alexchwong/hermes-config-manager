@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,119 @@ else:
         interrupt(managed_service, name)
 managed_service.maintain(sys.argv[3], update=sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] not in {"backup", "delete"} \\
     else managed_service.uninstall(sys.argv[3], sys.argv[4])
+"""
+CUT_PREPARATION = """
+import os, runpy, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent.parent))
+from hcm import managed_runtime
+prepare = managed_runtime.ManagedDocker.prepare
+def cut(*args, **kwargs):
+    prepare(*args, **kwargs)
+    os._exit(73)
+managed_runtime.ManagedDocker.prepare = cut
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+RESTORE_FOLDER = """
+import io, json, secrets, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from hcm.managed_files import FileClient
+client = FileClient(Path(sys.argv[2]))
+session = secrets.token_urlsafe(32)
+request = {"action": "restore", "target": sys.argv[4]}
+for step in range(2):
+    body = json.dumps(request).encode()
+    with client.request("POST", "/folder?store=" + sys.argv[3] + "&path=retired", session,
+                        body=io.BytesIO(body), length=len(body)) as response:
+        assert response.status == 200, (step, response.status)
+        result = json.load(response)
+    if step == 0:
+        request["approval"] = result["approval"]
+    else:
+        assert result["completed"]
+"""
+
+
+def independent_source(parent, archive):
+    """Produce only a portable ZIP, with neither Docker volumes nor installed owner metadata."""
+    from contextlib import ExitStack
+    from hcm import managed_backup, managed_folders, managed_guard, managed_runtime, store_files
+
+    def reference(*parts):
+        return managed_guard.reference(parts)
+
+    stores, profiles, assignments = {}, {}, {}
+    roots = {source: parent / source for source in managed_backup.PORTABLE_SOURCES}
+    for path in roots.values():
+        path.mkdir(mode=0o700)
+    with ExitStack() as stack:
+        for store, role in managed_folders.ROLES.items():
+            home, folder = roots[role + "-home"], roots[store]
+            (home / "clean-marker").write_text(role)
+            (home / "auth.json").write_text("synthetic-secret")
+            (folder / "default").mkdir(mode=0o700)
+            (folder / "default/clean-marker").write_text(store)
+            (folder / "retired").mkdir(mode=0o700)
+            (folder / "retired/only-copy").write_text(store)
+            for tree in (home, folder):
+                for child in [tree, *tree.rglob("*")]:
+                    os.chown(child, *managed_runtime.AGENT)
+            private = parent / (store + "-private")
+            private.mkdir(mode=0o700)
+            files, stage = [stack.enter_context(managed_runtime.descriptor(path, managed_runtime.DIRECTORY))
+                            for path in (folder, private)]
+            stores[store] = store_files.StoreFiles(files, stage)
+            path = folder / "retired"
+            item = {"path": "retired", "sourceRef": reference("source", "retired", store_files.signature(path.stat()))}
+            managed_folders.save_zip(stores[store], item, reference)
+            shutil.rmtree(path)
+            profiles[role] = {"default": managed_backup.identity(home)}
+            assignments[role + "/default"] = {"profile": profiles[role]["default"],
+                                               "folder": managed_backup.identity(folder / "default")}
+        with archive.open("xb") as output:
+            managed_backup.portable_zip(output, roots, profiles, stores, assignments, parent)
+
+
+# Interrupt the child after the third actual rename, before checkpointing it.
+# Only the disposable harness injects this. No production fault switch or modified installed files.
+CUT_SWITCH = """
+import os, runpy, subprocess, sys
+child = """
+CUT_SWITCH += repr("""
+import os, runpy, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent.parent))
+from hcm import managed_backup
+exchange = managed_backup.exchange_generation
+count = 0
+def stop(*args, **kwargs):
+    global count
+    exchange(*args, **kwargs)
+    count += 1
+    if count == 3:
+        os._exit(73)
+managed_backup.exchange_generation = stop
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+""")
+CUT_SWITCH += """
+run = subprocess.run
+def handoff(args, *rest, **kwargs):
+    if isinstance(args, list) and args[3:4] == ["portable-handoff"]:
+        try:
+            run([*args[:2], "-c", child, *args[2:]], *rest, **kwargs)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 73:
+                os._exit(73)
+            raise
+        raise AssertionError("Did not interrupt a real exchange")
+    return run(args, *rest, **kwargs)
+subprocess.run = handoff
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
 """
 # Replace one protected step with a failure, then run the reviewed operation.
 FAIL = """
@@ -560,7 +674,7 @@ class Lifecycle:
         target = self.backup.reserve_archive(PROTECTED, "uninstall")
         return self.backup.create_archive(PROTECTED, target, roots, {**binding, **changes})
 
-    def approve_private(self, args, answers, source=None):
+    def approve_private(self, args, answers, source=None, *, cut=False):
         """Drive only a disposable synthetic operation. Keep the private disclosure out of logs."""
         import errno
         import pty
@@ -570,7 +684,8 @@ class Lifecycle:
         if not pid:
             if source:
                 os.dup2(os.open(source, os.O_RDONLY), 0)
-            os.execve(PYTHON, [PYTHON, "-I", str(self.package / "hcm/managed_service.py"), *map(str, args)], self.env)
+            prefix = ["-c", CUT_PREPARATION if cut == "prepare" else CUT_SWITCH] if cut else []
+            os.execve(PYTHON, [PYTHON, "-I", *prefix, str(self.package / "hcm/managed_service.py"), *map(str, args)], self.env)
         buffer = b""
         deadline = time.monotonic() + 1200
         try:
@@ -596,12 +711,51 @@ class Lifecycle:
                 raise TimeoutError("Private terminal did not finish " + args[0])
             _, code = os.waitpid(pid, 0)
             pid = None
-            assert code == 0 and not answers, (args[0], code, len(answers))
+            # Emit only the public failure code, never the terminal or private review.
+            result = os.waitstatus_to_exitcode(code)
+            if result != (73 if cut else 0) or answers:
+                failures = re.findall(rb"(?m)^HCM-FAILURE:([a-z-]{1,48})\r?$", buffer)
+                journal = PROTECTED / self.service.DATA_JOURNAL
+                phase = self.guard.private_record(journal).get("phase") if journal.exists() else None
+                raise AssertionError((args[0], result, len(answers), failures, phase))
         finally:
             os.close(fd)
             if pid and not os.waitpid(pid, os.WNOHANG)[0]:
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
+
+    def clean_restore(self):
+        import tempfile
+        assert not PROTECTED.exists() and not CODE.exists()
+        from image_storage import preflight
+        preflight()
+        self.docker("image", "pull", self.runtime.IMAGE)
+        with tempfile.TemporaryDirectory() as destination:
+            archive = Path(destination) / "transfer.zip"
+            with tempfile.TemporaryDirectory() as source:
+                independent_source(Path(source), archive)
+            assert not Path(source).exists()
+            with archive.open("rb") as data:
+                digest = self.backup.file_digest(data.fileno())
+            operation = ["portable-restore", self.state]
+            self.approve_private(operation, ["TRUST", "RESTORE"], archive, cut="prepare")
+            assert not self.active() and self.records()["phase"] == "preparing"
+            self.call("install", self.state, failure="setup-maintenance")
+            self.approve_private(operation, ["TRUST", "RESTORE"], archive)
+            status = self.status()
+            assert not any(item["running"] for item in status["environments"])
+            for store, role in self.service.managed_folders.ROLES.items():
+                home = self.home(role)
+                assert (home / "clean-marker").read_text() == role and not (home / "auth.json").exists()
+                root = self.volumes / self.runtime.VOLUMES[store] / "_data"
+                assert (root / "files/default/clean-marker").read_text() == store
+                item, = (root / ".staging").glob("folder-retired-*.zip")
+                subprocess.run(["runuser", "-u", self.owner.pw_name, "--", PYTHON, "-I", "-c", RESTORE_FOLDER,
+                                self.package, self.state, store, item.name], check=True, timeout=60)
+                assert (root / "files/retired/only-copy").read_text() == store
+            with archive.open("rb") as data:
+                assert self.backup.file_digest(data.fileno()) == digest
+            assert self.records()["state"] == "installed" and not self.backups()
 
     def retained_round_trip(self, *, portable=False):
         status = self.status()
@@ -631,12 +785,35 @@ class Lifecycle:
         if portable:
             for role in ("cloud", "local"):
                 (self.home(role) / "transfer-marker").write_text("newer")
+            prior = self.policies()
+            self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE"], archive, cut=True)
+            journal = self.guard.private_record(PROTECTED / self.service.DATA_JOURNAL)
+            assert journal["phase"] == "switching" and len(journal["exchanged"]) == 2
+            assert sum(self.backup.identity(path) != old for path, old in zip(roots, identities, strict=True)) == 3
+            assert self.records()["resume"] == "portable-recover" and not self.active()
+            assert subprocess.run(["systemctl", "start", SERVICE], timeout=190).returncode != 0
+            assert not self.active()
+            self.approve_private(["portable-recover", self.state], ["RECOVER"])
+            assert [self.backup.identity(path) for path in roots] == identities and self.policies() == prior
+            assert all((self.home(role) / "transfer-marker").read_text() == "newer" for role in ("cloud", "local"))
+            assert all(not item["running"] for item in self.status()["environments"])
+            # A second recovery request must not repeat the switch or stop the healthy service.
+            replay = subprocess.run([PYTHON, "-I", str(self.package / "hcm/managed_service.py"),
+                                     "portable-recover", str(self.state)], env=self.env,
+                                    capture_output=True, timeout=30)
+            assert replay.returncode != 0 and self.active() and self.records()["state"] == "installed"
+            assert not any(list(path.parent.glob(".hcm-*")) for path in roots)
             self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE"], archive)
             assert not (PROTECTED / self.service.DATA_JOURNAL).exists()
             assert all(self.backup.identity(path) != old for path, old in zip(roots, identities, strict=True))
             current = self.status()
             assert all(not item["running"] for item in current["environments"])
             assert not next(item for item in current["environments"] if item["environment"] == "cloud")["actionReference"]
+            inspected = json.loads(self.call("inspect-cloud"))
+            assert {entry["profile"] for entry in inspected} == set(
+                next(row for row in current["environments"] if row["environment"] == "cloud")["profiles"])
+            assert all(set(entry) == {"profile", "raw", "selected", "state"}
+                       and entry["state"] not in {"saved", "invalid"} for entry in inspected)
             for role in ("cloud", "local"):
                 marker = self.home(role) / "transfer-marker"
                 assert marker.read_text() == role
@@ -671,6 +848,63 @@ class Lifecycle:
             marker.unlink()
         self.approve_private(["delete-backup", "--backup", identifier], ["DELETE"])
         assert self.backups() == before
+
+    def purge_survivors(self):
+        """Start and end with empty permanent inventory on this isolated fixture."""
+        import tempfile
+        assert not self.backups()
+        paths = [self.volumes / volume / "_data" for volume in self.runtime.VOLUMES.values()]
+        markers = [self.volumes / self.runtime.VOLUMES[key] / "_data/files/default/survivor"
+                   for key in ("library", "safe")]
+
+        def expect_markers():
+            assert [path.read_text() for path in markers] == ["0", "1"]
+            assert not any(row["running"] for row in self.status()["environments"])
+
+        def purge(scope, phrase):
+            self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", "keep", package=CODE)
+            self.approve_private([scope], [phrase])
+            assert all(not path.exists() for path in paths)
+            assert self.records()["detailState"] == "backups-only"
+
+        for index, path in enumerate(markers):
+            path.write_text(str(index))
+            os.chown(path, *self.runtime.AGENT)
+        self.call("backup", self.status()["reference"], package=CODE)
+        snapshot, = self.backups()
+        self.approve_private(["portable-create"], ["STOP", "CREATE"])
+        item, = self.records()["portable"]
+        archive, receipt = self.backup.portable_record(PROTECTED, item["id"])
+        with tempfile.TemporaryDirectory() as directory:
+            external = Path(directory) / "external.zip"
+            shutil.copyfile(archive, external)
+            saved = self.backups()
+            purge("delete-retained", "DELETE RETAINED DATA")
+            assert self.backups() == saved
+            self.approve_private(["reinstall", self.state, "--choice", "fresh", "--reference",
+                                  self.records()["reference"]], ["SETUP"])
+            assert self.backups() == saved and not any(path.exists() for path in markers)
+            boundary = self.guard.private_record(PROTECTED / "boundary.json")
+            record = self.backup.backup_record(PROTECTED, snapshot)
+            review = self.service.restore_review(boundary, snapshot, record)
+            self.call("restore", review, "--backup", snapshot, package=CODE)
+            expect_markers()
+            purge("delete-retained", "DELETE RETAINED DATA")
+            self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE", "SETUP"], external)
+            expect_markers()
+            self.archive()
+            self.approve_private(["delete-backups"], ["DELETE BACKUPS"])
+            assert not self.backups()
+            expect_markers()
+            self.archive()
+            purge("delete-all", "DELETE ALL MY DATA")
+            assert not self.backups()
+            with external.open("rb") as source:
+                assert self.backup.file_digest(source.fileno()) == receipt["digest"]
+            self.approve_private(["reinstall", self.state, "--choice", "fresh", "--reference",
+                                  self.records()["reference"]], ["SETUP"])
+            assert not any(path.exists() for path in markers)
+            self.status()
 
     def prepare_recovery(self):
         # Recovery no longer inherits documents and backups from profiles().
@@ -886,10 +1120,13 @@ if __name__ == "__main__":
     mode.add_argument("--baseline", type=Path)
     mode.add_argument("--upgrade-maintenance", action="store_true")
     mode.add_argument("--failure-recovery", action="store_true")
+    mode.add_argument("--clean", action="store_true")
     mode.add_argument("--keep", action="store_true")
     arguments = parser.parse_args()
     lifecycle = Lifecycle(arguments.owner, arguments.package.resolve(strict=True))
-    if arguments.keep:
+    if arguments.clean:
+        timed("Resume a clean restore from an independent source", lifecycle.clean_restore)
+    elif arguments.keep:
         timed("Keep and reattach the same five volumes", lifecycle.retained_round_trip)
     elif arguments.baseline:
         timed("Interrupt, roll back and complete upgrade", lifecycle.mixed_version_update,
@@ -901,6 +1138,7 @@ if __name__ == "__main__":
     else:
         timed("Keep, restore portable data and delete the reviewed ZIP", lambda: lifecycle.retained_round_trip(portable=True))
         timed("Recover both legacy homes after retained store deletion", lifecycle.backups_only_setup)
+        timed("Recover full and portable backups and verify both bulk deletions", lifecycle.purge_survivors)
         preserved = timed("Seed profiles, both stores and a prior backup", lifecycle.prepare_recovery)
         for label, check in (("Verify incomplete removal", lifecycle.incomplete_removal),
                              ("Verify failed backup", lifecycle.failed_backup),

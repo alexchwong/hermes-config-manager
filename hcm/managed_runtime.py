@@ -1006,7 +1006,9 @@ with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib
                                       for k in ("api_key", "key_env", "api_key_env", "api_base"))
                           for row in custom)
         provider = model.get("provider")
-        known = provider if provider in ("openrouter", "ollama", "custom") else "unknown"
+        known = provider if provider in ("openrouter", "ollama", "custom", "openai-codex") else "unknown"
+        if not model:
+            known = "absent"
         choices.append(dict(provider=known, model=fingerprint(model), routes=fingerprint(others),
                        registered=represented, automatic=any(others.get(k) for k in
                        ("fallback_model", "fallback_providers", "named_models", "model_profiles", "auxiliary")),

@@ -53,7 +53,12 @@ def run(source, expected):
     home = Path.home()
     app = home / ".local/share/hermes-config-manager"
     assert not app.exists() and os.getuid() != 0
+    # Ubuntu can create ~/.local group-writable when the runner provisions the state tree.
+    # Only the disposable test owner may prepare this private installation.
     app.mkdir(mode=0o700, parents=True)
+    for directory in (app.parent.parent, app.parent):
+        assert directory.resolve(strict=True) == directory and directory.stat().st_uid == os.getuid()
+        directory.chmod(0o700)
     with tempfile.TemporaryDirectory() as directory, zipfile.ZipFile(source) as package:
         transport = Path(directory)
         (transport / "sitecustomize.py").write_text(TRANSPORT)

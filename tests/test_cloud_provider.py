@@ -190,6 +190,24 @@ class StagedProviderTest(unittest.TestCase):
         (source / "auth.json").write_text('{"new":"private-value"}')
         return CompletedProcess(args, 0)
 
+    def test_inspection_returns_only_labels_and_never_infers_live_acceptance(self):
+        self.choice["choices"][1]["model"] = "private-model"
+        contents = {"auth.json": b'{"token":"secret-marker"}'}
+        result = service.cloud_choice_status("default", self.choice, contents, None, "configured", None)
+        self.assertEqual(result, {"profile": "default", "raw": "openrouter", "selected": "openrouter",
+                                  "state": "configured"})
+        policy = {"generation": "a"*32, "verified": {}}
+        inspect = lambda: service.cloud_choice_status("research", self.choice, contents, policy, "configured", None)
+        self.assertEqual(inspect()["state"], "sign-in-required")
+        policy["verified"]["research"] = service.cloud_proof(policy, "research", self.choice, contents)
+        self.assertEqual(inspect()["state"], "saved")
+        contents["auth.json"] = b"changed"
+        self.assertEqual(inspect()["state"], "sign-in-required")
+        self.choice["choices"][1]["provider"] = "secret-marker"
+        self.assertEqual(inspect()["selected"], "unknown")
+        self.assertNotIn("secret-marker", str(inspect()))
+        self.assertNotIn("private-model", str(inspect()))
+
     def test_fresh_proof_is_required_and_bound_to_profile_settings_and_generation(self):
         with self.assertRaises(PermissionError):
             service.check_restored_cloud(self.agent)

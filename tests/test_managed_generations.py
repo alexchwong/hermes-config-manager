@@ -1012,6 +1012,58 @@ class PortableSwitchTest(unittest.TestCase):
             with managed_service.state_lock(shared=True) as shared, self.assertRaises(PermissionError):
                 managed_service.verify_portable_lock(shared, record)
 
+    def test_clean_preparation_visible_even_before_owner_file_is_published(self):
+        record = {"operation": "portable-restore", "phase": "preparing", "origin": "clean", "owner": 1001}
+        managed_guard.durable_record(self.state / managed_service.DATA_JOURNAL, record)
+        self.enterContext(patch.object(managed_service, "CONFIG", self.state / "missing.json"))
+        self.enterContext(patch.object(managed_runtime, "verify_daemon", return_value=self.root))
+        with patch.dict(os.environ, SUDO_UID="1001"):
+            result = managed_service.recovery_records()
+            self.assertEqual((result["state"], result["phase"], result["resume"]),
+                             ("maintenance", "preparing", "portable-restore"))
+        with patch.dict(os.environ, SUDO_UID="1002"), self.assertRaises(protected_engine.EngineRefused):
+            managed_service.recovery_records()
+
+    def test_recovery_rechecks_installed_entry_before_passing_lock(self):
+        entry = self.root / "managed_service.py"
+        entry.write_bytes(b"installed")
+        self.enterContext(patch.object(managed_service, "installed_files", return_value=[entry]))
+        self.enterContext(patch.object(managed_service, "installed_payload_matches", return_value=True))
+        self.enterContext(patch.object(managed_service, "verify_portable_lock"))
+        with patch.object(managed_service.subprocess, "run") as run:
+            record = {"phase": "switching", "before": {"files": managed_guard.fingerprint([entry])}}
+            managed_service.run_portable_handoff(47, record)
+            self.assertEqual(run.call_args.kwargs["pass_fds"], (47,))
+            self.assertIn("portable-handoff", run.call_args.args[0])
+            self.assertNotIn("--input-fd", run.call_args.args[0])
+            self.assertEqual(run.call_args.args[0][-1], managed_guard.reference(record))
+            entry.write_bytes(b"changed")
+            with self.assertRaises(protected_engine.EngineRefused):
+                managed_service.run_portable_handoff(47, record)
+            run.assert_called_once()
+
+    def test_interrupted_metadata_restores_prior_controls_and_authority(self):
+        paths = managed_service.portable_metadata()
+        for key, path in paths.items():
+            if key not in self.paths:
+                path.write_bytes(b'{"heldArchives":[]}')
+                path.chmod(0o600)
+        original = {key: path.read_bytes() for key, path in paths.items()}
+        checkpoint = managed_service.portable_checkpoint
+        for point in ("assignments", "cloud", "local", "auth"):
+            def interrupt(record, phase):
+                checkpoint(record, phase)
+                if phase == "switching" and (point in record or point in record.get("policies", [])):
+                    raise SystemExit
+            with self.subTest(point=point), patch.object(managed_service, "portable_checkpoint", interrupt):
+                with self.assertRaises(SystemExit):
+                    self.switch()
+            journal = managed_guard.private_record(self.state / managed_service.DATA_JOURNAL)
+            managed_service.finish_portable(self.guard, journal, self.roots)
+            self.assertEqual({key: path.read_bytes() for key, path in paths.items()}, original)
+            self.assertEqual(self.inventory(), self.guard.expected)
+            self.assertFalse(managed_service.interrupted_maintenance())
+
     def test_each_interrupted_exchange_recovers_before_any_normal_access(self):
         original = self.inventory()
         real = managed_backup.exchange_generation

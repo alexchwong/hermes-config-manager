@@ -1173,8 +1173,8 @@ class Handler(BaseHTTPRequestHandler):
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
                 if kind == "managed":
-                    if request.get("operation") == "inspect-storage" and set(request) != {"operation"}:
-                        raise ValueError("Inspect storage without selecting a change.")
+                    if request.get("operation") in {"inspect-storage", "inspect-cloud"} and set(request) != {"operation"}:
+                        raise ValueError("Inspect without selecting a change.")
                     if request.get("operation") == "model-connect":
                         request = local_connect_request(self.server, request)
                     request = retention_request(request, self.server.popup)

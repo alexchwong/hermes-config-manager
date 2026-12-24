@@ -12,6 +12,19 @@ from hcm import application_update
 
 
 class ApplicationUpdateTest(unittest.TestCase):
+    def test_disposable_installation_requires_private_parents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            app = home / ".local/share/hermes-config-manager"
+            app.mkdir(mode=0o700, parents=True)
+            with patch.object(application_update, "__file__", str(app / "hcm/application_update.py")):
+                for parent in (app.parent, app.parent.parent):
+                    parent.chmod(0o775)
+                    with self.assertRaises(PermissionError):
+                        application_update.target(home)
+                    parent.chmod(0o700)
+                self.assertEqual(application_update.target(home), app)
+
     def test_verified_replacement_keeps_previous_package_and_rejects_changed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

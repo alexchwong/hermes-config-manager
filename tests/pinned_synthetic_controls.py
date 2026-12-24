@@ -37,6 +37,8 @@ def auth():
     assert added.returncode == 0, "Credential add failed"
     unchanged()
     assert any(entry.label == "synthetic" for entry in load_pool("openrouter").entries())
+    selected, = [entry for entry in load_pool("openrouter").entries() if entry.label == "synthetic"]
+    assert selected.access_token == token, "The pinned verifier cannot read the newly labelled synthetic key"
     print("PASS synthetic add kept the effective selection on disk. No live authentication.", flush=True)
 
 

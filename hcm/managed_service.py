@@ -1718,6 +1718,12 @@ def inspect_records():
         owner = int(os.environ.get("SUDO_UID", "0"))
         if owner <= 0:
             protected_engine.refuse("recovery-changed")
+        if os.path.lexists(STATE / DATA_JOURNAL):
+            pending = managed_guard.private_record(STATE / DATA_JOURNAL)
+            if (pending.get("operation") != PORTABLE_OPERATION or pending.get("owner") != owner
+                    or pending.get("origin") != "clean" or pending.get("phase") != "preparing"):
+                protected_engine.refuse("recovery-changed")
+            return {"state": "maintenance", "resume": "portable-restore", "phase": "preparing"}
         verify_absence(owner, managed_runtime.verify_daemon(owner))
         return {"state": "absent"}
     config, runtime = owner_runtime()
@@ -2405,15 +2411,48 @@ def verify_portable_lock(fd, record):
         raise PermissionError("Review the original owner, package and protected restore lock before recovery.")
 
 
+def verify_handoff_files(record):
+    # Policies may be halfway through replacement. The service, unit and owner may not change.
+    fixed = [path for path in installed_files() if path not in policy_paths().values()]
+    expected = record["before"]["files"]
+    if (not installed_payload_matches(expected)
+            or any(expected.get(name) != digest for name, digest in managed_guard.fingerprint(fixed).items())):
+        protected_engine.refuse("recovery-changed")
+
+
+def run_portable_handoff(fd, record, stream=None):
+    verify_portable_lock(fd, record)
+    verify_handoff_files(record)
+    args = ["--state-fd", str(fd)]
+    descriptors = (fd,)
+    if stream is not None:
+        args.extend(["--input-fd", str(stream.fileno())])
+        descriptors += (stream.fileno(),)
+    subprocess.run(["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "portable-handoff",
+                    *args, "--reference", managed_guard.reference(record)], pass_fds=descriptors,
+                   check=True, timeout=7200)
+
+
 def portable_handoff(fd, input_fd, reference):
     record = managed_guard.private_record(STATE / DATA_JOURNAL)
     verify_portable_lock(fd, record)
+    verify_handoff_files(record)
     if (Path(__file__).resolve() != CODE / "hcm/managed_service.py"
-            or managed_guard.reference(record) != reference or record["phase"] != "prepared"):
+            or managed_guard.reference(record) != reference):
         protected_engine.refuse("recovery-changed")
     config, runtime = owner_runtime()
-    if (config["installation"] != record["installation"]
-            or not installed_payload_matches(record["before"]["files"])
+    if config["installation"] != record["installation"]:
+        protected_engine.refuse("recovery-changed")
+    if input_fd is None:
+        if record["phase"] not in {"staging", "switching", "reverted", "committed"}:
+            protected_engine.refuse("recovery-changed")
+        root = managed_runtime.verify_daemon(runtime.owner)
+        guard = managed_guard.Guard(runtime, STATE, installed_files())
+        roots = {key: runtime.volume(root, key) for key in managed_runtime.VOLUMES}
+        no_volume_writers()
+        quiet_volumes(root, managed_runtime.VOLUMES)
+        return finish_portable(guard, record, roots)
+    if (record["phase"] != "prepared"
             or managed_guard.inventory(runtime, installed_files()) != record["before"]):
         protected_engine.refuse("recovery-changed")
     guard = managed_guard.Guard(runtime, STATE, installed_files())
@@ -2589,14 +2628,7 @@ def restore_locked(owner_state, fd, stream, digest, root, owner):
                 install(owner_state, preparing=(fd, record))
             record["before"] = managed_guard.private_record(STATE / "boundary.json")
         portable_checkpoint(record, "prepared")
-    verify_portable_lock(fd, record)
-    if (not installed_payload_matches(record["before"]["files"])
-            or managed_guard.fingerprint(installed_files()) != record["before"]["files"]):
-        protected_engine.refuse("recovery-changed")
-    subprocess.run(["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "portable-handoff",
-                    "--state-fd", str(fd), "--input-fd", str(stream.fileno()),
-                    "--reference", managed_guard.reference(record)], pass_fds=(fd, stream.fileno()),
-                   check=True, timeout=7200)
+    run_portable_handoff(fd, record, stream)
     activate_portable(owner_state, fd, managed_guard.private_record(journal))
 
 
@@ -2615,13 +2647,7 @@ def recover_portable(owner_state):
                                "RECOVER", [record["phase"], record["source"]]):
             raise PermissionError("Cancelled.")
         if record["phase"] != "activating":
-            _, runtime = owner_runtime()
-            root = managed_runtime.verify_daemon(runtime.owner)
-            guard = managed_guard.Guard(runtime, STATE, installed_files())
-            roots = {key: runtime.volume(root, key) for key in managed_runtime.VOLUMES}
-            no_volume_writers()
-            quiet_volumes(root, managed_runtime.VOLUMES)
-            finish_portable(guard, record, roots)
+            run_portable_handoff(fd, record)
         if os.path.lexists(STATE / DATA_JOURNAL):
             activate_portable(owner_state, fd, managed_guard.private_record(STATE / DATA_JOURNAL))
         elif record["origin"] == "installed":
@@ -3300,6 +3326,59 @@ def openrouter_only(review):
 
 def cloud_proof(policy, profile, settings, contents):
     return managed_guard.reference([policy["generation"], "cloud", profile, "openrouter", settings, cloud_hashes(contents)])
+
+
+def cloud_choice_status(profile, review, contents, policy, verdict, detail):
+    """Only allowlisted provider and local evidence labels may cross the privilege boundary."""
+    def label(choice):
+        value = choice["provider"]
+        return value if value in ("openrouter", "openai-codex", "ollama", "custom", "absent") else "unknown"
+    raw, selected = map(label, review["choices"])
+    if review["override"]:
+        selected = "unknown"
+    if verdict in {"blocked", "invalid"}:
+        state = verdict
+    elif verdict == "absent":
+        state = selected = "absent"
+    elif selected in {"unknown", "absent"}:
+        state = selected
+    elif policy is not None:
+        match = policy.get("verified", {}).get(profile) == cloud_proof(policy, profile, review, contents)
+        state = ("saved" if match else "sign-in-required") if openrouter_only(review) else "blocked"
+    elif selected == "openai-codex" and profile == "default":
+        state = {"codex_saved": "saved", "codex_signin": "sign-in-required"}.get(detail, "unknown")
+    else:
+        state = "configured" if verdict == "configured" else "unknown"
+    return {"profile": profile, "raw": raw, "selected": selected, "state": state}
+
+
+def inspect_cloud():
+    with state_lock(shared=True):
+        _, runtime = owner_runtime()
+        if pending_maintenance() or any(os.path.lexists(path) for path in (RETAINED, STATE / "incident.json")):
+            protected_engine.refuse("setup-maintenance")
+        boundary = managed_guard.private_record(STATE / "boundary.json")
+        if managed_guard.inventory(runtime, installed_files()) != boundary or not installed_payload_matches(boundary["files"]):
+            protected_engine.refuse("recovery-changed")
+        root = managed_runtime.verify_daemon(runtime.owner)
+        profiles = runtime.profiles(root, "cloud")
+        policy = managed_guard.private_record(STATE / PORTABLE_AUTH) if os.path.lexists(STATE / PORTABLE_AUTH) else None
+        routing, verdict, detail = runtime.cloud_provider()
+        results = []
+        for profile in sorted(profiles):
+            home = managed_profiles.profile_directory(runtime, root, "cloud", profile, profiles)
+            try:
+                contents = cloud_files(home)
+                review = managed_runtime.choice_review(home)
+                if contents != cloud_files(home):
+                    raise ValueError()
+                results.append(cloud_choice_status(profile, review, contents, policy, verdict, detail))
+            except (ValueError, KeyError, OSError, managed_runtime.RuntimeRefused):
+                results.append({"profile": profile, "raw": "unknown", "selected": "unknown", "state": "invalid"})
+        if (profiles != runtime.profiles(root, "cloud") or routing != managed_runtime.cloud_policy_fingerprint(runtime.cloud_home())
+                or managed_guard.inventory(runtime, installed_files()) != boundary):
+            protected_engine.refuse("recovery-changed")
+        return results
 
 
 def check_restored_cloud(runtime):
@@ -4503,7 +4582,7 @@ def main():
                                               "restore", "migrate-storage", "migrate-image", "review-recovery", "recover-transaction", "rollback",
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               *DELETE_PHRASES, "portable-handoff", "portable-inspect", "portable-restore", "portable-recover",
-                                              "portable-create", "portable-export", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
+                                              "portable-create", "portable-export", "inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
                                               *CLOUD_WRITES, "cloud-settings-recover", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--state-fd", type=int)
@@ -4535,7 +4614,7 @@ def main():
             if args.choice is not None and args.choice not in {"fresh", "reuse"} and not managed_backup.ARCHIVE_ID.fullmatch(args.choice):
                 raise ValueError("Choose a fresh installation or one saved ZIP.")
             install(args.owner_state, reinstall=True, choice=args.choice, reviewed=args.reference)
-        elif args.operation == "portable-handoff" and args.state_fd is not None and args.input_fd is not None:
+        elif args.operation == "portable-handoff" and args.state_fd is not None:
             portable_handoff(args.state_fd, args.input_fd, args.reference)
         elif args.operation in DELETE_PHRASES:
             delete_managed(args.operation, args.backup)
@@ -4555,6 +4634,8 @@ def main():
             portable_backup()
         elif args.operation == "portable-export" and args.owner_state is None and args.backup:
             portable_backup(args.backup)
+        elif args.operation == "inspect-cloud" and args.owner_state is None:
+            print(json.dumps(inspect_cloud()))
         elif args.operation == "inspect-storage" and args.owner_state is None:
             print(json.dumps(inspect_storage()))
         elif args.operation == "inspect-recovery" and args.owner_state is None:

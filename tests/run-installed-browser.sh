@@ -147,7 +147,11 @@ else
     fi
     case $part in
         upgrade-maintenance) begin_group 'Install pinned older service' ;;
-        failure-recovery) begin_group 'Install current service' ;;
+        failure-recovery)
+            begin_group 'Restore on a clean host and verify installation'
+            "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" --clean
+            systemctl stop "$unit"
+            ;;
     esac
     SUDO_UID=$(id -u "$owner") python3 -I "$installer/hcm/managed_service.py" install "$state"
     if [ -f "$fixture/owner-before" ]; then
