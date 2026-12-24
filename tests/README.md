@@ -17,12 +17,13 @@ The actions suite includes decision tests for component reviews, service update 
 
 ## CI actions
 
-Every push to `devel` runs both workflows in full. Commit messages do not select tests. Integration jobs start after their prerequisites pass. PRs targeting `devel` or `main` run foundation checks only. Diagnostic branches (`diag/*`) are excluded.
+Every push to `devel` runs the app and vendor workflows in full. The macOS feasibility workflow runs only its short job. Commit messages do not select tests. Integration jobs start after their prerequisites pass. PRs targeting `devel` or `main` run foundation checks only. Diagnostic branches (`diag/*`) are excluded.
 
 | Action | Area |
 | --- | --- |
 | [App and managed service](../.github/workflows/app.yml) | The HCM app, privileges, stores, isolation and the installed service |
 | [Models and vendor software](../.github/workflows/vendors.yml) | Real LM Studio, llmster and Hermes Desktop: installation, routing and generation |
+| [macOS feasibility](../.github/workflows/macos-feasibility.yml) | An experiment separate from the app: a disposable ARM64 Linux guest under QEMU on a hosted Mac |
 
 For diagnostics, use **Run workflow** and select integration groups. Foundation checks still run. A newer push cancels superseded runs. Inspect the first failed step and available `diagnostics-*` artifacts before rerunning only the affected jobs.
 
@@ -85,6 +86,28 @@ Each platform runs five independent parts on fresh hosts. Only `upgrade-maintena
 | `linux-studio` | `tests/qualify_real_studio.py --headless` with pinned vendor enabled — Studio, headless transition, authentication and installed routing | Ubuntu, Docker and Xvfb |
 | `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
 | `windows-vendors-wsl` | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
+
+## macOS feasibility
+
+An experiment to decide whether software emulation is a usable route to macOS support. It tests neither the app nor its isolation.
+
+| Job | Length | Coverage and command | Host |
+| --- | --- | --- | --- |
+| `short` | Short, every push | `python3 tests/macos_feasibility_checks.py` — outcome rules, unknown times, cleanup and evidence filtering with a simulated guest | Ubuntu |
+| `experiment` | Long, manual, up to 60 minutes | `python3 tests/macos_feasibility.py` — stage A boots a pinned Ubuntu guest twice under QEMU TCG | Hosted ARM64 Mac |
+
+To start the experiment, open Actions → **macOS feasibility · Re-run all jobs** → the run for the exact commit → **Re-run all jobs**. Any re-run of that workflow starts it, so never automate its retries. To repeat it, re-run the same run again for a fresh Mac. A newer push cancels it: discard that attempt, wait for the newer short job, then re-run the original commit.
+
+Read the run summary, or `result.json` in the `macos-feasibility-<attempt>` artifact. Boot times run from starting QEMU to a verified ordinary session, including cloud-init. A time that was not measured is `unknown`.
+
+| Result | Meaning |
+| --- | --- |
+| `PASS` | Every check and time of that stage is present |
+| `FAIL` | A check failed, execution broke or a step used up its time. A timeout alone does not show an outage |
+| `BLOCKED` | Separate evidence shows that a host, tool or download was unavailable |
+| `NOT RUN` | The stage never started |
+
+The job is green only when every stage passes and cleanup is complete.
 
 ## Cloud network trial
 
