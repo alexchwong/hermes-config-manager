@@ -37,3 +37,12 @@ runs:
           $settings += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
         }
         wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env @settings bash tests/run-installed-browser.sh --disposable '${{ inputs.part }}'
+    - name: Record inner step conclusions for failure diagnostics
+      if: always()
+      shell: bash
+      env:
+        RESULTS: >-
+          {"package":"${{ steps.package.conclusion }}",
+          "baseline":"${{ steps.baseline.conclusion }}",
+          "installed":"${{ steps.installed.conclusion }}"}
+      run: printf 'HCM_INNER_STEPS=%s\n' "$RESULTS" >> "$GITHUB_ENV"

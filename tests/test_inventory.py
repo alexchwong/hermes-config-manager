@@ -10,7 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
 
-from hcm import discovery, dispatch, folders, inventory, models, privilege
+from hcm import discovery, folders, inventory, models, privilege
 from hcm.workspace import Workspace
 
 
@@ -437,8 +437,10 @@ class InventoryTest(unittest.TestCase):
             self.assertNotIn("secret", json.dumps(seen))
         self.assertFalse((self.home / "hermes-work").exists())
         self.file(".hermes/profiles/remote/config.yaml", '{"model":{"provider":"anthropic"}}')
-        config = dispatch.configuration(self.home)
-        self.assertTrue(next(p for p in config if p["name"] == "remote")["cloud"])
+        seen = folders.inventory(self.home, self.state)
+        self.assertEqual(next(p for p in seen["agents"] if p["name"] == "remote")["locality"], "Cloud")
+        self.assertNotIn("secret", json.dumps(seen))
+        self.assertFalse((self.home / "hermes-work").exists())
 
     def test_managed_folder_mapping_is_confined_and_revalidated(self):
         workspace = self.home / "hermes-work"
@@ -450,24 +452,33 @@ class InventoryTest(unittest.TestCase):
         )
         target = workspace / "cloud-agents/agent"
         target.mkdir(mode=0o700)
-        request = {"name": "agent", "input": "in", "output": "out"}
+
+        def inspect(leaf):
+            saved = {"folder": str(target), "input": leaf, "output": "out"}
+            record = self.file("state/folders-agent.json", json.dumps(saved))
+            agent = folders.inventory(self.home, self.state)["agents"][0]
+            self.assertEqual(record.read_text(), json.dumps(saved))
+            return agent
+
         for bad in ("../outside", "out", "/", ".ssh", "foo/bar", ""):
-            with self.assertRaises(ValueError):
-                folders.preview(self.home, self.state, {**request, "input": bad})
-        plan = folders.preview(self.home, self.state, request)
-        self.assertFalse((target / "in").exists())
+            agent = inspect(bad)
+            self.assertEqual((agent["input"], agent["output"]), ("input", "output"))
+            self.assertFalse(agent["ready"])
+        self.assertEqual(list(target.iterdir()), [])
+        (target / "out").mkdir(mode=0o700)
         (target / "in").symlink_to(self.home, target_is_directory=True)
-        with self.assertRaises(ValueError):
-            folders.apply(self.home, self.state, plan)
+        self.assertFalse(inspect("in")["ready"])
         (target / "in").unlink()
-        folders.apply(self.home, self.state, plan)
+        (target / "in").mkdir(mode=0o700)
+        keep = self.file("hermes-work/cloud-agents/agent/in/keep.txt", "retained")
+        agent = inspect("in")
+        self.assertTrue(agent["ready"])
+        self.assertEqual((agent["input"], agent["output"]), ("in", "out"))
+        self.assertFalse(inspect("other")["ready"])
+        self.assertFalse((target / "other").exists())
         self.assertEqual((target / "out").stat().st_mode & 0o777, 0o700)
-        self.assertEqual(folders.inventory(self.home, self.state)["agents"][0]["input"], "in")
-        self.file("hermes-work/cloud-agents/agent/in/keep.txt", "retained")
-        folders.apply(
-            self.home, self.state, folders.preview(self.home, self.state, {**request, "input": "other"})
-        )
-        self.assertEqual((target / "in/keep.txt").read_text(), "retained")
+        self.assertEqual(keep.read_text(), "retained")
+        self.assertEqual(keep.stat().st_mode & 0o777, 0o600)
 
     @patch("hcm.privilege.invoke")
     def test_package_refresh_is_allowlisted_and_isolated(self, invoke):

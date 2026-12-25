@@ -772,18 +772,23 @@ class LocalSessionTest(unittest.TestCase):
                     self.assertEqual(slot in self.server.plans, plan == supported)
             terminal.assert_not_called()
 
-    def test_old_profile_plans_are_revoked_and_independent_data_preserved(self):
+    @patch("hcm.server.subprocess.Popen")
+    def test_old_profile_plans_are_revoked_and_independent_data_preserved(self, launch):
         profile = self.home / ".hermes"
         profile.mkdir()
         config = profile / "config.yaml"
         config.write_text("independent")
         self.assertEqual(self.request("/api/inventory")[0], 403)
+        self.server.plans["ssh"] = ("keep", {})
         for kind in ("access", "folders", "credentials", "delete", "modify", "dispatch"):
-            self.server.plans[kind] = ("old", {})
             for operation in ("apply", "plan"):
+                self.server.plans[kind] = ("old", {})
                 status, _ = self.request(f"/api/agents/{kind}/{operation}", "POST", {"code": "old"}, **self.auth())
                 self.assertEqual(status, 410)
                 self.assertNotIn(kind, self.server.plans)
+                self.assertEqual(self.server.plans["ssh"], ("keep", {}))
+                self.assertIsNone(self.server.vendor_job)
+        launch.assert_not_called()
         self.assertEqual(config.read_text(), "independent")
         self.assertFalse((self.home / "hermes-work").exists())
 

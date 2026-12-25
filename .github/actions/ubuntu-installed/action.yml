@@ -49,3 +49,15 @@ runs:
       id: installed
       shell: bash -e {0}
       run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" bash tests/run-installed-browser.sh --disposable "${{ inputs.part }}"
+    - name: Record inner step conclusions for failure diagnostics
+      if: always()
+      shell: bash
+      env:
+        RESULTS: >-
+          {"dependencies":"${{ steps.dependencies.conclusion }}",
+          "apparmor":"${{ steps.apparmor.conclusion }}",
+          "package":"${{ steps.package.conclusion }}",
+          "baseline":"${{ steps.baseline.conclusion }}",
+          "image":"${{ steps.image.conclusion }}",
+          "installed":"${{ steps.installed.conclusion }}"}
+      run: printf 'HCM_INNER_STEPS=%s\n' "$RESULTS" >> "$GITHUB_ENV"

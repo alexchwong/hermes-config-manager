@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from hcm.dispatch import recover_interrupted
 from hcm import dispatch, profile_management
-from hcm.privacy import remove_keys
+from hcm.managed_profiles import remove_keys
 from hcm.profile_management import safe_tree
 from hcm.services import GATEWAY_UNIT
 

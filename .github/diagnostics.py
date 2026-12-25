@@ -7,6 +7,30 @@ import subprocess
 import sys
 
 
+CONCLUSIONS = ("success", "failure", "skipped", "cancelled")
+INNER_STEPS = {
+    "installed-ubuntu": ("dependencies", "apparmor", "package", "baseline", "image", "installed"),
+    "installed-wsl": ("package", "baseline", "installed"),
+    "worker": ("trace", "mounts", "worker"),
+    "browser": ("chromium", "journeys"),
+    "desktop": ("entrypoints", "policy", "package", "gateway"),
+}
+
+
+def inner_conclusions():
+    raw = os.environ.get("HCM_INNER_STEPS", "")
+    if not raw or len(raw) > 1024:
+        return {}
+    try:
+        results = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(results, dict):
+        return {}
+    allowed = INNER_STEPS.get(os.environ.get("GITHUB_JOB"), ())
+    return {key: results[key] for key in allowed if results.get(key) in CONCLUSIONS}
+
+
 def status(*command):
     try:
         return subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -23,7 +47,8 @@ if __name__ == "__main__":
         "platform": sys.platform,
         "python": list(sys.version_info[:3]),
         "freeMiB": shutil.disk_usage(Path.cwd()).free // (1024 * 1024),
-        "stepConclusions": [s for s in steps if s in ("success", "failure", "skipped", "cancelled")],
+        "stepConclusions": [s for s in steps if s in CONCLUSIONS],
+        "innerStepConclusions": inner_conclusions(),
     }
     if sys.platform == "win32":
         report["wslStatus"] = status("wsl.exe", "--status")

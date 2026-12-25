@@ -253,31 +253,3 @@ def check_profile(home, profile, name, mode, workspace, docker=ENGINE, expected_
     if caps.get("CapEff") != 0 or caps.get("CapBnd") != BOUNDING_CAPABILITIES:
         raise ValueError("Effective or bounding container capabilities differ from the recorded policy. Stop the container. Review the image, folder access and isolation settings before recreating the approved sandbox.")
     return "PASS", "Configured and running Docker confinement match the recorded profile policy."
-
-
-def inventory(home, state):
-    findings = []
-    default = home / ".hermes"
-    profiles = [default] if (default / "config.yaml").is_file() else []
-    profiles.extend(sorted((default / "profiles").glob("*"))[:128])
-    for profile in profiles:
-        name = "default" if profile == default else profile.name
-        if not valid_name(name) or not profile.is_dir():
-            continue
-        try:
-            record = json.loads(private_text(state / f"agent-{name}.json", 32768))
-            if record.get("status") not in {"verified", "login pending"}:
-                findings.append({"name": name, "result": "WARN", "detail": "Provisioning is incomplete. Review unfinished setup in Agents before using this profile."})
-                continue
-            result, detail = check_profile(home, profile, name, record["mode"], Path(record["workspace"]),
-                                           expected_image=record.get("imageId"), image=record.get("image", IMAGE))
-        except FileNotFoundError:
-            if (state / f"agent-{name}.json").exists():
-                result, detail = "FAIL", "A managed profile file is missing. Check the original profile folder and restore the file from a verified backup."
-            else:
-                result, detail = "NOT RUN", "No confinement policy was recorded by the app. Review the profile’s Docker workspace policy before relying on isolation."
-        except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
-            result = "FAIL"
-            detail = str(error) if type(error) is ValueError else "Recorded policy or profile files could not be inspected. Check access to the original profile directory and rescan."
-        findings.append({"name": name, "result": result, "detail": detail})
-    return findings

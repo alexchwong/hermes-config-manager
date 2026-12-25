@@ -6,10 +6,9 @@ from pathlib import Path
 import subprocess
 
 from hcm.agent_tooling import write_file
-from hcm.confinement import load_config, private_text, valid_name
+from hcm.confinement import private_text, valid_name
 from hcm.discovery import query
 from hcm.privilege import write_record
-from hcm.providers import inference
 from hcm.services import USER_SYSTEMCTL
 
 
@@ -20,38 +19,6 @@ def homes(home):
         raise ValueError("The standard Hermes homes use a symlink. Restore access to the original profile directories without links and rescan.")
     return {"default": root, **{path.name: path for path in sorted(profiles.glob("*"))
                                 if valid_name(path.name) and path.is_dir() and (path / "config.yaml").exists()}}
-
-
-def list_from(config):
-    section = config.get("kanban", {})
-    if not isinstance(section, dict):
-        raise ValueError("A Kanban section is outside the supported layout. Back up the configuration and use a standard Kanban mapping with a list of supported profile names.")
-    if "dispatch_profiles" not in section:
-        return None
-    current = section["dispatch_profiles"]
-    if current is None or current == "":
-        return []
-    if isinstance(current, str):
-        current = [name.strip() for name in current.split(",")]
-    if not isinstance(current, list) or any(name != "default" and not valid_name(name) for name in current):
-        raise ValueError("The dispatch list contains unsupported entries. Back up the configuration and use a standard Kanban mapping with a list of supported profile names.")
-    return sorted(set(current))
-
-
-def configuration(home):
-    entries = []
-    for name, directory in homes(home).items():
-        path = directory / "config.yaml"
-        try:
-            config = load_config(path)
-            selected = list_from(config)
-            cloud = inference(config.get("model"))[1] == "Cloud"
-            agent = config.get("agent", {})
-            enabled = not isinstance(agent, dict) or "kanban" not in (agent.get("disabled_toolsets") or [])
-            entries.append({"name": name, "selected": selected, "cloud": cloud, "kanbanTool": enabled})
-        except (OSError, ValueError, TypeError):
-            entries.append({"name": name, "unknown": True})
-    return entries
 
 
 def running_gateways(profile_homes):
@@ -85,7 +52,6 @@ def running_gateways(profile_homes):
 
 def preview(home, names):
     raise ValueError("Host dispatch edits are retired. Use the protected stores in Agents.")
-
 
 
 def recover_interrupted(home, state):

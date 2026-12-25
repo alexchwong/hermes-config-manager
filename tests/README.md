@@ -86,7 +86,7 @@ Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenan
 | `upgrade-maintenance` | Mixed versions, interrupted upgrade and rollback, backup, storage and image migration, repair, post-migration model check, uninstall choices, cancellation, refusals and profile preservation |
 | `restore-reinstall` | Restore from an independent portable ZIP before installing, recover interruptions, reinstall, exercise schedule controls and verify both stopped roles and assignments after deleting the second ZIP |
 | `deletion-recovery` | Fresh install with empty backup inventory, backups-only reinstall and bulk deletion, then current install with synthetic profiles, documents in both stores and a prior backup; incomplete removal, failed backup, interrupted uninstall, reinstall, archive restoration and update recovery |
-| `desktop` | Rejected token, Desktop clients, Kanban, Local and Cloud switching, publication, Local settings, restart, provider drift and reconnect |
+| `desktop` | `.github/actions/ubuntu-desktop` checks pinned Hermes entry points and Cloud routing, verifies the official Linux package against the stable feed and exercises Desktop against the pinned gateway HTTP listener | Ubuntu 24.04, Docker and Xvfb |
 | `recovery` | Writer pause timing, LM Studio routing, paused Local and Cloud writers, Cloud provider terminal and service loss |
 
 ## Models and vendor software

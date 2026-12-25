@@ -12,3 +12,12 @@ runs:
     - id: worker
       shell: bash -e {0}
       run: ./tests/run-contained-kanban.sh
+    - name: Record inner step conclusions for failure diagnostics
+      if: always()
+      shell: bash
+      env:
+        RESULTS: >-
+          {"trace":"${{ steps.trace.conclusion }}",
+          "mounts":"${{ steps.mounts.conclusion }}",
+          "worker":"${{ steps.worker.conclusion }}"}
+      run: printf 'HCM_INNER_STEPS=%s\n' "$RESULTS" >> "$GITHUB_ENV"

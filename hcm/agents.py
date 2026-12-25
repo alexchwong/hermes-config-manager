@@ -2,15 +2,13 @@
 import ctypes
 import json
 import os
-import re
 from pathlib import Path
 import select
 import subprocess
 import sys
 
 from hcm import confinement
-from hcm.discovery import query
-from hcm.services import ENGINE, HOST_TOOLS
+from hcm.services import HOST_TOOLS
 from hcm.workspace import Workspace
 
 CONTROLLED_DOCKER = """
@@ -50,33 +48,6 @@ def select_workspace(home, state):
                 raise ValueError("Repair the configured workspace before creating a profile. Check that the recorded folder exists and belongs to your account.")
             return Path(target)
     raise ValueError("Configure a workspace in the app before creating a profile.")
-
-
-def cloud_credential_sources(home):
-    names = set()
-    try:
-        store = json.loads(confinement.private_text(home / ".hermes/auth.json", 1048576))
-    except FileNotFoundError:
-        store = {}
-    for key in ("providers", "credential_pool"):
-        entries = store.get(key, {})
-        if not isinstance(entries, dict):
-            raise ValueError("The shared Hermes login store could not be qualified. Check ownership of the original login files. Do not copy credentials into the new profile.")
-        for provider, value in entries.items():
-            if value:
-                names.add(provider if re.fullmatch(r"[a-z0-9_-]{1,50}", provider) else "unrecognized provider")
-    override = os.environ.get("CODEX_HOME")
-    external = Path(override).expanduser() if override else home / ".codex"
-    if not external.is_absolute() or os.path.lexists(external / "auth.json") or os.path.lexists(home / ".codex/auth.json"):
-        names.add("Codex CLI login store")
-    return sorted(names)
-
-
-def sandbox_image_id(name):
-    image = query([*ENGINE, "image", "inspect", "--format", "{{.Id}}", name])
-    if not image or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
-        raise ValueError("Verify the local Docker engine and pull the Hermes sandbox image first.")
-    return image
 
 
 def vendor_environment(home, hermes_home):

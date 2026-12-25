@@ -13,7 +13,7 @@ MANIFEST = (
     "hcm/access.py", "hcm/agents.py", "hcm/agent_tooling.py", "hcm/app.js", "hcm/application_update.py", "hcm/confinement.py",
     "hcm/discovery.py", "hcm/dispatch.py", "hcm/folders.py", "hcm/hermes_assets.py", "hcm/index.html",
     "hcm/ini.py", "hcm/inventory.py", "hcm/maintenance.py", "hcm/managed_files.py", "hcm/managed_runtime.py",
-    "hcm/managed_service.py", "hcm/managed_desktop.py", "hcm/desktop_client.py", "hcm/managed_guard.py", "hcm/managed_backup.py", "hcm/managed_profiles.py", "hcm/managed_inference.py", "hcm/model_channel.py", "hcm/models.py", "hcm/privacy.py",
+    "hcm/managed_service.py", "hcm/managed_desktop.py", "hcm/desktop_client.py", "hcm/managed_guard.py", "hcm/managed_backup.py", "hcm/managed_profiles.py", "hcm/managed_inference.py", "hcm/model_channel.py", "hcm/models.py",
     "hcm/protected_engine.py", "hcm/providers.py",
     "hcm/publication.py", "hcm/store_files.py", "hcm/managed_folders.py",
     "hcm/privilege.py", "hcm/profile_management.py", "hcm/server.py", "hcm/services.py", "hcm/ssh_setup.py",

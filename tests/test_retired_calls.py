@@ -3,7 +3,11 @@ from contextlib import ExitStack, contextmanager
 from functools import wraps
 from unittest.mock import patch
 import json
+import sys
+from types import ModuleType
 import unittest
+
+import hcm
 
 import test_server
 from hcm import dispatch, hermes_assets, maintenance, models, privilege, profile_management, server, services
@@ -12,7 +16,12 @@ from hcm import dispatch, hermes_assets, maintenance, models, privilege, profile
 WHOLE = {
     "services": "cleanup_desktop_tools gateway_config launch_desktop publish_gateway_unit "
                 "replacement_gateway_unit restore_gateway_backup save_gateway_backup verify_gateway_listener",
-    "dispatch": "edit_list service_action verify_effective",
+    "dispatch": "edit_list service_action verify_effective list_from configuration",
+    "access": "preview run",
+    "folders": "preview apply",
+    "privacy": "read_env profiles credential_plan run checks",
+    "confinement": "inventory",
+    "agents": "cloud_credential_sources sandbox_image_id",
     "profile_management": "pause_default_gateway",
     "maintenance": "hermes_version recorded_docker_profiles refresh_docker_images update_hermes",
     "vendor": "install install_prepared installer_plan local_upgrade_plan plan prepared_installer "
@@ -48,6 +57,10 @@ def guarded(test, session, *, control=False):
         if control:
             bindings.enter_context(patch.object(services, "read_state", trap("hcm.services.read_state")))
         else:
+            # The deleted parent module exists only during this guarded journey.
+            privacy = ModuleType("hcm.privacy")
+            bindings.enter_context(patch.dict(sys.modules, {"hcm.privacy": privacy}))
+            bindings.enter_context(patch.object(hcm, "privacy", privacy, create=True))
             for module, names in WHOLE.items():
                 for name in names.split():
                     symbol = f"hcm.{module}.{name}"
@@ -105,9 +118,21 @@ class RetirementControl(unittest.TestCase):
         self.assertEqual(accepted[0], 202)
         self.execute.assert_not_called()
 
+    def test_deleted_module_trap_is_scoped(self):
+        marker = "^HCM_RETIRED_CALL hcm[.]privacy[.]checks$"
+        with self.assertRaisesRegex(AssertionError, marker), guarded(self, self.session):
+            from hcm.privacy import checks
+            with self.assertRaises(ValueError):
+                checks()
+        self.assertNotIn("hcm.privacy", sys.modules)
+        self.assertFalse(hasattr(hcm, "privacy"))
+
     def test_supported_worker_and_retired_routes(self):
         with patch.object(services, "read_state",
                           side_effect=[str(self.unit), str(self.unit), "inactive"]), guarded(self, self.session):
+            for kind in ("access", "folders", "credentials"):
+                for operation in ("plan", "apply"):
+                    self.assertEqual(self.post(f"agents/{kind}/{operation}", code="old")[0], 410)
             for route, data, expected in (
                 ("hermes", {}, 410), ("hermes-upgrade", {}, 410),
                 ("service", {"kind": "desktop"}, 409), ("service", {"kind": "engine"}, 409),

@@ -41,3 +41,13 @@ runs:
           < tests/pinned_gateway_probe.py > "$RUNNER_TEMP/hcm-desktop-observer.log" &
         target=$(docker inspect --format '{{.State.Pid}}' "$gateway")
         timeout 120s xvfb-run -a bash tests/official_desktop_linux.sh "$RUNNER_TEMP" "$target"
+    - name: Record inner step conclusions for failure diagnostics
+      if: always()
+      shell: bash
+      env:
+        RESULTS: >-
+          {"entrypoints":"${{ steps.entrypoints.conclusion }}",
+          "policy":"${{ steps.policy.conclusion }}",
+          "package":"${{ steps.package.conclusion }}",
+          "gateway":"${{ steps.gateway.conclusion }}"}
+      run: printf 'HCM_INNER_STEPS=%s\n' "$RESULTS" >> "$GITHUB_ENV"

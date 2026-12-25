@@ -21,3 +21,11 @@ runs:
           "$RUNNER_TEMP/ui/bin/python" "tests/browser_$suite.py" || status=1
         done
         exit "$status"
+    - name: Record inner step conclusions for failure diagnostics
+      if: always()
+      shell: bash
+      env:
+        RESULTS: >-
+          {"chromium":"${{ steps.chromium.conclusion }}",
+          "journeys":"${{ steps.journeys.conclusion }}"}
+      run: printf 'HCM_INNER_STEPS=%s\n' "$RESULTS" >> "$GITHUB_ENV"
