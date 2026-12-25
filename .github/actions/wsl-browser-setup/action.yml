@@ -1,0 +1,27 @@
+name: WSL2 browser setup
+description: Run WSL2 browser setup checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - name: Install WSL2 test dependencies and unpack the source
+      id: wsl-setup
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
+        $archive = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslpath -a "$env:RUNNER_TEMP\hcm-source.tar").Trim()
+        $bootstrap = @'
+          export DEBIAN_FRONTEND=noninteractive
+          test "$(ps -p 1 -o comm=)" = systemd
+          apt-get update
+          systemctl mask ssh.service ssh.socket
+          apt-get install -y docker.io python3-venv bubblewrap xterm libatomic1 curl xvfb xauth libwayland-client0 openssh-server
+          systemctl start docker
+          python3 -m venv /var/tmp/hcm-browser
+          /var/tmp/hcm-browser/bin/pip install playwright==1.57.0
+          /var/tmp/hcm-browser/bin/python -m playwright install --with-deps chromium
+          src=/var/tmp/hcm-browser-source
+          mkdir "$src"
+          tar -xf "$1" -C "$src"
+        '@
+        wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"

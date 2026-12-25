@@ -1,5 +1,6 @@
 # Development
 
+- Requests for retired host actions preserve unrelated reviews.
 - Managed reviews expire after ten minutes. Reopen the review before confirming an expired plan.
 - Stop a gateway while a file transfer continues. Transfers still block competing starts and maintenance.
 - Manage additional Cloud providers in Hermes Desktop. Inspect Cloud now returns per-profile status.

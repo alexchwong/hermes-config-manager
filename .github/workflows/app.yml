@@ -111,22 +111,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Install Chromium
-        id: chromium
-        run: |
-          python3 -m venv "$RUNNER_TEMP/ui"
-          . "$RUNNER_TEMP/ui/bin/activate"
-          pip install playwright==1.57.0 PyYAML
-          python -m playwright install --with-deps chromium
-      - name: Exercise UI, actions, transfers and model loading
-        id: journeys
-        run: |
-          export PYTHONPATH=.
-          status=0
-          for suite in ui actions files model_loading; do
-            "$RUNNER_TEMP/ui/bin/python" "tests/browser_$suite.py" || status=1
-          done
-          exit "$status"
+      - id: ubuntu-browser
+        uses: ./.github/actions/ubuntu-browser
       - &diagnostics
         name: Collect allowlisted failure diagnostics
         if: failure() || cancelled()
@@ -149,12 +135,8 @@ jobs:
     timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
-      - id: trace
-        run: ./tests/qualify-vendor-installer.sh
-      - id: mounts
-        run: PYTHONPATH=. python3 tests/workspace_mounts.py
-      - id: worker
-        run: ./tests/run-contained-kanban.sh
+      - id: ubuntu-worker
+        uses: ./.github/actions/ubuntu-worker
       - *diagnostics
       - *evidence
 
@@ -165,46 +147,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: &installed-parts [files, upgrade-maintenance, failure-recovery, desktop, recovery]
+        part: &installed-parts [files, upgrade-maintenance, restore-reinstall, deletion-recovery, desktop, recovery]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Install Chromium test dependencies
-        id: dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq apparmor bubblewrap xterm libatomic1 curl xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
-          python3 -m venv "$RUNNER_TEMP/hcm-browser"
-          "$RUNNER_TEMP/hcm-browser/bin/pip" install 'playwright==1.57.0'
-          sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium
-      - name: Allow Bubblewrap to create its private network on Ubuntu
-        id: apparmor
-        run: sudo apparmor_parser --replace tests/apparmor/bwrap
-      - name: Stage the official release for the installed Desktop test
-        id: package
-        if: matrix.part == 'desktop'
-        run: |
-          PYTHONPATH=. python tests/official_desktop_inputs.py --verify-linux "$RUNNER_TEMP/official.AppImage" --metadata "$RUNNER_TEMP/official-desktop.json"
-          echo "HCM_TEST_OFFICIAL_DESKTOP=$RUNNER_TEMP/official.AppImage" >> "$GITHUB_ENV"
-          echo "HCM_TEST_OFFICIAL_METADATA=$RUNNER_TEMP/official-desktop.json" >> "$GITHUB_ENV"
-      - name: Stage the approved compatibility baseline
-        id: baseline
-        if: matrix.part == 'upgrade-maintenance'
-        run: |
-          baseline=a149b653ca734f23740b86af090bfa6c9d1b3308
-          git fetch --depth=1 origin "$baseline"
-          mkdir "$RUNNER_TEMP/hcm-baseline"
-          git archive "$baseline" | tar -x -C "$RUNNER_TEMP/hcm-baseline"
-          echo "HCM_TEST_COMPAT_SOURCE=$RUNNER_TEMP/hcm-baseline" >> "$GITHUB_ENV"
-      - name: Fetch the pinned image before timing provider checks
-        id: image
-        if: matrix.part != 'files' # That part interrupts the real download.
-        run: |
-          PYTHONPATH=. python3 tests/image_storage.py
-          docker pull "$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')"
-      - name: Test installed ${{ matrix.part }} on Ubuntu
-        id: installed
-        run: sudo --preserve-env=HCM_TEST_OFFICIAL_DESKTOP,HCM_TEST_OFFICIAL_METADATA,HCM_TEST_COMPAT_SOURCE env HCM_BROWSER_PYTHON="$RUNNER_TEMP/hcm-browser/bin/python" HCM_TEST_DESKTOP_SCREENSHOT="$RUNNER_TEMP/hcm-official-desktop.png" bash tests/run-installed-browser.sh --disposable "${{ matrix.part }}"
+      - id: ubuntu-installed
+        uses: ./.github/actions/ubuntu-installed
+        with:
+          part: ${{ matrix.part }}
       - name: Retain the disposable Desktop chat image
         id: screenshot
         if: ${{ !cancelled() && matrix.part == 'desktop' }}
@@ -247,74 +197,23 @@ jobs:
         id: boot
         timeout-minutes: 6
         uses: ./.github/actions/boot-wsl
-      - name: Install WSL2 test dependencies and unpack the source
-        id: wsl-setup
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
-          $archive = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslpath -a "$env:RUNNER_TEMP\hcm-source.tar").Trim()
-          $bootstrap = @'
-            export DEBIAN_FRONTEND=noninteractive
-            test "$(ps -p 1 -o comm=)" = systemd
-            apt-get update
-            systemctl mask ssh.service ssh.socket
-            apt-get install -y docker.io python3-venv bubblewrap xterm libatomic1 curl xvfb xauth libwayland-client0 openssh-server
-            systemctl start docker
-            python3 -m venv /var/tmp/hcm-browser
-            /var/tmp/hcm-browser/bin/pip install playwright==1.57.0
-            /var/tmp/hcm-browser/bin/python -m playwright install --with-deps chromium
-            src=/var/tmp/hcm-browser-source
-            mkdir "$src"
-            tar -xf "$1" -C "$src"
-          '@
-          wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
-      - name: Stage the official Linux package under WSL2
-        id: package
-        if: matrix.part == 'desktop'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
-      - name: Stage the approved compatibility baseline
-        id: baseline
-        if: matrix.part == 'upgrade-maintenance'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
-          git fetch --depth=1 origin $baseline
-          git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
-          $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\hcm-baseline.tar").Trim()
-          wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
-          wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
-      - name: Test installed ${{ matrix.part }} on WSL2
-        id: installed
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $settings = @('HCM_TEST_DESKTOP_WSLG=1', 'HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python')
-          if ('${{ matrix.part }}' -eq 'upgrade-maintenance') { $settings += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline' }
-          if ('${{ matrix.part }}' -eq 'desktop') {
-            $settings += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
-          }
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env @settings bash tests/run-installed-browser.sh --disposable '${{ matrix.part }}'
-      - name: Stop the WSL2 distro and shut down its VM
-        id: shutdown
+      - id: wsl-browser-setup
+        uses: ./.github/actions/wsl-browser-setup
+      - id: wsl-installed
+        uses: ./.github/actions/wsl-installed
+        with:
+          part: ${{ matrix.part }}
+      - id: wsl-shutdown
+        uses: ./.github/actions/wsl-shutdown
         if: matrix.part == 'files'
         timeout-minutes: 2
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          wsl.exe --terminate Ubuntu-24.04
-          wsl.exe --shutdown
-      - name: Check stores and reconnect Local after a new WSL2 boot
-        id: reboot
+      - id: wsl-reboot
+        uses: ./.github/actions/wsl-reboot
         if: matrix.part == 'files'
         timeout-minutes: 9
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot
-      - name: Route contained WSL inference to a paired native Windows fixture
-        id: relay
+      - id: wsl-relay
+        uses: ./.github/actions/wsl-relay
         if: matrix.part == 'recovery'
         timeout-minutes: 9
-        shell: powershell
-        run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
       - *diagnostics
       - *evidence

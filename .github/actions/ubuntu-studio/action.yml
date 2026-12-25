@@ -1,0 +1,31 @@
+name: Ubuntu studio
+description: Run Ubuntu studio checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - name: Verify and open the official Linux LM Studio AppImage
+      id: studio
+      shell: bash -e {0}
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq xvfb xauth xclip libatomic1 libfuse2t64 libgtk-3-0t64
+        test "${RUNNER_ENVIRONMENT}" = github-hosted
+        sudo loginctl enable-linger "$USER"
+        sudo systemctl start "user@$(id -u).service"
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        sudo systemctl is-active --quiet docker
+        PYTHONPATH=. python3 tests/image_storage.py
+        sudo chmod 0600 /run/docker.sock
+        if /usr/bin/docker --host unix:///run/docker.sock info >/dev/null 2>&1; then
+          echo 'The owner unexpectedly has direct access to the system Docker socket.' >&2
+          exit 1
+        fi
+        state_dir="$HOME/.local/state/hermes-config-manager"
+        test ! -e "$state_dir" && install -d -m 0700 "$state_dir"
+        python3 tools/build-zip.py "$RUNNER_TEMP/hcm-live.zip"
+        python3 -m zipfile -e "$RUNNER_TEMP/hcm-live.zip" "$RUNNER_TEMP/hcm-live"
+        sudo /usr/bin/python3 -I "$RUNNER_TEMP/hcm-live/hcm/managed_service.py" install "$state_dir"
+        export HCM_QUALIFY_PINNED_VENDOR=1
+        python3 -m venv "$RUNNER_TEMP/hcm-studio-browser"
+        "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
+        PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" --headless

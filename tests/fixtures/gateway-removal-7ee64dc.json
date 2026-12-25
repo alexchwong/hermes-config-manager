@@ -1,0 +1,137 @@
+{
+  "code": "040e4b83cf689c395ddf9d920d148f0e05b9d862f28fb126659dafd17c252e42",
+  "plan": {
+    "actions": [
+      [
+        "/usr/bin/systemctl",
+        "disable",
+        "--now",
+        "hermes-gateway.service"
+      ],
+      [
+        "/usr/bin/rm",
+        "--",
+        "/etc/systemd/system/hermes-gateway.service"
+      ],
+      [
+        "/usr/bin/systemctl",
+        "daemon-reload"
+      ]
+    ],
+    "diagnostics": [
+      [
+        "/usr/bin/sudo",
+        "--version"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-k"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "true"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "-l",
+        "--",
+        "/usr/bin/systemctl",
+        "disable",
+        "--now",
+        "hermes-gateway.service"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "-l",
+        "--",
+        "/usr/bin/rm",
+        "--",
+        "/etc/systemd/system/hermes-gateway.service"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "-l",
+        "--",
+        "/usr/bin/systemctl",
+        "daemon-reload"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-v"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "-ll"
+      ]
+    ],
+    "reauthenticate": [],
+    "argv": [
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "--",
+        "/usr/bin/systemctl",
+        "disable",
+        "--now",
+        "hermes-gateway.service"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "--",
+        "/usr/bin/rm",
+        "--",
+        "/etc/systemd/system/hermes-gateway.service"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-n",
+        "--",
+        "/usr/bin/systemctl",
+        "daemon-reload"
+      ],
+      [
+        "/usr/bin/sudo",
+        "-k"
+      ]
+    ],
+    "effect": "Remove the recognized system gateway hermes-gateway.service. Preserve the Hermes data and current linger setting.",
+    "kind": "legacy-gateway-migrate",
+    "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "unit": "/etc/systemd/system/hermes-gateway.service",
+    "unitHash": "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+    "backup": "state/legacy-gateway-unit-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.service",
+    "userUnit": "/home/fixture/.config/systemd/user/hermes-gateway.service",
+    "userUnitName": "hermes-gateway.service",
+    "profile": "default",
+    "userUnitContent": "",
+    "configuration": {},
+    "sourceUnit": "hermes-gateway.service",
+    "removeOnly": true,
+    "userActions": [],
+    "rollback": [
+      [
+        "/usr/bin/systemctl",
+        "enable",
+        "hermes-gateway.service"
+      ],
+      [
+        "/usr/bin/systemctl",
+        "start",
+        "hermes-gateway.service"
+      ]
+    ],
+    "userRollback": [
+      "/usr/bin/systemctl",
+      "--user",
+      "disable",
+      "--now",
+      "hermes-gateway.service"
+    ]
+  }
+}

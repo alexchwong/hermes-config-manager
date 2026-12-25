@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -6,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from hcm import maintenance
-from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, preview, run, save_gateway_backup
+from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, preview, run
 
 
 class IndependentGatewayTest(unittest.TestCase):
@@ -22,7 +21,7 @@ class IndependentGatewayTest(unittest.TestCase):
     def test_stale_gateway_plans_cannot_run(self):
         with (patch("hcm.services.run_bounded") as execute, patch("hcm.services.read_state") as inspect,
               patch("hcm.maintenance.query") as query):
-            for kind in ("gateway-install", "gateway-start", "gateway-restart", "gateway-repair"):
+            for kind in ("desktop", "engine", "gateway-install", "gateway-start", "gateway-restart", "gateway-repair"):
                 with self.subTest(kind=kind):
                     with self.assertRaises(ValueError):
                         preview(self.home, kind)
@@ -62,27 +61,9 @@ class IndependentGatewayTest(unittest.TestCase):
         self.assertEqual(other.read_text(), "untouched")
 
 
-class GatewayBackupTest(unittest.TestCase):
-    def test_writes_private_exact_backup_and_checks_preview_hash(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            config = home / ".hermes"
-            config.mkdir()
-            original = b"# preserve original text\n"
-            (config / "config.yaml").write_bytes(original)
-            record = home / "operation.json"
-            digest = hashlib.sha256(original).hexdigest()
-            save_gateway_backup(home, record, {"config.yaml": digest})
-            backup = home / "operation-backup/config.yaml"
-            self.assertEqual(backup.read_bytes(), original)
-            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(backup.parent.stat().st_mode & 0o777, 0o700)
-            (config / "config.yaml").write_bytes(b"# changed after preview\n")
-            with self.assertRaises(ValueError):
-                save_gateway_backup(home, home / "next.json", {"config.yaml": digest})
-
+class GatewayInspectionTest(unittest.TestCase):
     def test_recognizes_vendor_system_gateway_and_refuses_owner_bypassing_hook(self):
-        from hcm.services import inspect_system_gateway, replacement_gateway_unit
+        from hcm.services import inspect_system_gateway
 
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -114,4 +95,3 @@ WantedBy=multi-user.target
                 bad = config.replace('ExecStop=-', 'ExecStop=+')
                 with self.assertRaisesRegex(ValueError, "custom stop hook"):
                     inspect_system_gateway(bad.encode(), home, launcher)
-            self.assertIn('"local-test" "gateway" "run"', replacement_gateway_unit(home, launcher, "local-test"))

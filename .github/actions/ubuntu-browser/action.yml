@@ -1,0 +1,23 @@
+name: Ubuntu browser
+description: Run Ubuntu browser checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - name: Install Chromium
+      id: chromium
+      shell: bash -e {0}
+      run: |
+        python3 -m venv "$RUNNER_TEMP/ui"
+        . "$RUNNER_TEMP/ui/bin/activate"
+        pip install playwright==1.57.0 PyYAML
+        python -m playwright install --with-deps chromium
+    - name: Exercise UI, actions, transfers and model loading
+      id: journeys
+      shell: bash -e {0}
+      run: |
+        export PYTHONPATH=.
+        status=0
+        for suite in ui actions files model_loading; do
+          "$RUNNER_TEMP/ui/bin/python" "tests/browser_$suite.py" || status=1
+        done
+        exit "$status"

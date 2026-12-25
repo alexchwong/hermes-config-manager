@@ -1,0 +1,14 @@
+name: Ubuntu worker
+description: Run Ubuntu worker checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - id: trace
+      shell: bash -e {0}
+      run: ./tests/qualify-vendor-installer.sh
+    - id: mounts
+      shell: bash -e {0}
+      run: PYTHONPATH=. python3 tests/workspace_mounts.py
+    - id: worker
+      shell: bash -e {0}
+      run: ./tests/run-contained-kanban.sh

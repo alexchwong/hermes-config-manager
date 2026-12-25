@@ -1,0 +1,34 @@
+name: WSL2 installers
+description: Run WSL2 installers checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - name: Install packages and unpack the source
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-source.tar" HEAD
+        $archive = (wsl.exe --distribution Ubuntu-24.04 --user root --exec wslpath -a "$env:RUNNER_TEMP\hcm-source.tar").Trim()
+        $bootstrap = @'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq python3 bubblewrap xterm libatomic1 curl xvfb xauth
+          mkdir /var/tmp/hcm-source
+          tar -xf "$1" -C /var/tmp/hcm-source
+        '@
+        wsl.exe --distribution Ubuntu-24.04 --user root --exec bash -ec ($bootstrap.Replace("`r", "")) bash "$archive"
+    - name: Report free disk space
+      if: ${{ !cancelled() }}
+      shell: pwsh
+      run: |
+        Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{ n = 'FreeGiB'; e = { [math]::Round($_.Free / 1GB, 1) } }
+        wsl.exe --distribution Ubuntu-24.04 --user root --exec df -h /
+    - name: Interrupt and reinstall Desktop and install llmster in WSL2 xterm
+      shell: pwsh
+      run: wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-source --exec sh tests/installed-progress.sh
+    - name: Report free disk space
+      if: ${{ !cancelled() }}
+      shell: pwsh
+      run: |
+        Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{ n = 'FreeGiB'; e = { [math]::Round($_.Free / 1GB, 1) } }
+        wsl.exe --distribution Ubuntu-24.04 --user root --exec df -h /

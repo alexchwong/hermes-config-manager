@@ -1,0 +1,12 @@
+name: WSL2 shutdown
+description: Run WSL2 shutdown checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - name: Stop the WSL2 distro and shut down its VM
+      id: shutdown
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        wsl.exe --terminate Ubuntu-24.04
+        wsl.exe --shutdown

@@ -3,7 +3,9 @@
 # Usage: --disposable PART. Every part installs its own service and needs a new host.
 #   files      stores, interruption, restart, drift, removal and reinstall
 #   upgrade-maintenance  mixed versions, migrations and uninstall choices
-#   failure-recovery     interrupted removal, restore and update recovery
+#   restore-reinstall    clean restore and portable round trip
+#   deletion-recovery    removal, archive restoration and update recovery
+#   failure-recovery     manual compatibility selector for both parts
 #   desktop    models, Desktop clients, switching and Local settings
 #   recovery   writer pauses, LM Studio routing and lost or paused writers
 set -eu
@@ -16,11 +18,11 @@ part=${2:-}
 after_reboot=false
 baseline_source=
 case $part in
-    files|recovery|failure-recovery|--install-only) ;;
+    files|recovery|restore-reinstall|deletion-recovery|failure-recovery|--install-only) ;;
     upgrade-maintenance) baseline_source=${HCM_TEST_COMPAT_SOURCE:?Upgrade testing needs the older source} ;;
     desktop) : "${HCM_TEST_OFFICIAL_DESKTOP:?The desktop part needs the official package}" ;;
     --after-reboot) after_reboot=true ;;
-    *) echo "Choose files, upgrade-maintenance, failure-recovery, desktop, recovery, --install-only or --after-reboot." >&2; exit 2 ;;
+    *) echo "Choose files, upgrade-maintenance, restore-reinstall, deletion-recovery, failure-recovery, desktop, recovery, --install-only or --after-reboot." >&2; exit 2 ;;
 esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
@@ -147,7 +149,7 @@ else
     fi
     case $part in
         upgrade-maintenance) begin_group 'Install pinned older service' ;;
-        failure-recovery)
+        restore-reinstall|failure-recovery)
             begin_group 'Restore on a clean host and verify installation'
             "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" --clean
             systemctl stop "$unit"
@@ -193,10 +195,12 @@ run_lifecycle() {
 if [ "$part" = files ] && ! "$after_reboot"; then
     run_lifecycle --keep
 fi
-if [ "$part" = failure-recovery ]; then
-    run_lifecycle --failure-recovery
-    exit 0
-fi
+case $part in
+    restore-reinstall|deletion-recovery|failure-recovery)
+        run_lifecycle "--$part"
+        exit 0
+        ;;
+esac
 if [ "$part" = upgrade-maintenance ]; then
     begin_group 'Replace HCM and cancel the fresh service review'
     cp tests/installed_self_update.py tests/workflow_client.py "$fixture/"

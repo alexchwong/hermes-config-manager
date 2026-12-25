@@ -801,7 +801,10 @@ def recovery_hints(state, recovery=None, *, removal=None, updating=None):
 
 
 def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
-    from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, gateway_config, inspect_system_gateway, replacement_gateway_unit, trusted_hermes
+    from hcm.services import GATEWAY_UNIT, USER_SYSTEMCTL, inspect_system_gateway, trusted_hermes
+
+    if remove_only is not True:
+        raise ValueError("Independent gateways are preserved. Review the selected system gateway for removal only.")
 
     if not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
         raise ValueError("Invalid legacy gateway migration identifier. Refresh HCM and request a new preview.")
@@ -809,13 +812,9 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
     launcher = trusted_hermes(home)
     if unit_name is None:
         unit_name = GATEWAY_UNIT
-    if (not isinstance(unit_name, str) or not re.fullmatch(r"hermes[-a-z0-9]{0,46}\.service", unit_name)
-            or type(remove_only) is not bool):
+    if not isinstance(unit_name, str) or not re.fullmatch(r"hermes[-a-z0-9]{0,46}\.service", unit_name):
         raise ValueError("Select a discovered Hermes system service name.")
     owner = pwd.getpwuid(os.getuid()).pw_name
-    linger = invoke(["/usr/bin/loginctl", "show-user", "-p", "Linger", "--value", owner], capture=True)
-    if not remove_only and (linger.returncode or linger.stdout.strip() != "yes"):
-        raise ValueError("Enable user linger before migrating the gateway.")
     systemctl = "/usr/bin/systemctl"
     target = Path("/etc/systemd/system") / unit_name
     if target.resolve() != target:
@@ -827,9 +826,6 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
     profile = inspect_system_gateway(raw, home, launcher)
     user_name = GATEWAY_UNIT if profile == "default" else f"hermes-gateway-{profile}.service"
     local = home / ".config/systemd/user" / user_name
-    if not remove_only and (local.resolve() != local or os.path.lexists(local)):
-        raise ValueError("An existing user gateway or symlink needs separate inspection. Review the original gateway unit and its permissions with your administrator before migration.")
-    configuration = gateway_config(home, allow_profiles=True, profile=profile) if not remove_only else {}
     values = {}
     for prop, accepted in (("FragmentPath", {str(target)}), ("DropInPaths", {""}), ("User", {owner}),
                            ("ActiveState", {"active", "inactive"}), ("UnitFileState", {"enabled", "disabled"})):
@@ -846,17 +842,15 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
         recover.append([systemctl, "enable", unit_name])
     if values["ActiveState"] == "active":
         recover.append([systemctl, "start", unit_name])
-    user_actions = [USER_SYSTEMCTL + ["daemon-reload"],
-                    USER_SYSTEMCTL + ["start", user_name], USER_SYSTEMCTL + ["enable", user_name]]
-    effect = (f"Remove the recognized system gateway {unit_name}. Preserve the Hermes data and current linger setting."
-              if remove_only else f"Replace {unit_name} with an owner-scoped user service. Keep its previous unit file until the replacement verifies.")
+    # Preserve the complete saved removal representation for approval equality.
+    # Recovery hints are inert. Never run them automatically.
+    effect = f"Remove the recognized system gateway {unit_name}. Preserve the Hermes data and current linger setting."
     plan = with_sudo(actions, effect)
     return {**plan, "kind": "legacy-gateway-migrate", "nonce": nonce, "unit": str(target),
             "unitHash": hashlib.sha256(raw).hexdigest(), "backup": str(backup),
             "userUnit": str(local), "userUnitName": user_name, "profile": profile,
-            "userUnitContent": "" if remove_only else replacement_gateway_unit(home, launcher, profile),
-            "configuration": configuration, "sourceUnit": unit_name, "removeOnly": remove_only,
-            "userActions": [] if remove_only else user_actions, "rollback": recover,
+            "userUnitContent": "", "configuration": {}, "sourceUnit": unit_name, "removeOnly": True,
+            "userActions": [], "rollback": recover,
             "userRollback": USER_SYSTEMCTL + ["disable", "--now", user_name]}
 
 
@@ -1141,7 +1135,6 @@ def run(state, code):
     payload = None
     started = False
     migration_started = False
-    gateway_modified = False
     try:
         print(f"Plan {code[:12]}", flush=True)
         print(plan["effect"], flush=True)
@@ -1167,37 +1160,11 @@ def run(state, code):
             descriptor = os.open(plan["backup"], os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
             with os.fdopen(descriptor, "wb") as file:
                 file.write(unit)
-        if plan["kind"] == "legacy-gateway-migrate" and not plan["removeOnly"]:
-            from hcm.services import gateway_home, save_gateway_backup
-
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
-            profile_home = gateway_home(home, plan["profile"])
-            modes = {name: stat.S_IMODE((profile_home / name).lstat().st_mode) for name in plan["configuration"]}
-            save_gateway_backup(home, record, plan["configuration"], plan["profile"])
         for index, action in enumerate(plan["actions"]):
             if index in plan.get("reauthenticate", []):
                 print("Fresh authentication required for the next destructive step.", flush=True)
                 verify_policy({"actions": [action]})
             if plan["kind"] == "legacy-gateway-migrate":
-                if index == 1 and not plan["removeOnly"]:
-                    from hcm.confinement import inventory
-                    from hcm.models import call
-                    from hcm.privacy import checks
-                    from hcm.services import gateway_config, publish_gateway_unit, verify_gateway_listener
-
-                    if gateway_config(home, allow_profiles=True, profile=plan["profile"]) != plan["configuration"]:
-                        raise ValueError("The gateway configuration changed during migration. Stop competing changes and compare the current service with the migration preview and backup.")
-                    findings = inventory(home, state) + checks(home, state, 0, False)
-                    if any(item["result"] == "FAIL" for item in findings):
-                        raise ValueError("Resolve failed confinement or privacy checks before starting the replacement gateway.")
-                    publish_gateway_unit(Path(plan["userUnit"]), plan["userUnitContent"])
-                    gateway_modified = True
-                    for user_index, user_action in enumerate(plan["userActions"]):
-                        if user_index == 2:
-                            verify_gateway_listener(plan["userUnitName"])
-                        call(user_action, timeout=90)
-                    if gateway_config(home, allow_profiles=True, profile=plan["profile"]) != plan["configuration"]:
-                        raise ValueError("The replacement changed the preserved gateway configuration. Keep the replacement stopped and check the private backup before reactivating either service.")
                 if index == 1 and hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
                     raise ValueError("The system gateway unit changed before removal. Stop competing changes and compare the current service with the migration preview and backup.")
                 migration_started = True
@@ -1432,9 +1399,7 @@ def run(state, code):
         elif plan["kind"] == "legacy-gateway-migrate":
             if os.path.lexists(plan["unit"]):
                 raise ValueError("The system gateway definition is still present. Inspect the original systemd unit before repeating removal.")
-            message = ("The selected system gateway unit was removed."
-                       if plan["removeOnly"] else "The loopback user gateway replaced the system gateway.")
-            result.update(status="verified", message=message)
+            result.update(status="verified", message="The selected system gateway unit was removed.")
         elif plan["kind"] == "legacy-model-migrate":
             if Path(plan["unit"]).exists():
                 raise ValueError("The legacy unit was not removed. Inspect the original systemd unit before repeating removal.")
@@ -1475,27 +1440,13 @@ def run(state, code):
         pass
     finally:
         if migration_started and result["status"] != "verified":
-            try:
+            if plan["kind"] == "legacy-model-migrate":
                 from hcm import models
 
-                if plan["kind"] == "legacy-gateway-migrate":
-                    local = Path(plan["userUnit"])
-                    if gateway_modified and local.is_file() and not local.is_symlink() and local.read_text() == plan["userUnitContent"]:
-                        models.call(plan["userRollback"], timeout=90)
-                        local.unlink()
-                        models.call(["/usr/bin/systemctl", "--user", "daemon-reload"])
-                else:
-                    models.call(plan["userRollback"], timeout=90)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                result["message"] += " The replacement could not be fully stopped. Inspect listener state before reactivating the prior service."
-            if gateway_modified:
-                from hcm.services import restore_gateway_backup
-
                 try:
-                    restore_gateway_backup(home, record, plan["configuration"], modes, plan["profile"])
-                    result["message"] += " Restored the prior gateway configuration."
-                except (OSError, ValueError):
-                    result["message"] += " Check the private gateway configuration backup before restarting a service."
+                    models.call(plan["userRollback"], timeout=90)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    result["message"] += " The replacement could not be fully stopped. Inspect listener state before reactivating the prior service."
             if os.path.lexists(plan["unit"]):
                 result["message"] += " The prior unit remains on disk. Review the reactivation commands in the preview."
             else:

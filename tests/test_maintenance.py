@@ -109,21 +109,19 @@ class HermesMaintenanceTest(unittest.TestCase):
         self.assertTrue(self.launcher.exists())
         self.assertEqual(self.env.read_bytes(), b"KEY=fixture\r\n")
 
-    def test_failed_replacement_recovers_original_code_and_configuration(self):
-        from contextlib import nullcontext
+    def test_interrupted_removal_recovers_original_code_and_preserves_configuration(self):
         from unittest.mock import patch
+        from hcm import hermes_assets
 
-        def fail_install(*_):
-            (self.home / ".hermes/hermes-agent").mkdir()
-            self.launcher.write_text("partially installed")
-            self.env.write_text("changed during installer")
-            raise ValueError("fixture installer failure")
+        def interrupt(source, target):
+            if source == self.checkout:
+                raise OSError("interrupted")
+            publish(source, target)
 
+        publish = hermes_assets.publish
         record = self.state / ("service-" + "c" * 64 + ".json")
-        with (patch("hcm.vendor.installer_plan", return_value={"argv": []}),
-              patch("hcm.vendor.prepared_installer", return_value=nullcontext((None, {}))),
-              patch("hcm.vendor.install_prepared", side_effect=fail_install)):
-            plan = maintenance.preview(self.home, self.state, {"action": "hermes-replace"})
+        plan = maintenance.preview(self.home, self.state, {"action": "hermes-remove", "ids": ["launcher", "checkout"]})
+        with patch.object(hermes_assets, "publish", side_effect=interrupt):
             maintenance.run(self.home, self.state, plan, record)
         result = json.loads(record.read_text())
         self.assertEqual(result["status"], "failed")

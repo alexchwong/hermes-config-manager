@@ -1,0 +1,39 @@
+name: WSL2 installed
+description: Run WSL2 installed checks on the disposable runner
+inputs:
+  part:
+    description: Installed test part selected by the caller
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Stage the official Linux package under WSL2
+      id: package
+      if: inputs.part == 'desktop'
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env PYTHONPATH=. python3 tests/official_desktop_inputs.py --verify-linux /var/tmp/official.AppImage --metadata /var/tmp/official-desktop.json
+    - name: Stage the approved compatibility baseline
+      id: baseline
+      if: inputs.part == 'upgrade-maintenance'
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $baseline = 'a149b653ca734f23740b86af090bfa6c9d1b3308'
+        git fetch --depth=1 origin $baseline
+        git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/hcm-baseline.tar" $baseline
+        $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\hcm-baseline.tar").Trim()
+        wsl.exe -d Ubuntu-24.04 -u root -- mkdir /var/tmp/hcm-baseline
+        wsl.exe -d Ubuntu-24.04 -u root -- tar -xf $archive -C /var/tmp/hcm-baseline
+    - name: Test installed ${{ inputs.part }} on WSL2
+      id: installed
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $settings = @('HCM_TEST_DESKTOP_WSLG=1', 'HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python')
+        if ('${{ inputs.part }}' -eq 'upgrade-maintenance') { $settings += 'HCM_TEST_COMPAT_SOURCE=/var/tmp/hcm-baseline' }
+        if ('${{ inputs.part }}' -eq 'desktop') {
+          $settings += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
+        }
+        wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env @settings bash tests/run-installed-browser.sh --disposable '${{ inputs.part }}'

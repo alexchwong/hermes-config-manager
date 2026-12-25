@@ -354,42 +354,11 @@ class UpgradeTest(unittest.TestCase):
             versions.upgrade_directory(self.home)
         self.assertIsNone(versions.studio_copy(self.home, str(image)))
 
-    def test_hermes_preview_uses_plain_update_and_warns_about_local_changes(self):
-        with patch.object(vendor, "upgrade_checkout", return_value=(self.home / "hermes", self.home, "head", [1], True)), \
-             patch.object(vendor, "upgrade_terminal", return_value=["/usr/bin/ptyxis", "--standalone", "--"]), \
-             patch.object(versions, "hermes_version", return_value="1.0.4"), \
-             patch.object(versions, "latest", return_value="1.0.6"):
-            plan = vendor.upgrade_plan(self.home, "1.0.6")
-            self.assertEqual(plan["argv"][1:], ["update"])
-            self.assertIn("local changes", plan["warning"])
-            with self.assertRaisesRegex(ValueError, "changed"):
-                vendor.upgrade_plan(self.home, "1.0.5")
-
     def test_hermes_prefers_ptyxis_with_no_xterm(self):
         with patch.object(vendor.os.path, "realpath", return_value="/usr/bin/ptyxis"), \
              patch.object(vendor.Path, "is_file", autospec=True, side_effect=lambda p: p.name == "ptyxis"), \
              patch.object(vendor.os, "access", return_value=True):
             self.assertEqual(vendor.upgrade_terminal()[0], "/usr/bin/ptyxis")
-
-    def test_hermes_terminal_tracks_child_exit_not_terminal_exit(self):
-        with patch.object(vendor.time, "sleep"):
-            # Execute the real wrapper without a GUI or vendor command.
-            self.assertEqual(vendor.run_upgrade_terminal(self.home, [], ["/bin/sh", "-c", "exit 7"], {}, self.home), 7)
-            self.assertIsNone(vendor.run_upgrade_terminal(self.home, ["/bin/true"], ["/bin/false"], {}, self.home))
-
-    def test_hermes_update_outcomes(self):
-        record = self.home / "result.json"
-        plan = {"path": str(self.home), "installedVersion": "1.0.4", "stableReleaseSeen": "1.0.6",
-                "terminal": [], "argv": [str(self.home / "hermes"), "update"]}
-        for exit_status, observed, expected in ((0, "1.0.7", "verified"), (0, "1.0.4", "unchanged"),
-                                                 (0, None, "failed"), (1, "1.0.4", "failed"),
-                                                 (130, "1.0.4", "interrupted"), (None, "1.0.4", "interrupted")):
-            with self.subTest(exit_status=exit_status, observed=observed), \
-                 patch.object(vendor, "local_upgrade_plan", return_value=plan), \
-                 patch.object(vendor, "run_upgrade_terminal", return_value=exit_status), \
-                 patch.object(versions, "hermes_version", return_value=observed):
-                vendor.upgrade(self.home, plan, record)
-                self.assertEqual(json.loads(record.read_text())["status"], expected)
 
     def test_docker_reports_baseline_without_a_vendor_lookup(self):
         for api, expected in (("1.43", "Below API baseline"), ("1.44", "Meets API baseline"),

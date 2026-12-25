@@ -917,9 +917,24 @@ class Lifecycle:
                 assert not (self.home(role) / "ran-imported").exists()
             self.approve_private(["delete-backup", "--backup", repeated["id"]], ["DELETE"])
         assert self.backups() == before
+        if portable:
+            self.check_recovery_install()
+
+    def check_recovery_install(self):
+        """Both independent fixtures start with one assigned default profile per role."""
+        assert self.installed(self.package)
+        status = self.status()
+        assert re.fullmatch(r"[0-9a-f]{64}", status["uninstall"]["reference"])
+        rows = status["environments"]
+        assert sorted(row["environment"] for row in rows) == ["cloud", "local"]
+        for row in rows:
+            assert row["running"] is False
+            assert row["profiles"] == row["assigned"] == ["default"]
 
     def backups_only_setup(self):
+        self.check_recovery_install()
         before = self.backups()
+        assert not before
         paths = [self.volumes / volume / "_data" for volume in self.runtime.VOLUMES.values()]
         for role in ("cloud", "local"):
             marker = self.home(role) / "legacy-marker"
@@ -1228,6 +1243,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--baseline", type=Path)
     mode.add_argument("--upgrade-maintenance", action="store_true")
+    mode.add_argument("--restore-reinstall", action="store_true")
+    mode.add_argument("--deletion-recovery", action="store_true")
     mode.add_argument("--failure-recovery", action="store_true")
     mode.add_argument("--clean", action="store_true")
     mode.add_argument("--keep", action="store_true")
@@ -1244,8 +1261,9 @@ if __name__ == "__main__":
         timed("Verify uninstall choices and cancellation", lifecycle.interface)
         timed("Verify uninstall refusals", lifecycle.refusals)
         timed("Verify profile preservation", lifecycle.profiles)
-    else:
+    elif arguments.restore_reinstall or arguments.failure_recovery:
         timed("Keep, restore portable data and delete the reviewed ZIP", lambda: lifecycle.retained_round_trip(portable=True))
+    if arguments.deletion_recovery or arguments.failure_recovery:
         timed("Recover both legacy homes after retained store deletion", lifecycle.backups_only_setup)
         timed("Recover full and portable backups and verify both bulk deletions", lifecycle.purge_survivors)
         preserved = timed("Seed profiles, both stores and a prior backup", lifecycle.prepare_recovery)

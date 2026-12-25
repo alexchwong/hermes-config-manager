@@ -45,7 +45,13 @@ Use disposable CI hosts, not a workstation, for installed and vendor tests. Vend
 
 ## App and managed service
 
+Platform procedures live in [local composite actions](../.github/actions/). The workflows own the gates, matrices, boot and step timeouts, and artifacts. Automatic long tests on devel are intentional.
+
+The offline suite includes `PYTHONPATH=tests:. python3 -m unittest test_saved_removal test_retired_calls`. The removal fixture preserves a synthetic pre-retirement approval. The removable guard in test_retired_calls.py covers exercised lookups in its own process. An unexpected hit fails with `HCM_RETIRED_CALL` and the symbol. Keep normal package checks unguarded.
+
 ### Foundation
+
+The offline, syntax and owner-checker jobs are short. The disposable system and package installation checks are long. Both groups run automatically as prerequisites where indicated in the workflow.
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
@@ -57,7 +63,7 @@ Use disposable CI hosts, not a workstation, for installed and vendor tests. Vend
 | `legacy-gateway-removal` | `./tests/slice4-maintenance.sh` — approved selective removal through the packaged GUI | Disposable hosted Ubuntu only; provisions an account and unit |
 | `owner-checkers` | `python tests/owner-checkers-ci.py` — validate checker reports against **historical pinned source**, not current app acceptance. No integration test depends on it | Ubuntu and Windows Server, full Git history |
 
-### Integration
+### Integration (long)
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
@@ -66,17 +72,20 @@ Use disposable CI hosts, not a workstation, for installed and vendor tests. Vend
 | `installed-ubuntu` | `tests/run-installed-browser.sh --disposable <part>` for each part below, each on its own host | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
 | `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `recovery` adds `tests/windows_model_route.py --installed-wsl` | Windows Server with real Ubuntu WSL2 |
 
-### Installed parts
+### Installed parts (long)
+
+For manual compatibility, `tests/run-installed-browser.sh --disposable failure-recovery` runs restore-reinstall then deletion-recovery on one fresh host. CI schedules only the independent parts. Compare complete job elapsed times within each platform, including setup. Use group timers to investigate imbalance and count retries separately.
 
 Linux Desktop staging and installation on Ubuntu and WSL2 use the same Nous Research stable feed, not GitHub release metadata or credentials. The installer fetches the feed again before installing and rejects a changed release. Offline tests cover both architectures, request destinations, invalid metadata and changes after review. Windows Desktop uses its separate release receipt.
 
-Each platform runs five independent parts on fresh hosts. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
+Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
 
 | Part | Coverage |
 | --- | --- |
 | `files` | Interrupted setup, packaged File Browser, restart, interrupted policy, service drift, managed removal and reinstall |
 | `upgrade-maintenance` | Mixed versions, interrupted upgrade and rollback, backup, storage and image migration, repair, post-migration model check, uninstall choices, cancellation, refusals and profile preservation |
-| `failure-recovery` | Current install with synthetic profiles, documents in both stores and a prior backup; incomplete removal, failed backup, interrupted uninstall, reinstall, archive restoration and update recovery |
+| `restore-reinstall` | Restore from an independent portable ZIP before installing, recover interruptions, reinstall, exercise schedule controls and verify both stopped roles and assignments after deleting the second ZIP |
+| `deletion-recovery` | Fresh install with empty backup inventory, backups-only reinstall and bulk deletion, then current install with synthetic profiles, documents in both stores and a prior backup; incomplete removal, failed backup, interrupted uninstall, reinstall, archive restoration and update recovery |
 | `desktop` | Rejected token, Desktop clients, Kanban, Local and Cloud switching, publication, Local settings, restart, provider drift and reconnect |
 | `recovery` | Writer pause timing, LM Studio routing, paused Local and Cloud writers, Cloud provider terminal and service loss |
 
@@ -86,12 +95,12 @@ Each platform runs five independent parts on fresh hosts. Only `upgrade-maintena
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
-| `model-logic` | `python3 -m unittest` on the model, vendor and Desktop modules named in the workflow. `offline` also runs them | Ubuntu |
-| `windows-helper` | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
-| `ubuntu-installers` | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Downloads about 1 GB | Disposable hosted Ubuntu only |
-| `wsl-installers` | The same installer test in WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
+| `model-logic` (short) | `python3 -m unittest` on the model, vendor and Desktop modules named in the workflow. `offline` also runs them | Ubuntu |
+| `windows-helper` (short) | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
+| `ubuntu-installers` (long) | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Downloads about 1 GB | Disposable hosted Ubuntu only |
+| `wsl-installers` (long) | The same installer test in WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
 
-### Integration
+### Integration (long)
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
@@ -165,8 +174,8 @@ key, terminal response, server file path or login material in scripts, arguments
 | `cloud-add-openrouter`, `cloud-select-default` | Use the Cloud provider reference and exact profile. Only the first operation contacts OpenRouter for key verification. Use an authorised disposable key outside CI. Check the staged switch only between registered custom choices. Use Hermes Desktop to add providers B and C, select each and return to A. |
 | `model-connect` | Verify a single loaded llmster target, or specify the source and model. Pair Windows privately. Ollama and llama.cpp remain detection-only. |
 
-The long installed files and failure-recovery jobs exercise keep and reuse, portable restore,
-legacy survivor recovery and deletion with disposable data. Failure-recovery checks the private
+The long installed files, restore-reinstall and deletion-recovery jobs exercise keep and reuse, portable restore,
+legacy survivor recovery and deletion with disposable data. Restore-reinstall checks the private
 controls export, grouped exclusions, interruption before and after staging, the first approved
 launch of each gateway and the scheduler's positive control. Recovery holds an authenticated
 download open during Stop and probes unverified loopback claims from another account. Desktop

@@ -1,0 +1,8 @@
+name: Ubuntu llmster
+description: Run Ubuntu llmster checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - id: llmster
+      shell: bash -e {0}
+      run: bash tests/qualify-real-llmster.sh

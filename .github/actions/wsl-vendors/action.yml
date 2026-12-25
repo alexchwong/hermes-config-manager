@@ -1,0 +1,14 @@
+name: WSL2 vendors
+description: Run WSL2 vendors checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - name: Exercise real Windows models through the packaged WSL2 service
+      id: vendors
+      env:
+        HCM_REAL_WINDOWS_WSL: '1'
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        wsl.exe -d Ubuntu-24.04 -u root --cd /var/tmp/hcm-browser-source --exec bash tests/run-installed-browser.sh --disposable --install-only
+        ./tests/windows-vendor.ps1 -Vendor studio

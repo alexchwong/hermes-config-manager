@@ -1,0 +1,11 @@
+name: WSL2 reboot
+description: Run WSL2 reboot checks on the disposable runner
+runs:
+  using: composite
+  steps:
+    - name: Check stores and reconnect Local after a new WSL2 boot
+      id: reboot
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env HCM_BROWSER_PYTHON=/var/tmp/hcm-browser/bin/python sh tests/run-installed-browser.sh --disposable --after-reboot

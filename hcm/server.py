@@ -898,10 +898,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.plans.pop("hermes-upgrade", None)
                 self.reply(410, {"error": "Prepare protected Hermes runtimes from Agents. Independent host installations are preserved."})
             elif self.path == "/api/legacy-gateway-migrate/plan" and request.get("remove") is not True:
-                self.server.plans.pop("legacy-gateway-migrate", None)
+                saved = self.server.plans.get("legacy-gateway-migrate")
+                if saved and saved[1].get("removeOnly") is not True:
+                    del self.server.plans["legacy-gateway-migrate"]
                 self.reply(410, {"error": "Independent gateways are preserved. Only reviewed removal is supported."})
             elif self.path == "/api/prerequisite/plan" and request.get("kind") in ("group", "remove-group"):
-                self.server.plans.pop("prerequisite", None)
+                saved = self.server.plans.get("prerequisite")
+                if saved and saved[1].get("kind") in ("group", "remove-group"):
+                    del self.server.plans["prerequisite"]
                 self.reply(410, {"error": "HCM does not change Docker group membership. Existing access is preserved."})
             elif self.path in ("/api/versions/check", "/api/models/detect"):
                 app = request.get("app") if self.path == "/api/versions/check" else None
@@ -1015,7 +1019,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(202, {"status": "pending"})
             elif self.path.startswith(("/api/workspace/", "/api/agents/")) and self.path not in (
                     "/api/agents/sandbox-prepare/plan", "/api/agents/sandbox-prepare/apply"):
-                self.server.plans.clear()
+                slot = self.path.split("/")[3] if self.path.startswith("/api/agents/") else "workspace"
+                if slot in ("access", "folders", "credentials", "delete", "modify", "dispatch", "workspace"):
+                    self.server.plans.pop(slot, None)
                 self.reply(410, {"error": "Host profile changes are retired. Use the protected stores in Agents."})
             elif self.path == "/api/maintenance/plan":
                 if request.get("action") in ("hermes-update", "hermes-replace", "image", "gateway-repair"):

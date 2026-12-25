@@ -723,6 +723,55 @@ class LocalSessionTest(unittest.TestCase):
             terminal.assert_called_once()
             self.assertEqual(self.request("/api/managed/apply", "POST", approved, **self.auth())[0], 409)
 
+    def test_retired_request_revokes_only_matching_review(self):
+        unit = self.home / ".config/systemd/user/hermes-gateway.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text("owner")
+        def post(route, **body):
+            return self.request("/api/" + route, "POST", body, **self.auth())
+
+        with (patch("hcm.services.read_state") as inspect, patch("hcm.services.run_bounded") as execute,
+              patch("hcm.server.sudo_terminal") as terminal):
+            execute.return_value = (0, "")
+            for slot, route in (("dispatch", "agents/dispatch"), ("workspace", "workspace")):
+                for operation in ("plan", "apply"):
+                    inspect.side_effect = [str(unit), str(unit), "inactive"]
+                    status, review = post("service/plan", kind="gateway-stop")
+                    self.assertEqual(status, 200)
+                    self.server.plans[slot] = ("old", {})
+                    self.assertEqual(post(route + "/" + operation, code="old")[0], 410)
+                    self.assertNotIn(slot, self.server.plans)
+                    execute.assert_not_called()
+                    self.assertEqual(post("service/apply", code="wrong")[0], 409)
+                    self.assertEqual(post("service/apply", code=review["code"])[0], 202)
+                    worker, record = self.server.vendor_job
+                    worker.join(5)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(json.loads(record.read_text())["status"], "verified")
+                    execute.assert_called_once()
+                    execute.reset_mock()
+                    self.assertEqual(post("service/apply", code=review["code"])[0], 409)
+            inspect.side_effect = [str(unit), "/changed.service"]
+            status, review = post("service/plan", kind="gateway-stop")
+            self.assertEqual(status, 200)
+            self.assertEqual(post("workspace/plan")[0], 410)
+            self.assertEqual(post("service/apply", code=review["code"])[0], 202)
+            worker, record = self.server.vendor_job
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(json.loads(record.read_text())["status"], "failed")
+            execute.assert_not_called()
+
+            for slot, request, old, supported in (
+                ("legacy-gateway-migrate", {"remove": False}, {"removeOnly": False}, {"removeOnly": True}),
+                ("prerequisite", {"kind": "group"}, {"kind": "group"}, {"kind": "linger"}),
+            ):
+                for plan in (old, supported):
+                    self.server.plans[slot] = ("prior", plan)
+                    self.assertEqual(post(slot + "/plan", **request)[0], 410)
+                    self.assertEqual(slot in self.server.plans, plan == supported)
+            terminal.assert_not_called()
+
     def test_old_profile_plans_are_revoked_and_independent_data_preserved(self):
         profile = self.home / ".hermes"
         profile.mkdir()
