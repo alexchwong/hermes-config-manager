@@ -129,7 +129,8 @@
         payload.error.trim() &&
         Object.keys(payload).length === 1
       ) {
-        if (path === "managed/apply") error.beforeLaunch = true;
+        error.busy = /^(Another change is in progress|A privileged terminal is running|A user operation is in progress)\./.test(error.message);
+        error.beforeLaunch = ["managed/apply", "workflow/apply", "workflow/cancel", "desktop/apply"].includes(path);
       }
       throw error;
     }
@@ -205,19 +206,31 @@
     boundary?.updateCleanup,
     boundary?.updateVerification,
   ];
+  let overviewStale = true, boundaryStale = true;
+  const statusStale = () => overviewStale || (installed() && boundaryStale);
+  const staleMessage = "Status is stale. Check again before starting or confirming a change.";
+  const freshForReview = (operation, hcmOnly) =>
+    !overviewStale && (!statusStale() || hcmOnly ||
+      ["inspect-recovery", "recheck"].includes(operation) || (operation === "repair-service" && !boundary));
   function core() {
     function update(fn) {
       const before = identity();
       fn();
       if (!same(before, identity())) {
         storage = recovery = providers = failedGroup = null;
-        if (explorer && (!checked(boundary) || !installed() || fileIdentity !== boundary.reference))
+        if (explorer && (!checked(boundary) || !installed() || data.managedRetained || fileIdentity !== boundary.reference))
           invalidateFiles();
       }
     }
     return Promise.all([
-      refreshSource("overview", (v) => update(() => (data = v || {}))),
-      refreshSource(root("library"), (v) => update(() => (boundary = v))),
+      refreshSource("overview", (v) => {
+        overviewStale = typeof v?.managedInstallation !== "string";
+        if (!overviewStale) update(() => (data = v));
+      }),
+      refreshSource(root("library"), (v) => {
+        boundaryStale = !checked(v);
+        if (!boundaryStale || v?.incident) update(() => (boundary = v));
+      }),
     ]);
   }
   function refresh() {
@@ -301,11 +314,12 @@
   function checkReview() {
     if (!review || review.submitting) return;
     const { dialog, deadline, current } = review;
-    if (Date.now() >= deadline || !current()) {
-      dialog.querySelector("[role=alert]").textContent = changed;
-      dialog.querySelector("[data-confirm]").disabled = true;
-      review.stale = true;
-    }
+    const unavailable = !review.hasFreshEvidence();
+    if ((deadline !== null && Date.now() >= deadline) || (!unavailable && !current())) review.stale = true;
+    dialog.querySelector("[data-confirm]").disabled = review.stale || unavailable;
+    if (review.stale || unavailable || review.waitingForStatus)
+      dialog.querySelector("[role=alert]").textContent = review.stale ? changed : unavailable ? staleMessage : "";
+    review.waitingForStatus = unavailable;
   }
   function closeReview() {
     clearTimeout(review.timer);
@@ -333,55 +347,73 @@
         : plan.approval?.authentication === "disabled"
           ? "local-only"
           : "";
-    const components = plan.components || {};
-    const versions = Object.entries(components)
-      .map(([k, v]) =>
-        line(
-          k,
-          [v.installed?.version || v.installed?.status || v.installed, v.available || v.pin]
-            .filter(Boolean)
-            .join(" → ") || "Unknown",
-        ),
-      )
-      .join("");
+    const componentNames = { agent: "Hermes Agent", service: "Managed service", desktop: "Hermes Desktop", hcm: "HCM" };
+    const versions = Object.entries(plan.components || {}).map(([name, version]) => {
+      const installedVersion = version.installed?.version || version.installed?.status ||
+        (typeof version.installed === "string" ? version.installed : "Unknown");
+      if (name === "agent")
+        return line(componentNames.agent, installedVersion + " · Pinned, unchanged" +
+          (version.available ? " · Upstream " + version.available : ""));
+      const changes = version.eligible && plan.steps?.some((step) =>
+        step.kind === name || (name === "service" && step.operation === "update"));
+      // Service package identifiers are hashes. The operation identifies the change in the review.
+      return line(componentNames[name] || name, changes && name === "service" ? "Update reviewed below" :
+        changes && version.available ? installedVersion + " → " + version.available : installedVersion);
+    }).join("");
+    const hcmStep = plan.steps?.some((step) => step.kind === "hcm");
     const details = plan.steps
       ? plan.steps
           .map(
             (step, i) =>
-              `<h3>${i + 1}. ${esc(step.operation || step.kind)} ${esc(step.release?.version)}</h3>${describe(step)}`,
+              `<h3>${i + 1}. ${esc(({ hcm: "Update HCM", desktop: "Install or update Hermes Desktop",
+                update: "Update managed service" })[step.operation || step.kind] || step.operation || step.kind)} ${esc(step.release?.version)}</h3>${describe(step)}`,
           )
           .join("")
       : describe(plan);
     dialog.innerHTML = `<h2 id="review-title">${esc(title)}</h2>${note}${versions}${details}
-      ${plan.steps?.some((s) => s.kind === "hcm") ? desc(restart) : ""}
+      ${hcmStep ? desc(restart) : ""}
+      ${started === null ? desc("The original review deadline is unavailable here. HCM checks it when you respond.") : ""}
       ${phrase ? `<label>Type ${phrase} to confirm <input autocomplete="off"></label>` : ""}
       ${consent ? `<label><input type="checkbox"> ${consent === "cloud-online" ? "Allow Cloud network access during setup" : "Allow local-only access without authentication. Other local apps may also connect."}</label>` : ""}
       <p role="alert"></p><div class="hc-actions"><button class="hc-btn" autofocus>Cancel</button>
-      <button class="hc-btn hc-primary" data-confirm>${esc(spec.confirm || "Apply")}</button></div>`;
+      <button class="hc-btn ${spec.destructive ? "hc-danger" : "hc-primary"}" data-confirm>${esc(spec.confirm || (hcmStep ? "Update HCM" : "Apply"))}</button></div>`;
     const entry = (review = {
       ...spec,
       plan,
       dialog,
-      deadline: started + 600000,
-      current: () => same(stamp, identity()) && (!protectedAction || available()) && current(),
+      deadline: started === null ? null : started + 600000,
+      hasFreshEvidence: () => freshForReview(body?.operation, hcmStep),
+      current: () => same(stamp, identity()) && (!protectedAction || available(false)) && current(),
     });
-    entry.timer = setTimeout(checkReview, Math.max(0, entry.deadline - Date.now()));
+    if (entry.deadline !== null)
+      entry.timer = setTimeout(checkReview, Math.max(0, entry.deadline - Date.now()));
     box.append(dialog);
     entry.focusKey = document.activeElement?.dataset.key;
     dialog.showModal();
+    checkReview();
+    const refuse = (error) => {
+      if (error.beforeLaunch && error.busy && family !== "managed") {
+        dialog.querySelector("[role=alert]").textContent = guide(error.message);
+        return;
+      }
+      closeReview();
+      if (error.beforeLaunch)
+        notice(error.message + " Open a fresh review to continue.");
+      else lost(entry);
+    };
     const cancel = () => {
       if (busy || review !== entry) return;
-      closeReview();
       foreground(async () => {
         if (family === "workflow") {
           try {
             const reply = await api("workflow/cancel", { code: plan.code });
             requireMatch(reply.status === "cancelled");
             failedGroup = null;
-          } catch {
-            return lost(entry);
+          } catch (error) {
+            return refuse(error);
           }
         }
+        closeReview();
         notice("Cancelled. Open a new review to continue.");
       });
     };
@@ -399,29 +431,32 @@
         }
         await core();
         checkReview();
-        if (entry.stale) return;
+        if (entry.stale || entry.waitingForStatus) return;
         try {
           await spec.guard?.();
         } catch {
           entry.stale = true;
         }
         checkReview();
-        if (entry.stale) {
-          dialog.querySelector("[role=alert]").textContent = changed;
-          dialog.querySelector("[data-confirm]").disabled = true;
-          return;
+        if (entry.stale || entry.waitingForStatus) return;
+        if (!family) {
+          closeReview();
+          return spec.submit();
         }
         entry.submitting = true;
-        closeReview();
-        if (!family) return spec.submit();
         try {
           const payload = { code: plan.code };
           if (phrase || consent) payload.confirmation = phrase || consent;
           const result = await api(family + "/apply", payload);
           requireMatch(result.status === "pending");
+        } catch (error) {
+          entry.submitting = false;
+          return refuse(error);
+        }
+        closeReview();
+        try {
           await monitor(entry);
-        } catch (e) {
-          if (e.beforeLaunch) throw e;
+        } catch {
           lost(entry);
         }
       });
@@ -443,6 +478,7 @@
     const before = identity();
     await core();
     requireMatch(same(before, identity()) && (!current || current()));
+    if (!freshForReview(body.operation, body.operation === "upgrade" && hcmUpdate())) throw Error(staleMessage);
     await guard?.();
     const started = Date.now();
     let plan;
@@ -508,7 +544,7 @@
             const detail = await api("managed/result");
             if (detail.status === "verified") await verified({ body: { operation: "inspect-recovery" } }, detail);
           }
-          return stage(p.next, Date.now(), entry.body.operation);
+          return stage(p.next, null, entry.body.operation);
         }
         if (p.status === "verified") await verified(entry, p, savedInventory);
         else {
@@ -545,13 +581,12 @@
   }
   async function start() {
     paint();
-    const started = Date.now();
     const pending = await api("workflow/result").catch(() => null);
     const ready = refresh();
     sweep();
     await ready;
     starting = false;
-    if (pending?.stage || pending?.next) stage(pending.next || pending, started);
+    if (pending?.stage || pending?.next) stage(pending.next || pending, null);
     else if (pending?.status === "pending")
       foreground(() => monitor({ family: "workflow", title: "Workflow", body: {} }));
     else if (!pending || pending.status === "interrupted")
@@ -585,6 +620,9 @@
   const legacy = "Use Checks → Recovery → Check recovery records in the preserved UI. " + preserved;
   function guide(text) {
     const extra = [
+      [/Refresh Agents and review the current session/i, "Use Managed Hermes to check the running gateway and retry the switch."],
+      [/Review the environment in Checks|Check the protected environment in Agents|Review the affected writer in Agents/i,
+        "Use Managed Hermes → Check recovery records. For detailed Checks or Agents controls, use the preserved interface. " + preserved],
       [
         /X11|Xephyr/i,
         "Managed Hermes → Resume installation for display prerequisites. Check your graphical session.",
@@ -615,6 +653,7 @@
           title,
           family: "managed",
           body: { operation, ...fields },
+          destructive: style === "hc-danger",
           ...options,
         }),
       "",
@@ -626,14 +665,16 @@
   const installed = () => data.managedServiceInstalled && data.managedInstallation === "Installed";
   const compatible = () => ["current", "different"].includes(data.serviceVersion);
   const checked = (s) =>
-    !!s?.checkedAt && !s.incident && !s.error && roles.every((r) => rowFor(r, s)) && s.environments.length === 2;
+    !!s?.checkedAt && !s.incident && !s.error && Array.isArray(s.environments) &&
+    s.environments.length === 2 && roles.every((r) => rowFor(r, s));
   const clean = (s) =>
     checked(s) &&
     !s.folderIssue &&
     !s.updateCleanup &&
     !s.updateVerification &&
     s.environments.every((r) => !r.paused);
-  const available = () =>
+  const available = (fresh = true) =>
+    (!fresh || !statusStale()) &&
     installed() &&
     compatible() &&
     clean(boundary) &&
@@ -668,7 +709,7 @@
     view.innerHTML = `<header class="hc-header"><div class="hc-top hc-split"><div class="hc-row hc-brand">${logo}<div>Hermes <span>Container Manager</span></div></div>
       <div class="hc-row hc-host">${icon("monitor")}<span></span></div></div>
       <nav class="hc-nav" aria-label="HCM sections">${tabs.map((name, i) => `<button data-tab="${i}">${icon(["people", "folder", "archive"][i])}${esc(name)}</button>`).join("")}</nav></header>
-      <div id="outcome" role="status"></div><div id="work"></div><div id="files" hidden></div>`;
+      <div id="outcome" role="status"></div><p id="stale-status" role="status" hidden>${esc(staleMessage)}</p><div id="work"></div><div id="files" hidden></div>`;
     view.querySelectorAll("[data-tab]").forEach((b, i) => (b.onclick = () => navigate(i)));
   }
   function navigate(i) {
@@ -682,13 +723,13 @@
       .querySelectorAll("[data-tab]")
       .forEach((b, i) => (i === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
     const work = view.querySelector("#work");
+    view.querySelector("#stale-status").hidden = !statusStale() || !!boundary?.incident;
     view.querySelector("#files").hidden = tab !== filesTab;
     work.hidden = tab === filesTab;
     if (work.hidden) {
       showFiles();
       return;
     }
-    if (explorer && (!checked(boundary) || !installed() || data.managedRetained)) invalidateFiles();
     bindings = [];
     const html = tab === 0 ? `<div><h1>Managed Hermes</h1>${mainPanel()}</div>${dashboard()}` : storagePanel();
     const handlers = bindings;
@@ -735,7 +776,7 @@
       checked(boundary) && roles.every((role) => typeof rowFor(role).running === "boolean")
         ? active.length === 0
           ? "Both stopped"
-          : active.join(" and ") + " running"
+          : active.map((role) => role === "cloud" ? "Cloud Hermes" : "Local Hermes").join(" and ") + " running"
         : "Gateways unverified";
     return card(
       `<div class="manager-line"><h2>System status</h2><span>${esc(summary)}</span></div>` +
@@ -765,7 +806,7 @@
         (engines?.engines
           ?.map((e) =>
             line(
-              e.engine,
+              modelSourceLabel(e.engine),
               [e.serving, e.detectionOnly ? "Detection only" : e.version].filter(Boolean).join(" · "),
               "cpu",
             ),
@@ -857,15 +898,16 @@
                 )
               : inspect()),
         );
-      if (state === "legacy-removed" && removed())
+      const resuming = r.phase === "reinstalling";
+      if (state === "legacy-removed" && retainedKeep())
         return card(
           desc("Homes, stores and assignments retained. Check Desktop and renew Local approval after reinstall.") +
             actions(
-              managed("Reinstall Hermes with retained data", "reinstall", {
+              managed(resuming ? "Resume reinstallation" : "Reinstall Hermes with retained data", "reinstall", {
                 choice: "reuse",
                 reference: r.reference,
-              }),
-              restoreButton(),
+              }, { current: () => recovery === r && retainedKeep() }),
+              resuming ? "" : restoreButton(),
               storageLink,
             ),
         );
@@ -938,11 +980,16 @@
   }
   function mainPanel() {
     const blocked = recoveryPanel();
-    const body =
-      blocked ||
-      (!installed() || data.managedRetained || (recovery && recovery.state !== "installed")
-        ? setup()
-        : roleCard("cloud") + roleCard("local") + maintenance());
+    const rolesVisible = installed() && !data.managedRetained;
+    const hcmOnly = !blocked && hcmUpdate() && !overviewStale &&
+      !data.managedRetained && !data.managedRemovalMode && (!recovery || ["absent", "installed"].includes(recovery.state)) &&
+      (data.managedInstallation === "Missing" || (rolesVisible && !compatible()));
+    const body = blocked
+      ? blocked + (rolesVisible ? roleCard("cloud") + roleCard("local") : "")
+      : (hcmOnly ? card(actions(grouped("Upgrade Managed Hermes", "upgrade"))) : "") +
+        (rolesVisible && (!recovery || recovery.state === "installed")
+          ? roleCard("cloud") + roleCard("local") + maintenance()
+          : setup());
     return body + (blocked.includes("Check recovery records") ? "" : actions(inspect()));
   }
   async function verified(entry, p, savedInventory) {
@@ -1161,13 +1208,17 @@
               grouped("Resume installation", "setup"),
           )
         : "") +
-      (desktopUpdate() && direct !== "Desktop" ? "" : card("<h2>Repair Managed Hermes</h2>" + desktopRepair())) +
+      (desktopUpdate() && direct !== "Desktop" ? "" :
+        data.desktopPackageStatus !== "installed" ||
+        (official() && offer().comparison !== "Up to date")
+          ? card("<h2>Repair Managed Hermes</h2>" + desktopRepair())
+          : official() ? actions(desktopRepair()) : "") +
       (keep()
         ? `<div class="manager-line">${small("One gateway at a time.")}${managed(
             "Remove Managed Hermes",
             "remove-managed",
             { reference: removal, removalMode: "keep" },
-            { note: removeNote, current: keep },
+            { note: removeNote, current: keep, confirm: "Remove Hermes" },
             "hc-danger",
           )}</div>` +
           small(
@@ -1206,10 +1257,17 @@
           : "HCM cannot confirm the Local copy is current.") + time
     );
   }
+  const runningReview = (r) =>
+    installed() && compatible() && checked(boundary) && r?.running === true &&
+    !data.managedRetained && !data.managedRemovalMode && !data.managedUpdatePending &&
+    !data.hcmRestartRequired && !boundary.updateCleanup && !boundary.updateVerification &&
+    !uncertain && (!recovery || recovery.state === "installed");
+  const canStop = (r) => !statusStale() && runningReview(r) && valid(r.stopReference);
   function ready(r) {
     const other = rowFor(r.environment === "local" ? "cloud" : "local");
     return (
-      available() &&
+      !statusStale() &&
+      (r.running ? runningReview(r) && !r.paused : available()) &&
       data.managedDesktop &&
       data.clientIsolation &&
       !data.x11IsolationRequired &&
@@ -1252,10 +1310,9 @@
       prior = rowFor(r.switchFrom),
       open = action === "open";
     const current = () =>
-      available() &&
+      (action === "Stop" ? canStop(r) : open ? ready(r) : available()) &&
       same(sessionKey(r), sessionKey(rowFor(role))) &&
-      same(sessionKey(prior), sessionKey(rowFor(r.switchFrom))) &&
-      (!open || ready(r));
+      same(sessionKey(prior), sessionKey(rowFor(r.switchFrom)));
     await core();
     requireMatch(current());
     if (open && !prior) return launch(r);
@@ -1274,15 +1331,28 @@
             environment: role,
             reference: r.stopReference,
           });
-          if (result.status === "pending") return monitor({ family: "desktop", title, body: {} });
-          requireMatch(result.status === "verified");
-          notice("Check the refreshed gateway status.");
+          if (action === "Restart") {
+            requireMatch(result.status === "pending");
+            return monitor({ family: "desktop", title, body: {} });
+          }
+          await core();
+          notice(result.status === "stopped" && !overviewStale && !boundaryStale &&
+            checked(boundary) && rowFor(role)?.running === false
+            ? (role === "cloud" ? "Cloud" : "Local") + " Hermes stopped."
+            : "Stopping could not be confirmed. Check the refreshed gateway status.");
         },
       },
       {},
       Date.now(),
     );
   }
+  const modelSourceLabel = (source) => ({
+    lmstudio: "LM Studio", "windows-lmstudio": "Windows LM Studio", "windows-llmster": "Windows llmster",
+  })[source] || source;
+  const providerStateLabel = (state) => ({
+    configured: "Configured", saved: "Saved", absent: "No provider", invalid: "Invalid settings",
+    "sign-in-required": "Sign-in required", blocked: "Blocked", unknown: "Unknown",
+  })[state] || state;
   function roleCard(role) {
     const cloud = role === "cloud",
       name = cloud ? "Cloud Hermes" : "Local Hermes",
@@ -1323,7 +1393,7 @@
             "back",
           ),
       );
-    html += `<div class="manager-line"><strong>${esc(cloud ? r.providerState || "Provider unknown" : r.model || "Check Local connection")}</strong>
+    html += `<div class="manager-line"><strong>${esc(cloud ? providerStateLabel(r.providerState) || "Provider unknown" : r.model || "Check Local connection")}</strong>
       ${button(
         "Providers",
         () => {
@@ -1347,10 +1417,10 @@
       );
     else if (!r.desktopConnected)
       html += desc(guide(r.launchReason || r.reason || "Check Desktop, service and provider readiness."));
-    if (available() && r.running && valid(r.stopReference))
+    if (canStop(r))
       html += actions(
         button("Stop " + name, () => session(r, "Stop"), "stop"),
-        valid(r.actionReference) ? button("Restart " + name, () => session(r, "Restart"), "scan") : "",
+        available() && valid(r.actionReference) ? button("Restart " + name, () => session(r, "Restart"), "scan") : "",
       );
     return card(html);
   }
@@ -1374,13 +1444,13 @@
           ". Keep credentials and device codes in the private flow. Launch separately.",
       );
       return (
-        line("Provider", r.providerState) +
+        line("Provider", providerStateLabel(r.providerState)) +
         desc(r.providerDetail || "Sign-in unknown.") +
         desc(
           "A saved choice does not prove authentication or reachability. Use Start or switch separately and add providers and defaults in Cloud Desktop. Check remote grants separately. Restored choices may block launch until sign-in.",
         ) +
         (providers
-          ? providers.map((p) => line(p.profile, p.raw + " → " + p.selected + " · " + p.state)).join("") ||
+          ? providers.map((p) => line(p.profile, p.raw + " → " + p.selected + " · " + providerStateLabel(p.state))).join("") ||
             desc("No visible entries. Provider state remains unknown.")
           : "") +
         actions(
@@ -1404,7 +1474,7 @@
         "Protected selection",
         selected
           ? [
-              selected.source,
+              modelSourceLabel(selected.source),
               selected.model,
               selected.active ? "Active" : selected.reconnectRequired ? "Renew approval" : "Saved",
             ].join(" · ")
@@ -1578,6 +1648,7 @@
     const mount = explorer;
     if (!mount || fileIdentity !== boundary?.reference || uncertain)
       throw Error("File access changed. Check Managed Hermes and refresh the destination.");
+    if (options.body !== undefined && !filesCurrent()) throw Error(staleMessage);
     const target = new URLSearchParams({ store, path });
     const headers = { "X-HCM-Token": token };
     if (options.approval) headers["X-HCM-Upload-Approval"] = options.approval;
@@ -1760,6 +1831,7 @@
     ({ upload: "Import", download: "Export", archive: "ZIP", delete: "Delete", move: "Move" })[op.type];
 
   function enqueue(op) {
+    if (!filesCurrent()) return showFileNotice(staleMessage);
     if (
       !op ||
       acquiring ||
@@ -1840,9 +1912,19 @@
     op.stage = "done";
   }
 
+  function pauseTransferForStatus(op) {
+    op.stage = "done";
+    op.paused = true;
+    op.checked = false;
+    op.message = "Status is stale. Refresh the transfer source before continuing.";
+    if (fileOperation?.stage !== "review") fileOperation = op;
+    renderFileBrowser();
+  }
+
   async function processTransfers(choice) {
     const op = transfers[0];
     if (!op || op.stage === "working" || op.paused) return;
+    if (!filesCurrent()) return pauseTransferForStatus(op);
     const first = op.results.length;
     op.checked = false;
     op.stage = "working";
@@ -2042,6 +2124,7 @@
       op.ticket = null;
     }
     while (op.index < op.files.length && !op.stop) {
+      if (!filesCurrent()) return pauseTransferForStatus(op);
       const file = op.files[op.index],
         path = fileJoin(op.destination, file.name);
       try {
@@ -2068,6 +2151,11 @@
             explorer?.querySelector('[data-fs="skip"]')?.focus();
             return;
           }
+        }
+        if (!filesCurrent()) {
+          if (!op.ticket.overwrite) return pauseTransferForStatus(op);
+          op.stage = "conflict";
+          return;
         }
         const { approval } = op.ticket;
         const result = await fileApi("upload", op.store, path, { body: file, approval });
@@ -2300,6 +2388,7 @@
     op.refreshPaths = snapshots;
     const encoder = new TextEncoder();
     while (op.index < op.items.length && !op.stop) {
+      if (!filesCurrent()) return pauseTransferForStatus(op);
       const batch = [],
         start = op.index;
       let packed;
@@ -2480,11 +2569,12 @@
     const label = stores[op.store] + " / " + (op.type === "download" ? op.items[0].path : (op.destination ?? ""));
     const prior = op.previous || [];
     const waiting = transfers.slice(1);
+    const disabled = filesCurrent() ? "" : "disabled";
     let title, content, buttons;
     if (op.stage === "review-again") {
       title = "Review " + label + (op.destination ? "/" : "") + op.files[op.index].name + " again";
       content = "<p>Keep completed files and check this destination before continuing.</p>";
-      buttons = fileButton("Review destination", "review-upload-again", "scan", "", "hc-primary") + stop;
+      buttons = fileButton("Review destination", "review-upload-again", "scan", disabled, "hc-primary") + stop;
     } else if (op.stage === "review" && ["archive", "delete"].includes(op.type)) {
       const archive = op.type === "archive";
       title = archive ? "Download as ZIP" : "Delete selected items?";
@@ -2502,8 +2592,8 @@
       buttons =
         cancel +
         (archive
-          ? fileButton("Download", "start-archive", "download", "", "hc-primary")
-          : fileButton("Delete permanently", "start-delete", "remove", "", "hc-danger"));
+          ? fileButton("Download", "start-archive", "download", disabled, "hc-primary")
+          : fileButton("Delete permanently", "start-delete", "remove", disabled, "hc-danger"));
     } else if (op.stage === "review") {
       title = isUpload ? "Upload to " + label : "Move within " + stores[op.store];
       content = isUpload
@@ -2536,8 +2626,8 @@
           "<p>Existing references may stop working after a move.</p>";
       buttons =
         (isUpload
-          ? fileButton("Confirm upload", "start-upload", "up", canUpload(op) ? "" : "disabled", "hc-primary")
-          : fileButton("Move here", "start-move", "folder", op.folderRef ? "" : "disabled", "hc-primary")) +
+          ? fileButton("Confirm upload", "start-upload", "up", canUpload(op) ? disabled : "disabled", "hc-primary")
+          : fileButton("Move here", "start-move", "folder", op.folderRef ? disabled : "disabled", "hc-primary")) +
         cancel;
     } else if (op.stage === "conflict") {
       title = "Replace " + op.files[op.index].name + "?";
@@ -2548,7 +2638,7 @@
           " · Waiting for your decision",
       );
       buttons =
-        fileButton("Replace", "replace", "check") + fileButton("Skip", "skip", "", "", "hc-primary") + stop;
+        fileButton("Replace", "replace", "check", disabled) + fileButton("Skip", "skip", "", disabled, "hc-primary") + stop;
     } else {
       title = op.paused
         ? "Transfers stopped"
@@ -2628,7 +2718,7 @@
               esc(name) +
               " · " +
               esc(outcome) +
-              (reason ? "<small>" + esc(reason) + "</small>" : "") +
+              (reason ? "<small>" + esc(guide(reason)) + "</small>" : "") +
               "</span>" +
               (op.stage === "done" &&
               !op.paused &&
@@ -2699,7 +2789,7 @@
         content += desc("Resolve the issue and refresh before continuing. Only untouched items will run.");
         buttons =
           fileButton("Back to files", "hide-transfers", "back") +
-          fileButton("Continue remaining", "continue", "right", op.checked ? "" : "disabled") +
+          fileButton("Continue remaining", "continue", "right", op.checked ? disabled : "disabled") +
           stop;
       }
       if (op.stage === "conflict") {
@@ -2740,7 +2830,7 @@
       }
     }
     if (op.message && !(op.type === "move" && op.results.some(([, outcome]) => outcome === "Uncertain")))
-      content += '<p role="alert">' + esc(op.message) + "</p>";
+      content += '<p role="alert">' + esc(guide(op.message)) + "</p>";
     if (op.recovery) buttons = fileButton("Review recovery in Managed Hermes", "recovery") + buttons;
     if (op.paused || (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain"))) {
       buttons =
@@ -2900,7 +2990,7 @@
           dialog.querySelector("input, [data-folder=cancel]").focus();
         }
       } catch (error) {
-        dialog.querySelector('[role="alert"]').textContent = error.message;
+        dialog.querySelector('[role="alert"]').textContent = guide(error.message);
       } finally {
         hit.disabled = false;
         busy = false;
@@ -3147,7 +3237,7 @@
           : markdown(text)
         : attachment +
           desc(
-            filePreview?.error ||
+            filePreview?.error ? guide(filePreview.error) :
               (selected.length > 1 ? selected.length + " items selected." : "Select a file to preview it."),
           )) +
       "</div>";
@@ -3204,6 +3294,7 @@
         else reviewSelection("archive", state);
       }
       if (kind === "refresh") {
+        if (statusStale()) return void refreshFileStatus();
         if (currentStore === "library") void refreshFileStatus();
         const path = state.folders.get("")?.entries && state.folders.get(state.active)?.error ? state.active : "";
         if (!path) state.folders.clear();
@@ -3244,7 +3335,10 @@
           : op.type === "download"
             ? [fileParent(op.items[0].path)]
             : [...new Set([op.destination, fileParent(op.destination)])];
-        void Promise.all(paths.map((path) => loadFolder(op.store, path))).then(async (listings) => {
+        void (async () => {
+          if (statusStale()) await core();
+          if (!filesCurrent()) return showFileNotice(staleMessage);
+          const listings = await Promise.all(paths.map((path) => loadFolder(op.store, path)));
           let ready = listings.every((list) => list?.entries);
           if (ready && op.recovery) {
             const status = await api(managedStatusRoute).catch(() => null);
@@ -3254,7 +3348,7 @@
           }
           op.checked = ready;
           renderFileBrowser();
-        });
+        })();
       }
       if (kind === "transfers") {
         fileOperation = transfers[0];
@@ -3266,11 +3360,13 @@
       if (kind === "hide-transfers") closeFileOperation(true);
       if (kind === "start-upload" || kind === "start-move") enqueue(fileOperation);
       if (["replace", "skip", "review-upload-again"].includes(kind)) {
+        if (!filesCurrent()) return showFileNotice(staleMessage);
         fileOperation.message = "";
         void processTransfers(kind);
       }
       if (kind === "stop") stopTransfers();
       if (kind === "continue") {
+        if (!filesCurrent()) return showFileNotice(staleMessage);
         const op = transfers[0];
         if (!op?.paused || !op.checked) return;
         op.paused = false;
@@ -3499,6 +3595,9 @@
     );
   }
   let fileIdentity;
+  const filesCurrent = () =>
+    !!explorer && installed() && checked(boundary) && fileIdentity === boundary.reference &&
+    !data.managedRetained && !statusStale() && !uncertain;
   function invalidateFiles() {
     previewJob?.abort();
     filePreview = null;
@@ -3518,7 +3617,7 @@
   }
   function showFiles() {
     const pane = view.querySelector("#files");
-    if (!installed() || !checked(boundary) || data.managedRetained || uncertain) {
+    if (!installed() || !checked(boundary) || data.managedRetained || (!explorer && (uncertain || statusStale()))) {
       if (explorer) invalidateFiles();
       pane.innerHTML = card(
         desc(
@@ -3558,7 +3657,12 @@
     await core();
     if (id === fileStatusRead) renderFileBrowser();
   }
-  const bytes = (n) => (Number.isFinite(n) ? n.toLocaleString() + " bytes" : "Unknown size");
+  const bytes = (n) => {
+    if (!Number.isFinite(n)) return "Unknown size";
+    const scale = n >= 1e9 ? 1e9 : n >= 1e6 ? 1e6 : n >= 1e3 ? 1e3 : 1;
+    return (n / scale).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
+      " " + ({ 1: "bytes", 1000: "KB", 1000000: "MB", 1000000000: "GB" })[scale];
+  };
   const fullID = (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
   const zipWarning =
     "This ZIP is unencrypted. Known credentials are excluded, but files and chats can still contain secrets.";
@@ -3591,9 +3695,15 @@
     olderGenerations: "Older generations",
     inactiveControls: "Inactive controls",
     records: "Backup records",
+    portable: "Portable backups",
+    snapshot: "Snapshots",
+    uninstall: "Uninstall archives",
     unknown: "Unrecognised files",
   };
-  const summary = (item) => [item.kind, item.id, when(item.created), bytes(item.size)].filter(Boolean).join(" · ");
+  const backupKinds = { portable: "Portable ZIP", snapshot: "Snapshot", uninstall: "Uninstall archive",
+    temporary: "Temporary copy" };
+  const summary = (item) =>
+    [backupKinds[item.kind] || "Backup", item.id?.slice(0, 8), when(item.created), bytes(item.size)].filter(Boolean).join(" · ");
   let scannedAt;
   function complete(s) {
     return (
@@ -3607,17 +3717,15 @@
       new Set(s.backups.map((b) => b.id)).size === s.backups.length
     );
   }
+  const retainedRecord = () =>
+    !installed() && data.desktopPackageStatus === "absent" && !recovery?.clientPending &&
+    data.managedRetained === "retained" && valid(recovery?.reference);
+  const retainedKeep = () =>
+    retainedRecord() && recovery.state === "legacy-removed" && recovery.mode === "keep";
   function removed() {
-    return (
-      !installed() &&
-      data.desktopPackageStatus === "absent" &&
-      !recovery?.clientPending &&
-      data.managedRetained === "retained" &&
-      valid(recovery?.reference) &&
-      ((recovery.state === "legacy-removed" && recovery.mode === "keep" && recovery.phase !== "reinstalling") ||
-        (recovery.state === "removed" &&
-          ["backup", "delete"].includes(recovery.mode) &&
-          !recovery.reinstallChoice))
+    return retainedRecord() && (
+      (retainedKeep() && recovery.phase !== "reinstalling") ||
+      (recovery.state === "removed" && ["backup", "delete"].includes(recovery.mode) && !recovery.reinstallChoice)
     );
   }
   function storageReady() {
@@ -3635,7 +3743,8 @@
   function copyAction(operation, item, resuming = false) {
     const id = item?.id,
       fields = id ? { backup: id } : {};
-    const source = item ? desc(summary(item)) + desc(storage?.backupLocation || "Protected backup") : "";
+    const source = item ? desc(summary(item)) + line("Backup ID", item.id) +
+      desc(storage?.backupLocation || "Protected backup") : "";
     const selected = storage,
       record = recovery;
     const current = () => selected === storage && recovery === record && (resuming || storageReady());
@@ -3679,7 +3788,7 @@
     }
     if (resuming)
       note += line("Completed", Array.isArray(record.completed) ? record.completed.join(", ") : record.phase);
-    return managed(title, operation, fields, { note, current }, style);
+    return managed(title, operation, fields, { note, current, confirm: operation === "delete-backup" ? "Delete this backup" : style ? title : undefined }, style);
   }
   function restoreButton() {
     return storageReady() ? copyAction("portable-restore") : "";
@@ -3785,7 +3894,7 @@
             (op) =>
               s.actions.includes(op) && (op === "delete-backups" || (s.detailState === "retained" && removed())),
           )
-          .map((op) => copyAction(op))
+          .map((op) => "<div>" + copyAction(op) + desc(scopes[op][1]) + "</div>")
           .join("")
       : "";
     return (
@@ -3811,7 +3920,7 @@
             desc(allowed ? "No saved copies found." : "Inventory unverified.")),
       ) +
       (bulk
-        ? `<details class="manager-card" ${dangerOpen ? "open" : ""}><summary>Danger zone</summary>${actions(bulk)}</details>`
+        ? `<details class="manager-card" ${dangerOpen ? "open" : ""}><summary>Danger zone</summary>${bulk}</details>`
         : "")
     );
   }

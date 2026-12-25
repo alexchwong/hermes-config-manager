@@ -244,12 +244,16 @@ def queue(browser, fixture, width):
             stops = []
             def stop(route):
                 stops.append(route.request.post_data_json)
-                route.fulfill(json={"status": "verified"})
+                page.route("**/api/files/status?*", lambda status: status.fulfill(json=dict(
+                    checkedAt=2, reference="a"*64, environments=[
+                        dict(environment="cloud", running=False),
+                        dict(environment="local", running=False)])))
+                route.fulfill(json={"status": "stopped"})
             page.route("**/api/managed/desktop/stop", stop)
             click("Managed Hermes")
             click("Stop Cloud Hermes")
             click("Stop")
-            expect(page.locator("#outcome")).to_contain_text("refreshed gateway")
+            expect(page.locator("#outcome")).to_contain_text("Cloud Hermes stopped")
             assert stops == [dict(environment="cloud", reference="b"*64)]
             click(files_label)
             click("Managed Hermes")
@@ -337,6 +341,59 @@ def queue(browser, fixture, width):
         assert order == ["review"]
         assert (root / "brief.md").read_bytes() == b"new"
 
+
+
+def stale_upload(browser, fixture, width):
+    root = fixture.directory / "safe"
+    (root / "duplicate.txt").write_bytes(b"existing")
+    page = browser.new_page(viewport={"width": width, "height": 840})
+    prepare(page)
+    page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    button("File System").click()
+    button("Local Safe").click()
+    page.locator('input[name="hcmFile"]').set_input_files([
+        {"name": name, "mimeType": "text/plain", "buffer": b"new"}
+        for name in ("duplicate.txt", "waiting.txt")
+    ])
+    button("Confirm upload").click()
+    for pattern in ("**/api/overview", "**/api/files/status?*"):
+        expect(button("Replace")).to_be_visible()
+        page.route(pattern, lambda route: route.fulfill(status=503, json={"error": "Read unavailable"}), times=1)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#stale-status")).to_be_visible()
+        expect(button("Replace")).to_be_disabled()
+        assert (root / "duplicate.txt").read_bytes() == b"existing"
+        assert not (root / "waiting.txt").exists()
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#stale-status")).to_be_hidden()
+    button("Skip").click()
+    expect(page.locator(".hc-file-operation")).to_contain_text("2 of 2 finished")
+    assert (root / "duplicate.txt").read_bytes() == b"existing"
+    assert (root / "waiting.txt").read_bytes() == b"new"
+    button("Close").click()
+    page.route("**/api/files/review?*", lambda route: route.fulfill(status=409, json={
+        "error": "The file operation was refused. Check the protected environment in Agents and reopen the store before retrying."
+    }), times=1)
+    page.locator('input[name="hcmFile"]').set_input_files(
+        {"name": "refused.txt", "mimeType": "text/plain", "buffer": b"new"})
+    button("Confirm upload").click()
+    expect(page.locator(".hc-file-operation")).to_contain_text("Use Managed Hermes → Check recovery records")
+    button("Close").click()
+    page.locator('input[name="hcmFile"]').set_input_files(
+        {"name": "duplicate.txt", "mimeType": "text/plain", "buffer": b"new"})
+    button("Confirm upload").click()
+    expect(button("Replace")).to_be_visible()
+    status = dict(checkedAt=2, reference="b"*64, environments=[
+        dict(environment="cloud", running=False), dict(environment="local", running=False)])
+    page.route("**/api/files/status?*", lambda route: route.fulfill(json=status))
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(button("Replace")).to_have_count(0)
+    assert (root / "duplicate.txt").read_bytes() == b"existing"
+    status["incident"] = "b"*64
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(page.get_by_text("Browsing unavailable.", exact=False)).to_be_visible()
+    page.close()
 
 def direct_upload(browser, fixture, width):
     """Pick and drop at the root and two levels down. A changed folder receives nothing."""

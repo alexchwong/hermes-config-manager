@@ -1,5 +1,8 @@
 # Development
 
+- HCM confirms Stop after refreshing the gateway, keeps reviews open when busy, and preserves queued uploads during status interruptions.
+- Resume interrupted reinstalls with retained data and review eligible HCM updates before setup or when the service is incompatible.
+
 - Managed Hermes opens first with separate Cloud and Local launch controls, combined setup and automatic status refresh.
 - File System keeps transfers available while you switch tabs. Storage & Backups separates individual and bulk deletion.
 - HCM checks manager and Desktop releases on opening. The previous interface remains available for advanced tasks.

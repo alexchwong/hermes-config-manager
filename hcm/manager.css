@@ -9,7 +9,8 @@
 #hcm-studio [hidden] {
   display: none !important;
 }
-#hcm-studio #outcome:not(:empty) {
+#hcm-studio #outcome:not(:empty),
+#hcm-studio #stale-status {
   margin: 16px 28px 0;
   padding: 12px;
   background: var(--wash);
@@ -103,7 +104,8 @@
 #hcm-studio .manager-review p {
   margin: 10px 0;
 }
-#hcm-studio #work .hc-danger {
+#hcm-studio #work .hc-danger,
+#hcm-studio .manager-review .hc-danger {
   color: var(--danger);
   border: 1px solid currentColor;
 }
