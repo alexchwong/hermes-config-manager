@@ -1,0 +1,3854 @@
+(() => {
+  "use strict";
+  const box = document.getElementById("hcm-studio"),
+    view = box.querySelector("#hc-app"),
+    feedback = box.querySelector("#hc-feedback");
+  const esc = (v) =>
+    String(v ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  const icons = {
+    box: "M3 7 12 2l9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4",
+    people:
+      "M14 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M8 3a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M15 3.5a3.5 3.5 0 0 1 0 6.5M21.5 20v-2a5 5 0 0 0-4.5-5",
+    cpu: "M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
+    sliders: "M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+    shield: "M12 2 3.5 5v6c0 5 3 8.3 8.5 11 5.5-2.7 8.5-6 8.5-11V5zM8.5 12l2.5 2.5 5-5",
+    monitor: "M4 3.5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2v-10q0-2 2-2M12 17.5V21m-4 0h8",
+    gateway:
+      "M12 13v8m-3 0h6M10 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7.5 5.5a6.36 6.36 0 0 0 0 9m9-9a6.36 6.36 0 0 1 0 9M4.8 2.7a10 10 0 0 0 0 14.6M19.2 2.7a10 10 0 0 1 0 14.6",
+    wave: "M2 10v4m4-7v10m4-14v18m4-14v10m4-12v14m4-9v4",
+    server:
+      "M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M4 14h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1M6 6.5h1M6 17.5h1",
+    terminal: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M6 9l3 3-3 3m6 0h5",
+    copy: "M8 10q0-2 2-2h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2zM4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 1",
+    down: "m6 9 6 6 6-6",
+    right: "m9 5 7 7-7 7",
+    back: "M20 12H4m7-7-7 7 7 7",
+    plus: "M12 4v16M4 12h16",
+    up: "M12 20V4m-6 6 6-6 6 6",
+    download: "M12 2v13m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4",
+    update: "M12 15V3m-5 5 5-5 5 5M4 16v3q0 2 2 2h12q2 0 2-2v-3",
+    scan: "M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0 1 14-3l3 4M3 14l3 4a8.5 8.5 0 0 0 14-3",
+    check: "M4 12l5 5L20 6",
+    x: "M6 6l12 12M18 6 6 18",
+    remove: "M3 6h18m-12 0V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+    folder: "M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
+    clock: "M12 2a10 10 0 1 0 .01 0M12 6v6l4 2",
+    play: "M6 3l14 9-14 9z",
+    stop: "M5 5h14v14H5z",
+    edit: "M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4",
+    key: "M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3zM16 7h.1",
+    cloud: "M7 18h12a4 4 0 0 0 0-8 7 7 0 0 0-13.5-1A4.6 4.6 0 0 0 7 18z",
+    archive: "M4 8h16v13H4zM2 3h20v5H2zm7 10h6",
+    link: "M10 14l4-4M9 7l3-3a5.6 5.6 0 1 1 8 8l-3 3M15 17l-3 3a5.6 5.6 0 1 1-8-8l3-3",
+    wrench: "M21 5l-5 5-3-3 5-5a6 6 0 0 0-8 7L3 16a3.5 3.5 0 0 0 5 5l7-7a6 6 0 0 0 6-9",
+    layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+    bolt: "M13 2 4 14h7l-1 8 10-13h-8z",
+    lock: "M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
+  };
+  const logo = `<svg class="hc-logo" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M1 5h13l-2.5 6H6zM5 13h15l-2.5 6H9zM11 21h6l-3 7H8z"/><path d="M22 5h9l-9.5 22H15z" opacity=".82"/></svg>`;
+  const docker = `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M1 12.8h16c1.8 0 2.7-1.5 2.7-1.5s-1.4-1.9-.4-4c1.5.7 2.1 2.3 2.1 2.3s1.6-.5 2.6.5c-.5 1.6-2.5 2.1-3.3 2.2C19.1 18.7 14.9 21 9 21c-5.2 0-8-3.5-8-8.2M2 9h3v3H2zm3.7 0h3v3h-3zm3.7 0h3v3h-3zm3.7 0h3v3h-3zM5.7 5.5h3v2.8h-3zm3.7 0h3v2.8h-3zm0-3.5h3v2.8h-3z"/></svg>`;
+  const icon = (i) =>
+    i === "hermes"
+      ? logo
+      : i === "docker"
+        ? docker
+        : i
+          ? `<svg class="hc-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[i] || icons.box}"/></svg>`
+          : "";
+  const stores = { imports: "Cloud Imports", library: "Cloud Library", safe: "Local Safe" };
+  const actions = (...c) => `<div class="hc-actions">${c.join("")}</div>`;
+  const desc = (msg) => `<p class="hc-desc">${esc(msg)}</p>`;
+  const small = (msg) => `<span class="hc-small">${esc(msg)}</span>`;
+  const msg = (text, cls = "info") => `<div class="hc-${cls}">${esc(text)}</div>`;
+  function toast(s) {
+    feedback.textContent = s;
+    clearTimeout(toastId);
+    toastId = setTimeout(() => (feedback.textContent = ""), 2600);
+  }
+  async function copy(el, v, source = el.previousElementSibling) {
+    try {
+      await navigator.clipboard.writeText(v);
+      toast("Copied");
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try {
+        if (document.execCommand("copy")) {
+          toast("Copied");
+          return;
+        }
+      } catch {}
+      toast("Selected · Use Copy on your device");
+    }
+  }
+  const tabKey = "hcm-session";
+  let token = location.hash.slice(1);
+  try {
+    if (token) sessionStorage.setItem(tabKey, token);
+    else token = sessionStorage.getItem(tabKey) || "";
+  } catch {
+    /* Private browser storage may be unavailable. */
+  }
+  history.replaceState(null, "", location.pathname);
+
+  async function api(path, body) {
+    const headers = { "X-HCM-Token": token };
+    const request = { headers };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      request.method = "POST";
+      request.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch("/api/" + path, request);
+    } catch {
+      throw Error(
+        "HCM is unreachable. Check the terminal and reopen the launch URL. Check Activity before retrying a change.",
+      );
+    }
+    if (response.status === 403)
+      throw Error("Session disconnected. Open the private launch URL from the running HCM terminal.");
+    const payload = await response.json();
+    if (!response.ok) {
+      const error = Error(
+        payload?.error || "Request refused. Reopen the current launch URL and check Activity before retrying.",
+      );
+      error.status = response.status;
+      if (
+        response.status === 409 &&
+        typeof payload?.error === "string" &&
+        payload.error.trim() &&
+        Object.keys(payload).length === 1
+      ) {
+        if (path === "managed/apply") error.beforeLaunch = true;
+      }
+      throw error;
+    }
+    return payload;
+  }
+  let toastId,
+    busy = false,
+    review,
+    uncertain,
+    storage,
+    recovery,
+    providers,
+    failedGroup;
+  let data = {},
+    boundary,
+    engines,
+    inventory,
+    listener,
+    clients = {},
+    starting = true;
+  const releases = {},
+    generation = {},
+    reads = new Map();
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const valid = (ref) => typeof ref === "string" && /^[a-f0-9]{64}$/.test(ref);
+  const root = (store) => "files/status?store=" + store + "&path=";
+  const rowFor = (role, status = boundary) => status?.environments?.find((r) => r.environment === role);
+  const restart =
+    "HCM restarts at a new address. Verify the running version and review remaining steps there. If no tab opens on Windows, reopen HCM from the same distro’s Start menu entry. Never repeat an unconfirmed change.";
+  const changed = "Evidence changed or expired. Cancel, check again and open a fresh review.";
+  function requireMatch(ok) {
+    if (!ok) throw Error(changed);
+  }
+
+  // One in-flight read per source. A return during a read invalidates its
+  // result and schedules a single follow-up, independently of slow engines.
+  function refreshSource(path, accept) {
+    if (reads.has(path)) {
+      const read = reads.get(path);
+      read.again = true;
+      return read.done;
+    }
+    const read = {};
+    reads.set(path, read);
+    read.done = (async () => {
+      do {
+        read.again = false;
+        const value = await api(path).catch(() => null);
+        if (!read.again) {
+          accept(value);
+          paint();
+          checkReview();
+        }
+      } while (read.again);
+    })().finally(() => reads.delete(path));
+    return read.done;
+  }
+  const identity = () => [
+    data.managedInstallation,
+    data.managedRetained,
+    data.managedRemovalMode,
+    data.serviceVersion,
+    data.hcmRestartRequired,
+    data.managedUpdatePending,
+    data.appVersion,
+    data.desktopVersion,
+    data.desktopPackageStatus,
+    data.desktopMark,
+    boundary?.reference,
+    boundary?.incident,
+    boundary?.folderIssue,
+    boundary?.updateCleanup,
+    boundary?.updateVerification,
+  ];
+  function core() {
+    function update(fn) {
+      const before = identity();
+      fn();
+      if (!same(before, identity())) {
+        storage = recovery = providers = failedGroup = null;
+        if (explorer && (!checked(boundary) || !installed() || fileIdentity !== boundary.reference))
+          invalidateFiles();
+      }
+    }
+    return Promise.all([
+      refreshSource("overview", (v) => update(() => (data = v || {}))),
+      refreshSource(root("library"), (v) => update(() => (boundary = v))),
+    ]);
+  }
+  function refresh() {
+    refreshSource("inventory", (v) => (inventory = v));
+    for (const role of ["local", "cloud"]) refreshSource("managed/desktop/" + role, (v) => (clients[role] = v));
+    refreshSource("models/rescan", (v) => (engines = v));
+    refreshSource("models", (v) => (listener = v));
+    return core();
+  }
+  async function discover(app) {
+    const id = (generation[app] = (generation[app] || 0) + 1);
+    const result = await Promise.race([api("versions/check", { app }).catch(() => null), sleep(10000)]);
+    if (generation[app] !== id) return;
+    releases[app] = result || { status: "Unconfirmed · site unavailable, busy or timed out" };
+    paint();
+    checkReview();
+    return releases[app];
+  }
+  async function sweep() {
+    const previous = generation["desktop-linux"];
+    await discover("hcm");
+    if (previous === generation["desktop-linux"]) await discover("desktop-linux");
+  }
+  function matches(family, body, p) {
+    if (!p?.code) return false;
+    if (family === "workflow") {
+      const steps = p.steps?.map((s) => s.operation || s.kind);
+      if (p.operation !== body.operation || p.stage !== "review" || !steps?.length) return false;
+      if (p.operation === "upgrade")
+        return p.components?.hcm?.eligible
+          ? same(steps, ["hcm"])
+          : [["update"], ["desktop"], ["update", "desktop"]].some((list) => same(list, steps));
+      return (
+        p.operation === "setup" &&
+        steps.every((s) =>
+          ["docker", "bubblewrap", "xephyr", "install", "inspect-recovery", "desktop"].includes(s),
+        )
+      );
+    }
+    if (family === "desktop")
+      return (
+        p.operation === body.operation &&
+        p.installedPackage?.status === data.desktopPackageStatus &&
+        p.installedVersion === data.desktopVersion &&
+        p.installedPackage.version === data.desktopVersion &&
+        p.installedPackage.path === data.desktopPath &&
+        p.comparison === offer()?.comparison &&
+        p.targetVersion === releases["desktop-linux"]?.latest &&
+        p.release?.version === p.targetVersion &&
+        (p.source || null) === (body.source || null)
+      );
+    if (p.kind !== "managed") return false;
+    if (p.operation === "migrate-image" && !p.settings?.includes(boundary?.migrationImage)) return false;
+    if (
+      p.approval?.authentication === "disabled" &&
+      (p.approval.service !== "current" || p.modelVendor !== "llmster")
+    )
+      return false;
+    if (body.operation === "model-connect")
+      return (
+        ["model-bind", "model-reconnect"].includes(p.operation) &&
+        p.environment === "local" &&
+        p.modelVendor === body.modelVendor &&
+        p.model === body.model &&
+        p.reference === boundary?.modelReference
+      );
+    return [
+      "operation",
+      "environment",
+      "reference",
+      "backup",
+      "removalMode",
+      "choice",
+      "modelVendor",
+      "model",
+    ].every((k) => (p[k] ?? null) === (body[k] ?? null));
+  }
+  function describe(p) {
+    return [p.effect, ...(p.settings || []), ...(p.warnings || [])].filter(Boolean).map(desc).join("");
+  }
+  function checkReview() {
+    if (!review || review.submitting) return;
+    const { dialog, deadline, current } = review;
+    if (Date.now() >= deadline || !current()) {
+      dialog.querySelector("[role=alert]").textContent = changed;
+      dialog.querySelector("[data-confirm]").disabled = true;
+      review.stale = true;
+    }
+  }
+  function closeReview() {
+    clearTimeout(review.timer);
+    review.dialog.close();
+    review.dialog.remove();
+    if (review.focusKey)
+      [...view.querySelectorAll("[data-key]")]
+        .find((b) => b.dataset.key === review.focusKey)
+        ?.focus({ preventScroll: true });
+    review = null;
+  }
+  function present(spec, plan, started) {
+    const { family, body, title, note = "", current = () => true } = spec;
+    if (family) requireMatch(matches(family, body, plan));
+    const protectedAction =
+      family === "workflow" && plan.steps.some((s) => s.kind === "desktop" || s.operation === "update");
+    const stamp = identity();
+    const dialog = document.createElement("dialog");
+    dialog.className = "manager-review";
+    dialog.setAttribute("aria-labelledby", "review-title");
+    const phrase = { recheck: "REVIEWED", "migrate-image": "MIGRATE" }[plan.operation];
+    const consent =
+      plan.operation === "cloud-provider-online"
+        ? "cloud-online"
+        : plan.approval?.authentication === "disabled"
+          ? "local-only"
+          : "";
+    const components = plan.components || {};
+    const versions = Object.entries(components)
+      .map(([k, v]) =>
+        line(
+          k,
+          [v.installed?.version || v.installed?.status || v.installed, v.available || v.pin]
+            .filter(Boolean)
+            .join(" → ") || "Unknown",
+        ),
+      )
+      .join("");
+    const details = plan.steps
+      ? plan.steps
+          .map(
+            (step, i) =>
+              `<h3>${i + 1}. ${esc(step.operation || step.kind)} ${esc(step.release?.version)}</h3>${describe(step)}`,
+          )
+          .join("")
+      : describe(plan);
+    dialog.innerHTML = `<h2 id="review-title">${esc(title)}</h2>${note}${versions}${details}
+      ${plan.steps?.some((s) => s.kind === "hcm") ? desc(restart) : ""}
+      ${phrase ? `<label>Type ${phrase} to confirm <input autocomplete="off"></label>` : ""}
+      ${consent ? `<label><input type="checkbox"> ${consent === "cloud-online" ? "Allow Cloud network access during setup" : "Allow local-only access without authentication. Other local apps may also connect."}</label>` : ""}
+      <p role="alert"></p><div class="hc-actions"><button class="hc-btn" autofocus>Cancel</button>
+      <button class="hc-btn hc-primary" data-confirm>${esc(spec.confirm || "Apply")}</button></div>`;
+    const entry = (review = {
+      ...spec,
+      plan,
+      dialog,
+      deadline: started + 600000,
+      current: () => same(stamp, identity()) && (!protectedAction || available()) && current(),
+    });
+    entry.timer = setTimeout(checkReview, Math.max(0, entry.deadline - Date.now()));
+    box.append(dialog);
+    entry.focusKey = document.activeElement?.dataset.key;
+    dialog.showModal();
+    const cancel = () => {
+      if (busy || review !== entry) return;
+      closeReview();
+      foreground(async () => {
+        if (family === "workflow") {
+          try {
+            const reply = await api("workflow/cancel", { code: plan.code });
+            requireMatch(reply.status === "cancelled");
+            failedGroup = null;
+          } catch {
+            return lost(entry);
+          }
+        }
+        notice("Cancelled. Open a new review to continue.");
+      });
+    };
+    dialog.oncancel = (e) => {
+      e.preventDefault();
+      cancel();
+    };
+    dialog.querySelector("button").onclick = cancel;
+    dialog.querySelector("[data-confirm]").onclick = () =>
+      foreground(async () => {
+        const input = dialog.querySelector("input");
+        if ((phrase && input.value !== phrase) || (consent && !input.checked)) {
+          dialog.querySelector("[role=alert]").textContent = "Complete this review before continuing.";
+          return;
+        }
+        await core();
+        checkReview();
+        if (entry.stale) return;
+        try {
+          await spec.guard?.();
+        } catch {
+          entry.stale = true;
+        }
+        checkReview();
+        if (entry.stale) {
+          dialog.querySelector("[role=alert]").textContent = changed;
+          dialog.querySelector("[data-confirm]").disabled = true;
+          return;
+        }
+        entry.submitting = true;
+        closeReview();
+        if (!family) return spec.submit();
+        try {
+          const payload = { code: plan.code };
+          if (phrase || consent) payload.confirmation = phrase || consent;
+          const result = await api(family + "/apply", payload);
+          requireMatch(result.status === "pending");
+          await monitor(entry);
+        } catch (e) {
+          if (e.beforeLaunch) throw e;
+          lost(entry);
+        }
+      });
+  }
+  async function foreground(work) {
+    if (busy) return;
+    busy = true;
+    try {
+      await work();
+    } catch (e) {
+      notice(e.message);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
+  async function request(spec) {
+    const { family, body, current, guard } = spec;
+    const before = identity();
+    await core();
+    requireMatch(same(before, identity()) && (!current || current()));
+    await guard?.();
+    const started = Date.now();
+    let plan;
+    try {
+      plan = await api(family + "/plan", body);
+    } catch (e) {
+      if (body.operation === "upgrade") upgradeFailed(e);
+      else throw e;
+      return;
+    }
+    requireMatch(same(before, identity()) && (!current || current()));
+    if (family === "workflow") {
+      if (body.operation === "upgrade" && hcmUpdate() && plan.stage === "review")
+        requireMatch(plan.components?.hcm?.eligible && plan.steps?.[0]?.release?.version === releases.hcm.latest);
+      return stage(plan, started, body.operation);
+    }
+    present(spec, plan, started);
+  }
+  function lost(entry) {
+    uncertain = entry.family;
+    notice(
+      "Unconfirmed result. Check the terminal, current status and recovery records before retrying. " +
+        (entry.plan?.steps?.some((s) => s.kind === "hcm") ? restart : ""),
+    );
+  }
+  function stage(p, started, operation = p.operation) {
+    failedGroup = null;
+    if (operation === "setup") resume = p.stage !== "complete";
+    if (p.stage === "review") {
+      present(
+        {
+          family: "workflow",
+          body: { operation },
+          title: operation === "upgrade" ? "Upgrade Managed Hermes" : "Set up Local and Cloud Hermes",
+        },
+        p,
+        started,
+      );
+    } else
+      notice(
+        p.reason ||
+          (p.stage === "complete"
+            ? "No further steps reported. Check current versions."
+            : "Check recovery records before continuing."),
+      );
+  }
+  async function monitor(entry) {
+    const start = Date.now();
+    for (;;) {
+      const p = await api(entry.family + "/result");
+      if (p.status !== "pending") {
+        if (entry.plan?.steps?.some((s) => s.kind === "hcm") && p.status === "verified") return notice(restart);
+        if (entry.body.operation === "setup") resume = p.status !== "verified";
+        if (!["verified", "paused", "failed", "cancelled"].includes(p.status)) return lost(entry);
+        const savedInventory = storage;
+        await core();
+        if (entry.family === "workflow" && p.next) {
+          if (
+            p.next.stage === "inspect" &&
+            p.completed?.at(-1) === "inspect-recovery" &&
+            entry.plan?.steps?.at(-1)?.operation === "inspect-recovery"
+          ) {
+            const detail = await api("managed/result");
+            if (detail.status === "verified") await verified({ body: { operation: "inspect-recovery" } }, detail);
+          }
+          return stage(p.next, Date.now(), entry.body.operation);
+        }
+        if (p.status === "verified") await verified(entry, p, savedInventory);
+        else {
+          storage = recovery = null;
+          notice(
+            (p.failure ? "Backup rejected or changed. " : "") +
+              (p.message || p.status) +
+              " Check both gateways and recovery before retrying.",
+          );
+          if (
+            entry.body.operation?.startsWith("delete-") ||
+            entry.body.operation?.startsWith("portable-") ||
+            entry.body.operation === "remove-managed"
+          )
+            uncertain = entry.family;
+        }
+        return;
+      }
+      notice(
+        [
+          p.current || entry.title,
+          p.message,
+          p.completed?.join(", "),
+          p.completedCount != null ? p.completedCount + " done · " + p.remainingCount + " remaining" : "",
+          p.bytesDone != null ? p.bytesDone + " bytes" + (p.bytesTotal ? " of " + p.bytesTotal : "") : "",
+          Math.floor((Date.now() - start) / 1000) +
+            "s · Wait for completion and acknowledge any private terminal prompts there.",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+      await sleep(800);
+    }
+  }
+  async function start() {
+    paint();
+    const started = Date.now();
+    const pending = await api("workflow/result").catch(() => null);
+    const ready = refresh();
+    sweep();
+    await ready;
+    starting = false;
+    if (pending?.stage || pending?.next) stage(pending.next || pending, started);
+    else if (pending?.status === "pending")
+      foreground(() => monitor({ family: "workflow", title: "Workflow", body: {} }));
+    else if (!pending || pending.status === "interrupted")
+      notice("Workflow result unavailable. Verify versions and check recovery.");
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refresh();
+    });
+  }
+  async function download() {
+    const report = await api("report");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "hcm-report.json";
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  const tabs = ["Managed Hermes", "File System", "Storage & Backups"],
+    filesTab = 1;
+  let tab = 0,
+    panel = "",
+    bindings,
+    resume = false,
+    dangerOpen = false;
+  const preserved =
+    "Finish or cancel work and transfers, wait for the terminal, then close HCM including its launcher. In the installed Ubuntu directory run HCM_UI=preserved ./hermes-config-manager (also on WSL2). Close that session and run env -u HCM_UI ./hermes-config-manager to return.";
+  const dispatch =
+    "Kanban dispatch resets. Re-enable it after installation only in the preserved UI under Agents → Manage → Profiles and access. " +
+    preserved;
+  const legacy = "Use Checks → Recovery → Check recovery records in the preserved UI. " + preserved;
+  function guide(text) {
+    const extra = [
+      [
+        /X11|Xephyr/i,
+        "Managed Hermes → Resume installation for display prerequisites. Check your graphical session.",
+      ],
+      [/Models|model read/i, "Local Hermes → Providers to check the connection and retry."],
+      [/incompatible|matching HCM/i, "Check System status and obtain a compatible HCM package."],
+      [/Docker/i, "Check Docker in setup. For details use Components → Docker. " + preserved],
+      [
+        /Activity|terminal closed/i,
+        "Check the current result and recovery records. For history use Checks → Activity. " + preserved,
+      ],
+    ].find(([pattern]) => pattern.test(text));
+    if (text === "Review the compatible runtime migration in Agents to enable the gateway listener.")
+      return "Use Managed Hermes → Upgrade → Replace containers to enable the gateway listener.";
+    return text + (extra ? " " + extra[1] : "");
+  }
+  const notice = (text) => (view.querySelector("#outcome").textContent = guide(text));
+  const button = (label, fn, image = "", style = "", key = label) =>
+    `<button type="button" class="hc-btn ${style}" data-action="${bindings.push(fn) - 1}" data-key="${esc(key)}">${icon(image)}${esc(label)}</button>`;
+  const card = (html) => `<section class="manager-card">${html}</section>`;
+  const line = (label, value, image = "") =>
+    `<div class="manager-line">${icon(image)}<strong>${esc(label)}</strong><span>${esc(value ?? "Unknown")}</span></div>`;
+  const managed = (title, operation, fields = {}, options = {}, style = "") =>
+    button(
+      title,
+      () =>
+        request({
+          title,
+          family: "managed",
+          body: { operation, ...fields },
+          ...options,
+        }),
+      "",
+      style,
+      title + (fields.backup || fields.environment || ""),
+    );
+  const inspect = () => managed("Check recovery records", "inspect-recovery");
+  const roles = ["cloud", "local"];
+  const installed = () => data.managedServiceInstalled && data.managedInstallation === "Installed";
+  const compatible = () => ["current", "different"].includes(data.serviceVersion);
+  const checked = (s) =>
+    !!s?.checkedAt && !s.incident && !s.error && roles.every((r) => rowFor(r, s)) && s.environments.length === 2;
+  const clean = (s) =>
+    checked(s) &&
+    !s.folderIssue &&
+    !s.updateCleanup &&
+    !s.updateVerification &&
+    s.environments.every((r) => !r.paused);
+  const available = () =>
+    installed() &&
+    compatible() &&
+    clean(boundary) &&
+    !data.managedRetained &&
+    !data.managedRemovalMode &&
+    !data.managedUpdatePending &&
+    !data.hcmRestartRequired &&
+    (!recovery || recovery.state === "installed") &&
+    !uncertain;
+  const check = () =>
+    button(
+      "Check again",
+      async () => {
+        await refresh();
+        if (uncertain) {
+          const result = await api(uncertain + "/result");
+          notice(
+            "Last " +
+              uncertain +
+              " job: " +
+              (result.status || result.stage || "unknown") +
+              ". Shared results cannot confirm your change. Finish private work and check recovery records.",
+          );
+        } else {
+          failedGroup = null;
+          await sweep();
+        }
+      },
+      "scan",
+    );
+  function mount() {
+    view.innerHTML = `<header class="hc-header"><div class="hc-top hc-split"><div class="hc-row hc-brand">${logo}<div>Hermes <span>Container Manager</span></div></div>
+      <div class="hc-row hc-host">${icon("monitor")}<span></span></div></div>
+      <nav class="hc-nav" aria-label="HCM sections">${tabs.map((name, i) => `<button data-tab="${i}">${icon(["people", "folder", "archive"][i])}${esc(name)}</button>`).join("")}</nav></header>
+      <div id="outcome" role="status"></div><div id="work"></div><div id="files" hidden></div>`;
+    view.querySelectorAll("[data-tab]").forEach((b, i) => (b.onclick = () => navigate(i)));
+  }
+  function navigate(i) {
+    tab = i;
+    paint();
+  }
+  function paint() {
+    if (!view.querySelector("#work")) mount();
+    view.querySelector(".hc-host span").textContent = data.platform || "Checking host…";
+    view
+      .querySelectorAll("[data-tab]")
+      .forEach((b, i) => (i === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
+    const work = view.querySelector("#work");
+    view.querySelector("#files").hidden = tab !== filesTab;
+    work.hidden = tab === filesTab;
+    if (work.hidden) {
+      showFiles();
+      return;
+    }
+    if (explorer && (!checked(boundary) || !installed() || data.managedRetained)) invalidateFiles();
+    bindings = [];
+    const html = tab === 0 ? `<div><h1>Managed Hermes</h1>${mainPanel()}</div>${dashboard()}` : storagePanel();
+    const handlers = bindings;
+    const active = document.activeElement;
+    const key = active?.dataset.key;
+    const y = scrollY;
+    if (work.rendered !== html) {
+      work.rendered = html;
+      work.innerHTML = html;
+      if (key) {
+        [...work.querySelectorAll("[data-key]")]
+          .find((el) => el.dataset.key === key)
+          ?.focus({ preventScroll: true });
+        window.scrollTo(0, y);
+      }
+      work
+        .querySelectorAll("[data-bytes]")
+        .forEach((segment) => (segment.style.flexGrow = Number(segment.dataset.bytes)));
+      const danger = work.querySelector("details");
+      if (danger) danger.ontoggle = () => (dangerOpen = danger.open);
+    }
+    work.querySelectorAll("[data-action]").forEach((el) => {
+      const action = handlers[el.dataset.action];
+      el.onclick = () => {
+        if (!el.isConnected || review || busy) return;
+        if (starting) return notice("Checking for a pending workflow. Try again shortly.");
+        if (
+          (transfers.length || acquiring || fileOperation?.stage === "review") &&
+          !el.dataset.key.startsWith("Stop ") &&
+          !el.dataset.key.startsWith("Recover ")
+        )
+          return notice("Return to File System to finish transfers first. You can still stop a running gateway.");
+        if (uncertain && !["Check again", "Check recovery records"].includes(el.dataset.key))
+          return notice("Check recovery records before starting another operation.");
+        foreground(() => action(el));
+      };
+    });
+  }
+  function dashboard() {
+    const release = (v, app) =>
+      (v || "Unknown") + " · " + (releases[app]?.latest || releases[app]?.status || "Checking…");
+    const active = roles.filter((role) => rowFor(role)?.running);
+    const summary =
+      checked(boundary) && roles.every((role) => typeof rowFor(role).running === "boolean")
+        ? active.length === 0
+          ? "Both stopped"
+          : active.join(" and ") + " running"
+        : "Gateways unverified";
+    return card(
+      `<div class="manager-line"><h2>System status</h2><span>${esc(summary)}</span></div>` +
+        line(
+          "Storage isolation",
+          checked(boundary) ? "Verified · Cloud has no access to Local Safe" : "Unverified",
+          "shield",
+        ) +
+        small("Storage checks cannot establish LAN or VPN protection.") +
+        "<h3>Versions</h3>" +
+        line("Hermes Agent · pinned", boundary?.agentVersion, "gateway") +
+        line("Hermes Desktop", release(data.desktopVersion, "desktop-linux"), "monitor") +
+        line("HCM", release(data.appVersion, "hcm"), "box") +
+        line("Service compatibility", data.serviceVersion) +
+        actions(
+          check(),
+          button("Compare Agent", () => discover("managed-agent")),
+        ) +
+        (releases["managed-agent"]
+          ? desc(
+              "Upstream only · " +
+                (releases["managed-agent"].latest || releases["managed-agent"].status) +
+                ". The pin stays unchanged.",
+            )
+          : "") +
+        "<h3>Local inference</h3>" +
+        (engines?.engines
+          ?.map((e) =>
+            line(
+              e.engine,
+              [e.serving, e.detectionOnly ? "Detection only" : e.version].filter(Boolean).join(" · "),
+              "cpu",
+            ),
+          )
+          .join("") || desc("Engine evidence unavailable. Check again.")) +
+        (inventory ? "" : desc("Host inventory unavailable. Check again.")),
+    );
+  }
+  function recoveryPanel() {
+    const r = recovery;
+    if (boundary?.incident || r?.state === "incident")
+      return card(
+        msg("Possible exposure. Revoke exposed access and review both environments before rechecking.", "note") +
+          actions(
+            button("Download report", download),
+            valid(boundary?.incident)
+              ? managed("Review incident", "recheck", { reference: boundary.incident })
+              : inspect(),
+          ),
+      );
+    if (boundary?.folderIssue)
+      return card(
+        desc(guide(boundary.folderRecovery || "Review folder assignments in Agents → Manage. " + preserved)) +
+          inspect(),
+      );
+    const paused = boundary?.environments?.filter((row) => row.paused);
+    if (paused?.length)
+      return card(
+        paused
+          .map(
+            (row) =>
+              desc(row.environment + " writer paused. Recovery interrupts work but keeps completed transfers.") +
+              (valid(row.pausedWriterReference)
+                ? managed("Recover " + row.environment + " writer", "recover-writer", {
+                    environment: row.environment,
+                    reference: row.pausedWriterReference,
+                  })
+                : inspect()),
+          )
+          .join(""),
+      );
+    if (["update", "cleanup"].includes(r?.state))
+      return card(
+        line("Update recovery", r.state) +
+          desc(
+            r.saved
+              ? "Previous service and data saved."
+              : "Verify saved data and outstanding cleanup in the terminal.",
+          ) +
+          (valid(r.reference)
+            ? managed("Recover update", "recover-update", { reference: r.reference })
+            : inspect()),
+      );
+    if (r?.state === "maintenance") {
+      let action = desc("Unrecognised interruption. Do not start new work. " + legacy);
+      if (r.resume === "cloud-settings-recover" && valid(r.reference))
+        action = managed("Recover Cloud settings", r.resume, { environment: "cloud", reference: r.reference });
+      else if (!r.resume && installed() && compatible())
+        action = managed("Review transaction recovery", "recover-transaction");
+      else if (r.resume) action = resumeStorage(r) || action;
+      return card(line("Interrupted maintenance", r.phase || r.resume) + action + inspect());
+    }
+    if (data.hcmRestartRequired) return card(desc(restart) + check());
+    if (uncertain || boundary?.updateCleanup || boundary?.updateVerification || data.managedUpdatePending)
+      return card(
+        desc("Unfinished or unconfirmed work. Finish any terminal activity and inspect the recorded state.") +
+          inspect(),
+      );
+    return "";
+  }
+  function setup() {
+    const r = recovery;
+    const state = r?.state;
+    const fresh = () =>
+      valid(r.reference)
+        ? managed("Start fresh", "reinstall", { choice: "fresh", reference: r.reference })
+        : inspect();
+    const storageLink = button("Manage stored data", () => navigate(2));
+    if (r?.mode === "keep") {
+      if (state === "legacy-removing" || r.clientPending)
+        return card(
+          desc("Removal unfinished · " + (r.remaining || []).join(", ") + ". Check Desktop cleanup.") +
+            (valid(r.reference)
+              ? managed(
+                  "Resume removal",
+                  "resume-removal",
+                  { reference: r.reference, removalMode: "keep" },
+                  { note: desc(dispatch) },
+                )
+              : inspect()),
+        );
+      if (state === "legacy-removed" && removed())
+        return card(
+          desc("Homes, stores and assignments retained. Check Desktop and renew Local approval after reinstall.") +
+            actions(
+              managed("Reinstall Hermes with retained data", "reinstall", {
+                choice: "reuse",
+                reference: r.reference,
+              }),
+              restoreButton(),
+              storageLink,
+            ),
+        );
+    }
+    if (["delete", "backup"].includes(r?.mode)) {
+      const locked = r.reinstallChoice && r.reinstallChoice !== "fresh";
+      return card(
+        desc(
+          locked
+            ? "Finish the selected ZIP."
+            : state === "unstarted"
+              ? "Withdraw the unstarted uninstall or continue its recorded mode."
+              : state !== "removed" || r.clientPending
+                ? "Finish removal and Desktop cleanup, then reinspect."
+                : r.reinstallChoice === "fresh"
+                  ? "Fresh setup already selected."
+                  : r.archives?.some((a) => a.compatible)
+                    ? "Compatible uninstall ZIPs can restore both homes, chats and credentials only during reinstall in the preserved UI."
+                    : "No compatible uninstall ZIP confirmed.",
+        ) +
+          desc(legacy) +
+          (state === "removed" &&
+          data.managedRetained === "retained" &&
+          data.desktopPackageStatus === "absent" &&
+          !r.clientPending &&
+          !locked
+            ? desc("Fresh creates two empty homes and keeps Library, Safe and existing backups.") +
+              fresh() +
+              storageLink
+            : ""),
+      );
+    }
+    if (state === "backups-only")
+      return card(
+        desc("Backups-only record. Fresh setup creates empty homes and stores and keeps backups.") +
+          actions(
+            !r.choice || r.choice === "fresh" ? fresh() : desc("Finish the recorded choice. " + legacy),
+            restoreButton(),
+            storageLink,
+          ),
+      );
+    if (
+      data.managedRetained ||
+      data.managedInstallation === "Review required" ||
+      (r && !["absent", "incomplete"].includes(state))
+    )
+      return card(desc("Check protected records before setup or reuse. " + (r ? legacy : "")) + storageLink);
+    return card(
+      "<h2>Local and Cloud Hermes</h2>" +
+        desc("Set up both environments and Hermes Desktop together. Models can wait.") +
+        desc(
+          state === "absent"
+            ? "Verified absent."
+            : state === "incomplete"
+              ? "Incomplete setup."
+              : "Storage not yet verified. Check Docker, display and installation prerequisites.",
+        ) +
+        (data.managedInstallation
+          ? grouped(
+              resume || data.managedInstallation === "Incomplete"
+                ? "Resume installation"
+                : "Set up Local and Cloud Hermes",
+              "setup",
+            )
+          : check()),
+    );
+  }
+  function grouped(title, operation) {
+    return button(title, () => request({ family: "workflow", body: { operation } }), "box", "hc-primary");
+  }
+  function mainPanel() {
+    const blocked = recoveryPanel();
+    const body =
+      blocked ||
+      (!installed() || data.managedRetained || (recovery && recovery.state !== "installed")
+        ? setup()
+        : roleCard("cloud") + roleCard("local") + maintenance());
+    return body + (blocked.includes("Check recovery records") ? "" : actions(inspect()));
+  }
+  async function verified(entry, p, savedInventory) {
+    const op = entry.body.operation;
+    if (op === "inspect-recovery") {
+      const record = p.backupSetup || p.recovery;
+      requireMatch(
+        p.detailState === "incomplete" ||
+          (record &&
+            (record.state === p.detailState ||
+              (record.clientPending && record.state === "legacy-removing") ||
+              (p.detailState === "backups-only" && p.backupSetup))),
+      );
+      recovery = p.backupSetup ? { ...record, state: "backups-only" } : record || { state: "incomplete" };
+      // The public retained marker needs the latest inspection to match.
+      // A storage inspection alone cannot attest to completed client cleanup.
+      if (savedInventory?.detailState === "retained" && removed()) storage = savedInventory;
+      if (recovery.state === "absent") storage = null;
+      uncertain = null;
+      failedGroup = null;
+    } else if (op === "inspect-cloud") providers = p.providers || [];
+    else if (op === "inspect-storage") {
+      if (recovery?.mode === "keep") recovery = null;
+      storage = p.storage;
+      scannedAt = new Date().toLocaleString();
+    } else {
+      storage = recovery = providers = failedGroup = null;
+      if (["remove-managed", "resume-removal", "portable-restore", "portable-recover", "reinstall"].includes(op))
+        invalidateFiles();
+      if (op?.startsWith("portable-") || op?.startsWith("delete-")) return storageResult(entry, p);
+    }
+    notice(
+      (p.message || "Operation verified. Check the latest status.") +
+        (["remove-managed", "resume-removal"].includes(op)
+          ? " " + dispatch + " Verify Desktop cleanup with Check recovery records before reinstall or purge."
+          : ""),
+    );
+  }
+  const newer = "Newer version available";
+  const offer = () => releases["desktop-linux"];
+  const hcmUpdate = () => releases.hcm?.status === "Update available" && !!releases.hcm.latest;
+  const official = () =>
+    offer()?.latest &&
+    offer().status === "Official Linux package identified. Verify package bytes before installation.";
+  const desktopUpdate = () =>
+    official() && data.desktopPackageStatus === "installed" && offer().comparison === newer;
+  function fallback() {
+    if (
+      !available() ||
+      !failedGroup ||
+      !valid(boundary.reference) ||
+      !same(failedGroup, [identity(), releases.hcm, offer()])
+    )
+      return;
+    const h = releases.hcm,
+      d = offer();
+    const missing = h?.status === "Unavailable" && h.latest === null;
+    const noDesktop = d?.status === "Official Linux release metadata unavailable." && d.latest === null;
+    if (
+      data.serviceVersion === "different" &&
+      (missing || (h?.latest && h.status === "No update available" && noDesktop))
+    )
+      return "service";
+    if (missing && data.serviceVersion === "current" && desktopUpdate()) return "Desktop";
+  }
+  function upgradeFailed(error) {
+    failedGroup =
+      error.status === 409 && !/in progress|terminal is running/i.test(error.message)
+        ? [identity(), releases.hcm, offer()]
+        : null;
+    notice(
+      error.message +
+        (hcmUpdate()
+          ? " HCM must be first. Check real paths, links, ownership and sharing of all three directories. Only for your own personal, unlinked directories where removing shared write access is safe, run chmod go-w ~/.local ~/.local/share ~/.local/share/hermes-config-manager then Check again. Otherwise consult the installation owner."
+          : " Check release metadata, service compatibility and recovery. Check again before another group review."),
+    );
+  }
+  async function directGuard(kind) {
+    requireMatch(fallback() === kind);
+    await discover("hcm");
+    if (kind === "Desktop" || releases.hcm?.latest) await discover("desktop-linux");
+    await core();
+    requireMatch(fallback() === kind);
+    const safe = await api(root("safe"));
+    requireMatch(clean(safe) && safe.reference === boundary.reference && fallback() === kind);
+  }
+  function replacement() {
+    return (
+      available() &&
+      valid(boundary.reference) &&
+      /@sha256:[a-f0-9]{64}$/.test(boundary.migrationImage) &&
+      boundary.environments.some(
+        (r) =>
+          r.launchReason === "Review the compatible runtime migration in Agents to enable the gateway listener.",
+      )
+    );
+  }
+  function desktopRepair() {
+    const receipt = data.desktopPackageStatus,
+      d = offer();
+    if (!official()) return desc("Hermes Desktop release unverified. Use Check again in System status.");
+    const operation = receipt === "absent" ? "install" : d.comparison === newer ? "update" : "repair";
+    const title =
+      operation === "install"
+        ? "Install Hermes Desktop"
+        : operation === "update"
+          ? "Update Hermes Desktop"
+          : d.comparison === "Installed version is newer"
+            ? "Downgrade"
+            : d.comparison === "Up to date"
+              ? "Same-version repair"
+              : "Repair · comparison unavailable";
+    const note = desc(
+      title +
+        " · " +
+        (data.desktopVersion || "Unknown") +
+        " → " +
+        d.latest +
+        ". Replace Desktop after byte verification and keep the previous package. A receipt alone cannot verify file contents.",
+    );
+    const choose = async (local) => {
+      const source = local ? (await api("desktop/choose", {})).source : null;
+      if (local && !source) return notice("Selection cancelled.");
+      await request({
+        family: "desktop",
+        title,
+        note,
+        body: { operation, ...(source ? { source } : {}) },
+        current: () => available() && same(offer(), d),
+        guard: operation === "update" ? () => directGuard("Desktop") : null,
+      });
+    };
+    if (operation === "update" && fallback() !== "Desktop") return "";
+    return (
+      note +
+      actions(
+        operation !== "update" ? button(title, () => choose(false)) : "",
+        button("Choose official AppImage", () => choose(true)),
+      )
+    );
+  }
+  function maintenance() {
+    if (!compatible()) return msg("Check System status. Obtain a matching HCM package before proceeding.", "note");
+    if (!available())
+      return (
+        desc("Status unavailable. Check recovery records and verify the installation before repair.") +
+        (installed() && !boundary && recovery?.state === "installed"
+          ? managed(
+              "Repair Managed Hermes",
+              "repair-service",
+              {},
+              {
+                note: desc(
+                  "Mismatched files can replace the service. Confirm REPAIR privately and recheck both gateways.",
+                ),
+                current: () => !boundary && recovery?.state === "installed" && compatible(),
+              },
+            )
+          : "")
+      );
+    const direct = fallback();
+    const image = boundary.migrationImage,
+      ref = boundary.reference;
+    const removal = boundary.uninstall?.reference;
+    const keep = () =>
+      available() &&
+      boundary.capabilities?.includes("keep-data-v1") &&
+      valid(removal) &&
+      boundary.uninstall?.reference === removal;
+    const running = boundary.environments.filter((r) => r.running).map((r) => r.environment + " · " + workers(r));
+    const removeNote =
+      desc(running.length ? "Running: " + running.join(", ") : "No running gateway reported.") +
+      desc(
+        "Stop managed work and remove both runtimes, service and Desktop. HCM and independent software stay. Keep both homes including Imports, Library, Safe, assignments, private archives and backups. No new permanent ZIP. Local approval resets.",
+      ) +
+      desc(dispatch);
+    const upgrade = hcmUpdate() || desktopUpdate() || data.serviceVersion === "different";
+    return (
+      (upgrade || replacement()
+        ? card(
+            "<h2>Upgrade Managed Hermes</h2>" +
+              actions(
+                upgrade ? grouped("Upgrade Managed Hermes", "upgrade") : "",
+                replacement()
+                  ? managed(
+                      "Replace containers",
+                      "migrate-image",
+                      { reference: ref },
+                      {
+                        note: desc(
+                          "Same Agent version · " +
+                            image +
+                            ". Both stop. Keep policies, volumes and a private backup.",
+                        ),
+                        current: () => replacement() && image === boundary.migrationImage,
+                      },
+                    )
+                  : "",
+                direct
+                  ? button("Review " + direct + " update", () =>
+                      request({
+                        family: direct === "Desktop" ? "desktop" : "managed",
+                        body: { operation: "update", ...(direct === "service" ? { reference: ref } : {}) },
+                        title: "Review " + direct + " update",
+                        current: () => fallback() === direct,
+                        guard: () => directGuard(direct),
+                      }),
+                    )
+                  : "",
+              ),
+          )
+        : "") +
+      (!data.clientIsolation || data.x11IsolationRequired || data.desktopDisplay === "unavailable"
+        ? card(
+            desc("Check your graphical session, WSLg, bubblewrap and private X11 prerequisites.") +
+              grouped("Resume installation", "setup"),
+          )
+        : "") +
+      (desktopUpdate() && direct !== "Desktop" ? "" : card("<h2>Repair Managed Hermes</h2>" + desktopRepair())) +
+      (keep()
+        ? `<div class="manager-line">${small("One gateway at a time.")}${managed(
+            "Remove Managed Hermes",
+            "remove-managed",
+            { reference: removal, removalMode: "keep" },
+            { note: removeNote, current: keep },
+            "hc-danger",
+          )}</div>` +
+          small(
+            "Removal resets dispatch. Re-enable after reinstall in the preserved UI under Agents → Manage → Profiles and access.",
+          )
+        : desc("Keep-data removal unavailable. Check the protected service and upgrade to a compatible version."))
+    );
+  }
+
+  function sessionKey(r) {
+    return (
+      r && [
+        r.running,
+        r.paused,
+        r.stopReference,
+        r.actionReference,
+        r.switchFrom,
+        r.switchReference,
+        r.activeWorkers,
+        r.launchReason,
+        r.reconnectRequired,
+      ]
+    );
+  }
+  const workers = (r) =>
+    Number.isInteger(r?.activeWorkers) ? r.activeWorkers + " active workers" : "Active workers unknown";
+  function publication(p) {
+    const time = Number.isFinite(p?.lastVerified)
+      ? " Last verified " + new Date(p.lastVerified * 1000).toLocaleString() + "."
+      : "";
+    return (
+      (p?.status === "stale"
+        ? "Newer Cloud Library files may be missing from the Local copy."
+        : p?.status === "fresh"
+          ? "Local copy current at last check."
+          : "HCM cannot confirm the Local copy is current.") + time
+    );
+  }
+  function ready(r) {
+    const other = rowFor(r.environment === "local" ? "cloud" : "local");
+    return (
+      available() &&
+      data.managedDesktop &&
+      data.clientIsolation &&
+      !data.x11IsolationRequired &&
+      data.desktopDisplay !== "unavailable" &&
+      valid(r.actionReference) &&
+      !r.launchReason &&
+      !r.reconnectRequired &&
+      typeof r.running === "boolean" &&
+      typeof other?.running === "boolean" &&
+      (other.running
+        ? !r.running && r.switchFrom === other.environment && valid(r.switchReference)
+        : !r.switchFrom && !r.switchReference)
+    );
+  }
+  async function launch(r) {
+    const role = r.environment;
+    const result = await api("managed/desktop", {
+      environment: role,
+      actionReference: r.actionReference,
+      ...(r.switchFrom ? { switchReference: r.switchReference } : {}),
+    });
+    if (result.status === "already-open") return notice(role + " Desktop already open.");
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      const { status } = await api("managed/desktop/" + role);
+      if (status === "connected") return notice(role + " Desktop connected.");
+      if (["failed", "closed"].includes(status))
+        throw Error(
+          "Desktop " +
+            status +
+            ". Check both gateways before retrying. Closing Desktop alone may leave the gateway running.",
+        );
+      notice(role + " · " + status + " · Waiting for Desktop.");
+      await sleep(1000);
+    }
+    throw Error("Connection timed out. Check both gateways before retrying.");
+  }
+  async function session(r, action) {
+    const role = r.environment,
+      prior = rowFor(r.switchFrom),
+      open = action === "open";
+    const current = () =>
+      available() &&
+      same(sessionKey(r), sessionKey(rowFor(role))) &&
+      same(sessionKey(prior), sessionKey(rowFor(r.switchFrom))) &&
+      (!open || ready(r));
+    await core();
+    requireMatch(current());
+    if (open && !prior) return launch(r);
+    const title = open ? "Switch from " + r.switchFrom + " to " + role : action + " " + role + " Hermes";
+    present(
+      {
+        title,
+        current,
+        confirm: open ? "Switch" : action,
+        note:
+          desc(workers(prior || r) + ". Active work and Desktop sessions will be interrupted.") +
+          (open && role === "local" ? desc(publication(boundary.publication)) : ""),
+        submit: async () => {
+          if (open) return launch(r);
+          const result = await api("managed/desktop/" + action.toLowerCase(), {
+            environment: role,
+            reference: r.stopReference,
+          });
+          if (result.status === "pending") return monitor({ family: "desktop", title, body: {} });
+          requireMatch(result.status === "verified");
+          notice("Check the refreshed gateway status.");
+        },
+      },
+      {},
+      Date.now(),
+    );
+  }
+  function roleCard(role) {
+    const cloud = role === "cloud",
+      name = cloud ? "Cloud Hermes" : "Local Hermes",
+      r = rowFor(role);
+    const state = !checked(boundary)
+      ? "Unverified"
+      : r.paused
+        ? "Paused"
+        : r.desktopConnected
+          ? "Desktop connected"
+          : r.gatewayReady
+            ? "Gateway ready"
+            : r.running
+              ? clients[role]?.status === "closed"
+                ? "Running · Desktop closed"
+                : "Running"
+              : r.running === false
+                ? "Stopped" + (ready(r) ? " · Ready" : "")
+                : "Unknown";
+    let html =
+      `<div class="manager-line"><h2 class="${role}">${icon(cloud ? "cloud" : "lock")} ${name}</h2><span class="pill">${esc(state)}</span></div>` +
+      desc(
+        cloud
+          ? "Online · Writes to Cloud Library · No Local Safe access"
+          : "Local Safe · Read-only Library copy · Local inference",
+      );
+    if (!r) return card(html + desc("Check recovery records to verify access."));
+    if (panel === role)
+      return card(
+        html +
+          providerPanel(r) +
+          button(
+            "Done",
+            () => {
+              panel = "";
+              paint();
+            },
+            "back",
+          ),
+      );
+    html += `<div class="manager-line"><strong>${esc(cloud ? r.providerState || "Provider unknown" : r.model || "Check Local connection")}</strong>
+      ${button(
+        "Providers",
+        () => {
+          panel = role;
+          paint();
+        },
+        "sliders",
+        "",
+        role + " providers",
+      )}</div>`;
+    if (cloud && r.providerState === "absent") html += desc("You can open Desktop now. Chat needs a provider.");
+    if (r.launchFailure) html += desc(guide(r.launchFailure));
+    if (clients[role]?.status && clients[role].status !== "closed")
+      html += small("Desktop · " + clients[role].status);
+    if (ready(r) && !r.desktopConnected)
+      html += button(
+        r.running ? "Reopen Desktop" : "Start " + name,
+        () => session(r, "open"),
+        "play",
+        "hc-primary launch " + role,
+      );
+    else if (!r.desktopConnected)
+      html += desc(guide(r.launchReason || r.reason || "Check Desktop, service and provider readiness."));
+    if (available() && r.running && valid(r.stopReference))
+      html += actions(
+        button("Stop " + name, () => session(r, "Stop"), "stop"),
+        valid(r.actionReference) ? button("Restart " + name, () => session(r, "Restart"), "scan") : "",
+      );
+    return card(html);
+  }
+  function providerPanel(r) {
+    const cloud = rowFor("cloud"),
+      wsl = data.platform?.includes("WSL2");
+    if (r.environment === "cloud") {
+      const ref = r.providerReference;
+      const impact = roles.map((role) => sessionKey(rowFor(role)));
+      const current = () =>
+        available() &&
+        rowFor("cloud").providerReference === ref &&
+        same(
+          impact,
+          roles.map((role) => sessionKey(rowFor(role))),
+        );
+      const fields = { environment: "cloud", reference: ref };
+      const note = desc(
+        "Active sessions stop. " +
+          workers(cloud.running ? cloud : rowFor("local")) +
+          ". Keep credentials and device codes in the private flow. Launch separately.",
+      );
+      return (
+        line("Provider", r.providerState) +
+        desc(r.providerDetail || "Sign-in unknown.") +
+        desc(
+          "A saved choice does not prove authentication or reachability. Use Start or switch separately and add providers and defaults in Cloud Desktop. Check remote grants separately. Restored choices may block launch until sign-in.",
+        ) +
+        (providers
+          ? providers.map((p) => line(p.profile, p.raw + " → " + p.selected + " · " + p.state)).join("") ||
+            desc("No visible entries. Provider state remains unknown.")
+          : "") +
+        actions(
+          managed("Check providers", "inspect-cloud"),
+          valid(ref) && available()
+            ? (r.onlineProviderSetup
+                ? managed("Sign in first", "cloud-provider-online", fields, {
+                    note,
+                    current: () => current() && rowFor("cloud").onlineProviderSetup,
+                  })
+                : "") + managed("Fix Cloud settings offline", "cloud-provider", fields, { note, current })
+            : "",
+        )
+      );
+    }
+    const selected = engines?.protectedSelection,
+      l = listener?.listener,
+      ref = boundary.modelReference;
+    let html =
+      line(
+        "Protected selection",
+        selected
+          ? [
+              selected.source,
+              selected.model,
+              selected.active ? "Active" : selected.reconnectRequired ? "Renew approval" : "Saved",
+            ].join(" · ")
+          : "Unknown",
+      ) +
+      desc(
+        "Load one model externally and choose it in Desktop. Changes to the model, helper, listener or credentials may require approval again. No Cloud fallback. Connecting does not launch Local.",
+      ) +
+      line("Linux listener", l?.state) +
+      desc(
+        l?.loadedCount !== undefined
+          ? "Load exactly one model. Detected: " + l.loadedCount
+          : l?.model
+            ? l.model + " · authentication " + l.authentication
+            : "No verified model. Check server and authentication.",
+      ) +
+      (wsl ? windowsHelp() : "");
+    if (cloud?.running) return html + desc("Use Stop Cloud Hermes first.");
+    if (!valid(ref) || !available()) return html + desc("Check the protected service before connecting.");
+    const current = () => available() && !rowFor("cloud").running && boundary.modelReference === ref;
+    const connect = (vendor, label) => {
+      const again = r.modelConfigured && r.modelSource === vendor;
+      const model = again && vendor.startsWith("windows-") ? r.model : null;
+      const fields = model
+        ? { modelVendor: vendor, model }
+        : { modelVendor: vendor, environment: "local", reference: ref };
+      return managed(
+        (again ? "Reconnect " : "Connect ") + label,
+        model ? "model-connect" : again ? "model-reconnect" : "model-bind",
+        fields,
+        {
+          current,
+          note: desc(
+            "Approve only the reviewed listener and exact model. Verify the process and executable SHA-256, then enter private details in the terminal.",
+          ),
+        },
+      );
+    };
+    if (
+      ["managed", "independent"].includes(l?.state) &&
+      l.model &&
+      l.loadedCount === undefined &&
+      ["required", "disabled"].includes(l.authentication) &&
+      data.serviceVersion === "current"
+    )
+      html += managed(
+        "Connect Linux llmster",
+        "model-connect",
+        { modelVendor: "llmster", model: l.model },
+        {
+          current: () => current() && same(l, listener?.listener),
+          note: desc(l.model + " · " + l.authentication),
+        },
+      );
+    if (
+      engines?.engines?.some(
+        (e) => e.engine === "lmstudio" && ["listening", "responding"].includes(e.serving) && !e.detectionOnly,
+      )
+    )
+      html += connect("lmstudio", "Linux LM Studio");
+    if (wsl)
+      html += actions(
+        connect("windows-lmstudio", "Windows LM Studio"),
+        connect("windows-llmster", "Windows llmster"),
+      );
+    return html + button("Check connection", refresh, "scan");
+  }
+  function windowsHelp() {
+    return (
+      line("Windows report", inventory?.windows || "Unknown") +
+      desc(
+        "Missing or stale evidence means unknown. Configuration cannot prove restart, pairing or reachability. Mirrored networking is required.",
+      ) +
+      '<a href="/hermes-config-manager-windows.ps1" download>Download Windows helper</a>' +
+      desc(
+        "In Windows PowerShell from the helper folder, replace Ubuntu with the exact name from wsl --list --quiet. Preview .\\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu -WhatIf",
+      ) +
+      desc(
+        "Setup backs up existing .wslconfig, configures mirrored networking, registers Startup and Start menu shortcuts, creates a key if needed and copies only the public key to the clipboard. Review before running without -WhatIf.",
+      ) +
+      desc(
+        "Save work in every distribution. Run wsl --shutdown from Windows. This stops all distributions including HCM. Reopen Ubuntu and HCM.",
+      ) +
+      desc(
+        "As the normal Windows owner start the authenticated loopback server on port 1234 and load one model. Verify the listening executable and SHA-256. Run .\\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest <SHA256> (or use windows-llmster). Keep it open. Enter relay port, exact model ID, dedicated token and fresh pairing code only in the private terminal. If pairing is lost, restart the helper and reconnect.",
+      )
+    );
+  }
+  const section = (content) => `<div class="hc-section">${content}</div>`;
+  const kv = (k, v) => `<div class="hc-kv"><dt>${esc(k)}</dt><dd>${v}</dd></div>`;
+  const info = (...pairs) => `<dl>${pairs.map(([k, v]) => kv(k, v)).join("")}</dl>`;
+  const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : "Date unknown");
+  function documentPath(role, record, name) {
+    if (!record?.assigned?.includes(name)) return name + " · Folder assignment pending or unverified";
+    return role === "cloud"
+      ? "Read/write /library/files/" + name + "/ · No Safe access"
+      : "Read/write /safe/files/" + name + "/ · Read-only /copy/current/" + name + "/ when published";
+  }
+
+  const managedStatusRoute = "files/status?store=library&path=";
+  function markdown(text) {
+    const output = [];
+    let block = [],
+      kind = "";
+    function flush() {
+      if (kind === "code") output.push("<pre><code>" + esc(block.join("\n")) + "</code></pre>");
+      else if (kind === "ul" || kind === "ol")
+        output.push(
+          "<" + kind + ">" + block.map((line) => "<li>" + esc(line) + "</li>").join("") + "</" + kind + ">",
+        );
+      else if (block.length) output.push("<p>" + esc(block.join(" ")) + "</p>");
+      block = [];
+      kind = "";
+    }
+    for (const line of text.split(/\r?\n/)) {
+      if (/^`{3}/.test(line)) {
+        if (kind === "code") flush();
+        else {
+          flush();
+          kind = "code";
+        }
+      } else if (kind === "code") block.push(line);
+      else if (!line.trim()) flush();
+      else {
+        const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+        const listItem = /^\s*([-+*]|\d+[.)])\s+(.+)$/.exec(line);
+        if (heading) {
+          flush();
+          const level = Math.min(6, heading[1].length + 2);
+          output.push("<h" + level + ">" + esc(heading[2]) + "</h" + level + ">");
+        } else {
+          const next = listItem ? (/^\d/.test(listItem[1]) ? "ol" : "ul") : "paragraph";
+          if (kind !== next) flush();
+          kind = next;
+          block.push(listItem ? listItem[2] : line);
+        }
+      }
+    }
+    flush();
+    return output.join("");
+  }
+
+  const fileStores = new Map(
+    Object.keys(stores).map((store) => [
+      store,
+      {
+        folders: new Map(),
+        expanded: new Set([""]),
+        selected: new Set(),
+        active: "",
+        scroll: 0,
+        split: 37,
+      },
+    ]),
+  );
+  const rowHeight = 34;
+  const fileParent = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+  const fileJoin = (parent, name) => (parent ? parent + "/" + name : name);
+
+  const fileLimit = 256 * 1024 * 1024;
+  const moveLimit = 256 * 1024;
+  let currentStore = "library",
+    explorer,
+    filePreview,
+    previewJob,
+    fileNotice = "",
+    fileOperation,
+    fileDrag;
+
+  async function fileApi(action, store, path, options = {}) {
+    const mount = explorer;
+    if (!mount || fileIdentity !== boundary?.reference || uncertain)
+      throw Error("File access changed. Check Managed Hermes and refresh the destination.");
+    const target = new URLSearchParams({ store, path });
+    const headers = { "X-HCM-Token": token };
+    if (options.approval) headers["X-HCM-Upload-Approval"] = options.approval;
+    let response, body;
+    try {
+      response = await fetch("/api/files/" + action + "?" + target, {
+        method: options.body === undefined ? "GET" : "POST",
+        headers,
+        body: options.body,
+        signal: options.signal,
+      });
+      if (mount !== explorer) throw Error("File access changed.");
+      if (response.ok && ["archive", "folder-zip"].includes(action)) return await response.blob();
+      if (response.ok && action === "download") {
+        const source = response.headers.get("X-HCM-Source");
+        if (options.queued && !source) {
+          await response.body.cancel();
+          throw Object.assign(Error("Review the service update before queuing downloads."), { changed: true });
+        }
+        if (options.source && source && source !== options.source) {
+          await response.body.cancel();
+          throw Object.assign(Error("The selected file changed. Refresh and choose it again."), { changed: true });
+        }
+        return await response.blob();
+      }
+      body = await response.json();
+    } catch (error) {
+      if (options.signal?.aborted || error.changed) throw error;
+      if (["download", "archive", "folder-zip"].includes(action) && response?.ok)
+        throw Error("The file changed or the download was interrupted. Refresh and select it again.");
+      if (action === "delete")
+        throw Object.assign(Error("Deletion could not be verified. Refresh and check the selected paths."), {
+          uncertain: true,
+        });
+      const uncertain = ["upload", "move", "folder"].includes(action);
+      throw Object.assign(
+        Error(
+          uncertain
+            ? "The write result is unknown. Check both locations before trying again."
+            : "The file service could not be reached. Refresh File System or check Managed Hermes.",
+        ),
+        { uncertain },
+      );
+    }
+    if (!response.ok || !body || typeof body !== "object") {
+      const uncertain =
+        ["upload", "move", "delete"].includes(action) && body?.outcome !== "refused" && response.status !== 503;
+      throw Object.assign(Error(body?.error || "The file service returned an incomplete result."), {
+        uncertain,
+        recovery: body?.environment === "recovery-required",
+        reviewRequired: !uncertain && body?.reviewRequired === true,
+      });
+    }
+    return body;
+  }
+
+  function fileRows(state, path = "", level = 1, expanded = state.expanded, foldersOnly = false) {
+    const listed = state.folders.get(path)?.entries || [];
+    return listed.flatMap((entry) => {
+      if (foldersOnly && !entry.directory) return [];
+      if (!path && state.retainedOnly && !foldersOnly && entry.folderStatus !== "retained") return [];
+      const key = fileJoin(path, entry.name);
+      const row = { ...entry, path: key, level };
+      return entry.directory && expanded.has(key)
+        ? [row, ...fileRows(state, key, level + 1, expanded, foldersOnly)]
+        : [row];
+    });
+  }
+
+  function showFileNotice(message) {
+    fileNotice = message;
+    if (explorer?.isConnected) renderFileBrowser();
+  }
+
+  async function loadFolder(store, path) {
+    const state = fileStores.get(store);
+    const pending = { loading: true };
+    state.folders.set(path, pending);
+    if (store === currentStore) renderFileBrowser();
+    try {
+      const listed = await fileApi("list", store, path);
+      if (state.folders.get(path) === pending) state.folders.set(path, listed);
+    } catch (error) {
+      if (state.folders.get(path) === pending) state.folders.set(path, { error: error.message });
+    }
+    if (store === currentStore) renderFileBrowser();
+    return state.folders.get(path);
+  }
+  function fileAccess(publication, path) {
+    const library = currentStore === "library",
+      imports = currentStore === "imports";
+    const access = info(
+      [
+        "You",
+        library
+          ? "Read-only except retained folders"
+          : imports
+            ? "Read and write inside an agent folder"
+            : "Read and write",
+      ],
+      ["Cloud agents", library || imports ? "Read and write" : "No access"],
+      ["Local agents", library ? "Read-only published copy" : imports ? "No access" : "Read and write"],
+    );
+    const state = publication?.status;
+    const time = Number.isFinite(publication?.lastVerified)
+      ? "Last verified " + when(publication.lastVerified)
+      : "Last verification unavailable";
+    return (
+      access +
+      (path ? desc(path) : "") +
+      (library
+        ? desc(
+            "Publication · " +
+              (state === "fresh" ? "Up to date" : state === "stale" ? "Not current" : "Unverified") +
+              " · " +
+              time +
+              ". Later changes may not be published yet.",
+          )
+        : "")
+    );
+  }
+
+  async function openFiles(store, path = "", focusStore = false) {
+    if (fileOperation || (transfers.length && store !== currentStore)) return;
+    previewJob?.abort();
+    currentStore = store;
+    filePreview = null;
+    fileNotice = "";
+    renderFileBrowser();
+    if (focusStore) explorer?.querySelector('[aria-pressed="true"][data-store]')?.focus();
+    const state = fileStores.get(store);
+    // Ask for the files first. The service answers one check at a time and status takes longer.
+    const listing =
+      !state.folders.has("") || state.folders.get("").error || state.folders.get("").folderArchives
+        ? loadFolder(store, "")
+        : null;
+    if (store === "library" || !boundary) void refreshFileStatus();
+    await listing;
+    if (path) {
+      state.expanded.add(path);
+      await loadFolder(store, path);
+    }
+    if (store === currentStore && state.selected.size === 1) {
+      const row = fileRows(state).find((item) => state.selected.has(item.path));
+      if (row && !row.directory) await inspectFile(store, row);
+    }
+  }
+
+  async function inspectFile(store, row) {
+    previewJob?.abort();
+    const job = new AbortController();
+    previewJob = job;
+    const isText = /\.(?:md|markdown|txt)$/i.test(row.name);
+    filePreview = {
+      row,
+      error: isText ? "Loading preview…" : "Preview supports compatible Markdown and plain text.",
+    };
+    renderFileBrowser();
+    if (!isText) return;
+    try {
+      const reply = await fileApi("preview", store, row.path, { signal: job.signal });
+      if (previewJob !== job || job.signal.aborted || store !== currentStore || tab !== filesTab) return;
+      const text = reply.markdown ?? reply.text;
+      if (typeof text !== "string") throw Error("The file service returned an unsupported preview.");
+      filePreview = { row, text, format: reply.format === "plain" ? "plain" : "markdown" };
+    } catch (error) {
+      if (previewJob !== job || job.signal.aborted || store !== currentStore || tab !== filesTab) return;
+      filePreview = { row, error: error.message };
+    }
+    renderFileBrowser();
+  }
+
+  // The panel can show a draft or be closed while the FIFO keeps running.
+  const transfers = [];
+  let releaseTransfers,
+    acquiring = false,
+    finishedDuringReview;
+  const transferRows = (op) => op.files || op.items;
+  const transferName = (op) =>
+    ({ upload: "Import", download: "Export", archive: "ZIP", delete: "Delete", move: "Move" })[op.type];
+
+  function enqueue(op) {
+    if (
+      !op ||
+      acquiring ||
+      op.stage !== "review" ||
+      (op.type === "move" && !op.folderRef) ||
+      (op.type === "upload" && !canUpload(op))
+    )
+      return;
+    if (
+      transfers.length &&
+      op.type === "download" &&
+      (!op.items[0].sourceRef ||
+        !fileStores.get(op.store).folders.get("")?.capabilities?.includes("download-source-v1"))
+    ) {
+      showFileNotice("Wait for transfers to finish or review the service update to queue downloads.");
+      return;
+    }
+    if (
+      transfers.length &&
+      !fileStores.get(op.store).folders.get("")?.capabilities?.includes("write-results-v1")
+    ) {
+      showFileNotice("Wait for this older service to finish the current transfer.");
+      return;
+    }
+    const original = explorer;
+    const append = () => {
+      if (!original || original !== explorer) {
+        releaseTransfers?.();
+        releaseTransfers = null;
+        return;
+      }
+      op.queued = transfers.length > 0;
+      op.stage = "waiting";
+      if (finishedDuringReview) {
+        op.previous = completedRows(finishedDuringReview);
+        finishedDuringReview = null;
+      }
+      transfers.push(op);
+      if (op.type !== "download") fileOperation = transfers[0];
+      renderFileBrowser();
+      if (transfers.length === 1) void processTransfers();
+    };
+    if (releaseTransfers) return append();
+    acquiring = true;
+    navigator.locks.request("hcm-file-transfers", { ifAvailable: true }, (lock) => {
+      acquiring = false;
+      if (!lock) {
+        if (fileOperation === op) fileOperation = null;
+        showFileNotice("Transfers are active in another HCM tab. Finish them there first.");
+        return;
+      }
+      return new Promise((resolve) => {
+        releaseTransfers = resolve;
+        append();
+      });
+    });
+  }
+
+  async function saveFile(op) {
+    const row = op.items[0];
+    try {
+      const contents =
+        op.type === "archive"
+          ? await fileApi("archive", op.store, "", { body: op.body })
+          : await fileApi("download", op.store, row.path, { source: row.sourceRef, queued: op.queued });
+      const address = URL.createObjectURL(contents),
+        link = document.createElement("a");
+      link.href = address;
+      link.download = row.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(address), 10000);
+      op.results.push([row.path, "Sent to browser"]);
+    } catch (error) {
+      op.results.push([row.path, "Refused"]);
+      op.message = error.message;
+    }
+    op.index++;
+    op.stage = "done";
+  }
+
+  async function processTransfers(choice) {
+    const op = transfers[0];
+    if (!op || op.stage === "working" || op.paused) return;
+    const first = op.results.length;
+    op.checked = false;
+    op.stage = "working";
+    renderFileBrowser();
+    if (op.type === "upload") await runUpload(op, choice);
+    else if (op.type === "move") await runMove(op);
+    else if (op.type === "delete") await runDelete(op);
+    else await saveFile(op);
+    if (op.stop && op.stage !== "done") return stopTransfers();
+    if (op.stage !== "done") {
+      if (fileOperation?.stage !== "review") fileOperation = op;
+      renderFileBrowser();
+      if (fileOperation === op)
+        explorer?.querySelector('[data-fs="skip"],[data-fs="review-upload-again"]')?.focus();
+      return;
+    }
+    const interrupted =
+      op.recovery || op.message || op.results.slice(first).some(([, result]) => result === "Uncertain");
+    if (
+      !op.stop &&
+      interrupted &&
+      (transfers.length > 1 || fileOperation?.stage === "review" || op.index < transferRows(op).length)
+    ) {
+      op.paused = true;
+      if (fileOperation?.stage !== "review") fileOperation = op;
+      renderFileBrowser();
+      return;
+    }
+    advanceTransfers(op);
+  }
+
+  function completedRows(op) {
+    return [
+      ...(op.previous || []),
+      ...op.results.map(([name, outcome, reason, type = op.type, target]) => [
+        name,
+        outcome,
+        reason,
+        type,
+        target,
+      ]),
+    ];
+  }
+
+  function advanceTransfers(op) {
+    transfers.shift();
+    if (op.stop) {
+      for (const job of transfers) {
+        for (const row of transferRows(job)) op.results.push([row.path || row.name, "Unstarted", "", job.type]);
+      }
+      transfers.length = 0;
+    }
+    const next = transfers[0];
+    if (next) {
+      next.previous = completedRows(op);
+      if (fileOperation === op) fileOperation = next;
+      void processTransfers();
+    } else {
+      releaseTransfers();
+      releaseTransfers = null;
+      if (op.type === "download" && !fileOperation && !op.previous) {
+        fileNotice = op.message || op.items[0].name + " · Sent to browser";
+      } else if (fileOperation?.stage === "review") finishedDuringReview = op;
+      else fileOperation = explorer ? op : null;
+      renderFileBrowser();
+    }
+  }
+
+  function stopTransfers() {
+    const op = transfers[0];
+    if (!op) return;
+    op.stop = true;
+    if (op.stage === "working") {
+      renderFileBrowser();
+      return;
+    }
+    op.stage = "done";
+    op.paused = false;
+    advanceTransfers(op);
+  }
+
+  function selectFile(row, event = {}, toggleFolder = false) {
+    const state = fileStores.get(currentStore);
+    if (!row.path) {
+      state.selected.clear();
+      fileNotice = "";
+      toggleFolder = false;
+    } else if (event.shiftKey && state.active) {
+      const rows = fileRows(state);
+      const ends = [state.active, row.path].map((path) => rows.findIndex((entry) => entry.path === path));
+      if (ends.every((index) => index >= 0))
+        state.selected = new Set(rows.slice(Math.min(...ends), Math.max(...ends) + 1).map((entry) => entry.path));
+    } else if (event.ctrlKey || event.metaKey) {
+      if (state.selected.has(row.path)) state.selected.delete(row.path);
+      else state.selected.add(row.path);
+    } else state.selected = new Set([row.path]);
+    state.active = row.path;
+    previewJob?.abort();
+    filePreview = null;
+    if (toggleFolder && row.directory) {
+      const store = currentStore;
+      if (state.expanded.has(row.path)) state.expanded.delete(row.path);
+      else {
+        state.expanded.add(row.path);
+        if (!state.folders.has(row.path)) void loadFolder(store, row.path);
+      }
+    }
+    if (state.selected.size === 1 && state.selected.has(row.path) && !row.directory) {
+      explorer?.classList.add("hc-preview-open");
+      void inspectFile(currentStore, row);
+    } else renderFileBrowser();
+  }
+
+  // An empty path means root; null means there is no safe default.
+  const importPath = (path) => {
+    const [profile, ...parts] = path.split("/");
+    return (profile === "default" ? "/opt/data" : "/opt/data/profiles/" + profile) + "/imports/" + parts.join("/");
+  };
+  const singleAgent = (rows) =>
+    rows.every((row) => row.path.includes("/") && row.path.split("/")[0] === rows[0].path.split("/")[0]);
+  const libraryNotice = "Cloud Library is read-only in HCM. Upload files through Cloud Imports instead.";
+
+  function uploadDestination(state, selected) {
+    if (currentStore === "imports" && !state.selected.size) return null;
+    if (!state.selected.size) return "";
+    if (selected.length !== state.selected.size) return null;
+    const paths = new Set(selected.map((row) => (row.directory ? row.path : fileParent(row.path))));
+    return paths.size === 1 ? [...paths][0] : null;
+  }
+
+  async function beginUpload(files, destination) {
+    const store = currentStore,
+      state = fileStores.get(store);
+    if (acquiring || fileOperation || !state.folders.get("")?.entries || !files.length) return;
+    if (store === "library") return showFileNotice(libraryNotice);
+    if (store === "imports" && !destination)
+      return showFileNotice("Select one Cloud agent folder before uploading.");
+    if (destination == null) return showFileNotice("Select one destination folder or files in the same folder.");
+    if (destination && !state.folders.get("").capabilities?.includes("move-v1"))
+      return showFileNotice("Review the service update to upload into folders, or select the store root.");
+    if (files.length > 1 && !state.folders.get("").capabilities?.includes("write-results-v1")) {
+      showFileNotice(
+        "This older service supports one reviewed upload at a time. Review the service update in Managed Hermes → Upgrade.",
+      );
+      return;
+    }
+    const names = new Set();
+    for (const file of files) {
+      const key = file.name;
+      if (
+        !file.name ||
+        file.name === "." ||
+        file.name === ".." ||
+        file.name.normalize("NFC") !== file.name ||
+        /[/\\:\p{C}]/u.test(file.name) ||
+        new TextEncoder().encode(file.name).length > 255 ||
+        names.has(key) ||
+        file.size > fileLimit
+      ) {
+        showFileNotice(
+          "Choose uniquely named files of at most 256 MiB. Review unsupported characters and names that differ only in case.",
+        );
+        return;
+      }
+      names.add(key);
+    }
+    previewJob?.abort();
+    filePreview = null;
+    const op = (fileOperation = {
+      store,
+      type: "upload",
+      stage: "review",
+      files,
+      destination,
+      index: 0,
+      results: [],
+      openFolders: new Set(),
+    });
+    renderFileBrowser();
+    if (state.folders.get("").capabilities?.includes("move-v1")) await selectDestination(destination);
+    if (fileOperation !== op) return;
+    renderFileBrowser();
+    explorer?.querySelector('[data-fs="start-upload"]')?.focus();
+  }
+
+  // Root uploads to an older service have no folder reference to compare.
+  const canUpload = (op) =>
+    !!op.folderRef ||
+    (!op.destination &&
+      !op.message &&
+      !fileStores.get(op.store).folders.get("")?.capabilities?.includes("move-v1"));
+
+  async function runUpload(op, choice) {
+    if (!op || op.type !== "upload") return;
+    if (choice === "skip") {
+      op.results.push([fileJoin(op.destination, op.files[op.index++].name), "Skipped"]);
+      op.ticket = null;
+    }
+    while (op.index < op.files.length && !op.stop) {
+      const file = op.files[op.index],
+        path = fileJoin(op.destination, file.name);
+      try {
+        if (!op.ticket) {
+          const ticket = await fileApi("review", op.store, path, { body: "" });
+          if (typeof ticket.approval !== "string" || !ticket.approval || typeof ticket.overwrite !== "boolean")
+            throw Error("Incomplete upload review. Check the destination and review the file again.");
+          // Older services omit the reference. Accept that for an explicit root upload only.
+          if (ticket.folderRef === undefined ? op.destination : ticket.folderRef !== op.folderRef) {
+            op.index = op.files.length;
+            for (const waiting of op.files.slice(op.results.length))
+              op.results.push([fileJoin(op.destination, waiting.name), "Refused"]);
+            op.message =
+              ticket.folderRef === undefined
+                ? "This service cannot verify a folder upload. Upload to the store root or review the service update in Managed Hermes → Upgrade."
+                : "The destination folder changed. Nothing was sent. Refresh the store and select the folder again.";
+            break;
+          }
+          op.ticket = ticket;
+          if (op.stop) break;
+          if (op.ticket.overwrite) {
+            op.stage = "conflict";
+            renderFileBrowser();
+            explorer?.querySelector('[data-fs="skip"]')?.focus();
+            return;
+          }
+        }
+        const { approval } = op.ticket;
+        const result = await fileApi("upload", op.store, path, { body: file, approval });
+        const modern = fileStores.get(op.store).folders.get("")?.capabilities?.includes("write-results-v1");
+        if (
+          result.uploaded !== true ||
+          (modern &&
+            (result.outcome !== "saved" || !["unchanged", "recovery-required"].includes(result.environment)))
+        )
+          throw Object.assign(Error("The upload result is unknown. Refresh the destination."), {
+            uncertain: true,
+          });
+        if (op.store === "imports") op.folderRef = result.folderRef;
+        op.results.push([path, "Saved"]);
+        op.index++;
+        op.ticket = null;
+        renderFileBrowser();
+        if (result.environment === "recovery-required") {
+          op.recovery = true;
+          op.message = "The file was saved. Review the affected writer in Agents before another upload.";
+          break;
+        }
+      } catch (error) {
+        if (error.reviewRequired && !op.stop) {
+          op.ticket = null;
+          op.stage = "review-again";
+          op.message = error.message;
+          renderFileBrowser();
+          explorer?.querySelector('[data-fs="review-upload-again"]')?.focus();
+          return;
+        }
+        op.recovery = error.recovery;
+        op.results.push([path, error.uncertain ? "Uncertain" : "Refused"]);
+        op.message = error.message;
+        op.index++;
+        break;
+      }
+    }
+    const saved = op.results.findLast(([, outcome]) => outcome === "Saved");
+    const state = fileStores.get(op.store);
+    if (saved && fileOperation === op) {
+      state.active = saved[0];
+      state.selected = new Set([saved[0]]);
+    }
+    for (let folder = op.destination; folder; folder = fileParent(folder)) state.expanded.add(folder);
+    // Writing changes the folder's own entry in its parent, so refresh both.
+    await Promise.all(
+      [...new Set([op.destination, fileParent(op.destination)])].map((path) => loadFolder(op.store, path)),
+    );
+    op.stage = "done";
+  }
+
+  function selectionRoots(state) {
+    const selected = state.selected;
+    return fileRows(state).filter(
+      (row) =>
+        selected.has(row.path) &&
+        !row.path
+          .split("/")
+          .slice(0, -1)
+          .some((_, i) =>
+            selected.has(
+              row.path
+                .split("/")
+                .slice(0, i + 1)
+                .join("/"),
+            ),
+          ),
+    );
+  }
+
+  function reviewSelection(type, state) {
+    if (acquiring || fileOperation || (type === "delete" && transfers.length)) return;
+    const items = selectionRoots(state);
+    if (!items.length || items.some((row) => !row.sourceRef))
+      return showFileNotice("Refresh and select the entries again.");
+    const body = JSON.stringify({ items: items.map(({ path, sourceRef }) => ({ path, sourceRef })) });
+    if (items.length > 100 || new TextEncoder().encode(body).length > moveLimit)
+      return showFileNotice("Select a smaller group of at most 100 files or folders.");
+    const now = new Date(),
+      pad = (n) => String(n).padStart(2, "0");
+    const name = `${currentStore}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.zip`;
+    fileOperation = { store: currentStore, type, items, body, name, stage: "review", results: [], index: 0 };
+    renderFileBrowser();
+    const input = explorer.querySelector('[name="archiveName"]');
+    if (input) {
+      input.focus();
+      input.setSelectionRange(0, name.length - 4);
+    } else explorer.querySelector('[data-fs="cancel"]')?.focus();
+  }
+
+  function startArchive(op) {
+    const input = explorer.querySelector('[name="archiveName"]');
+    const stem = input.value
+      .trim()
+      .replace(/\.zip$/i, "")
+      .trim();
+    const name = stem + ".zip";
+    if (
+      !stem ||
+      /^\.+$/.test(stem) ||
+      /[<>"|?*\/\\:\p{C}]/u.test(name) ||
+      new TextEncoder().encode(name).length > 255
+    ) {
+      input.setCustomValidity("Enter a shorter ZIP name without path separators or special characters.");
+      input.reportValidity();
+      return;
+    }
+    // One transfer represents the whole archive. The source selection stays in the request body.
+    op.refreshPaths = new Set(op.items.map((row) => fileParent(row.path)));
+    op.items = [{ name, path: name }];
+    enqueue(op);
+  }
+
+  async function runDelete(op) {
+    const state = fileStores.get(op.store);
+    // As with uploads, refresh the containing folder's own entry as well.
+    op.refreshPaths = new Set(
+      op.items.flatMap((row) => {
+        const parent = fileParent(row.path);
+        return [parent, fileParent(parent)];
+      }),
+    );
+    previewJob?.abort();
+    filePreview = null;
+    try {
+      const reply = await fileApi("delete", op.store, "", { body: op.body });
+      if (
+        !["unchanged", "recovery-required"].includes(reply.environment) ||
+        !Array.isArray(reply.results) ||
+        reply.results.length !== op.items.length ||
+        reply.results.some(
+          (row, i) => row?.index !== i || !["deleted", "refused", "unstarted", "uncertain"].includes(row.outcome),
+        )
+      )
+        throw Object.assign(Error("Deletion could not be verified. Refresh and check the selected paths."), {
+          uncertain: true,
+        });
+      op.results = reply.results.map(({ index, outcome, reason }) => [
+        op.items[index].path,
+        outcome[0].toUpperCase() + outcome.slice(1),
+        reason,
+      ]);
+      if (reply.environment === "recovery-required") {
+        op.recovery = true;
+        op.message = "Review the affected writer in Agents before making another change.";
+      } else if (reply.results.some((row) => row.outcome === "unstarted"))
+        op.message = "Check the folders and select a smaller group to finish unstarted deletions.";
+    } catch (error) {
+      op.results = op.items.map((row) => [row.path, error.uncertain ? "Uncertain" : "Refused"]);
+      op.message = error.message;
+    }
+    op.index = op.items.length;
+    state.selected.clear();
+    state.active = "";
+    explorer?.classList.remove("hc-preview-open");
+    for (const path of state.folders.keys()) {
+      if (op.items.some((item) => path === item.path || path.startsWith(item.path + "/"))) {
+        state.folders.delete(path);
+        state.expanded.delete(path);
+      }
+    }
+    await Promise.all([...op.refreshPaths].map((path) => loadFolder(op.store, path)));
+    op.stage = "done";
+  }
+
+  async function beginMove(destination) {
+    const store = currentStore,
+      state = fileStores.get(store);
+    if (acquiring || fileOperation || !state.folders.get("")?.capabilities?.includes("move-v1")) return;
+    const items = selectionRoots(state).filter((row) => row.sourceRef);
+    if (!items.length || store === "library") return;
+    if (
+      store === "imports" &&
+      (!singleAgent(items) ||
+        (destination !== undefined && destination.split("/")[0] !== items[0].path.split("/")[0]))
+    )
+      return showFileNotice("Move files within a single Cloud agent’s imports folder.");
+    previewJob?.abort();
+    filePreview = null;
+    fileOperation = {
+      store,
+      type: "move",
+      stage: "review",
+      destination,
+      items,
+      results: [],
+      index: 0,
+      openFolders: new Set([""]),
+      refreshPaths: new Set(),
+    };
+    renderFileBrowser();
+    if (destination !== undefined) {
+      const target = await selectDestination(destination);
+      if (target && fileOperation?.destination === destination) enqueue(fileOperation);
+    } else {
+      explorer?.querySelector('[data-fs="destination"]')?.focus();
+    }
+  }
+
+  async function selectDestination(path) {
+    const op = fileOperation,
+      state = fileStores.get(op.store);
+    const row = [...fileRows(state), ...fileRows(state, "", 1, op.openFolders, true)].find(
+      (entry) => entry.path === path && entry.directory,
+    );
+    op.destination = path;
+    op.folderRef = null;
+    op.message = "";
+    const found = state.folders.get(path);
+    const target =
+      found?.folderRef && (!path || found.folderSourceRef === row?.sourceRef)
+        ? found
+        : await loadFolder(op.store, path);
+    if (fileOperation !== op || op.destination !== path) return false;
+    if (!target?.folderRef || (path && target.folderSourceRef !== row?.sourceRef)) {
+      op.message = "The destination changed or cannot be verified. Refresh the explorer and select it again.";
+      renderFileBrowser();
+      return false;
+    }
+    op.folderRef = target.folderRef;
+    renderFileBrowser();
+    return true;
+  }
+
+  async function runMove(op) {
+    const state = fileStores.get(op.store),
+      folderRef = op.folderRef;
+    const snapshots = new Set([op.destination]);
+    op.refreshPaths = snapshots;
+    const encoder = new TextEncoder();
+    while (op.index < op.items.length && !op.stop) {
+      const batch = [],
+        start = op.index;
+      let packed;
+      for (const row of op.items.slice(start, start + 100)) {
+        if (batch.length && (row.directory || batch[0].directory)) break;
+        const trial = [...batch, row];
+        const json = JSON.stringify({
+          folderRef,
+          items: trial.map(({ path, sourceRef }) => ({ path, sourceRef })),
+        });
+        if (encoder.encode(json).length > moveLimit) break;
+        packed = json;
+        batch.push(row);
+      }
+      if (!batch.length) {
+        op.message = "The next move exceeds the request limit. Select a shorter path or move a smaller selection.";
+        break;
+      }
+      for (const row of batch) snapshots.add(fileParent(row.path));
+      try {
+        const reply = await fileApi("move", op.store, op.destination, { body: packed });
+        const tail = reply.results?.findIndex?.((row) => row?.outcome === "unstarted") ?? -1;
+        if (
+          !["unchanged", "recovery-required"].includes(reply.environment) ||
+          !Array.isArray(reply.results) ||
+          reply.results.length !== batch.length ||
+          reply.results.some(
+            (row, i) =>
+              !row ||
+              row.index !== i ||
+              (tail >= 0 && i >= tail && row.outcome !== "unstarted") ||
+              !["moved", "skipped", "refused", "unstarted", "uncertain"].includes(row.outcome),
+          )
+        )
+          throw Object.assign(Error("The move result is unknown. Check both locations."), { uncertain: true });
+        for (const result of reply.results) {
+          if (result.outcome === "unstarted") break;
+          const row = batch[result.index];
+          op.results.push([
+            row.path,
+            result.outcome[0].toUpperCase() + result.outcome.slice(1),
+            result.reason,
+            op.type,
+            result.outcome === "moved" ? fileJoin(op.destination, row.name) : undefined,
+          ]);
+          if (result.outcome === "refused") op.message = result.reason || "The move was refused.";
+          if (result.outcome === "moved" && fileOperation === op) {
+            state.selected.delete(row.path);
+            const destination = fileJoin(op.destination, row.name);
+            state.selected.add(destination);
+            if (state.active === row.path) state.active = destination;
+          }
+        }
+        op.index += tail < 0 ? batch.length : tail;
+        op.writer = reply.environment === "unchanged" ? reply.writer : null;
+        renderFileBrowser();
+        if (reply.environment === "recovery-required") {
+          op.recovery = true;
+          op.message = "Review the affected writer in Agents. Completed moves have been kept.";
+          break;
+        }
+        if (tail === 0) op.message = "No progress in this batch. Check the writer and review a smaller selection.";
+        if (op.message || reply.results.some((row) => row.outcome === "uncertain")) break;
+      } catch (error) {
+        for (const row of batch) op.results.push([row.path, error.uncertain ? "Uncertain" : "Refused"]);
+        op.index += batch.length;
+        op.message = error.message;
+        break;
+      }
+    }
+    for (let folder = op.destination; folder; folder = fileParent(folder)) state.expanded.add(folder);
+    await Promise.all([...snapshots].map((path) => loadFolder(op.store, path)));
+    op.stage = "done";
+  }
+
+  async function revealTransferFile(path) {
+    const op = fileOperation,
+      store = op.store,
+      state = fileStores.get(store);
+    const parents = path.split("/").slice(0, -1);
+    for (let depth = 0; depth <= parents.length; depth++) {
+      const parent = parents.slice(0, depth).join("/");
+      state.expanded.add(parent);
+      await loadFolder(store, parent);
+      if (fileOperation !== op || tab !== filesTab) return;
+    }
+    const index = fileRows(state).findIndex((row) => row.path === path);
+    if (index === -1) {
+      op.message = "The selected file is no longer visible. Refresh its folder before making another change.";
+      renderFileBrowser();
+      return;
+    }
+    closeFileOperation(true);
+    state.selected = new Set([path]);
+    state.active = path;
+    explorer.querySelector(".hc-explorer-tree").scrollTop = (index + 1) * rowHeight;
+    renderFileBrowser();
+    drawFileRows(path);
+  }
+
+  function closeFileOperation(showTree = false) {
+    const type = fileOperation.type;
+    const head = transfers[0];
+    fileOperation = finishedDuringReview || (!showTree && head?.stage !== "working" ? head : null);
+    finishedDuringReview = null;
+    if (showTree) explorer.classList.remove("hc-preview-open");
+    renderFileBrowser();
+    explorer.querySelector(type === "move" ? '[data-fs="move"]' : '[name="hcmFile"]')?.focus();
+  }
+
+  const fileButton = (name, action, image = "", attrs = "", variant = "") =>
+    '<button class="hc-btn ' +
+    variant +
+    '" data-fs="' +
+    action +
+    '" ' +
+    attrs +
+    ">" +
+    (image ? icon(image) : "") +
+    esc(name) +
+    "</button>";
+
+  function renderDestinationPicker(op, state) {
+    const rows = [{ path: "", name: stores[op.store], level: 0 }, ...fileRows(state, "", 1, op.openFolders, true)];
+    return (
+      '<div class="hc-destination-tree" role="group" aria-label="Destination folders">' +
+      rows
+        .map((row) => {
+          const open = op.openFolders.has(row.path);
+          const path = 'data-folder="' + esc(row.path) + '"';
+          const unavailable =
+            (op.store === "imports" && row.path.split("/")[0] !== op.items[0].path.split("/")[0]) ||
+            op.items.some(
+              (item) => item.directory && (row.path === item.path || row.path.startsWith(item.path + "/")),
+            );
+          const expanded = ' aria-expanded="' + open + '"';
+          const issue = open ? state.folders.get(row.path)?.error : "";
+          return (
+            '<div class="hc-destination-row" data-depth="' +
+            row.level +
+            '">' +
+            fileButton(
+              (open ? "Collapse " : "Expand ") + row.name,
+              "destination-toggle",
+              open ? "down" : "right",
+              path + expanded + ' aria-label="' + esc((open ? "Collapse " : "Expand ") + row.name) + '"',
+              "hc-folder-toggle",
+            ) +
+            fileButton(
+              row.name,
+              "destination",
+              "folder",
+              path + ' aria-pressed="' + (op.destination === row.path) + '"' + (unavailable ? " disabled" : ""),
+            ) +
+            "</div>" +
+            (issue ? '<p role="status">' + esc(issue) + "</p>" : "")
+          );
+        })
+        .join("") +
+      "</div>"
+    );
+  }
+
+  function renderFileOperation() {
+    const op = fileOperation;
+    const panel = explorer.querySelector(".hc-file-operation");
+    panel.hidden = !op;
+    if (!op) {
+      panel.innerHTML = "";
+      return;
+    }
+    const focused = panel.contains(document.activeElement) ? document.activeElement.dataset : null;
+    const state = fileStores.get(op.store);
+    const cancel = fileButton("Cancel", "cancel");
+    const stop = op.stop ? fileButton("Stopping…", "stop", "", "disabled") : fileButton("Stop remaining", "stop");
+    const isUpload = op.type === "upload";
+    const pending = (isUpload ? op.files : op.items).slice(op.index);
+    const label = stores[op.store] + " / " + (op.type === "download" ? op.items[0].path : (op.destination ?? ""));
+    const prior = op.previous || [];
+    const waiting = transfers.slice(1);
+    let title, content, buttons;
+    if (op.stage === "review-again") {
+      title = "Review " + label + (op.destination ? "/" : "") + op.files[op.index].name + " again";
+      content = "<p>Keep completed files and check this destination before continuing.</p>";
+      buttons = fileButton("Review destination", "review-upload-again", "scan", "", "hc-primary") + stop;
+    } else if (op.stage === "review" && ["archive", "delete"].includes(op.type)) {
+      const archive = op.type === "archive";
+      title = archive ? "Download as ZIP" : "Delete selected items?";
+      content =
+        desc(stores[op.store]) +
+        '<ul class="hc-transfer-list">' +
+        op.items.map((row) => "<li>" + esc(row.path) + (row.directory ? "/" : "") + "</li>").join("") +
+        "</ul>" +
+        (archive
+          ? '<label>File name<input name="archiveName" value="' +
+            esc(op.name) +
+            '"></label>' +
+            desc("Folders include all their contents.")
+          : desc("Selected items and all folder contents will be permanently deleted. This cannot be undone."));
+      buttons =
+        cancel +
+        (archive
+          ? fileButton("Download", "start-archive", "download", "", "hc-primary")
+          : fileButton("Delete permanently", "start-delete", "remove", "", "hc-danger"));
+    } else if (op.stage === "review") {
+      title = isUpload ? "Upload to " + label : "Move within " + stores[op.store];
+      content = isUpload
+        ? '<ul class="hc-transfer-list">' +
+          op.files
+            .map(
+              (file) =>
+                "<li><span>" +
+                esc(fileJoin(op.destination, file.name)) +
+                "</span><strong>" +
+                file.size.toLocaleString() +
+                " bytes</strong></li>",
+            )
+            .join("") +
+          "</ul>" +
+          '<p class="hc-transfer-info">' +
+          esc(
+            op.destination
+              ? "Files go to " + stores[op.store] + " / " + op.destination + "."
+              : "Files go to the store root.",
+          ) +
+          " Review each existing file separately.</p>"
+        : '<ul class="hc-transfer-list">' +
+          op.items.map((item) => "<li>" + esc(item.path) + "</li>").join("") +
+          "</ul><h3>Move to…</h3>" +
+          renderDestinationPicker(op, state) +
+          "<p>" +
+          esc(op.destination === undefined ? "Choose a destination folder." : label) +
+          "</p>" +
+          "<p>Existing references may stop working after a move.</p>";
+      buttons =
+        (isUpload
+          ? fileButton("Confirm upload", "start-upload", "up", canUpload(op) ? "" : "disabled", "hc-primary")
+          : fileButton("Move here", "start-move", "folder", op.folderRef ? "" : "disabled", "hc-primary")) +
+        cancel;
+    } else if (op.stage === "conflict") {
+      title = "Replace " + op.files[op.index].name + "?";
+      content = desc(
+        "Import to " +
+          stores[op.store] +
+          (op.destination ? " / " + op.destination : " root") +
+          " · Waiting for your decision",
+      );
+      buttons =
+        fileButton("Replace", "replace", "check") + fileButton("Skip", "skip", "", "", "hc-primary") + stop;
+    } else {
+      title = op.paused
+        ? "Transfers stopped"
+        : op.stage === "done"
+          ? "Transfer results"
+          : waiting.length || prior.length
+            ? "Transfers · " + stores[op.store]
+            : op.type === "delete"
+              ? "Deleting from " + stores[op.store]
+              : op.type === "archive"
+                ? "Creating ZIP"
+                : op.type === "download"
+                  ? "Exporting from " + label
+                  : isUpload
+                    ? "Uploading to " + label
+                    : "Moving to " + label;
+      content =
+        op.stage === "done" || (op.type === "move" && (waiting.length || prior.length))
+          ? desc(
+              ["archive", "delete"].includes(op.type)
+                ? stores[op.store]
+                : op.type === "download"
+                  ? "Source · " + label
+                  : "Destination · " + label,
+            )
+          : "";
+      buttons = op.stage === "done" ? fileButton("Close", "cancel") : stop;
+    }
+    if (op.stage !== "review") {
+      const rows = prior.concat(op.results);
+      const uncertain = rows.filter(([, outcome]) => outcome === "Uncertain").length;
+      const count = rows.filter(([, outcome]) => outcome !== "Unstarted").length - uncertain;
+      const total = rows.length + pending.length + waiting.reduce((n, job) => n + transferRows(job).length, 0);
+      const active = op.stage === "working" && pending.length;
+      const queued = total - rows.length - (active ? 1 : 0);
+      if (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain"))
+        title = isUpload
+          ? "Check the destination"
+          : op.type === "delete"
+            ? "Check the selected folders"
+            : "Check both locations";
+      content +=
+        '<p class="hc-transfer-info" role="status">Transfers · ' +
+        esc(stores[op.store]) +
+        " · " +
+        count +
+        " of " +
+        total +
+        " finished" +
+        (uncertain ? " · " + uncertain + " uncertain" : "") +
+        (active ? " · 1 working" + (queued ? " · " + queued + " waiting" : "") : "") +
+        "</p>";
+      if (op.type === "move") content += desc("Old references may stop working after a move.");
+      if (op.type === "move" && op.stage === "working" && op.index && pending.length) {
+        content += desc(
+          op.results.filter(([, result]) => result === "Moved").length +
+            " of " +
+            op.items.length +
+            " moved. Checking the next group.",
+        );
+        if (op.writer === "resumed" || op.writer === "stopped")
+          content += desc(
+            (op.store === "safe" ? "Local" : "Cloud") +
+              " Hermes · " +
+              (op.writer === "resumed" ? "Writer resumed" : "Writer remained stopped"),
+          );
+      }
+      const compact = op.type === "move" && active && op.items.length > 12;
+      if (compact) content += "<details><summary>" + esc(pending[0].path) + " · View all files</summary>";
+      content +=
+        '<ul class="hc-transfer-list">' +
+        rows
+          .map(
+            ([name, outcome, reason, type = op.type, target]) =>
+              "<li><span>" +
+              (prior.length || waiting.length || type !== op.type ? transferName({ type }) + " · " : "") +
+              esc(name) +
+              " · " +
+              esc(outcome) +
+              (reason ? "<small>" + esc(reason) + "</small>" : "") +
+              "</span>" +
+              (op.stage === "done" &&
+              !op.paused &&
+              (target || outcome === "Saved" || (type === "move" && outcome === "Skipped"))
+                ? fileButton(
+                    target || type === "upload" ? "Reveal file" : "Show original",
+                    "reveal",
+                    "folder",
+                    'data-file="' +
+                      esc(target || name) +
+                      '" aria-label="' +
+                      esc((target || type === "upload" ? "Reveal " : "Show original ") + (target || name)) +
+                      '"',
+                  )
+                : "") +
+              "</li>",
+          )
+          .join("") +
+        pending
+          .map((row, index) => {
+            const conflict = op.stage === "conflict" && index === 0;
+            const moving = index === 0 && op.stage === "working" && op.type === "move";
+            const name = moving ? "Move " + row.path + " → " + (op.destination || "/") : row.path || row.name;
+            return (
+              "<li" +
+              (conflict ? ' class="hc-transfer-conflict"' : "") +
+              "><span>" +
+              esc(name) +
+              "</span><strong>" +
+              (conflict
+                ? "Already exists"
+                : op.stage === "done"
+                  ? "Unstarted"
+                  : moving
+                    ? "Moving"
+                    : index === 0 && op.stage === "working"
+                      ? transferName(op) + " in progress"
+                      : "Waiting") +
+              "</strong></li>"
+            );
+          })
+          .join("") +
+        waiting
+          .map((job) =>
+            transferRows(job)
+              .map(
+                (row) =>
+                  "<li><span>" +
+                  transferName(job) +
+                  " · " +
+                  esc(row.path || row.name) +
+                  (job.type === "move" ? " → " + esc(job.destination || "/") : "") +
+                  "</span><strong>Waiting</strong></li>",
+              )
+              .join(""),
+          )
+          .join("") +
+        "</ul>";
+      if (compact) content += "</details>";
+      if (op.stage === "working" && op.type === "delete") {
+        content += desc("Keep HCM open until deletion finishes.");
+        buttons = "";
+      } else if (op.stage === "working") {
+        content += desc("Keep HCM open. Stop remaining lets the current request finish.");
+        buttons = fileButton("Back to files", "hide-transfers", "back") + stop;
+      }
+      if (op.paused) {
+        content += desc("Resolve the issue and refresh before continuing. Only untouched items will run.");
+        buttons =
+          fileButton("Back to files", "hide-transfers", "back") +
+          fileButton("Continue remaining", "continue", "right", op.checked ? "" : "disabled") +
+          stop;
+      }
+      if (op.stage === "conflict") {
+        const file = op.files[op.index];
+        const size = op.ticket.existingBytes;
+        content +=
+          info(
+            ["Existing", Number.isSafeInteger(size) ? size.toLocaleString() + " bytes" : "Size unavailable"],
+            ["Incoming", file.size.toLocaleString() + " bytes"],
+          ) + "<p>Replace overwrites this file. Skip keeps the existing copy.</p>";
+      }
+      if (op.stage === "done" && op.stop && pending.length)
+        content +=
+          "<p>Stopped after " +
+          op.index +
+          " of " +
+          (isUpload ? op.files.length : op.items.length) +
+          ". Completed files have been kept.</p>";
+      if (op.stage === "done" && op.type === "move") {
+        const remaining = pending.length + op.results.filter(([, outcome]) => outcome === "Unstarted").length;
+        if (remaining && !op.paused)
+          content += msg(
+            remaining + " unstarted. Review the source folders and select a smaller group to continue.",
+            "note",
+          );
+        if (op.results.some(([, outcome]) => outcome === "Uncertain"))
+          content += msg("Check both locations before retrying. A move may already have been saved.", "note");
+      }
+      if (op.stage === "done" && op.store === "imports") {
+        for (const [path, outcome] of rows)
+          if (outcome === "Saved")
+            content +=
+              '<p class="hc-import-path"><code>' +
+              esc(importPath(path)) +
+              "</code>" +
+              fileButton("Copy path", "copy-path", "copy") +
+              "</p>";
+      }
+    }
+    if (op.message && !(op.type === "move" && op.results.some(([, outcome]) => outcome === "Uncertain")))
+      content += '<p role="alert">' + esc(op.message) + "</p>";
+    if (op.recovery) buttons = fileButton("Review recovery in Managed Hermes", "recovery") + buttons;
+    if (op.paused || (op.stage === "done" && op.results.some(([, outcome]) => outcome === "Uncertain"))) {
+      buttons =
+        fileButton(
+          isUpload ? "Refresh destination" : op.type === "move" ? "Refresh both folders" : "Refresh source",
+          "refresh-transfer",
+        ) + buttons;
+    }
+    const html =
+      '<h2 id="hc-transfer-heading">' +
+      esc(title) +
+      "</h2>" +
+      content +
+      '<div class="hc-actions">' +
+      buttons +
+      "</div>";
+    if (panel.innerHTML === html) return;
+    const scroll = panel.scrollTop;
+    const expanded = panel.querySelector("details[open]");
+    panel.innerHTML = html;
+    const details = panel.querySelector("details");
+    if (expanded && details) details.open = true;
+    for (const row of panel.querySelectorAll("[data-depth]")) row.style.setProperty("--depth", row.dataset.depth);
+    panel.scrollTop = scroll;
+    if (focused)
+      [...panel.querySelectorAll("[data-fs]")]
+        .find(
+          (button) =>
+            button.dataset.fs === focused.fs &&
+            button.dataset.folder === focused.folder &&
+            button.dataset.file === focused.file,
+        )
+        ?.focus({ preventScroll: true });
+  }
+
+  const folderLabels = {
+    active: "Active",
+    retained: "Retained",
+    unassigned: "Unassigned",
+    review: "Needs review",
+  };
+
+  function folderDialog(row) {
+    const store = currentStore,
+      state = fileStores.get(store),
+      root = state.folders.get("");
+    const dialog = document.createElement("dialog");
+    dialog.className = "hc-card hc-switch-review hc-folder-review";
+    dialog.setAttribute("aria-labelledby", "hc-folder-title");
+    const button = (title, action, attrs = "") =>
+      `<button class="hc-btn" data-folder="${action}" ${attrs}>${esc(title)}</button>`;
+    const active = root.entries.filter((item) => item.folderStatus === "active");
+    const title = row ? `Retained folder · ${row.name}` : "Protected folder archives";
+    const options = active.map((item) => `<option>${esc(item.name)}</option>`).join("");
+    const menu = row
+      ? desc("This folder has no current agent. Choose an action to review.") +
+        actions(
+          button("Download ZIP", "download"),
+          button("Archive", "archive"),
+          button("Delete permanently", "delete"),
+        ) +
+        (options
+          ? `<label>Destination agent <select>${options}</select></label>` +
+            actions(button("Reassign to agent", "reassign"))
+          : "")
+      : desc(
+          "Private ZIPs are not published. Restoring keeps the ZIP and requires the original name to be free.",
+        ) +
+        root.folderArchives
+          .map((item, i) =>
+            section(
+              desc(item.name + " · " + new Date(item.created * 1000).toLocaleString()) +
+                actions(
+                  button("Download ZIP", "zip", `data-index="${i}"`),
+                  button("Restore", "restore", `data-index="${i}"`),
+                ),
+            ),
+          )
+          .join("");
+    const display = (content) => {
+      dialog.innerHTML =
+        `<h2 id="hc-folder-title">${esc(title)}</h2>` +
+        desc(stores[store]) +
+        content +
+        '<p role="alert"></p>' +
+        actions(button("Cancel", "cancel", "autofocus"));
+    };
+    let pending,
+      busy = false;
+    display(menu);
+    explorer.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove());
+    dialog.addEventListener("cancel", (event) => {
+      if (busy) event.preventDefault();
+    });
+    dialog.addEventListener("click", async (event) => {
+      const hit = event.target.closest("[data-folder]");
+      if (!hit || busy) return;
+      const action = hit.dataset.folder,
+        archive = root.folderArchives[hit.dataset.index];
+      if (action === "cancel") return dialog.close();
+      if (action === "download") {
+        dialog.close();
+        selectFile(row);
+        return reviewSelection("archive", state);
+      }
+      busy = true;
+      hit.disabled = true;
+      try {
+        if (action === "zip") {
+          const url = URL.createObjectURL(await fileApi("folder-zip", store, archive.id));
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = archive.name + ".zip";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } else if (action === "confirm") {
+          if (pending.request.action === "delete" && dialog.querySelector("input").value !== pending.name)
+            throw Error("Type the folder name exactly to confirm deletion.");
+          await fileApi("folder", store, pending.name, { body: JSON.stringify(pending.request) });
+          dialog.close();
+          state.folders.clear();
+          state.expanded = new Set([""]);
+          state.active = "";
+          state.selected.clear();
+          state.retainedOnly = false;
+          filePreview = null;
+          void refreshFileStatus();
+          await loadFolder(store, "");
+          showFileNotice(
+            "Folder action completed." + (store === "library" ? " Local sees changes after publication." : ""),
+          );
+        } else {
+          const name = row?.name || archive.name;
+          const target = action === "reassign" ? dialog.querySelector("select").value : archive?.id || "";
+          const review = await fileApi("folder", store, name, { body: JSON.stringify({ action, target }) });
+          pending = { name, request: { action, target, approval: review.approval } };
+          const effect = {
+            reassign: `Move ${name} into ${target}/${name}/ without merging.`,
+            delete: `Permanently delete ${name} and all its contents. This cannot be undone.`,
+            restore: `Restore ${name}/ to its original store. Keep the archived ZIP.`,
+            archive: `Save and verify a private ZIP of ${name}, then remove the original folder from this store.`,
+          }[action];
+          display(
+            desc(effect) +
+              desc(
+                (review.files === null ? "Archive: " : `${review.files} files · `) +
+                  review.bytes.toLocaleString() +
+                  " bytes",
+              ) +
+              (store === "library" ? desc("The Local copy changes after publication.") : "") +
+              (action === "delete"
+                ? `<label>Type ${esc(name)} to confirm <input autocomplete="off"></label>`
+                : "") +
+              actions(button("Confirm " + (action === "reassign" ? "reassignment" : action), "confirm")),
+          );
+          dialog.querySelector("input, [data-folder=cancel]").focus();
+        }
+      } catch (error) {
+        dialog.querySelector('[role="alert"]').textContent = error.message;
+      } finally {
+        hit.disabled = false;
+        busy = false;
+      }
+    });
+    dialog.showModal();
+  }
+
+  function drawFileRows(focusPath) {
+    const state = fileStores.get(currentStore);
+    const tree = explorer.querySelector(".hc-explorer-tree"),
+      paper = tree.firstElementChild;
+    const rows = [{ name: stores[currentStore], path: "", directory: true, level: 0 }, ...fileRows(state)];
+    const top = Math.floor(tree.scrollTop / rowHeight);
+    const end = top + Math.ceil(tree.clientHeight / rowHeight) + 8;
+    const mounted = rows
+      .map((row, i) => ({ row, i }))
+      .filter(
+        ({ row, i }) =>
+          (i >= Math.max(0, top - 6) && i < end) || row.path === state.active || row.path === fileDrag?.target,
+      );
+    paper.style.height = rows.length * rowHeight + "px";
+    const existing = new Map([...paper.children].map((element) => [element.dataset.path, element]));
+    for (const { row, i } of mounted) {
+      const button = existing.get(row.path) || document.createElement("button");
+      existing.delete(row.path);
+      button.type = "button";
+      button.className = "hc-tree-row";
+      button.style.top = i * rowHeight + "px";
+      button.style.paddingInlineStart = 10 + 16 * row.level + "px";
+      button.dataset.path = row.path;
+      button.draggable =
+        !!row.path &&
+        !fileOperation &&
+        currentStore !== "library" &&
+        (!row.folderStatus || row.folderStatus === "unassigned") &&
+        (currentStore !== "imports" || row.path.includes("/"));
+      button.tabIndex = row.path === state.active ? 0 : -1;
+      button.setAttribute("role", "treeitem");
+      button.setAttribute("aria-level", row.level + 1);
+      button.setAttribute("aria-selected", state.selected.has(row.path));
+      if (row.directory) button.setAttribute("aria-expanded", state.expanded.has(row.path));
+      else button.removeAttribute("aria-expanded");
+      // Imports has a virtual root listing only current Cloud profiles.
+      const badge = currentStore === "imports" && row.level === 1 && row.directory ? "active" : row.folderStatus;
+      const label =
+        (row.directory && row.path ? icon(state.expanded.has(row.path) ? "down" : "right") : "") +
+        icon(row.directory ? (row.path ? "folder" : currentStore === "safe" ? "lock" : "cloud") : "copy") +
+        `<span class="hc-tree-name">${esc(row.name)}</span>` +
+        (folderLabels[badge]
+          ? `<small class="hc-folder-status" data-status="${esc(badge)}">${folderLabels[badge]}${badge === "retained" ? " ⋯" : ""}</small>`
+          : "");
+      if (button.innerHTML !== label) button.innerHTML = label;
+      if (
+        row.path === fileDrag?.target ||
+        (fileOperation?.type === "upload" && row.path === fileOperation.destination)
+      ) {
+        button.classList.add("hc-drop-target");
+      }
+      if (button.parentElement !== paper) paper.append(button);
+    }
+    for (const [path, button] of existing) if (path !== fileDrag?.source) button.remove();
+    if (focusPath !== undefined)
+      [...paper.children].find((row) => row.dataset.path === focusPath)?.focus({ preventScroll: true });
+  }
+
+  function renderFileBrowser() {
+    if (!explorer?.isConnected || tab !== filesTab) return;
+    const state = fileStores.get(currentStore),
+      root = state.folders.get("");
+    const folderError = root?.error || state.folders.get(state.active)?.error;
+    const tree = explorer.querySelector(".hc-explorer-tree");
+    const previousFocus = document.activeElement?.dataset.path;
+    const storeChanged = explorer.dataset.store !== currentStore;
+    explorer.dataset.store = currentStore;
+    explorer.classList.toggle("hc-transfer-open", !!fileOperation);
+    explorer.querySelector(".hc-explorer-left").inert = !!fileOperation;
+    explorer.style.setProperty("--tree-share", state.split + "%");
+    explorer.querySelector(".hc-file-tabs").innerHTML = Object.keys(stores)
+      .map((key) =>
+        fileButton(
+          stores[key],
+          "store",
+          key === "safe" ? "lock" : "cloud",
+          'data-store="' +
+            key +
+            '" aria-label="' +
+            stores[key] +
+            '" aria-pressed="' +
+            (key === currentStore) +
+            '"' +
+            (fileOperation || transfers.length || acquiring ? " disabled" : ""),
+        ),
+      )
+      .join("");
+    const selected = fileRows(state).filter((row) => state.selected.has(row.path));
+    const file = selected.length === 1 && !selected[0].directory ? selected[0] : null;
+    const uploadFolder = uploadDestination(state, selected);
+    const uploadLabel = "Upload to " + stores[currentStore] + (uploadFolder ? " / " + uploadFolder : " root");
+    const limited = root?.entries && !root.capabilities?.includes("move-v1");
+    const writable = currentStore !== "library";
+    const protectedRoot = selected.some((row) => row.folderStatus && row.folderStatus !== "unassigned");
+    const maintenance = !fileOperation && !transfers.length && !acquiring;
+    const hasSelection =
+      selected.length &&
+      state.selected.size === selected.length &&
+      (currentStore !== "imports" || singleAgent(selected));
+    const canArchive = root?.capabilities?.includes("archive-v1");
+    const canDelete = root?.capabilities?.includes("delete-v1");
+    const needsUpdate = hasSelection && (!canDelete || (!file && !canArchive));
+    const waitForDownload =
+      transfers.length && file && (!file.sourceRef || !root?.capabilities?.includes("download-source-v1"));
+    const toolbar =
+      (maintenance && selected.length === 1 && selected[0].folderStatus === "retained"
+        ? fileButton("Manage retained folder", "retained", "folder")
+        : "") +
+      (maintenance && root?.folderArchives?.length
+        ? fileButton(`Archives (${root.folderArchives.length})`, "folder-archives", "shield")
+        : "") +
+      (state.retainedOnly ? fileButton("Show all folders", "show-all") : "") +
+      (transfers.length && !fileOperation
+        ? fileButton("Transfers (" + transfers.length + ")", "transfers", "clock")
+        : "") +
+      (writable
+        ? fileButton(
+            "Move to…",
+            "move",
+            "folder",
+            root?.capabilities?.includes("move-v1") && hasSelection && !protectedRoot && !fileOperation
+              ? ""
+              : "disabled",
+          )
+        : "") +
+      fileButton(
+        "Download",
+        "download",
+        "download",
+        !hasSelection || fileOperation || waitForDownload
+          ? "disabled"
+          : file
+            ? file.size <= fileLimit
+              ? 'aria-label="Download ' + esc(file.name) + '"'
+              : "disabled"
+            : canArchive
+              ? ""
+              : "disabled",
+      ) +
+      (writable
+        ? fileButton(
+            "Delete",
+            "delete",
+            "remove",
+            hasSelection && !protectedRoot && canDelete && !fileOperation && !transfers.length && !acquiring
+              ? ""
+              : "disabled",
+            "hc-danger",
+          ) +
+          (root?.entries && !fileOperation && uploadFolder !== null && !(limited && uploadFolder)
+            ? '<label class="hc-btn hc-primary hc-root-upload" title="' +
+              esc(uploadLabel) +
+              '">' +
+              icon("up") +
+              'Upload here<input name="hcmFile" type="file" multiple data-destination="' +
+              esc(uploadFolder) +
+              '" aria-label="' +
+              esc(uploadLabel) +
+              '"></label>'
+            : fileButton("Upload here", "upload-disabled", "up", "disabled", "hc-primary"))
+        : "") +
+      (folderError && !fileOperation ? fileButton("Backups", "backups", "shield") : "") +
+      ((limited || waitForDownload || needsUpdate) &&
+      !fileOperation &&
+      available() &&
+      data.serviceVersion === "different"
+        ? fileButton("Go to Managed Hermes", "service-update", "shield")
+        : "");
+    // Keep the file input while its chooser is open. A replaced input loses the selection.
+    const toolbarElement = explorer.querySelector(".hc-explorer-actions");
+    if (toolbarElement.dataset.content !== toolbar) {
+      toolbarElement.innerHTML = toolbar;
+      toolbarElement.dataset.content = toolbar;
+    }
+    const role = currentStore === "safe" ? "local" : "cloud";
+    const evidence = boundary;
+    const profile = (selected[0]?.path || state.active || "").split("/")[0];
+    const record = evidence?.environments?.find((item) => item.environment === role);
+    explorer.querySelector(".hc-store-access").innerHTML = fileAccess(
+      evidence?.publication,
+      record?.profiles?.includes(profile)
+        ? currentStore === "imports"
+          ? importPath(profile)
+          : documentPath(role, record, profile)
+        : "",
+    );
+    explorer.querySelector(".hc-retained-help").hidden = currentStore === "imports";
+    const location = record?.profiles?.includes(profile)
+      ? documentPath(role, record, profile)
+      : role === "cloud"
+        ? "Agent read/write · /library/files/ · No Safe access"
+        : "Agent read/write · /safe/files/ · Published Library read-only";
+    explorer.querySelector(".hc-explorer-info").textContent =
+      folderError || fileNotice
+        ? guide(folderError || fileNotice)
+        : root?.loading
+          ? "Loading files…"
+          : !writable
+            ? libraryNotice
+            : currentStore === "imports"
+              ? uploadFolder
+                ? "Cloud Hermes · " + importPath(uploadFolder)
+                : "Select one Cloud agent folder before uploading."
+              : uploadFolder === null
+                ? "To upload, select one destination folder or files in the same folder."
+                : waitForDownload
+                  ? "Wait for transfers to finish or review the service update to queue downloads."
+                  : limited
+                    ? "This service supports browsing, Markdown and one reviewed upload at a time. Moving files and text previews require a service update."
+                    : root?.entries?.length === 0
+                      ? "This folder is empty."
+                      : location;
+    const text = filePreview?.text;
+    const pane = explorer.querySelector(".hc-file-preview");
+    pane.hidden = !!fileOperation;
+    const selectedPath = selected.length === 1 ? selected[0].path : "";
+    const unsupported = file && filePreview?.error && text === undefined;
+    const attachment = unsupported
+      ? info(
+          ["File type", /\.pdf$/i.test(file.name) ? "PDF document" : "Original file"],
+          ["Size", Number.isFinite(file.size) ? esc(file.size.toLocaleString() + " bytes") : "Unknown"],
+          ["Preview", "Unavailable"],
+        ) + (file.size > fileLimit ? desc("This file exceeds the transfer limit.") : "")
+      : "";
+    pane.innerHTML =
+      '<div class="hc-file-path">' +
+      esc(stores[currentStore] + " / " + selectedPath) +
+      (filePreview?.format
+        ? "<small>" + (filePreview.format === "plain" ? "Plain text" : "Markdown") + "</small>"
+        : "") +
+      "</div>" +
+      '<div class="hc-preview-body">' +
+      (filePreview && text !== undefined
+        ? filePreview.format === "plain"
+          ? '<pre class="hc-plain-text">' + esc(text) + "</pre>"
+          : markdown(text)
+        : attachment +
+          desc(
+            filePreview?.error ||
+              (selected.length > 1 ? selected.length + " items selected." : "Select a file to preview it."),
+          )) +
+      "</div>";
+    renderFileOperation();
+    if (storeChanged) {
+      explorer.classList.remove("hc-preview-open");
+      tree.scrollTop = state.scroll;
+    }
+    drawFileRows(previousFocus);
+  }
+
+  function wireExplorer() {
+    const tree = explorer.querySelector(".hc-explorer-tree");
+    tree.addEventListener("scroll", () => {
+      fileStores.get(currentStore).scroll = tree.scrollTop;
+      drawFileRows(document.activeElement?.dataset.path);
+    });
+    explorer.addEventListener("click", (event) => {
+      const hit = event.target.closest("[data-path]");
+      const state = fileStores.get(currentStore);
+      const rows = fileRows(state);
+      if (hit && !fileOperation) {
+        const row = rows.find((row) => row.path === hit.dataset.path);
+        if (
+          row?.folderStatus === "retained" &&
+          event.target.closest(".hc-folder-status") &&
+          !transfers.length &&
+          !acquiring
+        )
+          return folderDialog(row);
+        if (row || hit.dataset.path === "")
+          selectFile(row || { path: "" }, event, !event.shiftKey && !event.ctrlKey && !event.metaKey);
+        return;
+      }
+      const action = event.target.closest("[data-fs]");
+      if (!action || action.disabled) return;
+      const kind = action.dataset.fs;
+      if (kind === "retained") return folderDialog(rows.find((row) => state.selected.has(row.path)));
+      if (kind === "folder-archives") return folderDialog();
+      if (kind === "show-all") {
+        state.retainedOnly = false;
+        return renderFileBrowser();
+      }
+      if (kind === "copy-path") void copy(action, action.previousElementSibling.textContent);
+      if (kind === "store") void openFiles(action.dataset.store, "", true);
+      if (kind === "move") void beginMove();
+      if (kind === "delete") reviewSelection("delete", state);
+      if (kind === "start-delete" && !transfers.length) enqueue(fileOperation);
+      if (kind === "start-archive" && !acquiring) startArchive(fileOperation);
+      if (kind === "download") {
+        const row = rows.find((row) => state.selected.has(row.path));
+        if (row && !row.directory && state.selected.size === 1)
+          enqueue({ store: currentStore, type: "download", items: [row], index: 0, results: [], stage: "review" });
+        else reviewSelection("archive", state);
+      }
+      if (kind === "refresh") {
+        if (currentStore === "library") void refreshFileStatus();
+        const path = state.folders.get("")?.entries && state.folders.get(state.active)?.error ? state.active : "";
+        if (!path) state.folders.clear();
+        previewJob?.abort();
+        filePreview = null;
+        fileNotice = "";
+        void loadFolder(currentStore, path);
+      }
+      if (kind === "back") {
+        explorer.classList.remove("hc-preview-open");
+        drawFileRows(state.active);
+      }
+      if (kind === "cancel" && !acquiring && fileOperation?.stage !== "working") {
+        closeFileOperation();
+      }
+      if (kind === "destination") void selectDestination(action.dataset.folder);
+      if (kind === "destination-toggle") {
+        const path = action.dataset.folder,
+          open = fileOperation.openFolders;
+        if (open.has(path)) open.delete(path);
+        else {
+          open.add(path);
+          if (!state.folders.get(path)?.entries) void loadFolder(currentStore, path);
+        }
+        renderFileBrowser();
+      }
+      if (kind === "reveal") void revealTransferFile(action.dataset.file);
+
+      if (kind === "backups") navigate(2);
+      if (kind === "service-update" || kind === "recovery") {
+        navigate(0);
+        refresh();
+      }
+      if (kind === "refresh-transfer") {
+        const op = fileOperation;
+        const paths = op.refreshPaths
+          ? [...op.refreshPaths]
+          : op.type === "download"
+            ? [fileParent(op.items[0].path)]
+            : [...new Set([op.destination, fileParent(op.destination)])];
+        void Promise.all(paths.map((path) => loadFolder(op.store, path))).then(async (listings) => {
+          let ready = listings.every((list) => list?.entries);
+          if (ready && op.recovery) {
+            const status = await api(managedStatusRoute).catch(() => null);
+            const role = op.store === "safe" ? "local" : "cloud";
+            ready =
+              !status?.incident && status?.environments?.find((row) => row.environment === role)?.paused === false;
+          }
+          op.checked = ready;
+          renderFileBrowser();
+        });
+      }
+      if (kind === "transfers") {
+        fileOperation = transfers[0];
+        renderFileBrowser();
+        explorer
+          .querySelector('[data-fs="skip"], [data-fs="refresh-transfer"], [data-fs="hide-transfers"]')
+          ?.focus();
+      }
+      if (kind === "hide-transfers") closeFileOperation(true);
+      if (kind === "start-upload" || kind === "start-move") enqueue(fileOperation);
+      if (["replace", "skip", "review-upload-again"].includes(kind)) {
+        fileOperation.message = "";
+        void processTransfers(kind);
+      }
+      if (kind === "stop") stopTransfers();
+      if (kind === "continue") {
+        const op = transfers[0];
+        if (!op?.paused || !op.checked) return;
+        op.paused = false;
+        op.message = "";
+        op.recovery = false;
+        if (op.index === transferRows(op).length) advanceTransfers(op);
+        else void processTransfers();
+      }
+    });
+    explorer.addEventListener("input", (event) => {
+      if (event.target.name === "archiveName") {
+        event.target.setCustomValidity("");
+        fileOperation.name = event.target.value;
+      }
+    });
+    explorer.addEventListener("change", (event) => {
+      if (event.target.name !== "hcmFile") return;
+      const files = [...event.target.files],
+        { destination } = event.target.dataset;
+      event.target.value = "";
+      void beginUpload(files, destination);
+    });
+    tree.addEventListener("keydown", (event) => {
+      if (fileOperation) return;
+      const state = fileStores.get(currentStore),
+        rows = fileRows(state);
+      const path = event.target.dataset.path;
+      const index = rows.findIndex((row) => row.path === path);
+      let next;
+      if (event.key === "ArrowDown") next = rows[index + 1];
+      else if (event.key === "ArrowUp") next = rows[index - 1];
+      else if (event.key === "ArrowRight" && rows[index]?.directory) {
+        if (state.expanded.has(path)) next = rows[index + 1];
+        else {
+          selectFile(rows[index], event, true);
+          event.preventDefault();
+          return;
+        }
+      } else if (event.key === "ArrowLeft") {
+        if (rows[index]?.directory && state.expanded.has(path)) {
+          selectFile(rows[index], event, true);
+          event.preventDefault();
+          return;
+        }
+        next = rows.find((row) => row.path === fileParent(path || ""));
+      } else if (event.key === "Home") next = rows[0];
+      else if (event.key === "End") next = rows.at(-1);
+      if (!next) return;
+      event.preventDefault();
+      state.active = next.path;
+      const y = (rows.indexOf(next) + 1) * rowHeight;
+      if (y < tree.scrollTop || y + rowHeight > tree.scrollTop + tree.clientHeight) tree.scrollTop = y;
+      drawFileRows(next.path);
+    });
+    explorer.addEventListener("dragstart", (event) => {
+      const row = event.target.closest("[data-path]");
+      if (!row?.draggable || fileOperation) {
+        event.preventDefault();
+        return;
+      }
+      const state = fileStores.get(currentStore);
+      if (!state.selected.has(row.dataset.path)) state.selected = new Set([row.dataset.path]);
+      fileDrag = { store: currentStore, marker: crypto.randomUUID(), source: row.dataset.path };
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.clearData();
+      event.dataTransfer.setData("application/x-hcm-move", fileDrag.marker);
+    });
+    let importTarget;
+    // A folder row receives the drop. A file row stands for its containing folder.
+    const dropFolder = (event) => {
+      const row = event.target.closest?.("[data-path]");
+      if (!row) {
+        const state = fileStores.get(currentStore);
+        return uploadDestination(
+          state,
+          fileRows(state).filter((item) => state.selected.has(item.path)),
+        );
+      }
+      return row.hasAttribute("aria-expanded") ? row.dataset.path : fileParent(row.dataset.path);
+    };
+    explorer.addEventListener("dragover", (event) => {
+      if (fileOperation) return;
+      if (currentStore === "library") {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "none";
+        return;
+      }
+      const drag = event.dataTransfer,
+        row = event.target.closest("[aria-expanded][data-path]");
+      const internal = fileDrag?.store === currentStore && drag.types.includes("application/x-hcm-move");
+      // Measure before the destination hint can move the edge. File rows
+      // also scroll, but only a folder can accept the drop.
+      if (internal && tree.contains(event.target)) {
+        const bounds = tree.getBoundingClientRect();
+        if (event.clientY < bounds.top + 30) tree.scrollTop -= 12;
+        if (event.clientY > bounds.bottom - 30) tree.scrollTop += 12;
+      }
+      if (internal && !row && fileDrag.target !== undefined) {
+        clearTimeout(fileDrag.hover);
+        fileDrag.target = undefined;
+        explorer.querySelector(".hc-explorer-info").textContent = "Drop on a folder in this store. Esc to cancel.";
+        explorer.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+      }
+      if (internal && row) {
+        event.preventDefault();
+        drag.dropEffect = "move";
+        const path = row.dataset.path;
+        if (fileDrag.target !== path) {
+          clearTimeout(fileDrag.hover);
+          fileDrag.target = path;
+          explorer.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+          row.classList.add("hc-drop-target");
+          explorer.querySelector(".hc-explorer-info").textContent =
+            "Move to " +
+            stores[currentStore] +
+            " / " +
+            path +
+            " · Esc to cancel. Existing references may stop working.";
+          if (row.getAttribute("aria-expanded") === "false")
+            fileDrag.hover = setTimeout(() => {
+              fileStores.get(currentStore).expanded.add(path);
+              void loadFolder(currentStore, path);
+            }, 650);
+        }
+      } else if (!internal && drag.types.length === 1 && drag.types.includes("Files")) {
+        event.preventDefault();
+        drag.dropEffect = "copy";
+        explorer.classList.add("hc-import-target");
+        const path = dropFolder(event);
+        if (importTarget !== path) {
+          importTarget = path;
+          explorer.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+          [...tree.querySelectorAll("[data-path]")]
+            .find((item) => item.dataset.path === path)
+            ?.classList.add("hc-drop-target");
+          explorer.querySelector(".hc-explorer-info").textContent =
+            path === null ? "Drop onto a destination folder." : "Upload to " + stores[currentStore] + " / " + path;
+        }
+      }
+    });
+    function endDrag() {
+      clearTimeout(fileDrag?.hover);
+      fileDrag = null;
+      importTarget = undefined;
+      explorer?.classList.remove("hc-import-target");
+      explorer?.querySelector(".hc-drop-target")?.classList.remove("hc-drop-target");
+      renderFileBrowser();
+    }
+    explorer.addEventListener("dragend", endDrag);
+    explorer.addEventListener("dragleave", (event) => {
+      if (explorer.contains(event.relatedTarget)) return;
+      explorer.classList.remove("hc-import-target");
+      if (importTarget !== undefined) endDrag();
+    });
+    explorer.addEventListener("drop", (event) => {
+      event.preventDefault();
+      if (fileOperation) return;
+      if (currentStore === "library") return showFileNotice(libraryNotice);
+      const drag = event.dataTransfer;
+      const folder = event.target.closest("[aria-expanded][data-path]");
+      if (
+        folder &&
+        fileDrag?.store === currentStore &&
+        drag.getData("application/x-hcm-move") === fileDrag.marker
+      ) {
+        const destination = folder.dataset.path;
+        endDrag();
+        void beginMove(destination);
+      } else if (
+        drag.types.length === 1 &&
+        drag.types.includes("Files") &&
+        drag.items.length &&
+        [...drag.items].every((item) => item.kind === "file" && item.webkitGetAsEntry?.()?.isFile)
+      ) {
+        void beginUpload([...drag.files], dropFolder(event));
+      } else
+        showFileNotice(
+          "Drop ordinary computer files into the selected store, or move a selection within that store.",
+        );
+      endDrag();
+    });
+    explorer.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (!acquiring && fileOperation?.stage === "review") closeFileOperation();
+      else if (fileDrag) endDrag();
+    });
+    const divider = explorer.querySelector(".hc-explorer-divider");
+    function resize(share) {
+      const state = fileStores.get(currentStore);
+      state.split = Math.max(24, Math.min(65, share));
+      divider.setAttribute("aria-valuenow", Math.round(state.split));
+      explorer.style.setProperty("--tree-share", state.split + "%");
+    }
+    divider.addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      resize(fileStores.get(currentStore).split + (event.key === "ArrowLeft" ? -3 : 3));
+    });
+    divider.addEventListener("pointerdown", (event) => divider.setPointerCapture(event.pointerId));
+    divider.addEventListener("pointermove", (event) => {
+      if (!divider.hasPointerCapture(event.pointerId)) return;
+      const rect = divider.parentElement.getBoundingClientRect();
+      resize((100 * (event.clientX - rect.left)) / rect.width);
+    });
+  }
+
+  function fileBrowser() {
+    return (
+      '<section class="hc-files" aria-label="File Browser">' +
+      '<div class="hc-explorer-toolbar"><div class="hc-file-tabs" role="group" aria-label="File stores"></div>' +
+      '<div class="hc-explorer-actions hc-actions"></div></div>' +
+      '<div><div class="hc-store-access"></div><details class="hc-retained-help"><summary>Retained folders</summary>' +
+      desc(
+        "A retained folder belongs to an agent that no longer exists. After review you can download, reassign, archive or delete it, even in the read-only Library. Assigned folders cannot be moved or deleted.",
+      ) +
+      "</details></div>" +
+      '<p class="hc-explorer-info" role="status"></p>' +
+      '<div class="hc-explorer-split"><div class="hc-explorer-left"><header>Explorer' +
+      fileButton("Refresh", "refresh", "scan") +
+      '</header><div class="hc-explorer-tree" role="tree" aria-label="Store files" aria-multiselectable="true"><div></div></div></div>' +
+      '<div class="hc-explorer-divider" role="separator" tabindex="0" aria-label="Resize explorer" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="65" aria-valuenow="37"></div>' +
+      '<div class="hc-explorer-right">' +
+      fileButton("Back to explorer", "back", "back") +
+      '<section class="hc-file-preview" aria-label="File preview"></section>' +
+      '<section class="hc-file-operation" aria-labelledby="hc-transfer-heading" hidden></section></div></div></section>'
+    );
+  }
+  let fileIdentity;
+  function invalidateFiles() {
+    previewJob?.abort();
+    filePreview = null;
+    fileStatusRead++;
+    if (transfers.length) stopTransfers();
+    if (!transfers.length) fileOperation = null;
+    fileNotice = "";
+    fileIdentity = null;
+    for (const state of fileStores.values()) {
+      state.folders.clear();
+      state.selected.clear();
+      state.active = "";
+    }
+    explorer?.querySelector("dialog")?.close();
+    explorer?.remove();
+    explorer = null;
+  }
+  function showFiles() {
+    const pane = view.querySelector("#files");
+    if (!installed() || !checked(boundary) || data.managedRetained || uncertain) {
+      if (explorer) invalidateFiles();
+      pane.innerHTML = card(
+        desc(
+          "Browsing unavailable. Check service access, recovery or reinstall in Managed Hermes. Retained data and backups are under Storage & Backups.",
+        ),
+      );
+      for (const i of [0, 2]) {
+        const link = document.createElement("button");
+        link.textContent = i === 0 ? "Review recovery" : "Manage stored data";
+        link.className = "hc-btn";
+        link.onclick = () => navigate(i);
+        pane.firstElementChild.append(link);
+      }
+      return;
+    }
+    if (!explorer) {
+      fileIdentity = boundary.reference;
+      pane.innerHTML = fileBrowser();
+      explorer = pane.querySelector(".hc-files");
+      wireExplorer();
+      renderFileBrowser();
+      if (!fileOperation) void openFiles(currentStore);
+    } else if (fileIdentity === boundary.reference && !explorer.querySelector("dialog[open]")) {
+      const active = document.activeElement;
+      const target = active?.dataset.fs,
+        store = active?.dataset.store;
+      renderFileBrowser();
+      if (target && !active.isConnected)
+        [...explorer.querySelectorAll("[data-fs]")]
+          .find((b) => b.dataset.fs === target && b.dataset.store === store)
+          ?.focus({ preventScroll: true });
+    }
+  }
+  let fileStatusRead = 0;
+  async function refreshFileStatus() {
+    const id = ++fileStatusRead;
+    await core();
+    if (id === fileStatusRead) renderFileBrowser();
+  }
+  const bytes = (n) => (Number.isFinite(n) ? n.toLocaleString() + " bytes" : "Unknown size");
+  const fullID = (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
+  const zipWarning =
+    "This ZIP is unencrypted. Known credentials are excluded, but files and chats can still contain secrets.";
+  const restoreWarning =
+    "Both homes, Cloud Library and Local Safe restore together, replacing any newer data there. The source ZIP and existing backups remain. Both gateways will stay stopped. Cloud may need fresh sign-in. An unverified provider choice can block launch.";
+  const scopes = {
+    "delete-backup": [
+      "Delete",
+      "Only this permanent backup goes. All other backups, homes, stores and private archives stay.",
+    ],
+    "delete-backups": [
+      "Delete all backups",
+      "All eligible protected permanent backups go. Homes, stores and their private archives stay.",
+    ],
+    "delete-retained": [
+      "Delete retained data",
+      "Retained volumes, assignments, older data and private folder archives go. Protected backups stay.",
+    ],
+    "delete-all": [
+      "Delete all managed data",
+      "Permanent loss of all retained volumes, assignments, older data, private folder archives and all protected backups. No recovery copy is made.",
+    ],
+  };
+  const labels = {
+    "cloud-home": "Cloud home including Imports",
+    "local-home": "Local home",
+    library: "Cloud Library",
+    copy: "Derived Library copy",
+    safe: "Local Safe",
+    olderGenerations: "Older generations",
+    inactiveControls: "Inactive controls",
+    records: "Backup records",
+    unknown: "Unrecognised files",
+  };
+  const summary = (item) => [item.kind, item.id, when(item.created), bytes(item.size)].filter(Boolean).join(" · ");
+  let scannedAt;
+  function complete(s) {
+    return (
+      s &&
+      s.lowerBound === false &&
+      s.incomplete?.length === 0 &&
+      Number.isFinite(s.logicalBytes) &&
+      Array.isArray(s.actions) &&
+      Array.isArray(s.backups) &&
+      !s.backups.some((b) => b.kind === "temporary") &&
+      new Set(s.backups.map((b) => b.id)).size === s.backups.length
+    );
+  }
+  function removed() {
+    return (
+      !installed() &&
+      data.desktopPackageStatus === "absent" &&
+      !recovery?.clientPending &&
+      data.managedRetained === "retained" &&
+      valid(recovery?.reference) &&
+      ((recovery.state === "legacy-removed" && recovery.mode === "keep" && recovery.phase !== "reinstalling") ||
+        (recovery.state === "removed" &&
+          ["backup", "delete"].includes(recovery.mode) &&
+          !recovery.reinstallChoice))
+    );
+  }
+  function storageReady() {
+    if (
+      uncertain ||
+      data.hcmRestartRequired ||
+      data.managedUpdatePending ||
+      boundary?.incident ||
+      recovery?.state === "maintenance"
+    )
+      return false;
+    if (installed()) return available() && data.serviceVersion === "current";
+    return removed() || recovery?.state === "absent" || (recovery?.state === "backups-only" && !recovery.choice);
+  }
+  function copyAction(operation, item, resuming = false) {
+    const id = item?.id,
+      fields = id ? { backup: id } : {};
+    const source = item ? desc(summary(item)) + desc(storage?.backupLocation || "Protected backup") : "";
+    const selected = storage,
+      record = recovery;
+    const current = () => selected === storage && recovery === record && (resuming || storageReady());
+    let title,
+      note = source + desc(zipWarning),
+      style = "";
+    if (Object.hasOwn(scopes, operation)) {
+      const [label, loss] = scopes[operation];
+      title = label;
+      style = "hc-danger";
+      note =
+        source +
+        msg(loss, "note") +
+        desc(
+          "No automatic undo. External copies and independent software remain. This does not guarantee secure erasure or revoke credentials. Cancel and verify an independent export first if needed. Check exact losses and survivors privately.",
+        );
+    } else if (operation === "portable-create") {
+      title = "Create backup";
+      note += desc(
+        "Both homes including Imports, Library, Safe, supported settings, assignments and private folder archives travel together. Rebuild the derived copy. Host programs, images, external weights and older ZIPs stay behind. Work and publication pause. Both gateways may stay stopped. Review the full list privately.",
+      );
+    } else if (operation === "portable-export") {
+      title = "Export a copy";
+      note += desc(
+        "Choose a new absolute destination privately. Existing files cannot be overwritten. REVIEW exports the portable ZIP. CONTROLS exports only inactive hooks and plugins for private examination outside Hermes. The original stays.",
+      );
+    } else if (operation === "portable-inspect") {
+      title = id ? "Verify" : "Verify external ZIP";
+      note += desc("Check integrity only. This does not approve restore or test providers.");
+    } else {
+      title =
+        operation === "portable-recover" ? "Recover portable operation" : id ? "Restore" : "Restore from ZIP";
+      note +=
+        desc(restoreWarning) +
+        desc(dispatch) +
+        desc("Choose an external path only in the private terminal. Review trust and replacement there.");
+      if (resuming)
+        note += desc(
+          "Preparation may need the same ZIP. Only cancel unswitched preparation where the private recovery permits.",
+        );
+    }
+    if (resuming)
+      note += line("Completed", Array.isArray(record.completed) ? record.completed.join(", ") : record.phase);
+    return managed(title, operation, fields, { note, current }, style);
+  }
+  function restoreButton() {
+    return storageReady() ? copyAction("portable-restore") : "";
+  }
+  function resumeStorage(r) {
+    if (["portable-restore", "portable-recover"].includes(r.resume)) return copyAction(r.resume, null, true);
+    if (!Object.hasOwn(scopes, r.resume)) return "";
+    if (r.resume === "delete-backup")
+      return fullID(r.selection) ? copyAction(r.resume, { id: r.selection }, true) : "";
+    return r.selection === null ? copyAction(r.resume, null, true) : "";
+  }
+  function backupRow(item, s) {
+    const eligible =
+      complete(s) &&
+      storageReady() &&
+      fullID(item.id) &&
+      ["snapshot", "uninstall", "portable"].includes(item.kind);
+    const portable = eligible && item.kind === "portable" && item.compatible && valid(item.digest);
+    const deletable =
+      eligible &&
+      s.actions.includes("delete-backup") &&
+      item.id !== recovery?.archive &&
+      (s.detailState !== "retained" || removed());
+    return (
+      `<article><h3>${esc(summary(item))}</h3>` +
+      line(
+        "Compatibility",
+        item.compatible === true ? "Compatible" : item.compatible === false ? "Incompatible" : "Unknown",
+      ) +
+      line(
+        "Integrity",
+        portable || (eligible && item.kind === "snapshot") || (eligible && valid(item.digest))
+          ? "Verified"
+          : "Unconfirmed",
+      ) +
+      actions(
+        portable && s.actions.includes("portable-inspect") ? copyAction("portable-inspect", item) : "",
+        portable && s.actions.includes("portable-export") ? copyAction("portable-export", item) : "",
+        portable ? copyAction("portable-restore", item) : "",
+        deletable ? copyAction("delete-backup", item) : "",
+      ) +
+      "</article>"
+    );
+  }
+  function storagePanel() {
+    const s = storage;
+    const empty =
+      recovery?.state === "absent" ||
+      (complete(s) &&
+        s.detailState === "backups-only" &&
+        recovery?.state === "backups-only" &&
+        !s.backups.length &&
+        !s.logicalBytes &&
+        !s.actions.length &&
+        s.locations &&
+        !Object.keys(s.locations).length);
+    const controls = actions(inspect(), managed("Check storage", "inspect-storage"));
+    if (empty)
+      return card(
+        "<h2>No managed data</h2>" +
+          desc("Set up Hermes or import a trusted portable ZIP.") +
+          (recovery.state === "absent"
+            ? actions(grouped("Set up Local and Cloud Hermes", "setup"), restoreButton())
+            : setup()) +
+          controls,
+      );
+    const usage = s
+      ? line("Online estimate", bytes(s.logicalBytes)) +
+        (s.logicalBytes > 0
+          ? `<div class="usage-bar" aria-hidden="true">${Object.values(s.categories || {})
+              .map((value) => `<span data-bytes="${esc(value)}"></span>`)
+              .join("")}</div>`
+          : "") +
+        desc("Checked " + scannedAt + ". Manual exports excluded. Logical bytes do not predict free space.") +
+        Object.entries(s.categories || {})
+          .map(
+            ([key, value]) =>
+              line(labels[key] || key, bytes(value)) + (s.locations?.[key] ? small(s.locations[key]) : ""),
+          )
+          .join("") +
+        line("Shared · counted once", bytes(s.sharedBytes)) +
+        Object.entries(s.privateArchives || {})
+          .map(
+            ([key, a]) =>
+              line(
+                key + " private archives · included",
+                (a.count ?? "Unknown") + " · " + bytes(a.bytes) + " · unverified " + (a.unverified ?? "unknown"),
+              ) + small(a.location),
+          )
+          .join("") +
+        (complete(s)
+          ? ""
+          : msg(
+              "Incomplete or temporary inventory. Lower bound only. Recheck: " +
+                (s.incomplete?.join(", ") || "unknown entries"),
+              "note",
+            ))
+      : desc("No current estimate. Check storage to measure data and verify saved copies.");
+    const allowed = complete(s) && storageReady();
+    const bulk = allowed
+      ? ["delete-backups", "delete-retained", "delete-all"]
+          .filter(
+            (op) =>
+              s.actions.includes(op) && (op === "delete-backups" || (s.detailState === "retained" && removed())),
+          )
+          .map((op) => copyAction(op))
+          .join("")
+      : "";
+    return (
+      '<h1 class="storage-title">Storage &amp; Backups</h1>' +
+      card('<div class="usage"><h2>Storage usage</h2>' + usage + controls + "</div>") +
+      card(
+        "<h2>Backups</h2>" +
+          desc(zipWarning) +
+          (s?.backupLocation
+            ? desc("Administrator-only · " + s.backupLocation) +
+              button("Copy location", (el) => copy(el, s.backupLocation), "copy")
+            : "") +
+          (storageReady()
+            ? actions(
+                allowed && s.actions.includes("portable-create") ? copyAction("portable-create") : "",
+                copyAction("portable-inspect"),
+                restoreButton(),
+              )
+            : desc(
+                "Check recovery records and finish cleanup or review service compatibility under Managed Hermes.",
+              )) +
+          (s?.backups?.map((item) => backupRow(item, s)).join("") ||
+            desc(allowed ? "No saved copies found." : "Inventory unverified.")),
+      ) +
+      (bulk
+        ? `<details class="manager-card" ${dangerOpen ? "open" : ""}><summary>Danger zone</summary>${actions(bulk)}</details>`
+        : "")
+    );
+  }
+  function storageResult(entry, p) {
+    const op = entry.body.operation,
+      info = p.portable;
+    dangerOpen = false;
+    if (op === "portable-export" || op === "portable-create") {
+      requireMatch(
+        fullID(info?.id) &&
+          valid(info.digest) &&
+          Number.isFinite(info.size) &&
+          (op === "portable-create" || (info.id === entry.body.backup && info.exported === true)),
+      );
+      return notice(
+        (op === "portable-export"
+          ? "Private copy verified. Original retained. "
+          : "Portable ZIP verified. Check stopped gateways. ") +
+          [info.id, info.name, bytes(info.size), info.digest].filter(Boolean).join(" · "),
+      );
+    }
+    if (["portable-restore", "portable-recover"].includes(op)) {
+      const stopped = checked(boundary) && roles.every((role) => rowFor(role).running === false);
+      return notice(
+        (op === "portable-restore"
+          ? "Restore returned. "
+          : "Recovery returned. Cancellation or pending activation cannot be inferred. ") +
+          (stopped ? "Both gateways stopped." : "Both stopped not confirmed. Check the gateways.") +
+          " Check recovery records. Under Managed Hermes verify isolation, Desktop, Cloud Providers and Local approval. " +
+          publication(boundary?.publication) +
+          " After restore, skills and helpers return. Review paused schedules in Desktop. Hooks and plugins stay inactive. Create a backup and export CONTROLS to retrieve them. " +
+          dispatch,
+      );
+    }
+    notice(
+      (p.message || "Operation verified.") + " Check recovery records and storage again to verify survivors.",
+    );
+  }
+  start();
+})();

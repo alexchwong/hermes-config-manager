@@ -563,7 +563,7 @@ class Lifecycle:
         from playwright.sync_api import expect, sync_playwright
 
         launcher = self.package / "hermes-config-manager"
-        app = subprocess.Popen(["runuser", "-u", self.owner.pw_name, "--", "env", "DISPLAY=" + os.environ.get("DISPLAY", ":99"),
+        app = subprocess.Popen(["runuser", "-u", self.owner.pw_name, "--", "env", "HCM_UI=preserved", "DISPLAY=" + os.environ.get("DISPLAY", ":99"),
                                 str(launcher), "--no-open"], stdout=subprocess.PIPE, text=True)
         try:
             address = next(line.strip() for line in app.stdout if line.startswith("http://127.0.0.1:"))
@@ -805,6 +805,42 @@ class Lifecycle:
                 assert self.backup.file_digest(data.fileno()) == digest
             assert self.records()["state"] == "installed" and not self.backups()
 
+    def cancel_keep_review(self, reference):
+        """Exercise the packaged default and leave the actual removal to the service test."""
+        from playwright.sync_api import expect, sync_playwright
+
+        launcher = self.package / "hermes-config-manager"
+        app = subprocess.Popen(["runuser", "-u", self.owner.pw_name, "--", "env", "-u", "HCM_UI",
+                                "DISPLAY=:99", str(launcher), "--no-open"], stdout=subprocess.PIPE, text=True)
+        try:
+            address = next(line.strip() for line in app.stdout if line.startswith("http://127.0.0.1:"))
+            with sync_playwright() as pw, pw.chromium.launch(executable_path=shutil.which("chromium")) as browser:
+                page = browser.new_page()
+                page.set_default_timeout(60000)
+                plans, applies = [], []
+
+                def observe(request):
+                    if request.url.endswith("/managed/plan"):
+                        plans.append(request.post_data_json)
+                    if request.url.endswith("/apply"):
+                        applies.append(True)
+
+                page.on("request", observe)
+                # Keep release traffic outside this installed cancellation test.
+                page.route("**/versions/check", lambda route: route.abort())
+                page.goto(address)
+                page.get_by_role("button", name="Remove Managed Hermes", exact=True).click()
+                dialog = page.get_by_role("dialog")
+                dialog.get_by_role("button", name="Cancel").click()
+                expect(dialog).to_have_count(0)
+                expect(page.locator("#outcome")).to_contain_text("Cancelled")
+                assert plans == [dict(operation="remove-managed", removalMode="keep", reference=reference)]
+                assert not applies
+        finally:
+            app.terminate()
+            app.wait(timeout=30)
+        print("PASS packaged default keep review cancelled without apply", flush=True)
+
     def retained_round_trip(self, *, portable=False):
         status = self.status()
         assert not any(item["running"] for item in status["environments"])
@@ -816,7 +852,15 @@ class Lifecycle:
                 path = self.home(role) / "transfer-marker"
                 path.write_text(role)
                 os.chown(path, *self.runtime.AGENT)
-        self.call("remove-managed", self.status()["uninstall"]["reference"], "--mode", "keep", package=CODE)
+        if not portable:
+            self.cancel_keep_review(status["uninstall"]["reference"])
+            assert self.backups() == before and self.active()
+            assert [self.backup.identity(path) for path in roots] == identities
+        fresh = self.status()
+        if not portable:
+            assert fresh["uninstall"]["reference"] == status["uninstall"]["reference"]
+            assert fresh["reference"] == status["reference"]
+        self.call("remove-managed", fresh["uninstall"]["reference"], "--mode", "keep", package=CODE)
         record = self.records()
         assert record["state"] == "legacy-removed" and record["mode"] == "keep"
         assert self.backups() == before and not self.active()

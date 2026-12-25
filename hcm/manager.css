@@ -1,0 +1,200 @@
+#hcm-studio #work {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 22px;
+  padding: 24px 28px;
+  overflow-wrap: anywhere;
+}
+#hcm-studio [hidden] {
+  display: none !important;
+}
+#hcm-studio #outcome:not(:empty) {
+  margin: 16px 28px 0;
+  padding: 12px;
+  background: var(--wash);
+  overflow-wrap: anywhere;
+}
+#hcm-studio .manager-card,
+#hcm-studio .manager-review {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+#hcm-studio .manager-card {
+  margin-bottom: 14px;
+}
+#hcm-studio .manager-review {
+  width: min(550px, 94vw);
+  max-height: 85vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: auto;
+}
+#hcm-studio .manager-review::backdrop {
+  background: #07162780;
+}
+#hcm-studio :focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+#hcm-studio #work h1 {
+  font-size: 21px;
+  margin: 0 0 14px;
+}
+#hcm-studio .manager-card h2 {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 18px;
+  margin: 0;
+}
+#hcm-studio .manager-card h3 {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+#hcm-studio .manager-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+#hcm-studio .manager-line > :last-child {
+  margin-left: auto;
+}
+#hcm-studio .manager-line span {
+  font-size: 13px;
+  color: var(--dim);
+}
+#hcm-studio .manager-line .pill {
+  border-radius: 20px;
+  padding: 4px 10px;
+  background: var(--wash);
+  color: var(--accent);
+}
+#hcm-studio .manager-card .cloud {
+  color: var(--blue);
+}
+#hcm-studio .manager-card .local {
+  color: var(--danger);
+}
+#hcm-studio .manager-card .launch {
+  width: 100%;
+  min-height: 48px;
+  color: var(--contrast);
+  margin-top: 10px;
+}
+#hcm-studio .manager-card .launch.cloud {
+  background: var(--blue);
+}
+#hcm-studio .manager-card .launch.local {
+  background: var(--solid);
+}
+#hcm-studio .manager-card .launch:hover {
+  filter: brightness(0.92);
+}
+#hcm-studio .manager-card .hc-desc,
+#hcm-studio .manager-review p {
+  margin: 10px 0;
+}
+#hcm-studio #work .hc-danger {
+  color: var(--danger);
+  border: 1px solid currentColor;
+}
+#hcm-studio #work .hc-btn {
+  white-space: normal;
+  height: auto;
+  min-height: 36px;
+  padding-block: 7px;
+  max-width: 100%;
+}
+#hcm-studio #work .launch {
+  min-height: 48px;
+}
+#hcm-studio #work .hc-actions {
+  flex-wrap: wrap;
+  margin-block: 10px;
+}
+#hcm-studio #work:has(.usage) {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+#hcm-studio #work details {
+  grid-column: 1/-1;
+}
+#hcm-studio #work summary {
+  cursor: pointer;
+  color: var(--danger);
+  font-weight: bold;
+}
+@media (max-width: 780px) {
+  #hcm-studio #work,
+  #hcm-studio #work:has(.usage) {
+    grid-template-columns: 100%;
+    padding: 14px;
+    gap: 12px;
+  }
+  #hcm-studio .manager-card {
+    padding: 14px;
+  }
+  #hcm-studio .hc-nav {
+    gap: 10px;
+    justify-content: space-between;
+  }
+  #hcm-studio .hc-nav button {
+    font-size: 12px;
+  }
+  #hcm-studio .hc-nav svg {
+    display: none;
+  }
+}
+#hcm-studio #work .storage-title {
+  grid-column: 1/-1;
+  margin-bottom: 0;
+}
+#hcm-studio .usage-bar {
+  display: flex;
+  gap: 2px;
+  height: 9px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+#hcm-studio .usage-bar span {
+  background: var(--accent);
+}
+#hcm-studio .usage-bar span:nth-child(2n) {
+  background: var(--blue);
+}
+#hcm-studio .usage-bar span:nth-child(3n) {
+  background: var(--purple);
+}
+#hcm-studio .manager-card .hc-icon {
+  flex-shrink: 0;
+}
+#hcm-studio .manager-card .manager-line > .hc-icon,
+#hcm-studio .manager-card h2 .hc-icon {
+  padding: 6px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--bg);
+}
+#hcm-studio .manager-card h2 .hc-icon {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+#hcm-studio #work .manager-line [data-key$="providers"] {
+  border: 0;
+  color: var(--accent);
+  padding-inline: 2px;
+}
+#hcm-studio .manager-card .manager-line h2 {
+  margin: 0;
+}
+#hcm-studio #work .manager-line:first-child {
+  margin-top: 0;
+}

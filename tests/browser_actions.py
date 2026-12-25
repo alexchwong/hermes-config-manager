@@ -16,6 +16,8 @@ from playwright.sync_api import expect, sync_playwright
 from browser_decisions import check_decisions, check_session_controls
 from hcm.server import LocalServer
 
+os.environ["HCM_UI"] = "preserved"
+
 os.environ["WSL_DISTRO_NAME"] = "Ubuntu"
 with TemporaryDirectory() as d, sync_playwright() as pw:
     home = Path(d)
@@ -39,6 +41,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
         p.on("pageerror", lambda e: errors.append(str(e)))
         p.set_default_timeout(7000)
 
+        alternate = False
+
         def intercept(route):
             req = route.request
             path = req.url.split("/api/")[1]
@@ -61,6 +65,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                     gateways=["hermes.service", "hermes-gateway-legacy.service"],
                     userGateways=["hermes-gateway.service", "hermes-gateway-foo.service"],
                     recoveries=["copy"],
+                    retiredFiles=["old-helper"],
                 )
                 j["parts"]["gateway"]["runtime"] = "active"
                 j["parts"]["gateway"]["status"] = "Installed"
@@ -77,6 +82,12 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j["parts"]["helper"]["status"] = "Installed"
                 j["parts"]["libatomic"]["status"] = "Installed"
                 j["parts"]["compiler"]["status"] = "Not installed"
+                if alternate:
+                    j["linger"] = "yes"
+                    j["parts"]["units"].update(runtime="inactive", timer="inactive", llmsterListening=False)
+                    j["parts"]["llm"].update(status="Not installed", sharedOnly=False)
+                    j["parts"]["libatomic"]["status"] = "Not installed"
+                    j["parts"]["compiler"]["status"] = "Installed"
                 return route.fulfill(json=j)
             if path == "overview":
                 response = route.fetch()
@@ -103,6 +114,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 return route.fulfill(
                     json=dict(
                         settings=dict(source="wsl", context=2048, model="test", gpu="off"), message="Test",
+                        managedLocal=dict(modelConfigured=True, actionReference="a"*64) if alternate else None,
                         modelReference="9" * 64
                     )
                 )
@@ -150,6 +162,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             select("Independent Hermes")
             p.get_by_text("Hermes Agent", exact=True).wait_for()
             no_replacement()
+            test("Remove verified legacy helpers", "maintenance", action="retire-copies")
             p.locator("[name=launcher]").select_option(index=1)
             click("Uninstall")
             test(
@@ -179,9 +192,14 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             count = len(actions)
             select("Managed Hermes")
             click("Linux Desktop")
+            for role in ("Cloud", "Local"):
+                click("Reset " + role + " Desktop settings")
+                expect(p.get_by_role("button", name="Reset settings", exact=True)).to_be_visible()
+                click("Cancel")
             assert "/home/dev/legacy-linux/Hermes" in p.locator(".hc-detail").inner_text()
             select("Independent Hermes")
             click("Windows Desktop")
+            expect(p.get_by_text("Check official Windows release", exact=True)).to_be_visible()
             expect(p.get_by_role("button", name="Windows setup", exact=True)).to_have_count(0)
             expect(p.get_by_role("button", name="Review managed setup", exact=True)).to_have_count(0)
             assert len(actions) == count
@@ -308,6 +326,25 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             click("Support")
             select("OpenSSH Server")
             no_replacement(install=True)
+            # Reach the other side of conditional controls, cancelling each plan.
+            alternate = True
+            p.reload()
+            click("Components")
+            select("LM Studio & llmster")
+            click("llmster (WSL)")
+            test("Install", "models", action="install", source="wsl")
+            click("Model services")
+            test("Start service", "models", action="start")
+            click("Support")
+            select("User linger")
+            test("Disable", "prerequisite", kind="remove-linger")
+            select("libatomic1")
+            test("Install", "prerequisite", kind="libatomic")
+            select("build-essential")
+            test("Uninstall", "prerequisite", kind="remove-compiler")
+            click("Inference")
+            expect(p.get_by_role("button", name="Test Local default agent", exact=True)).to_be_visible()
+            alternate = False
             desktop_display = "unavailable"
             for width in (1340, 420):
                 p.set_viewport_size({"width": width, "height": 800})

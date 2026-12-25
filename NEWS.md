@@ -1,5 +1,8 @@
 # Development
 
+- Managed Hermes opens first with separate Cloud and Local launch controls, combined setup and automatic status refresh.
+- File System keeps transfers available while you switch tabs. Storage & Backups separates individual and bulk deletion.
+- HCM checks manager and Desktop releases on opening. The previous interface remains available for advanced tasks.
 - Requests for retired host actions preserve unrelated reviews.
 - Managed reviews expire after ten minutes. Reopen the review before confirming an expired plan.
 - Stop a gateway while a file transfer continues. Transfers still block competing starts and maintenance.

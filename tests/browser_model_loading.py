@@ -19,6 +19,8 @@ from playwright.sync_api import expect, sync_playwright
 from hcm import managed_service, models
 from hcm.server import LocalServer
 
+os.environ["HCM_UI"] = "preserved"
+
 MODEL = "qwen4-35b-a3b"
 VENDOR = """
 from http.server import BaseHTTPRequestHandler, HTTPServer

@@ -17,6 +17,22 @@ from hcm import managed_runtime
 from hcm.store_files import MoveDeadline
 
 
+files_label = "File Browser"
+
+
+def prepare(page):
+    if files_label == "File System":
+        page.route("**/api/inventory", lambda route: route.fulfill(json={}))
+        page.route("**/api/overview", lambda route: route.fulfill(json=dict(
+            managedInstallation="Installed", managedServiceInstalled=True,
+            serviceVersion="current", appVersion="0.1.0-dev", platform="Ubuntu")))
+        page.route("**/api/versions/check", lambda route: route.fulfill(json={"status":"Unavailable","latest":None}))
+        page.route("**/api/files/status?*", lambda route: route.fulfill(json=dict(
+            checkedAt=1, reference="a"*64, environments=[
+                dict(environment="cloud", running=True, stopReference="b"*64),
+                dict(environment="local", running=False)])))
+
+
 def exercise(browser, fixture, width):
     page = browser.new_page(viewport={"width": width, "height": 760}, accept_downloads=True)
     page.set_default_timeout(8000)
@@ -32,11 +48,12 @@ def exercise(browser, fixture, width):
             release.wait(10)
 
     page.on("request", lambda request: requests.append(request.url))
+    prepare(page)
     page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
     try:
         fixture.broker.preflight = delay_library
         opened = len(requests)
-        page.get_by_role("button", name="File Browser", exact=True).click()
+        page.get_by_role("button", name=files_label, exact=True).click()
         library = page.get_by_role("button", name="Cloud Library", exact=True)
         safe = page.get_by_role("button", name="Local Safe", exact=True)
         expect(library).to_have_attribute("aria-pressed", "true")
@@ -190,8 +207,9 @@ def queue(browser, fixture, width):
         page, other = context.new_page(), context.new_page()
         address = "http://" + fixture.server.authority + "/#" + fixture.server.token
         for tab in (page, other):
+            prepare(tab)
             tab.goto(address)
-            tab.get_by_role("button", name="File Browser", exact=True).click()
+            tab.get_by_role("button", name=files_label, exact=True).click()
             tab.get_by_role("button", name="Local Safe", exact=True).click()
             tab.get_by_role("treeitem", name="table.csv").click()
 
@@ -209,6 +227,8 @@ def queue(browser, fixture, width):
 
         def gate(route):
             action = route.request.url.split("/api/files/")[1].split("?")[0]
+            if action == "status":
+                return route.fallback()
             if action in ("upload", "review", "move", "download"):
                 assert not held, "another transfer started while one was pending"
                 order.append(action)
@@ -220,10 +240,25 @@ def queue(browser, fixture, width):
         page.route("**/api/files/**", gate)
         upload("brief.md")
         click("Back to files")
-        click("Agents")
-        click("Open Cloud Imports")
-        expect(page.locator("body")).to_contain_text(
-            "Local Safe remains open. Finish the current operation before opening Cloud Imports.")
+        if files_label == "File System":
+            stops = []
+            def stop(route):
+                stops.append(route.request.post_data_json)
+                route.fulfill(json={"status": "verified"})
+            page.route("**/api/managed/desktop/stop", stop)
+            click("Managed Hermes")
+            click("Stop Cloud Hermes")
+            click("Stop")
+            expect(page.locator("#outcome")).to_contain_text("refreshed gateway")
+            assert stops == [dict(environment="cloud", reference="b"*64)]
+            click(files_label)
+            click("Managed Hermes")
+            click(files_label)
+        else:
+            click("Agents")
+            click("Open Cloud Imports")
+            expect(page.locator("body")).to_contain_text(
+                "Local Safe remains open. Finish the current operation before opening Cloud Imports.")
         expect(page.locator('button[data-store="safe"]')).to_have_attribute("aria-pressed", "true")
         assert len(held) == 1 and order == ["review", "upload"]
         click("Download table.csv", other)
@@ -254,8 +289,11 @@ def queue(browser, fixture, width):
         assert order == ["review", "upload", "move", "download", "review", "upload"]
         assert (root / "Archive/notes.txt").read_bytes() == b"original"
         click("Close")
-        click("Agents")
-        click("Open Cloud Imports")
+        if files_label == "File System":
+            click("Cloud Imports")
+        else:
+            click("Agents")
+            click("Open Cloud Imports")
         expect(page.locator('button[data-store="imports"]')).to_have_attribute("aria-pressed", "true")
         expect(page.locator(".hc-store-access")).to_contain_text("inside an agent folder")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -288,9 +326,14 @@ def queue(browser, fixture, width):
         order.clear()
         upload("brief.md")
         expect(panel).to_contain_text("Waiting for your decision")
+        if files_label == "File System":
+            for _ in range(2):
+                click("Managed Hermes")
+                click(files_label)
+                expect(panel).to_contain_text("Waiting for your decision")
         click("Stop remaining")
         page.reload()
-        click("File Browser")
+        click(files_label)
         assert order == ["review"]
         assert (root / "brief.md").read_bytes() == b"new"
 
@@ -305,8 +348,9 @@ def direct_upload(browser, fixture, width):
         sent = []
         page.on("request", lambda request: sent.append(request.url.split("/api/files/")[1].split("?")[0])
                 if "/api/files/" in request.url and request.method == "POST" else None)
+        prepare(page)
         page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
-        page.get_by_role("button", name="File Browser", exact=True).click()
+        page.get_by_role("button", name=files_label, exact=True).click()
         page.get_by_role("button", name=label, exact=True).click()
         panel = page.locator(".hc-file-operation")
 
@@ -435,7 +479,7 @@ def direct_upload(browser, fixture, width):
             route.fulfill(response=response, json=body)
 
         page.reload()
-        page.get_by_role("button", name="File Browser", exact=True).click()
+        page.get_by_role("button", name=files_label, exact=True).click()
         page.get_by_role("button", name=label, exact=True).click()
         page.get_by_role("treeitem", name="Reports").click()
         expect(page.get_by_role("treeitem", name="2026")).to_be_visible()
@@ -459,8 +503,9 @@ def queued_download(browser, fixture, width):
         button = lambda name: page.get_by_role("button", name=name, exact=True)
         held = []
         page.route("**/api/files/move?*", lambda route: held.append(route))
+        prepare(page)
         page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
-        button("File Browser").click()
+        button(files_label).click()
         button("Local Safe").click()
         page.get_by_role("treeitem", name="notes.txt").click()
         button("Move to…").click()
@@ -487,7 +532,7 @@ def queued_download(browser, fixture, width):
         page.route("**/api/files/list?*", older)
         (root / "notes.txt").write_bytes(b"original")
         page.reload()
-        button("File Browser").click()
+        button(files_label).click()
         button("Local Safe").click()
         page.get_by_role("treeitem", name="notes.txt").wait_for()
         page.route("**/api/files/upload?*", lambda route: held.append(route))
@@ -513,10 +558,11 @@ def interrupted_move(browser, fixture, width):
         (root / name).write_text(name)
     with browser.new_page(viewport={"width": width, "height": 840}) as page:
         page.set_default_timeout(6000)
+        prepare(page)
         page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
         button = lambda name: page.get_by_role("button", name=name, exact=True)
         item = lambda name: page.get_by_role("treeitem", name=name, exact=True)
-        button("File Browser").click()
+        button(files_label).click()
         button("Local Safe").click()
         item("first.txt").click()
         if width < 650:
@@ -564,11 +610,12 @@ def selection_actions(browser, fixture, width):
     (root / "other.txt").write_text("second")
     with closing(browser.new_page(viewport={"width": width, "height": 760})) as page:
         page.set_default_timeout(8000)
+        prepare(page)
         page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
         button = lambda name: page.get_by_role("button", name=name, exact=True)
         item = lambda name: page.get_by_role("treeitem", name=name, exact=True)
         panel = page.locator(".hc-file-operation")
-        button("File Browser").click()
+        button(files_label).click()
         button("Local Safe").click()
         item("Docs").click()
         button("Download").click()
@@ -618,9 +665,10 @@ def folder_lifecycle(browser, fixture, width):
         original.write_text("reference")
         page = browser.new_page(viewport={"width": width, "height": 760}, accept_downloads=True)
         page.set_default_timeout(6000)
+        prepare(page)
         page.goto("http://" + fixture.server.authority + "/#" + fixture.server.token)
         button = lambda name: page.get_by_role("button", name=name, exact=True)
-        button("File Browser").click()
+        button(files_label).click()
         for status in ("active", "retained", "review", "unassigned"):
             expect(page.locator(f'[data-status="{status}"]')).to_be_visible()
         badge = page.locator('[data-status="retained"]')
@@ -656,6 +704,7 @@ def folder_lifecycle(browser, fixture, width):
 
 
 if __name__ == "__main__":
+    os.environ["HCM_UI"] = "preserved"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         for width in (1340, 420):

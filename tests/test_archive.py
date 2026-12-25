@@ -45,3 +45,51 @@ with patch.object(server.LocalServer, "serve_forever") as loop:
     assert server.serve(Path.cwd(), state.resolve(), "Ubuntu", True) == 0
     loop.assert_called_once_with()
 """], cwd=directory, check=True, stdout=subprocess.DEVNULL, timeout=15)
+
+    def test_packaged_session_assets(self):
+        script = pathlib.Path(__file__).resolve().parents[1] / "tools/build-zip.py"
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "candidate.zip"
+            runpy.run_path(str(script))["build"](path)
+            with zipfile.ZipFile(path) as archive:
+                self.assertFalse(any(n.startswith("tests/") or "workflow_client" in n or
+                                     "spec_" in n or n.endswith(".pdf") for n in archive.namelist()))
+                archive.extractall(directory)
+            subprocess.run([sys.executable, "-I", "-c", """
+import os, sys, threading, urllib.request, urllib.error
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+from hcm import server
+assert Path(server.__file__).resolve().parent == Path.cwd() / "hcm"
+state = Path.cwd() / "state"
+state.mkdir(mode=0o700)
+for selector in (None, "preserved", "manager"):
+    os.environ.pop("HCM_UI", None)
+    if selector:
+        os.environ["HCM_UI"] = selector
+    manager = selector != "preserved"
+    with server.LocalServer(Path.cwd(), state, "Ubuntu WSL2") as app:
+        threading.Thread(target=app.serve_forever, daemon=True).start()
+        base = "http://" + app.authority
+        url = base + "/#" + app.token
+        with server.session_handoff(state, url):
+            os.environ["HCM_UI"] = "preserved" if manager else "manager"
+            assert server.live_session(state) == url
+            files = {"": "manager.html" if manager else "index.html", "style.css":"style.css"}
+            for name in (["manager.js","manager.css"] if manager else ["app.js"]):
+                files[name] = name
+            for name, expected in files.items():
+                with urllib.request.urlopen(base+"/"+name) as reply:
+                    assert reply.read() == Path("hcm",expected).read_bytes()
+                    assert "script-src 'self'" in reply.headers["Content-Security-Policy"]
+                    assert reply.headers["Cache-Control"] == "no-store"
+            helper = "hermes-config-manager-windows.ps1"
+            assert urllib.request.urlopen(base+"/"+helper).read() == Path(helper).read_bytes()
+            for target, origin in [("/app.js" if manager else "/manager.js",base), ("/","https://invalid.example")]:
+                try:
+                    urllib.request.urlopen(urllib.request.Request(base+target,headers={"Origin":origin}))
+                    raise AssertionError("unexpected asset access")
+                except urllib.error.HTTPError as error:
+                    assert error.code == (404 if origin == base else 403)
+        app.shutdown()
+"""], cwd=directory, check=True, timeout=20)

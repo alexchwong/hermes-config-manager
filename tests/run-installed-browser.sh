@@ -52,7 +52,7 @@ stop_browser() {
 }
 start_browser() {
     : >"$fixture/launcher-output"
-    runuser -u "$owner" -- env DISPLAY=:99 "${1:-$fixture/candidate/hermes-config-manager}" --no-open >"$fixture/launcher-output" &
+    runuser -u "$owner" -- env HCM_UI=preserved DISPLAY=:99 "${1:-$fixture/candidate/hermes-config-manager}" --no-open >"$fixture/launcher-output" &
     app_pid=$!
     attempt=0
     until grep -Em 1 '^http://127[.]0[.]0[.]1:[0-9]+/#[A-Za-z0-9_-]{43}$' "$fixture/launcher-output" >"$fixture/session"; do

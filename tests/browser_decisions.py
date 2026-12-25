@@ -25,6 +25,7 @@ from hcm import (
 from hcm.server import LocalServer
 
 
+@patch.dict(os.environ, HCM_UI="preserved")
 def check_decisions():
 
     def release(v):
@@ -897,6 +898,7 @@ def check_decisions():
 if __name__ == "__main__":
     check_decisions()
 
+@patch.dict(os.environ, HCM_UI="preserved")
 def check_session_controls():
     """Exercise the UI against disposable status records without opening a terminal."""
     with TemporaryDirectory() as directory, sync_playwright() as pw:

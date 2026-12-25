@@ -239,7 +239,7 @@ else:
     # Launch the installed UI only for the single-selection exercise. The
     # dashboard must remain closed during the independent publication checks.
     fixture_dir = Path("/var/tmp/hcm-installed-browser")
-    with subprocess.Popen(["runuser", "-u", owner.pw_name, "--", "env", "DISPLAY=:99",
+    with subprocess.Popen(["runuser", "-u", owner.pw_name, "--", "env", "HCM_UI=preserved", "DISPLAY=:99",
                            str(candidate_source() / "hermes-config-manager"), "--no-open"],
                           stdout=subprocess.PIPE, text=True) as launcher:
         try:

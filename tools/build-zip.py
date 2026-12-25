@@ -17,6 +17,7 @@ MANIFEST = (
     "hcm/protected_engine.py", "hcm/providers.py",
     "hcm/publication.py", "hcm/store_files.py", "hcm/managed_folders.py",
     "hcm/privilege.py", "hcm/profile_management.py", "hcm/server.py", "hcm/services.py", "hcm/ssh_setup.py",
+    "hcm/manager.html", "hcm/manager.js", "hcm/manager.css",
     "hcm/style.css", "hcm/vendor.py", "hcm/vendor_model.py", "hcm/versions.py", "hcm/windows_desktop.py", "hcm/workspace.py",
 ) + (("LICENSE",) if (ROOT / "LICENSE").exists() else ())
 

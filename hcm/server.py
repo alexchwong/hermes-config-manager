@@ -357,10 +357,14 @@ class LocalServer(ThreadingHTTPServer):
             self.app_version = (source.parent / "VERSION").read_text().strip()
         except OSError:
             self.app_version = "Unknown"
+        manager = os.environ.get("HCM_UI") != "preserved"
+        page, script = ("manager.html", "manager.js") if manager else ("index.html", "app.js")
         self.assets = {path: ((source / name).read_bytes(), mime) for path, name, mime in (
-            ("/", "index.html", "text/html"), ("/app.js", "app.js", "text/javascript"),
+            ("/", page, "text/html"), ("/" + script, script, "text/javascript"),
             ("/style.css", "style.css", "text/css"),
         )}
+        if manager:
+            self.assets["/manager.css"] = ((source / "manager.css").read_bytes(), "text/css")
         self.windows_helper = None
         if "WSL2" in platform:
             try:

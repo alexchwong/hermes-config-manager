@@ -2,7 +2,7 @@
 
 HCM runs Cloud Hermes and Local Hermes in separate containers and lets Local Hermes read a copy of the Cloud Library.
 
-This development build prepares the protected runtimes and the owner File Browser. Agents starts one selected gateway at a time. The [qualification matrix](docs/owner-validation.md#isolated-cloud-and-local-hermes-v3) describes the required platform checks.
+This development build prepares the protected runtimes and the owner file explorer. Managed Hermes starts one selected gateway at a time. The [qualification matrix](docs/owner-validation.md#isolated-cloud-and-local-hermes-v3) describes the required platform checks.
 
 ## Contents
 
@@ -39,6 +39,35 @@ After the first normal start from that directory, native Ubuntu shows **Hermes C
 
 ## Use the app
 
+HCM opens on **Managed Hermes**. It refreshes status after actions and when you return. On opening, HCM asks GitHub about HCM releases, then checks the Nous stable feed at `hermes-assets.nousresearch.com` for the Linux Hermes Desktop used on Ubuntu and WSLg. The page waits up to ten seconds for each site. The server may briefly stay busy. Unavailable information can mean there is no published release. Use **Check again** to retry. **Compare Agent** checks the upstream GitHub release on request and leaves the container pin unchanged.
+
+### Managed Hermes
+
+1. Choose **Set up Local and Cloud Hermes**. Review the prerequisites, protected inspection, installation and Desktop stages as offered. Each new stage needs its own approval. Keep the terminal open. If interrupted, check recovery records before resuming. A missing socket alone cannot establish a clean installation.
+2. Start Cloud or Local. You can open an eligible Cloud Desktop before choosing a provider. Chat needs a provider. Use **Providers** for status, optional sign-in or offline repair. Saved choices cannot prove sign-in. Select models in Desktop. For Local, start a supported server and load one model externally. Renew approval when the server, model, helper or credentials change. Stop Cloud separately before connecting Local.
+3. Only one gateway can run. Switching interrupts work. Check the worker count and, when switching to Local, the age of the published Library. Closing Desktop may leave the gateway running. Use **Reopen Desktop** or **Stop**. Verified storage isolation does not establish LAN or VPN protection.
+4. **Upgrade** reviews an eligible HCM first. After restart use the new address, verify the running version and review remaining steps afresh. If no Windows tab opens, use the same distro’s Start menu entry. For a refused HCM review check the real paths, links, ownership and intended sharing of all three directories below. Only for your own personal directories without symbolic links where removing shared write access is safe, run `chmod go-w ~/.local ~/.local/share ~/.local/share/hermes-config-manager`. Otherwise ask the installation owner. Recheck deliberately. HCM never changes these permissions for you.
+5. If metadata is unavailable, a refused group can leave a separate service or Desktop review. Both stores must pass before a direct service review. Container replacement needs an explicit service indication. **Repair** distinguishes service recovery, Desktop install, downgrade, unknown comparison and same-version replacement. File mismatch may replace the service. Verify the official offer and previous package before continuing.
+6. **Remove Managed Hermes** stops work and removes the managed runtimes, service and Desktop. HCM, independent software, both homes including Imports, Library, Safe, assignments, private archives and backups stay. No new permanent ZIP is made. Verify cleanup in **Check recovery records**. Reinstall with retained data, then check Desktop and renew Local approval. Finish interrupted removal in its recorded mode. For older backup or delete modes use the preserved **Checks → Recovery → Check recovery records** for a locked choice or uninstall ZIP. Only during reinstall can that ZIP restore both homes with chats and credentials. Fresh setup creates empty homes.
+
+### File System and Storage & Backups
+
+Browse Cloud Imports inside an agent folder, read Cloud Library or manage Local Safe. Only the published read-only Library copy is available to Local. Cloud cannot access Safe. Return to **File System** to finish queued work. After a lost reply verify the destination before trying again. A retained-folder archive is separate from a portable backup.
+
+Under **Storage & Backups**, choose **Check storage** for an online estimate including shared bytes once. Manual exports are excluded. Check recovery records again to verify cleanup before purging retained data. An empty backups-only record still needs its own fresh setup review. Portable ZIPs are **unencrypted**. Known credentials are excluded but files and chats can contain secrets. Verify a copy and export privately to a new absolute path. Choose REVIEW for the ZIP or CONTROLS for inactive hooks and plugins only.
+
+A saved or external restore replaces both homes and stores together, leaving both gateways stopped. Preserve independent copies first. Review Cloud sign-in, Local approval, isolation, publication, paused schedules and inactive controls afterwards. Recovery can require the same ZIP. Delete one backup on its row. **Danger zone** separates all backups, retained data including private archives, and all managed data. External copies survive. There is no automatic undo.
+
+Only the exact retained-folder name, REVIEWED and MIGRATE are typed confirmations in this interface. Use the private terminal for credentials, paths, repair and storage phrases. Cancel before submission. If the terminal or connection closes unexpectedly, check the result and recovery records before any retry.
+
+### Preserved interface
+
+Removal and portable restore reset Kanban dispatch. Re-enable it after installation in **Agents → Manage → Profiles and access**. Use this interface for saved keys, profiles, private snapshots, host tools, inference management and activity reports. Older terminal directions naming Agents, Components, Inference, Checks, Rescan or File Browser refer to this interface. Its original confirmation locations still apply.
+
+Finish or safely cancel reviews and transfers, wait for terminal activity to end and close HCM including the launcher window. From the installed directory in Ubuntu, including WSL2, run `HCM_UI=preserved ./hermes-config-manager`. The Windows shortcut cannot set this variable. Finish and close that session, then use `env -u HCM_UI ./hermes-config-manager` to return. Opening another tab or launcher reuses the active session. Switching views cannot undo a change.
+
+The following five-tab instructions through the recovery table describe the preserved interface.
+
 HCM scans on launch. Use **Rescan** after changing software outside HCM. Select a component to see its status, actions, version checks, guides and links. Review the exact target and commands before confirming. Enter your Linux password only in the separate terminal. The browser tab keeps the session token in session storage so you can reload the page.
 
 | Tab | What you can do |
@@ -61,7 +90,7 @@ Start in **Agents → Get Hermes running**. Review the prerequisites and install
 
 ### Files and models
 
-Under **Agents**, review the environment before changing a Kanban dispatch list or removing saved keys. An empty list disables dispatch. Remove a named profile from dispatch first, then confirm deletion by typing its name. Shared files remain in place. The default profile cannot be deleted.
+In the preserved **Agents** tab, review the environment before changing a Kanban dispatch list or removing saved keys. An empty list disables dispatch. Remove a named profile from dispatch first, then confirm deletion by typing its name. Shared files remain in place. The default profile cannot be deleted.
 
 In **Checks → Recovery**, **Back up both environments** takes a full snapshot. It pauses file access and copying. The service stores private copies of both homes, all three stores and the installed configuration under `/var/lib/hermes-config-manager/backups`. It also makes a backup before reviewed maintenance. Routine agent writes have no automatic version history.
 
@@ -193,11 +222,11 @@ Run the Linux app inside the Ubuntu distro you want to manage. The Windows helpe
 .\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu
 ```
 
-Review the WSL hardening preview in the app before applying it. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
+The relay requires mirrored networking. Setup backs up an existing .wslconfig, creates a key if needed and copies only the public key to the clipboard. Review the preview before running without -WhatIf. A configured report cannot prove restart or reachability. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
 
 If WSLg is unavailable, start HCM with `./hermes-config-manager --no-open` and open the printed URL in a browser. **Check Ubuntu display** shows the selected distro and recovery steps. Restore the display before launching managed Desktop or using a private terminal. HCM opens the official Linux package through WSLg. Launch of the Windows package requires separate confinement verification.
 
-**Windows taskbar icons:** Launch managed Desktop from Agents first. If Windows shows a generic icon, check that `hcm-hermes-cloud.desktop` and `hcm-hermes-local.desktop` exist under `${XDG_DATA_HOME:-$HOME/.local/share}/applications` in Ubuntu. WSLg may not scan this directory by default. For Store WSL, add its absolute Linux path to `%UserProfile%\.wslgconfig` on Windows, replacing `YOUR_USER` below. Merge with any existing section and keep other configured paths separated by colons. This makes other launchers in that directory discoverable too.
+**Windows taskbar icons:** Launch managed Desktop from Managed Hermes first. If Windows shows a generic icon, check that `hcm-hermes-cloud.desktop` and `hcm-hermes-local.desktop` exist under `${XDG_DATA_HOME:-$HOME/.local/share}/applications` in Ubuntu. WSLg may not scan this directory by default. For Store WSL, add its absolute Linux path to `%UserProfile%\.wslgconfig` on Windows, replacing `YOUR_USER` below. Merge with any existing section and keep other configured paths separated by colons. This makes other launchers in that directory discoverable too.
 
 ```ini
 [system-distro-env]
@@ -212,11 +241,13 @@ For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 123
 .\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
 ```
 
-For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, open **Managed Hermes → Local Hermes → Providers** and connect the Windows source. In the preserved UI select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
 The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop is independent and outside managed launch in 0.1.0. Windows model pairing remains available.
 
 ## Troubleshooting
+
+In the default UI use **Check again** for status and **Check recovery records** for unresolved work. The older screen names below refer to the preserved interface.
 
 During setup HCM replaces the review with the current step and elapsed time. Downloads show bytes and a percentage when the total is known. Follow privileged setup in the password terminal. Linux llmster runs in its own ordinary-user xterm without sudo. For Windows llmster run the displayed PowerShell command, then rescan in HCM. Closing a window does not confirm success. If verification is interrupted, rescan before repeating a change. An incomplete Desktop download starts again on retry.
 

@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 from unittest.mock import patch
@@ -411,6 +413,18 @@ def exercise(browser, home, platform):
                     assert_actions_fit("Check again")
                     expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
                     expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
+                def llm_preview(route):
+                    assert route.request.post_data_json == dict(action="update", source="native", targetVersion="0.1.6-1")
+                    route.fulfill(json={"code": "fixture", "effect": "Update test runtime"})
+
+                page.route("**/api/versions/check", lambda route: route.fulfill(
+                    json={"latest": "0.1.6-1", "status": "Newer version available"}))
+                page.route("**/api/models/plan", llm_preview)
+                click("Check again")
+                click("Upgrade to 0.1.6-1")
+                expect(detail).to_contain_text("Update test runtime")
+                click("Cancel")
+
                 def local_models(route):
                     response = route.fetch().json()
                     route.fulfill(json={**response, "modelReference": "c" * 64})
@@ -441,6 +455,10 @@ def exercise(browser, home, platform):
 
 
 if __name__ == "__main__":
+    env = os.environ.copy()
+    env.pop("HCM_UI", None)
+    manager = subprocess.run([sys.executable, str(Path(__file__).with_name("browser_manager.py"))], env=env)
+    os.environ["HCM_UI"] = "preserved"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         os.environ["WSL_DISTRO_NAME"] = "Ubuntu"
@@ -448,3 +466,4 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as directory:
                 exercise(browser, Path(directory), label)
         browser.close()
+    sys.exit(manager.returncode)

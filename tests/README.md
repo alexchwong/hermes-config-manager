@@ -15,6 +15,12 @@ for suite in ui actions files model_loading; do PYTHONPATH=. python3 "tests/brow
 
 The actions suite includes decision tests for component reviews, service update returns, session references and Local approval. Regression cases cover unavailable status, cancelled update returns, same-date snapshot selection, refusal and timeout handling, display recovery and Windows source settings. File tests hold a Safe upload while opening Cloud Imports, then verify navigation after the transfer closes. The installed upgrade tests check the older-service link and both uninstall choices. See [owner validation](../docs/owner-validation.md) for live terminal and ZIP checks.
 
+### Three-tab entry
+
+Short selections use `PYTHONPATH=. python3 tests/browser_manager.py A6` or a group name. Use `foundation` for expiry, target, cancellation and serial deadlines, `managed` for setup, sessions, providers, Windows help, both stores, installation permissions, upgrades and recovery, `storage` for totals, private boundaries, restore and deletion, and `package` for asset selection and dispatch cancellation. The `files` group exercises the explorer at both widths. Set `PYTHONPATH` to the extracted candidate instead to verify its assets. Run `node --check hcm/manager.js` alongside the preserved script. The short offline archive test checks both packaged selectors and session reuse.
+
+The full browser run is long. The existing push job runs the new page from browser_ui.py in a child with HCM_UI unset, plus preserved suites. For candidate parity run all four unmodified baseline scripts from a separate tests directory with HCM_UI=preserved and PYTHONPATH pointing only at the extracted candidate. Use the same Chromium prerequisites above. Browser fixtures intercept private effects. The long installed files part opens and cancels a real default keep review before separately exercising protected removal. Other installed page checks use the preserved selector. Service and client outcomes cannot establish real operator interaction. See [owner validation](../docs/owner-validation.md#three-tab-candidate) for the long manual checks outside CI.
+
 ## Docker storage for the pinned Hermes image
 
 Use a local, disposable Docker engine. Before a manual pull run `PYTHONPATH=. python3 tests/image_storage.py`.

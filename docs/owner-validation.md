@@ -1,5 +1,14 @@
 # HCM 0.1.0 owner validation
 
+## Three-tab candidate
+
+Run on disposable native Ubuntu and Windows 11 with Ubuntu WSL2 and WSLg. Record the display, theme, browser, width, candidate digest and observed result for each exercise. Use [the operating guide](../README.md#use-the-app) for exact commands. Older five-tab instructions below use the preserved interface.
+
+- Compare light and dark at 1340 and 420 px. Check keyboard, touch, focus after Cancel, contrast, role order, long paths and narrow previews. Return during an open review and while a duplicate upload waits. Check the same target and a single effect.
+- Start with default WSL networking. Preview helper setup, review changes, save all distributions, apply and shut down WSL. Reopen HCM and pair privately. Launch providerless Cloud, return from Desktop, check invalid settings offline and use sign-in only with separate authority. Change the model and stop the helper. Cancel and complete switches both ways with workers, stale and unknown publication, then fail the destination and verify both roles.
+- Remove with keep and check cleanup, surviving assignments, archives and unchanged permanent backups. Exercise retained reinstall, a known portable export, damaged ZIP refusal, interrupted preparation and restore. Check both stopped roles, new approvals and dispatch reset. Verify the retained-folder name in the browser. Cancel each deletion scope and try wrong private phrases on disposable data. Verify survivors, backups-only and empty states. After disposable purge review fresh setup and ZIP import without applying.
+- Review an eligible HCM update using the actual Windows Start menu launcher. Reconnect to the same distro, confirm the new version and cancel the fresh review. Test independent service and Desktop offers during feed outages, private REPAIR, same-version and unknown comparisons, downgrade and indicated replacement. Check REVIEWED and MIGRATE in eligible scenarios. Close idle HCM and rehearse default → preserved → default with the same data. Recheck dispatch through the preserved route. Record missing prerequisites separately.
+
 Use one candidate ZIP after the implementation audit. Record its SHA-256, commit range, host builds, WSL distribution, browser, official client identity and vendor versions. Use disposable data, an ordinary account and dedicated test credentials. Record the actor, expected and observed outcome and redacted evidence for each case on each host. Use PASS, FAIL, BLOCKED or NOT RUN.
 
 1. Install on native Ubuntu and Windows 11 with Ubuntu WSL2. Check independent installations, interrupted setup and Desktop-only repair. On Windows, exercise the official Linux Desktop through WSLg. Native Windows Desktop is deferred for 0.1.0. Retain Windows model pairing.
