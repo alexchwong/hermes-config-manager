@@ -209,9 +209,14 @@
   let overviewStale = true, boundaryStale = true;
   const statusStale = () => overviewStale || (installed() && boundaryStale);
   const staleMessage = "Status is stale. Check again before starting or confirming a change.";
-  const freshForReview = (operation, hcmOnly) =>
+  const freshForReview = ({ body, inspection }, hcmOnly) =>
     !overviewStale && (!statusStale() || hcmOnly ||
-      ["inspect-recovery", "recheck"].includes(operation) || (operation === "repair-service" && !boundary));
+      ["inspect-recovery", "inspect-storage", "recheck"].includes(body?.operation) ||
+      (inspection && inspection === recovery && !boundary?.incident && !data.hcmRestartRequired && !uncertain));
+  const inspected = (record, current = () => true) => ({
+    inspection: record,
+    current: () => recovery === record && current(),
+  });
   function core() {
     function update(fn) {
       const before = identity();
@@ -254,10 +259,11 @@
     await discover("hcm");
     if (previous === generation["desktop-linux"]) await discover("desktop-linux");
   }
+  const workflowStep = (step) => step.operation || (step.kind === "managed" ? "install" : step.kind);
   function matches(family, body, p) {
     if (!p?.code) return false;
     if (family === "workflow") {
-      const steps = p.steps?.map((s) => s.operation || s.kind);
+      const steps = p.steps?.map(workflowStep);
       if (p.operation !== body.operation || p.stage !== "review" || !steps?.length) return false;
       if (p.operation === "upgrade")
         return p.components?.hcm?.eligible
@@ -349,11 +355,17 @@
           : "";
     const componentNames = { agent: "Hermes Agent", service: "Managed service", desktop: "Hermes Desktop", hcm: "HCM" };
     const versions = Object.entries(plan.components || {}).map(([name, version]) => {
-      const installedVersion = version.installed?.version || version.installed?.status ||
-        (typeof version.installed === "string" ? version.installed : "Unknown");
-      if (name === "agent")
-        return line(componentNames.agent, installedVersion + " · Pinned, unchanged" +
+      const reported = version.installed?.version || version.installed?.status ||
+        (typeof version.installed === "string" ? version.installed : null);
+      const absent = plan.installation === "Missing" && data.managedInstallation === "Missing";
+      const installedVersion = reported || (absent && name === "service" ? "Not installed" : "Unknown");
+      if (name === "agent") {
+        const current = reported || (installed() && !statusStale() ? boundary?.agentVersion : null);
+        const pin = version.pin ? "Pinned version: " + version.pin : "Pinned version unverified";
+        return line(componentNames.agent,
+          (absent ? "Not installed" : current ? current + " · Pinned, unchanged" : "Installed version unverified · " + pin) +
           (version.available ? " · Upstream " + version.available : ""));
+      }
       const changes = version.eligible && plan.steps?.some((step) =>
         step.kind === name || (name === "service" && step.operation === "update"));
       // Service package identifiers are hashes. The operation identifies the change in the review.
@@ -366,7 +378,7 @@
           .map(
             (step, i) =>
               `<h3>${i + 1}. ${esc(({ hcm: "Update HCM", desktop: "Install or update Hermes Desktop",
-                update: "Update managed service" })[step.operation || step.kind] || step.operation || step.kind)} ${esc(step.release?.version)}</h3>${describe(step)}`,
+                install: "Install Managed Hermes", update: "Update managed service" })[workflowStep(step)] || workflowStep(step))} ${esc(step.release?.version)}</h3>${describe(step)}`,
           )
           .join("")
       : describe(plan);
@@ -382,7 +394,7 @@
       plan,
       dialog,
       deadline: started === null ? null : started + 600000,
-      hasFreshEvidence: () => freshForReview(body?.operation, hcmStep),
+      hasFreshEvidence: () => freshForReview(spec, hcmStep),
       current: () => same(stamp, identity()) && (!protectedAction || available(false)) && current(),
     });
     if (entry.deadline !== null)
@@ -478,7 +490,7 @@
     const before = identity();
     await core();
     requireMatch(same(before, identity()) && (!current || current()));
-    if (!freshForReview(body.operation, body.operation === "upgrade" && hcmUpdate())) throw Error(staleMessage);
+    if (!freshForReview(spec, body.operation === "upgrade" && hcmUpdate())) throw Error(staleMessage);
     await guard?.();
     const started = Date.now();
     let plan;
@@ -620,7 +632,16 @@
   const legacy = "Use Checks → Recovery → Check recovery records in the preserved UI. " + preserved;
   function guide(text) {
     const extra = [
-      [/Refresh Agents and review the current session/i, "Use Managed Hermes to check the running gateway and retry the switch."],
+      [/Refresh Agents and review the current session|Rescan Agents before confirming Stop/i,
+        "Use Managed Hermes → Check again and review the running gateway."],
+      [/provider in Agents|Cloud provider configuration in Agents/i, "Use Managed Hermes → Cloud Hermes → Providers."],
+      [/(?:security|protection) incident in Agents/i, "Use Managed Hermes → Review incident."],
+      [/(?:recovery records|service recovery|pending recovery|interrupted (?:change|folder maintenance)|paused writer recovery) in (?:Agents|Checks)/i,
+        "Use Managed Hermes → Check recovery records."],
+      [/pre-change backup in Agents/i, "Use Managed Hermes → Check recovery records and keep the verified backup."],
+      [/Review Checks and reopen Desktop/i, "Use Managed Hermes → Check recovery records, then reopen Desktop once ready."],
+      [/(?:service setup|review its status) in Agents/i, "Use Managed Hermes → Check recovery records, then reopen File System."],
+      [/Launch each gateway from Agents/i, "Use the gateway launch controls in Managed Hermes."],
       [/Review the environment in Checks|Check the protected environment in Agents|Review the affected writer in Agents/i,
         "Use Managed Hermes → Check recovery records. For detailed Checks or Agents controls, use the preserved interface. " + preserved],
       [
@@ -857,15 +878,15 @@
               : "Verify saved data and outstanding cleanup in the terminal.",
           ) +
           (valid(r.reference)
-            ? managed("Recover update", "recover-update", { reference: r.reference })
+            ? managed("Recover update", "recover-update", { reference: r.reference }, inspected(r))
             : inspect()),
       );
     if (r?.state === "maintenance") {
       let action = desc("Unrecognised interruption. Do not start new work. " + legacy);
       if (r.resume === "cloud-settings-recover" && valid(r.reference))
-        action = managed("Recover Cloud settings", r.resume, { environment: "cloud", reference: r.reference });
+        action = managed("Recover Cloud settings", r.resume, { environment: "cloud", reference: r.reference }, inspected(r));
       else if (!r.resume && installed() && compatible())
-        action = managed("Review transaction recovery", "recover-transaction");
+        action = managed("Review transaction recovery", "recover-transaction", {}, inspected(r, () => installed() && compatible()));
       else if (r.resume) action = resumeStorage(r) || action;
       return card(line("Interrupted maintenance", r.phase || r.resume) + action + inspect());
     }
@@ -894,7 +915,7 @@
                   "Resume removal",
                   "resume-removal",
                   { reference: r.reference, removalMode: "keep" },
-                  { note: desc(dispatch) },
+                  { ...inspected(r), note: desc(dispatch) },
                 )
               : inspect()),
         );
@@ -1136,7 +1157,7 @@
     if (!available())
       return (
         desc("Status unavailable. Check recovery records and verify the installation before repair.") +
-        (installed() && !boundary && recovery?.state === "installed"
+        (installed() && !overviewStale && boundaryStale && recovery?.state === "installed"
           ? managed(
               "Repair Managed Hermes",
               "repair-service",
@@ -1145,7 +1166,7 @@
                 note: desc(
                   "Mismatched files can replace the service. Confirm REPAIR privately and recheck both gateways.",
                 ),
-                current: () => !boundary && recovery?.state === "installed" && compatible(),
+                ...inspected(recovery, () => installed() && compatible() && boundaryStale),
               },
             )
           : "")
@@ -3788,7 +3809,11 @@
     }
     if (resuming)
       note += line("Completed", Array.isArray(record.completed) ? record.completed.join(", ") : record.phase);
-    return managed(title, operation, fields, { note, current, confirm: operation === "delete-backup" ? "Delete this backup" : style ? title : undefined }, style);
+    return managed(title, operation, fields, {
+      ...(resuming ? inspected(record, current) : { current }),
+      note,
+      confirm: operation === "delete-backup" ? "Delete this backup" : style ? title : undefined,
+    }, style);
   }
   function restoreButton() {
     return storageReady() ? copyAction("portable-restore") : "";

@@ -1,5 +1,6 @@
 # Development
 
+- First installation shows its review, and interrupted work can be reviewed when the protected service is unavailable.
 - HCM confirms Stop after refreshing the gateway, keeps reviews open when busy, and preserves queued uploads during status interruptions.
 - Resume interrupted reinstalls with retained data and review eligible HCM updates before setup or when the service is incompatible.
 

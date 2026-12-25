@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "A4", "A5", "A6", "A7", "permissions", "desktop", "handoff"],
+        "managed": ["A3", "setup_successor", "A4", "A5", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -231,6 +231,54 @@ def A3(t):
     t.click("Resume installation")
     t.see("Components → Docker")
     assert not any(p.endswith("/apply") for p, b in t.calls)
+
+
+def setup_successor(t):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from hcm import confinement, desktop_client, discovery, inventory
+
+    for installation, detail, label in (
+        ("Missing", "absent", "Set up Local and Cloud Hermes"),
+        ("Incomplete", "incomplete", "Resume installation"),
+    ):
+        t.overview.update(managedInstallation=installation, managedServiceInstalled=False, serviceVersion=None)
+        terminal = SimpleNamespace(poll=lambda: 0)
+        with (
+            patch.object(inventory, "managed_installation", return_value=installation),
+            patch.object(discovery, "docker_evidence", return_value={"socketState": "valid"}),
+            patch.object(discovery, "docker_absence", return_value="present"),
+            patch.object(desktop_client, "BWRAP", "/bin/true"),
+            patch.object(desktop_client, "display_problem", return_value=None),
+            patch.object(confinement, "private_text", return_value='{"status":"verified","detailState":"' + detail + '"}'),
+            patch.object(t.app, "popup", None),
+        ):
+            initial = server.workflow_plan(t.app, "setup", "probe")
+            t.app.popup = (terminal, None)
+            successor_plan = server.workflow_plan(t.app, "setup", "probe")
+        assert initial["steps"][0]["operation"] == "inspect-recovery"
+        assert successor_plan["steps"][0]["kind"] == "managed"
+        assert "operation" not in successor_plan["steps"][0]
+        initial["code"] = "inspect"
+        successor_plan["code"] = "install"
+        t.values.update({"workflow/result": {"status": "idle"}, "workflow/plan": initial,
+                         "workflow/apply": {"status": "pending"}})
+        t.open()
+        t.click(label)
+        dialog = t.page.get_by_role("dialog")
+        if installation == "Missing":
+            expect(dialog).to_contain_text("Not installed")
+            expect(dialog).not_to_contain_text("Pinned, unchanged")
+        t.values["workflow/result"] = {"status": "verified", "next": successor_plan}
+        t.click("Apply")
+        expect(dialog).to_contain_text("Install Managed Hermes")
+        t.open()
+        expect(dialog).to_contain_text("Install Managed Hermes")
+        t.focus()
+        expect(t.button("Apply")).to_be_enabled()
+        t.click("Cancel")
+    assert [body for path, body in t.calls if path == "workflow/apply"] == [{"code": "inspect"}] * 2
 
 
 def A4(t):
@@ -465,9 +513,18 @@ def A6(t):
     t.see("0.15.0 · Pinned, unchanged · Upstream 0.16.0")
     expect(t.page.get_by_role("dialog")).not_to_contain_text(REF)
     t.click("Cancel")
-    t.rows[0]["launchFailure"] = "The protected runtime could not start. Review the environment in Checks."
-    t.focus()
-    t.see("Use Managed Hermes → Check recovery records")
+    for message, destination in (
+        ("The protected runtime could not start. Review the environment in Checks.", "Check recovery records"),
+        ("The protected gateway failed to start. Review Checks and reopen Desktop.", "Check recovery records"),
+        ("Cloud settings changed. Review the provider in Agents.", "Cloud Hermes → Providers"),
+        ("The running role changed. Rescan Agents before confirming Stop.", "Check again"),
+        ("The protected service and stored data are verified. Launch each gateway from Agents when needed.",
+         "gateway launch controls in Managed Hermes"),
+    ):
+        t.rows[0]["launchFailure"] = message
+        t.focus()
+        t.see(message)
+        t.see(destination)
     t.status.update(incident=REF)
     t.focus()
     expect(t.button("Start Cloud Hermes")).to_have_count(0)
@@ -487,6 +544,62 @@ def inspect(t, state, **extra):
     t.values["managed/result"] = result
     t.click("Check recovery records")
     t.click("Apply")
+
+
+def offline_recovery(t):
+    unavailable = {"error": "Protected status unavailable"}
+    cases = (
+        ("update", {"reference": REF}, "Recover update", {"operation": "recover-update", "reference": REF}, "Apply"),
+        ("maintenance", {}, "Review transaction recovery", {"operation": "recover-transaction"}, "Apply"),
+        ("maintenance", {"resume": "cloud-settings-recover", "reference": REF}, "Recover Cloud settings",
+         {"operation": "cloud-settings-recover", "environment": "cloud", "reference": REF}, "Apply"),
+        ("maintenance", {"resume": "portable-recover"}, "Recover portable operation",
+         {"operation": "portable-recover"}, "Apply"),
+        ("maintenance", {"resume": "delete-backups", "selection": None}, "Delete all backups",
+         {"operation": "delete-backups"}, "Delete all backups"),
+        ("legacy-removing", {"mode": "keep", "reference": REF}, "Resume removal",
+         {"operation": "resume-removal", "reference": REF, "removalMode": "keep"}, "Apply"),
+    )
+    dialog = t.page.get_by_role("dialog")
+    healthy = t.status
+    for after_good_read in (False, True):
+        t.status = healthy if after_good_read else unavailable
+        t.open()
+        if after_good_read:
+            # An ordinary removal review cannot use the cached protected status.
+            t.click("Remove Managed Hermes")
+            t.status = unavailable
+            t.focus()
+            expect(dialog.get_by_role("button", name="Remove Hermes", exact=True)).to_be_disabled()
+            t.click("Cancel")
+        expect(t.button("Recover update")).to_have_count(0)
+        expect(t.button("Repair Managed Hermes")).to_have_count(0)
+        for state, record, label, body, confirm in cases:
+            inspect(t, state, **record)
+            t.click(label)
+            assert t.calls[-1] == ("managed/plan", body)
+            t.values["managed/result"] = {"status": "verified"}
+            dialog.get_by_role("button", name=confirm, exact=True).click()
+            expect(dialog).to_have_count(0)
+            assert t.calls[-1] == ("managed/apply", {"code": "synthetic"})
+        inspect(t, "installed")
+        t.click("Repair Managed Hermes")
+        assert t.calls[-1] == ("managed/plan", {"operation": "repair-service"})
+        t.overview["appVersion"] += "-replacement"
+        t.focus()
+        expect(dialog.get_by_role("button", name="Apply")).to_be_disabled()
+        t.click("Cancel")
+        inspect(t, "installed")
+        t.click("Repair Managed Hermes")
+        t.values["managed/result"] = {"status": "verified"}
+        t.click("Apply")
+        t.click("Storage & Backups")
+        t.click("Check storage")
+        assert t.calls[-1] == ("managed/plan", {"operation": "inspect-storage"})
+        t.values["managed/result"] = {"status": "verified", "storage": inventory()}
+        t.click("Apply")
+        expect(dialog).to_have_count(0)
+        expect(t.button("Delete all backups")).to_have_count(0)
 
 
 def A7(t):
@@ -547,6 +660,12 @@ def A8(t):
 
     import browser_files as files
 
+    message = "The protected file service is unavailable. Check service setup in Agents, then reopen the store."
+    t.page.route("**/api/files/list?*", lambda route: route.fulfill(status=503, json={"error": message}))
+    t.open()
+    t.click("File System")
+    t.see(message)
+    t.see("Use Managed Hermes → Check recovery records, then reopen File System.")
     browser = t.page.context.browser
     files.files_label = "File System"
     try:
@@ -839,6 +958,8 @@ def permissions(t):
         t.click("Check again")
         t.click("Upgrade Managed Hermes")
         t.see("1. Update HCM")
+        expect(t.page.get_by_role("dialog")).to_contain_text("Pinned version:")
+        expect(t.page.get_by_role("dialog")).not_to_contain_text("Unknown · Pinned, unchanged")
         assert len(t.app.plans["workflow"][1]["steps"]) == 1
         t.click("Cancel")
         assert not t.app.plans
