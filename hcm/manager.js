@@ -505,9 +505,85 @@
     if (family === "workflow") {
       if (body.operation === "upgrade" && hcmUpdate() && plan.stage === "review")
         requireMatch(plan.components?.hcm?.eligible && plan.steps?.[0]?.release?.version === releases.hcm.latest);
+      if (spec.firstInstall) return firstInstall(plan, started);
       return stage(plan, started, body.operation);
     }
     present(spec, plan, started);
+  }
+  // Only this foreground click owns the sequence. Startup and refresh never enter it.
+  async function firstInstall(plan, started) {
+    const body = { operation: "setup" };
+    const prerequisites = ["docker", "bubblewrap", "xephyr"];
+    const order = [...prerequisites, "inspect-recovery", "install", "desktop"];
+    let last;
+    resume = true;
+    while (plan.stage === "review") {
+      const stamp = identity();
+      const steps = Array.isArray(plan.steps) ? plan.steps : [];
+      const names = steps.map(workflowStep);
+      const next = names[0];
+      const desktop = next === "desktop";
+      const listed = steps.every((step, i) => {
+        const name = names[i];
+        const kind = ["inspect-recovery", "install"].includes(name) ? "managed" : name;
+        return step.kind === kind && order.indexOf(name) > order.indexOf(i ? names[i - 1] : last) &&
+          (steps.length === 1 || prerequisites.includes(name));
+      });
+      if (!steps.length || !listed || !matches("workflow", body, plan) ||
+          (desktop && last !== "install")) {
+        return notice("Setup stopped. Unexpected or repeated steps: " + names.join(", ") + ". Check recovery records.");
+      }
+      if (next === "install") {
+        // The planner also offers this step for incomplete installations.
+        const detail = await api("managed/result");
+        requireMatch(detail.status === "verified");
+        await verified({ body: { operation: "inspect-recovery" } }, detail);
+        if (detail.detailState !== "absent" || recovery.state !== "absent")
+          return notice("Setup stopped. Protected records show " + recovery.state + ". Review recovery before continuing.");
+      }
+      await core();
+      requireMatch(same(stamp, identity()) && Date.now() < started + 600000 && !statusStale() &&
+        plan.installation === data.managedInstallation);
+      if (desktop) {
+        requireMatch(available() && data.serviceVersion === "current" && data.desktopPackageStatus === "absent");
+      } else {
+        requireMatch(data.managedInstallation === "Missing" && !data.managedServiceInstalled &&
+          !data.hcmRestartRequired && !data.managedUpdatePending && !boundary?.incident && !uncertain &&
+          !data.managedRetained && !data.managedRemovalMode &&
+          (recovery ? recovery.state === "absent" : next !== "install"));
+      }
+      const title = "Setting up Hermes · " + names.join(", ");
+      notice(title);
+      const entry = { family: "workflow", body, plan, title, firstInstall: true };
+      let result;
+      try {
+        const reply = await api("workflow/apply", { code: plan.code });
+        requireMatch(reply.status === "pending");
+        result = await monitor(entry);
+      } catch (e) {
+        if (e.beforeLaunch) return notice(e.message + " Review setup again before retrying.");
+        return lost(entry);
+      }
+      if (["failed", "interrupted", "cancelled"].includes(result.status))
+        return notice((result.message || result.status) + " Check recovery records before resuming.");
+      await core();
+      const completed = steps.map((step) => step.operation || step.kind);
+      if (!same(result.completed, completed) || result.next?.operation !== "setup") return lost(entry);
+      plan = result.next;
+      last = names.at(-1);
+      if (result.status === "verified" && plan.stage === "complete" && ["install", "desktop"].includes(last)) {
+        resume = false;
+        return notice("Setup complete. Check System status.");
+      }
+      if (result.status !== "paused") return lost(entry);
+      if (next === "inspect-recovery" && plan.stage === "inspect") {
+        const detail = await api("managed/result");
+        if (detail.status === "verified") await verified({ body: { operation: next } }, detail);
+      }
+      // Successor deadlines are enforced by the server, as for manual reviews.
+      started = Date.now();
+    }
+    return stage(plan, null, "setup");
   }
   function lost(entry) {
     uncertain = entry.family;
@@ -542,6 +618,7 @@
     for (;;) {
       const p = await api(entry.family + "/result");
       if (p.status !== "pending") {
+        if (entry.firstInstall) return p;
         if (entry.plan?.steps?.some((s) => s.kind === "hcm") && p.status === "verified") return notice(restart);
         if (entry.body.operation === "setup") resume = p.status !== "verified";
         if (!["verified", "paused", "failed", "cancelled"].includes(p.status)) return lost(entry);
@@ -655,6 +732,7 @@
         /Activity|terminal closed/i,
         "Check the current result and recovery records. For history use Checks → Activity. " + preserved,
       ],
+      [/\b(?:Agents|Checks)\b/, "Use Managed Hermes to check status and recovery."],
     ].find(([pattern]) => pattern.test(text));
     if (text === "Review the compatible runtime migration in Agents to enable the gateway listener.")
       return "Use Managed Hermes → Upgrade → Replace containers to enable the gateway listener.";
@@ -848,13 +926,17 @@
               : inspect(),
           ),
       );
-    if (boundary?.folderIssue)
+    const offlineRecord = boundaryStale && !overviewStale && !uncertain && !data.hcmRestartRequired &&
+      (["installed", "maintenance", "update", "cleanup"].includes(r?.state) ||
+        (r?.mode === "keep" && (r.state === "legacy-removing" || r.clientPending)));
+    if (!offlineRecord && boundary?.folderIssue)
       return card(
-        desc(guide(boundary.folderRecovery || "Review folder assignments in Agents → Manage. " + preserved)) +
+        desc(boundary.folderRecovery || "Review folder assignments.") +
+          desc("Use the preserved interface under Agents → Manage → Profiles and access. " + preserved) +
           inspect(),
       );
     const paused = boundary?.environments?.filter((row) => row.paused);
-    if (paused?.length)
+    if (!offlineRecord && paused?.length)
       return card(
         paused
           .map(
@@ -891,7 +973,7 @@
       return card(line("Interrupted maintenance", r.phase || r.resume) + action + inspect());
     }
     if (data.hcmRestartRequired) return card(desc(restart) + check());
-    if (uncertain || boundary?.updateCleanup || boundary?.updateVerification || data.managedUpdatePending)
+    if (uncertain || (!offlineRecord && (boundary?.updateCleanup || boundary?.updateVerification)) || data.managedUpdatePending)
       return card(
         desc("Unfinished or unconfirmed work. Finish any terminal activity and inspect the recorded state.") +
           inspect(),
@@ -978,22 +1060,25 @@
       return card(desc("Check protected records before setup or reuse. " + (r ? legacy : "")) + storageLink);
     return card(
       "<h2>Local and Cloud Hermes</h2>" +
-        desc("Set up both environments and Hermes Desktop together. Models can wait.") +
         desc(
-          state === "absent"
-            ? "Verified absent."
-            : state === "incomplete"
-              ? "Incomplete setup."
-              : "Storage not yet verified. Check Docker, display and installation prerequisites.",
+          state === "absent" ? "Verified absent." :
+          state === "incomplete" ? "Incomplete setup." : "Storage not yet verified.",
         ) +
-        (data.managedInstallation
-          ? grouped(
-              resume || data.managedInstallation === "Incomplete"
-                ? "Resume installation"
-                : "Set up Local and Cloud Hermes",
-              "setup",
-            )
-          : check()),
+        (data.managedInstallation ? setupAction() : check()),
+    );
+  }
+  function setupAction() {
+    if (resume || data.managedInstallation !== "Missing" || recovery?.state === "incomplete")
+      return grouped("Resume installation", "setup");
+    return (
+      desc("One click approves these steps. Keep the private terminal open for password prompts. Models can wait.") +
+      desc("1. Install missing prerequisites as needed: Ubuntu Docker (docker.io), bubblewrap and Xephyr.") +
+      desc("2. Check protected records. Existing data or interrupted setup stops installation for review.") +
+      desc("3. Install Cloud and Local containers, persistent stores and the managed service. Independent installations are preserved. Gateways stay stopped.") +
+      desc("4. Install official Linux Hermes Desktop if missing. No additional click or password for Desktop.") +
+      button("Set up Local and Cloud Hermes", () => request({
+        family: "workflow", body: { operation: "setup" }, firstInstall: true,
+      }), "box", "hc-primary")
     );
   }
   function grouped(title, operation) {
@@ -3876,7 +3961,7 @@
         "<h2>No managed data</h2>" +
           desc("Set up Hermes or import a trusted portable ZIP.") +
           (recovery.state === "absent"
-            ? actions(grouped("Set up Local and Cloud Hermes", "setup"), restoreButton())
+            ? setupAction() + actions(restoreButton())
             : setup()) +
           controls,
       );

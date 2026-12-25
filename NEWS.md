@@ -1,6 +1,7 @@
 # Development
 
-- First installation shows its review, and interrupted work can be reviewed when the protected service is unavailable.
+- One click starts the listed first-install steps. Private password prompts remain. Interrupted setup still requires review.
+- Stale status no longer hides verified recovery and repair options. Messages referring to the old tabs now point to the current controls or the preserved interface.
 - HCM confirms Stop after refreshing the gateway, keeps reviews open when busy, and preserves queued uploads during status interruptions.
 - Resume interrupted reinstalls with retained data and review eligible HCM updates before setup or when the service is incompatible.
 

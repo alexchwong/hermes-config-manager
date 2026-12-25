@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "setup_successor", "A4", "A5", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff"],
+        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -233,15 +233,156 @@ def A3(t):
     assert not any(p.endswith("/apply") for p, b in t.calls)
 
 
+def first_install(t):
+    """Exercise the real workflow planner, routes and executor without running host actions."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from hcm import desktop_client, discovery, inventory, managed_service, versions
+
+    state = t.app.workspace.state
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    label = "Set up Local and Cloud Hermes"
+    dialog = t.page.get_by_role("dialog")
+    for path in ("workflow/plan", "workflow/apply", "workflow/result", "managed/result"):
+        t.values[path] = lambda route, body: route.continue_()
+
+    def terminal(args):
+        target = state / ("privilege-" + args[-1] + ".json")
+        step = json.loads(target.read_text())["plan"]
+        op = step.get("operation", step["kind"])
+        done.append(op)
+        result = {"status": "verified"}
+        if op == "inspect-recovery":
+            result.update(detailState=detail)
+            if detail == "absent":
+                result["recovery"] = {"state": "absent"}
+        if op == "managed":
+            t.overview.update(managedInstallation="Installed", managedServiceInstalled=True, serviceVersion="current")
+        server.write_record(target, result)
+        return SimpleNamespace(wait=lambda: 0, poll=lambda: 0)
+
+    def desktop(state, step, target):
+        done.append("desktop")
+        receipt.update(status="installed", version="1")
+        server.write_record(target, {"status": "verified"})
+
+    with (
+        patch.object(t.app, "workflow", {"status": "idle"}),
+        patch.object(t.app, "popup", None),
+        patch.object(t.app, "vendor_job", None),
+        patch.object(server, "subprocess", SimpleNamespace(Popen=terminal, SubprocessError=RuntimeError, TimeoutExpired=TimeoutError)),
+        patch.object(server, "sudo_terminal", return_value="fixture"),
+        patch.object(server, "workflow_status", return_value=t.status),
+        patch.object(inventory, "managed_installation", side_effect=lambda: t.overview["managedInstallation"]),
+        patch.object(discovery, "docker_evidence", return_value={"socketState": "valid"}),
+        patch.object(discovery, "docker_absence", side_effect=lambda _: "absent" if docker and not done else "present"),
+        patch.object(desktop_client, "BWRAP", "/bin/true"),
+        patch.object(desktop_client, "display_problem", return_value=None),
+        patch.object(desktop_client, "installed_package_evidence", side_effect=lambda _: receipt.copy()),
+        patch.object(desktop_client, "check_install_receipt"),
+        patch.object(desktop_client, "install_package", side_effect=desktop),
+        patch.object(desktop_client, "installed_version", return_value="1"),
+        patch.object(managed_service, "service_version", return_value="current"),
+        patch.object(versions, "linux_desktop_release", return_value={"version": "1"}),
+    ):
+        for docker, detail in ((True, "absent"), (False, "absent"), (False, "incomplete")):
+            done, receipt = [], {"status": "absent"}
+            t.calls.clear()
+            t.app.workflow, t.app.popup = {"status": "idle"}, None
+            t.overview.update(managedInstallation="Missing", managedServiceInstalled=False, serviceVersion=None,
+                              desktopPackageStatus="absent", desktopVersion=None)
+            t.open()
+            t.see("bubblewrap")
+            t.see("Xephyr")
+            t.button(label).evaluate("b => { b.click(); b.click() }")
+            t.focus()
+            if detail == "incomplete":
+                t.see("Incomplete setup")
+                assert done == ["inspect-recovery"]
+                t.open()
+                expect(dialog).to_contain_text("Install Managed Hermes")
+                t.focus()
+                t.click("Cancel")
+                assert done == ["inspect-recovery"]
+            else:
+                expect(t.page.locator("#outcome")).to_contain_text("Setup complete", timeout=12000)
+                assert done == (["docker"] if docker else []) + ["inspect-recovery", "managed", "desktop"]
+            expect(dialog).to_have_count(0)
+            applies = [body["code"] for path, body in t.calls if path == "workflow/apply"]
+            assert len(set(applies)) == len(applies) == len(done)
+
+
+def setup_guards(t):
+    label = "Set up Local and Cloud Hermes"
+    t.overview.update(managedInstallation="Missing", managedServiceInstalled=False, serviceVersion=None,
+                      desktopPackageStatus="absent", desktopVersion=None)
+    plan = dict(operation="setup", installation="Missing", stage="review", code="fresh",
+                steps=[dict(kind="managed")])
+    t.values["workflow/plan"] = plan
+    t.values["workflow/apply"] = {"status": "pending"}
+
+    def applies():
+        return [body for path, body in t.calls if path == "workflow/apply"]
+
+    for state in ("backups-only", "removed", "incomplete"):
+        t.values["managed/result"] = dict(status="verified", detailState=state,
+                                          **{"backupSetup" if state == "backups-only" else "recovery": dict(state=state)})
+        t.open()
+        t.click(label)
+        t.see("Setup stopped")
+        assert not applies()
+
+    t.values["workflow/plan"] = dict(plan, steps=[dict(kind="docker"), dict(kind="hcm")])
+    t.open()
+    t.click(label)
+    t.see("Unexpected or repeated steps")
+    assert not applies()
+
+    t.values["workflow/plan"] = plan
+    absent = dict(status="verified", detailState="absent", recovery=dict(state="absent"))
+
+    def stale(route, body):
+        t.overview["managedInstallation"] = "Incomplete"
+        route.fulfill(json=absent)
+
+    t.values["managed/result"] = stale
+    t.open()
+    t.click(label)
+    t.see("Evidence changed or expired")
+    assert not applies()
+    t.overview["managedInstallation"] = "Missing"
+    t.values["managed/result"] = absent
+    t.open()
+    t.values["workflow/result"] = dict(status="pending", current="Installing containers")
+    t.click(label)
+    t.see("Installing containers")
+    t.open()
+    t.see("Installing containers")
+    t.values["workflow/result"] = dict(status="paused", next=plan)
+    expect(t.page.get_by_role("dialog")).to_contain_text("Install Managed Hermes")
+    t.focus()
+    t.click("Cancel")
+    assert applies() == [{"code": "fresh"}]
+
+    t.values["workflow/result"] = {"status": "idle"}
+    t.values["workflow/apply"] = lambda route, body: route.abort()
+    t.open()
+    t.click(label)
+    t.see("Unconfirmed result")
+    t.focus()
+    assert applies() == [{"code": "fresh"}] * 2
+
+
 def setup_successor(t):
     from types import SimpleNamespace
     from unittest.mock import patch
 
     from hcm import confinement, desktop_client, discovery, inventory
 
-    for installation, detail, label in (
-        ("Missing", "absent", "Set up Local and Cloud Hermes"),
-        ("Incomplete", "incomplete", "Resume installation"),
+    for installation, detail in (
+        ("Missing", "absent"),
+        ("Incomplete", "incomplete"),
     ):
         t.overview.update(managedInstallation=installation, managedServiceInstalled=False, serviceVersion=None)
         terminal = SimpleNamespace(poll=lambda: 0)
@@ -262,10 +403,11 @@ def setup_successor(t):
         assert "operation" not in successor_plan["steps"][0]
         initial["code"] = "inspect"
         successor_plan["code"] = "install"
-        t.values.update({"workflow/result": {"status": "idle"}, "workflow/plan": initial,
+        t.values.update({"workflow/result": initial if installation == "Missing" else {"status": "idle"}, "workflow/plan": initial,
                          "workflow/apply": {"status": "pending"}})
         t.open()
-        t.click(label)
+        if installation == "Incomplete":
+            t.click("Resume installation")
         dialog = t.page.get_by_role("dialog")
         if installation == "Missing":
             expect(dialog).to_contain_text("Not installed")
@@ -514,6 +656,10 @@ def A6(t):
     expect(t.page.get_by_role("dialog")).not_to_contain_text(REF)
     t.click("Cancel")
     for message, destination in (
+        ("Restart was not verified. Rescan Agents and review the current environment before retrying.", "Use Managed Hermes"),
+        ("Official Desktop installed. Open Agents to connect it to a managed gateway.", "Use Managed Hermes"),
+        ("Local model access or policy could not be verified. Review source and Checks.", "Use Managed Hermes"),
+        ("Another message naming Agents.", "Use Managed Hermes"),
         ("The protected runtime could not start. Review the environment in Checks.", "Check recovery records"),
         ("The protected gateway failed to start. Review Checks and reopen Desktop.", "Check recovery records"),
         ("Cloud settings changed. Review the provider in Agents.", "Cloud Hermes → Providers"),
@@ -524,7 +670,11 @@ def A6(t):
         t.rows[0]["launchFailure"] = message
         t.focus()
         t.see(message)
-        t.see(destination)
+        t.see(message + " " + destination if destination == "Use Managed Hermes" else destination)
+    t.status.update(folderIssue=True, folderRecovery="The profile folder assignment is unresolved. Review the original profile assignment in Agents.")
+    t.focus()
+    t.see("Agents → Manage → Profiles and access")
+    t.see("HCM_UI=preserved")
     t.status.update(incident=REF)
     t.focus()
     expect(t.button("Start Cloud Hermes")).to_have_count(0)
@@ -562,6 +712,38 @@ def offline_recovery(t):
     )
     dialog = t.page.get_by_role("dialog")
     healthy = t.status
+    for flag in ("paused", "folderIssue", "updateCleanup", "updateVerification"):
+        t.status = dict(healthy)
+        if flag == "paused":
+            t.status["environments"] = [dict(t.rows[0], paused=True, pausedWriterReference=REF), t.rows[1]]
+        else:
+            t.status[flag] = True
+        t.open()
+        original = t.status
+        warning = {"paused": "Recover cloud writer", "folderIssue": "Review folder assignments"}.get(
+            flag, "Unfinished or unconfirmed work")
+        t.see(warning)
+        t.status = unavailable
+        t.focus()
+        for state, record, label, body, _ in cases + (
+            ("maintenance", {"resume": "portable-restore"}, "Restore from ZIP", {"operation": "portable-restore"}, None),
+            ("maintenance", {"resume": "delete-backup", "selection": SECOND}, "Delete",
+             {"operation": "delete-backup", "backup": SECOND}, None),
+            ("maintenance", {"resume": "delete-retained", "selection": None}, "Delete retained data",
+             {"operation": "delete-retained"}, None),
+            ("maintenance", {"resume": "delete-all", "selection": None}, "Delete all managed data",
+             {"operation": "delete-all"}, None),
+            ("installed", {}, "Repair Managed Hermes", {"operation": "repair-service"}, None),
+        ):
+            inspect(t, state, **record)
+            t.click(label)
+            expect(dialog).to_be_visible()
+            assert t.calls[-1] == ("managed/plan", body), t.calls[-1]
+            t.click("Cancel")
+        t.status = original
+        t.focus()
+        t.see(warning)
+        expect(t.button("Repair Managed Hermes")).to_have_count(0)
     for after_good_read in (False, True):
         t.status = healthy if after_good_read else unavailable
         t.open()
@@ -577,6 +759,7 @@ def offline_recovery(t):
         for state, record, label, body, confirm in cases:
             inspect(t, state, **record)
             t.click(label)
+            expect(dialog).to_be_visible()
             assert t.calls[-1] == ("managed/plan", body)
             t.values["managed/result"] = {"status": "verified"}
             dialog.get_by_role("button", name=confirm, exact=True).click()
@@ -666,6 +849,10 @@ def A8(t):
     t.click("File System")
     t.see(message)
     t.see("Use Managed Hermes → Check recovery records, then reopen File System.")
+    message = "Refresh the folder and archives before retrying. Check Agents for writer or service recovery."
+    t.open()
+    t.click("File System")
+    t.see(message + " Use Managed Hermes")
     browser = t.page.context.browser
     files.files_label = "File System"
     try:
