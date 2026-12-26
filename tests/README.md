@@ -120,6 +120,15 @@ The hosted workflow and its Ubuntu prerequisite are retired. The historical scri
 Run `python3 tests/macos_feasibility_checks.py` for the simulated checks only. The experiment requires
 a disposable hosted Mac and does not qualify HCM.
 
+## Cloud boundary
+
+Both checks use synthetic traffic and `hcm/cloud_boundary.py`, which the installed app does not use yet. A refusal counts only when an unprotected container gets through.
+
+| Check | Class | Command and host |
+| --- | --- | --- |
+| `cloud_boundary_proof.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_proof.py` on a disposable Linux host with Docker. It flushes the firewall, so restart Docker afterwards. Set `HCM_PROOF_IMAGE` to use the pinned Hermes image |
+| `wsl-cloud-boundary.sh` | Manual | `bash tests/wsl-cloud-boundary.sh` as an ordinary user in Ubuntu on Windows 11 with mirrored WSL2 and an inference server running in Windows. It removes its temporary Docker objects and firewall table, and saves `report/wsl-cloud-boundary.txt` with network addresses relabelled |
+
 ## Cloud network trial
 
 A long manual test of the planned Cloud network protection. It uses its own copy of the rules and a stand-in for the protected service, so it does not test the installed app. Run it on Windows 11 with WSL2 in mirrored mode. Keep both files in one folder and use an administrator PowerShell:
