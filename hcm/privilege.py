@@ -366,9 +366,16 @@ def server_assignment_plan(state, nonce, reference, changes, deadline):
         raise ValueError("The server review expired. Rescan and choose the assignments again.")
     with FileClient(state).request("GET", "/status?store=safe&path=", secrets.token_urlsafe(32)) as response:
         status = json.load(response) if response.status == 200 else {}
-    if (reference != status.get("serverReview") or status.get("incident")
-            or {row["environment"] for row in status["environments"] if row["running"] is False} != {"local", "cloud"}):
-        raise ValueError("Stop both environments and refresh the server list before reviewing changes.")
+    roles = status.get("environments", [])
+    stop = status.get("serverStop")
+    active = [row["environment"] for row in roles if row["running"] is True]
+    if (reference != status.get("serverReview") or status.get("incident") or len(roles) != 2
+            or {row["environment"] for row in roles} != {"local", "cloud"}
+            or any(type(row["running"]) is not bool or row.get("paused") for row in roles)
+            or (stop is None and active) or stop is not None and (
+                not isinstance(stop, dict) or active != [stop.get("role")]
+                or type(stop.get("workers")) is not int or stop["workers"] < 0)):
+        raise ValueError("Refresh the server list and review the current sessions before changing access.")
     rows = {row["id"]: row for row in status["localServers"]}
     settings, waiting = [], []
     for key, role in sorted(changes.items()):
@@ -395,7 +402,9 @@ def server_assignment_plan(state, nonce, reference, changes, deadline):
         settings.append("Access stays closed. Restart the listed servers and workers, then rescan to finish the review.")
     action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "assign-servers", reference,
               "--assignments", json.dumps(changes, sort_keys=True, separators=(",", ":")), "--review-until", str(deadline)]
-    return {**with_sudo([action], "Change access to the selected servers. Both gateways stay stopped."),
+    if stop:
+        settings.append(f"Stop {stop['role'].title()} Hermes, its sessions and {stop['workers']} active Kanban tasks.")
+    return {**with_sudo([action], "Change access to the selected servers. Both gateways will be stopped."),
             "kind": "managed", "operation": "assign-servers", "nonce": nonce, "reference": reference,
             "assignments": changes, "reviewUntil": deadline, "awaitRestart": bool(waiting), "target": "Local Hermes", "settings": settings,
             "warnings": ["File access pauses while the protected service restarts. Review affected choices in Hermes.",

@@ -364,7 +364,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 installation = package_state.get("installation", "Installed")
                 route.fulfill(json={**response.json(), "managedServiceInstalled": installation == "Installed",
                                     "managedInstallation": installation, "managedRetained": package_state.get("retained"),
-                                    "managedRemovalMode": None,
+                                    "managedRemovalMode": None, "cloudFirewall": package_state.get("firewall", True),
                                     "managedDesktop": package_state["installed"], "clientIsolation": True, "serviceVersion": "current",
                                     "desktopDisplay": "wayland", "x11IsolationRequired": False})
 
@@ -396,8 +396,13 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                     assert actions[-1][1] == {"operation": operation}
                 package_state.pop("retained")
                 package_state["installation"] = "Incomplete"
+                package_state["firewall"] = False
                 click("Rescan")
                 expect(p.get_by_role("heading", name="Finish installing Hermes")).to_be_visible()
+                expect(p.get_by_role("button", name="Resume installation")).to_have_count(0)
+                test("Review nftables installation", "prerequisite", kind="nftables")
+                package_state["firewall"] = True
+                click("Rescan")
                 test("Resume installation", "managed")
                 expect(p.get_by_role("button", name="Resume installation")).to_be_visible()
                 package_state["installation"] = "Installed"
@@ -735,7 +740,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                         "packageStates": {"docker.io": "config-files"}, "containerCounts": None}
 
             def fresh_overview(route):
-                route.fulfill(json={**route.fetch().json(), "managedDesktop": False, "clientIsolation": True,
+                route.fulfill(json={**route.fetch().json(), "managedDesktop": False, "clientIsolation": True, "cloudFirewall": True,
                                     "desktopDisplay": "wayland", "x11IsolationRequired": False,
                                     "managedServiceInstalled": False, "managedInstallation": "Missing"})
 

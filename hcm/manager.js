@@ -1620,7 +1620,8 @@
       draftRoles = {};
     }
     const current = () => available() && data.serviceVersion === "current" &&
-      boundary.serverReview === ref && roles.every((role) => rowFor(role).running === false);
+      valid(ref) && boundary.serverReview === ref &&
+      roles.every((role) => rowFor(role).running === (boundary.serverStop?.role === role) && !rowFor(role).paused);
     let html = desc(
       "Local Hermes works offline. Cloud Hermes has internet access. Only Local can use LM Studio. Approval covers every eligible model on a server, including later additions. Choose the server and model in Hermes.",
     ) + desc(
@@ -1628,7 +1629,9 @@
     );
     if (boundary.localServers.length)
       html += desc("Hermes may not detect the context window. Check it in the server app and set a matching context budget in Hermes. HCM blocks per-request Ollama options such as num_ctx.");
-    if (!current()) html += desc("Stop both gateways and check the current service before changing access.");
+    if (!current()) html += desc("Check the service and any paused gateway, then rescan before changing access.");
+    else if (boundary.serverStop)
+      html += desc(`Applying changes stops ${boundary.serverStop.role === "cloud" ? "Cloud" : "Local"} Hermes, its sessions and ${boundary.serverStop.workers} active Kanban tasks. Relaunch manually.`);
     if (!boundary.localServers.length)
       html += desc("No eligible server found. Start a server on loopback and rescan.");
     for (const row of boundary.localServers) {
@@ -1669,7 +1672,7 @@
     if (current() && Object.keys(draftRoles).length)
       html += actions(managed("Review assignments", "assign-servers",
         { reference: ref, assignments: { ...draftRoles } },
-        { current, note: desc("The service pauses. Both gateways stay stopped. Enter any token only in the private terminal.") },
+        { current, note: desc("The service pauses. Both gateways will be stopped. Enter any token only in the private terminal.") },
         "hc-primary"),
         button("Discard changes", () => { draftRoles = {}; paint(); }));
     return html + button("Rescan servers", refresh, "scan");
@@ -1717,7 +1720,7 @@
         )
       );
     }
-    if (valid(boundary.serverReview) && Array.isArray(boundary.localServers)) {
+    if (Array.isArray(boundary.localServers)) {
       const windows = wsl && !boundary.serverMode && valid(boundary.modelReference) && available() && !cloud?.running
         ? managed("Connect Windows LM Studio", "model-bind",
             { modelVendor: "windows-lmstudio", environment: "local", reference: boundary.modelReference },

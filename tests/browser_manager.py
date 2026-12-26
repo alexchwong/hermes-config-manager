@@ -1252,6 +1252,20 @@ def phase3b(t):
     t.status.update(serverReview=REF, localServers=[row])
     t.focus()
     t.see("OLLAMA_KV_CACHE_DISK_SIZE=0")
+    cloud = next(row for row in t.rows if row["environment"] == "cloud")
+    cloud["running"] = True
+    t.status.update(serverReview=OTHER, serverStop={"role": "cloud", "workers": 2})
+    t.focus()
+    t.see("Applying changes stops Cloud Hermes, its sessions and 2 active Kanban tasks")
+    t.click("Choose Cloud")
+    t.click("Review assignments")
+    t.status.update(serverReview=REF, serverStop={"role": "cloud", "workers": 3})
+    t.focus()
+    expect(t.button("Apply")).to_be_disabled()
+    t.click("Cancel")
+    cloud["running"] = False
+    t.status.pop("serverStop")
+    t.focus()
     t.click("Choose Cloud")
     t.click("Review assignments")
     assert t.calls[-1][1]["assignments"] == {key: "cloud"}

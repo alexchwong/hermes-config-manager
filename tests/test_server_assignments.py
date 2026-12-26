@@ -39,7 +39,7 @@ class AssignmentTest(unittest.TestCase):
             stack.enter_context(patch.object(service, name, value))
         stack.enter_context(patch.object(managed_guard, "Guard", return_value=self.guard))
         stack.enter_context(patch.object(managed_guard, "inventory", side_effect=lambda *args: {
-            "image": "pinned", "files": managed_guard.fingerprint([self.policy])}))
+            **self.guard.expected, "files": managed_guard.fingerprint([self.policy])}))
         stack.enter_context(patch.object(service.managed_runtime, "verify_daemon"))
         stack.enter_context(patch.object(service.managed_inference, "linux_link_disabled", return_value=True))
         stack.enter_context(patch.object(service.sys.stdin, "isatty", return_value=True))
@@ -186,6 +186,50 @@ class AssignmentTest(unittest.TestCase):
             service.tuning_handoff({})
             service.tuning_handoff({"generation": {}})
             terminal.assert_not_called()
+
+    def test_active_assignment_review_is_bound_to_session_workers_and_deadline(self):
+        self.apply(self.changes)
+        self.stop.reset_mock()
+        self.guard.worker = None
+        self.guard.expected["roles"] = {"local": "agent", "cloud": "other"}
+        running = {"Id": "agent", "State": {"Running": True, "Pid": os.getpid(), "StartedAt": "now"}}
+        self.guard.runtime.role.side_effect = lambda role, image: (
+            running if role == "local" else {"State": {"Running": False}})
+        receipt = service.STATE / service.SESSION_RECORD
+        managed_guard.durable_record(receipt, service.session_evidence(self.guard, "local", ("agent", os.getpid(), "now")))
+        before = managed_guard.private_record(self.route)
+        changes = {self.keys[0]: "neither"}
+        with patch.object(service, "gateway_workers", return_value=(2, "a"*64)) as workers:
+            session = service.assignment_session(self.guard)
+            ref = service.assignment_reference(self.guard.expected, before, self.owner, self.candidates, session)
+            def cancel(prompt):
+                with service.state_lock():
+                    return "cancel"
+
+            with patch("builtins.input", side_effect=cancel), self.assertRaisesRegex(PermissionError, "Cancelled"):
+                service.review_assignments(ref, changes, int(time.monotonic()) + 600)
+            workers.side_effect = [(2, "a"*64), (2, "b"*64)]
+            with self.assertRaisesRegex(PermissionError, "session, workers"):
+                self.apply(changes, ref)
+            workers.side_effect = None
+            with self.assertRaises(ValueError):
+                service.review_assignments(ref, changes, int(time.monotonic()) - 1)
+            self.stop.assert_not_called()
+            self.assertFalse(self.journal.exists())
+            self.assertEqual(managed_guard.private_record(self.route), before)
+            def stop(guard):
+                self.assertTrue(guard.approved_running(running))
+                receipt.unlink()
+                running["State"]["Running"] = False
+
+            self.stop.side_effect = stop
+            self.apply(changes, ref)
+            self.stop.assert_called_once()
+            self.assertIn("2 active Kanban tasks", self.output.getvalue())
+            self.assertNotIn(self.keys[0], managed_guard.private_record(self.route)["servers"])
+            with self.assertRaises(PermissionError):
+                self.apply(changes, ref)
+            self.stop.assert_called_once()
 
     def test_cancel_stale_and_ambiguous_grants_have_no_effect(self):
         for changes, ref, answer in [(self.changes, None, "cancel"), (self.changes, "0" * 64, "approve"),
@@ -395,8 +439,16 @@ class AssignmentTest(unittest.TestCase):
         channel = Mock(assignment=item, revision=record["revision"], lease=None, fenced=False)
         session.channels["key"] = channel
         channel.target.server_record.return_value = {**item, "live": {**item["live"], "workers": [[22, "10"], [23, "11"]]}}
-        with patch.object(session, "check_boundary"):
+        self.guard.expected["roles"] = {"cloud": "agent"}
+        self.guard.worker = None
+        managed_guard.durable_record(service.STATE / service.CLOUD_TABLE, {"table": "saved"})
+        receipt = service.STATE / service.SESSION_RECORD
+        with patch.object(session, "check_boundary"), patch.object(
+                service.managed_inference, "process_start", return_value="555"):
+            managed_guard.durable_record(receipt, service.session_evidence(self.guard, "cloud", session.approval))
             session.check()
+            self.assertEqual(managed_guard.private_record(receipt),
+                             service.session_evidence(self.guard, "cloud", session.approval))
         updated = managed_guard.private_record(self.route)
         self.assertEqual(updated["servers"]["key"], item)
         with patch.object(service.managed_inference, "process_start", side_effect=lambda pid: {23: "11"}.get(pid)):

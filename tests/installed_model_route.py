@@ -390,7 +390,11 @@ from pathlib import Path
 from hcm.managed_files import FileClient
 with FileClient(Path(sys.argv[1])).request('GET', '/status?store=library&path=', secrets.token_urlsafe(32)) as response:
     assert response.status == 200, response.status
-    print(json.dumps(next(row for row in json.load(response)['environments'] if row['environment'] == sys.argv[2])))
+    status = json.load(response)
+    if sys.argv[2] == 'server-review':
+        print(json.dumps([status['serverReview'], status['serverStop']]))
+    else:
+        print(json.dumps(next(row for row in status['environments'] if row['environment'] == sys.argv[2])))
 """
     state = Path(owner.pw_dir) / ".local/state/hermes-config-manager"
     return json.loads(subprocess.check_output(["runuser", "-u", owner.pw_name, "--", "/usr/bin/python3", "-c",
@@ -969,14 +973,26 @@ for cfg in (read_raw_config(), load_config()):
     return desktop_error
 
 
-def installed_assign(owner, requested, answers=()):
+def installed_assign(owner, requested, answers=(), *, running=None):
     from installed_boundary import terminal
     from hcm.managed_service import assignment_reference, server_candidates
     prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
-    ref = assignment_reference(managed_guard.private_record(STATE / "boundary.json"),
-                               prior, owner.pw_uid, server_candidates(owner.pw_uid))
+    boundary = managed_guard.private_record(STATE / "boundary.json")
+    if running:
+        ref, session = role_status(owner, "server-review")
+        assert session["role"] == running and session["workers"] >= 0
+        identity = boundary["roles"][running]
+        started = managed_runtime.inspect("container", identity)["State"]["StartedAt"]
+    else:
+        ref = assignment_reference(boundary, prior, owner.pw_uid, server_candidates(owner.pw_uid))
     args = command(owner, "assign-servers", ref, "--assignments", json.dumps(requested),
                    "--review-until", str(int(time.monotonic()) + 600))
+    if running:
+        status, output = terminal(args, [("Type approve to continue: ", "cancel")])
+        assert status and f"Stop {running.title()} Hermes" in output and TOKEN not in output
+        observed = managed_runtime.inspect("container", identity)["State"]
+        assert observed["Running"] and observed["StartedAt"] == started
+        assert managed_guard.private_record(MODEL_ROUTE) == prior
     status, output = terminal(args, [("Type approve to continue: ", "approve"), *answers])
     assert TOKEN not in output and status == 0, f"Server review failed ({status})."
     for identity in managed_guard.private_record(STATE / "boundary.json")["roles"].values():
@@ -1140,7 +1156,11 @@ assert (call("remote")[0] == 200) == (sys.argv[2] == "cloud")
                 assert managed_guard.private_record(MODEL_ROUTE) == before
                 activate_role(owner, role)
             activate_role(owner, role, endpoint="stop")
-            installed_assign(owner, {key: next_role})
+            if verify_worker:
+                activate_role(owner, role)
+            installed_assign(owner, {key: next_role}, running=role if verify_worker else None)
+            if verify_worker:
+                print(f"PASS active {role} assignment cancelled without disruption and applied with verified stop", flush=True)
             assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
     print("PASS installed Ollama restart, Local alias refusal, Cloud delivery and withdrawal", flush=True)
 

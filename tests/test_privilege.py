@@ -252,6 +252,14 @@ class LifecyclePlanTest(unittest.TestCase):
             plan = self.plan("assign-servers", assignments={key: "local"})
             self.assertIn("assign-servers", plan["actions"][0])
             self.assertIn("1234", plan["settings"][0])
+            status["environments"][0]["running"] = True
+            for stop in (None, {"role": "cloud", "workers": 2}, {"role": "local", "workers": -1}):
+                status["serverStop"] = stop
+                with self.assertRaises(ValueError):
+                    self.plan("assign-servers", assignments={key: "local"})
+            status["serverStop"] = {"role": "local", "workers": 2}
+            plan = self.plan("assign-servers", assignments={key: "local"})
+            self.assertIn("2 active Kanban tasks", plan["settings"][-1])
             for changes in ({}, {key: "cloud"}, {key: "neither"}, {"hcm-" + "2" * 16: "local"}):
                 with self.assertRaises(ValueError):
                     self.plan("assign-servers", assignments=changes)

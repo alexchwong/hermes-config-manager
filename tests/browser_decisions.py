@@ -100,7 +100,7 @@ def check_decisions():
             errors = []
             p.on("pageerror", lambda err: errors.append(str(err)))
             calls = []
-            overview = dict(clientIsolation=True, desktopDisplay="wayland", x11IsolationRequired=False)
+            overview = dict(clientIsolation=True, cloudFirewall=True, desktopDisplay="wayland", x11IsolationRequired=False)
             status = dict(environments=[])
             extra = {}
             record = outcome = None

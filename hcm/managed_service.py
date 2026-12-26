@@ -4336,8 +4336,36 @@ def server_candidates(owner, helper=None):
     return found
 
 
-def assignment_reference(boundary, record, owner, candidates):
-    return managed_guard.reference([model_reference(boundary, record), owner, candidates])
+def gateway_workers(identity):
+    count, digest = managed_runtime.run_engine(
+        "exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", COUNT_WORKERS, timeout=4).split()
+    if not count.isdigit() or not re.fullmatch(rb"[0-9a-f]{64}", digest):
+        raise ValueError("Could not verify active workers. Refresh Managed Hermes.")
+    return int(count), digest.decode()
+
+
+def assignment_session(guard, observed=None):
+    """Identify the sole gateway whose sessions this change would interrupt."""
+    active = None
+    for role in managed_runtime.ROLES:
+        item = observed[role] if observed is not None else guard.runtime.role(role, guard.expected["image"])
+        state = item["State"]
+        if (state.get("Paused") or state.get("Restarting") or type(state["Running"]) is not bool
+                or state["Running"] and active is not None):
+            raise PermissionError("Review paused or conflicting gateways before changing access.")
+        if state["Running"] is False:
+            continue
+        approval = (item["Id"], state["Pid"], state["StartedAt"])
+        receipt = session_evidence(guard, role, approval)
+        if managed_guard.private_record(STATE / SESSION_RECORD) != receipt:
+            raise PermissionError("The running session changed. Review the gateway before changing access.")
+        workers, digest = gateway_workers(item["Id"])
+        active = {"role": role, "approval": approval, "workers": workers, "digest": digest}
+    return active
+
+
+def assignment_reference(boundary, record, owner, candidates, session=None):
+    return managed_guard.reference([model_reference(boundary, record), owner, candidates, session])
 
 
 def assignment_rows(record, candidates, owner, helper=None):
@@ -4718,22 +4746,28 @@ def review_assignments(reference, changes, deadline):
             or any(not re.fullmatch("hcm-[0-9a-f]{16}", key) or role not in ("local", "cloud", "neither")
                    for key, role in changes.items())):
         raise ValueError("Choose Local or Neither for each LM Studio server.")
-    with state_lock(), warnings.catch_warnings():
+    with warnings.catch_warnings():
         warnings.simplefilter("error", GetPassWarning)
-        guard = managed_guard.Guard(runtime, STATE, installed_files())
-        prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
-        old = prior or {}
-        candidates = server_candidates(owner)
-        if (pending_maintenance() or retired_binding(old) or old.get("enabled") and old.get("version") != 2
-                or reference != assignment_reference(guard.expected, prior, owner, candidates)):
-            raise PermissionError("Finish recovery or withdraw the old model connection first. Rescan before applying.")
-        if any(runtime.role(role, guard.expected["image"])["State"]["Running"] for role in managed_runtime.ROLES):
-            raise PermissionError("Stop managed sessions before changing server assignments.")
-        root = guard.check()
+        # Do not hold the maintenance lock while the owner reads or cancels.
+        with state_lock():
+            guard = managed_guard.Guard(runtime, STATE, installed_files())
+            prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
+            old = prior or {}
+            candidates = server_candidates(owner)
+            session = assignment_session(guard)
+            if (pending_maintenance() or retired_binding(old) or old.get("enabled") and old.get("version") != 2
+                    or reference != assignment_reference(guard.expected, prior, owner, candidates, session)):
+                raise PermissionError("Finish recovery or withdraw the old model connection first. Rescan before applying.")
+            if session:
+                guard.approved_running = lambda item: session["approval"] == (
+                    item["Id"], item["State"]["Pid"], item["State"]["StartedAt"])
+            root = guard.check()
         servers = checked_assignments(old, owner).copy() if old.get("version") == 2 else {}
         pending = old.get("pendingServers", {}).copy()
         waiting = assignment_steps(changes, candidates, servers, pending)
-        print("Both gateways stay stopped. The protected service pauses. Choose a server and model in Hermes.")
+        if session:
+            print(f"Stop {session['role'].title()} Hermes, its sessions and {session['workers']} active Kanban tasks.")
+        print("The protected service pauses. Both gateways will be stopped. Relaunch manually and reselect in Hermes.")
         print("Approval covers all eligible models, including future additions. Cloud has internet access.")
         print("Other host users may access servers without authentication. Servers may log requests.")
         for key, role in changes.items():
@@ -4804,6 +4838,15 @@ def review_assignments(reference, changes, deadline):
                 servers[key] = item
             finally:
                 target.close()
+
+    with state_lock():
+        refreshed = managed_guard.Guard(runtime, STATE, installed_files())
+        if (pending_maintenance() or refreshed.blocked or refreshed.expected != guard.expected
+                or refreshed.worker != guard.worker or assignment_session(refreshed) != session
+                or prior != (managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None)
+                or time.monotonic() >= deadline):
+            raise PermissionError("The installation, session, workers or review changed. Refresh Managed Hermes.")
+        root = guard.check()
         history = assignment_history(old, servers, pending, changes, candidates)
         record = {"version": 2, "revision": secrets.token_hex(8), "servers": servers, "role": "local",
                   "enabled": bool(servers), **history}
@@ -4838,9 +4881,15 @@ def review_assignments(reference, changes, deadline):
                 if step["processes"] != [[row["pid"], row["started"]] for row in snapshot["launch"]["members"]]:
                     raise PermissionError("Windows workers changed. Rescan before reviewing assignments.")
                 step["after"] = int(snapshot["observed"])
+        if assignment_session(guard) != session or time.monotonic() >= deadline:
+            raise PermissionError("The session, workers or review changed. Refresh Managed Hermes.")
         managed_guard.durable_record(journal, intent)
         quiesce(guard)
+        guard.approved_running = lambda item: False
         guard.check()
+        if (os.path.lexists(STATE / SESSION_RECORD) or os.path.lexists(STATE / "incident.json")
+                or prior != (managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None)):
+            raise PermissionError("Could not verify the stopped session and grants. Review recovery.")
         managed_guard.durable_record(MODEL_ROUTE, closed)
         if write:
             disable_ollama(*write, record["revision"])
@@ -5562,13 +5611,8 @@ class RunningModel:
         switch = workers = None
         if reference and other:
             try:
-                count, digest = managed_runtime.run_engine(
-                    "exec", current[other]["Id"], "/opt/hermes/.venv/bin/python", "-I", "-c", COUNT_WORKERS,
-                    timeout=4).split()
-                if not count.isdigit() or not re.fullmatch(rb"[0-9a-f]{64}", digest):
-                    raise ValueError
-                workers = int(count)
-                switch = managed_guard.reference(["switch", reference, other, workers, digest.decode()])
+                workers, digest = gateway_workers(current[other]["Id"])
+                switch = managed_guard.reference(["switch", reference, other, workers, digest])
             except (ValueError, managed_runtime.RuntimeRefused):
                 reference = None
                 notes = "Could not verify active workers. Refresh Agents and review the current session before switching."
@@ -5824,10 +5868,15 @@ class RunningModel:
         record = managed_guard.private_record(MODEL_ROUTE)
         if record.get("revision") != channel.revision or record.get("servers", {}).get(key) != expected:
             raise PermissionError("The assignment changed. Review the server in Models.")
+        receipt = session_evidence(self.guard, self.role, self.approval)
+        if managed_guard.private_record(STATE / SESSION_RECORD) != receipt:
+            raise PermissionError("Could not verify the session before recording server workers.")
         record["servers"][key] = fresh
         if len(json.dumps(record).encode()) > 512 * 1024:
             raise PermissionError("The worker evidence is too large. Stop unused servers and rescan.")
         managed_guard.durable_record(MODEL_ROUTE, record)
+        # An interruption between these writes must still require incident review.
+        managed_guard.durable_record(STATE / SESSION_RECORD, {**receipt, "grants": managed_guard.reference(record)})
         expected["live"] = fresh["live"]
 
     def grant_check(self, record, key, state, identity):
@@ -6208,7 +6257,13 @@ def serve():
         if not binding or not binding.get("enabled") or binding.get("version") == 2:
             evidence["serverMode"] = server_mode(binding, runtime.owner)
             candidates = server_candidates(runtime.owner, model.helper)
-            evidence["serverReview"] = assignment_reference(guard.expected, binding, runtime.owner, candidates)
+            try:
+                active = assignment_session(guard, observed)
+                evidence["serverReview"] = assignment_reference(guard.expected, binding, runtime.owner, candidates, active)
+                if active:
+                    evidence["serverStop"] = {"role": active["role"], "workers": active["workers"]}
+            except (OSError, RuntimeError, ValueError, KeyError):
+                evidence["serverReview"] = None
             evidence["localServers"] = assignment_rows(binding, candidates, runtime.owner, model.helper)
             for server in evidence["localServers"]:
                 channel = model.channels.get(server["id"])
