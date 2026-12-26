@@ -619,6 +619,11 @@ class NativeServer(LinuxVendorModel):
             route.close()
             raise
 
+    def server_record(self):
+        record = super().server_record()
+        record["live"]["workers"] = serving_processes(record["live"]["pid"])
+        return record
+
     def launch_identity(self):
         peer, auth = self.loopback, self.authority
         peer.verify_binding()
@@ -838,7 +843,12 @@ class WindowsNative(WindowsVendorModel):
         return self.server["started"]
 
     check = WindowsStudio.check
-    server_record = WindowsStudio.server_record
+    def server_record(self):
+        record = WindowsStudio.server_record(self)
+        members = self.helper.evidence(self.server)["launch"]["members"]
+        record["live"]["workers"] = [[row["pid"], row["started"]] for row in members]
+        return record
+
     connection = NativeServer.connection
 
 

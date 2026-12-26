@@ -416,9 +416,40 @@ def yield_to_local(record):
         record["cloudServers"] = servers
 
 
-def used_ports(record):
+def worker_history(record, retaining=()):
+    """Keep evidence across withdrawal, including an offline withdrawal and a cancelled restart."""
+    history = list(record.get("priorWorkers", []))
+    for key, item in record.get("servers", {}).items():
+        auth, live = item["authority"], item["live"]
+        if key not in retaining and auth["source"] not in STUDIOS:
+            workers = live.get("workers", [[live["pid"], live["start"]]])
+            history.append([auth["role"], live.get("boot", "windows"), workers])
+    for key, step in record.get("pendingServers", {}).items():
+        if key in retaining:
+            continue
+        host = "windows" if "principal" in step else step["boot"]
+        # An interrupted move may have followed either role.
+        history.append(["unknown", host, step["processes"]])
+    grouped = {}
+    for role, host, workers in history:
+        if role not in ("cloud", "local", "unknown") or not (
+                host == "windows" or re.fullmatch("[a-f0-9-]{36}", host)):
+            raise PermissionError("Check the previous worker history before granting access.")
+        for pid, start in workers:
+            if type(pid) is not int or pid < 2 or not re.fullmatch("[0-9]{1,20}", start):
+                raise PermissionError("The previous worker identity is incomplete.")
+            if host == "windows" or (host == managed_inference.BOOT_ID and managed_inference.process_start(pid) == start):
+                grouped.setdefault((role, host), set()).add((pid, start))
+    return [[role, host, [list(pair) for pair in sorted(workers)]]
+            for (role, host), workers in sorted(grouped.items())]
+
+
+def used_ports(record, retaining=()):
     """Which server ports each environment has used. A server that has not restarted may still hold its text."""
     found = {name: record[name] for name in ("cloudPorts",) if record.get(name)}
+    history = worker_history(record, retaining)
+    if history:
+        found["priorWorkers"] = history
     windows = set(record.get("withdrawnWindows", []))
     ubuntu = [item for item in record.get("withdrawnUbuntu", []) if reserved_ports({"withdrawnUbuntu": [item]})]
     if record.get("version") == 2:
@@ -4324,7 +4355,7 @@ def assignment_rows(record, candidates, owner, helper=None):
 
 def checked_assignments(record, owner):
     required = {"version", "role", "enabled", "servers", "revision"}
-    optional = {"pendingServers", "cloudServers", "cloudPorts", "withdrawnWindows", "withdrawnUbuntu"}
+    optional = {"priorWorkers", "pendingServers", "cloudServers", "cloudPorts", "withdrawnWindows", "withdrawnUbuntu"}
     if (not required <= record.keys() <= required | optional or type(record["version"]) is not int
             or record["version"] != 2 or record["role"] != "local"):
         raise PermissionError("Review the current server assignments before launching.")
@@ -4344,9 +4375,17 @@ def checked_assignments(record, owner):
             if not re.fullmatch("[0-9a-f]{64}", authority["launch"]):
                 raise PermissionError("Review the Windows launch settings.")
         if (set(item) != {"authority", "authenticated", "secret", "live"} or set(authority) != fields
-                or set(live) != ({"pid", "start"} if windows else {"boot", "pid", "start"})
+                or set(live) != ({"pid", "start"} if windows else {"boot", "pid", "start"}) | (
+                    set() if source in STUDIOS or "workers" not in live else {"workers"})
                 or type(live["pid"]) is not int or live["pid"] < 2 or not re.fullmatch("[0-9]+", live["start"])):
             raise PermissionError("The saved assignment is incomplete. Review recovery.")
+        if "workers" in live:
+            workers = live["workers"]
+            if (not isinstance(workers, list) or not 1 <= len(workers) <= (64 if windows else 1024)
+                    or [live["pid"], live["start"]] not in workers
+                    or any(type(pid) is not int or pid < 2 or not re.fullmatch("[0-9]{1,20}", start)
+                           for pid, start in workers)):
+                raise PermissionError("Review the server worker set.")
         if windows:
             executable = PureWindowsPath(authority["executable"])
             if (not executable.is_absolute() or not re.fullmatch("[A-Za-z]:", executable.drive)
@@ -4393,6 +4432,7 @@ def checked_assignments(record, owner):
                 or key != server_key(row["owner"], row["port"], row["digest"], row["source"])):
             raise PermissionError("The pending restart record is inconsistent. Review recovery.")
         ports.add(row["port"])
+    worker_history(record, servers.keys() | record.get("pendingServers", {}).keys())
     return servers
 
 
@@ -4420,6 +4460,8 @@ def assignment_policy(servers, profiles, dispatch):
 def assigned_target(owner, item, helper=None):
     live = item["live"]
     auth = item["authority"]
+    if auth["source"] not in STUDIOS and "workers" not in live:
+        raise PermissionError("Withdraw the old grant and review the server workers before reconnecting.")
     if auth["owner"] != owner and (auth["source"] != "ollama"
                                     or auth["owner"] != managed_inference.ollama_account()):
         raise PermissionError("The server account changed. Review the assignment.")
@@ -4430,12 +4472,17 @@ def assigned_target(owner, item, helper=None):
             raise PermissionError("Pair the helper and check the Windows server.")
         if auth["source"] in STUDIOS:
             return managed_inference.WindowsStudio(helper, owner, row["server"], approved=item)
+        if ((row["pid"], row["start"]) != (live["pid"], live["start"])
+                and helper.evidence(row["server"], live["workers"])["survivor"] is not False):
+            raise PermissionError("A previous Windows worker is still running. Stop it before reconnecting.")
         return managed_inference.WindowsNative(helper, owner, row["server"], auth["role"], approved=item)
     owner = auth["owner"]
-    if (live["boot"] == managed_inference.BOOT_ID
-            and managed_inference.process_start(live["pid"]) == live["start"]
-            and managed_inference.listener_process(owner, auth["port"]) != live["pid"]):
-        raise PermissionError("The previous server is still running. Review the listener before reconnecting.")
+    if live["boot"] == managed_inference.BOOT_ID:
+        current = managed_inference.listener_process(owner, auth["port"])
+        if current != live["pid"] or managed_inference.process_start(current) != live["start"]:
+            if any(managed_inference.process_start(pid) == start
+                   for pid, start in live.get("workers", [[live["pid"], live["start"]]])):
+                raise PermissionError("A previous server or worker is still running. Stop it before reconnecting.")
     if auth["source"] != "lmstudio":
         return managed_inference.NativeServer.review(owner, auth["source"], auth["port"], auth["sha256"],
                                                       auth["role"], approved=item)
@@ -4574,6 +4621,31 @@ def restart_proven(previous, candidate, helper=None):
             and all(managed_inference.process_start(pid) != start for pid, start in previous["processes"]))
 
 
+def assignment_history(old, servers, pending, changes, candidates):
+    """Do not infer worker exit from a new address, binary, helper or listener."""
+    history = used_ports(old, retaining=servers.keys() | (old.get("pendingServers", {}).keys() & pending.keys()))
+    for key, role in changes.items():
+        if key not in servers or servers[key]["authority"]["source"] in STUDIOS:
+            continue
+        candidate = candidates[key]
+        retained = []
+        for prior_role, host, workers in history.get("priorWorkers", []):
+            if (host == "windows") != ("server" in candidate) or prior_role == role:
+                retained.append([prior_role, host, workers])
+                continue
+            if host == "windows":
+                client = HelperClient(HELPER_SOCKET)
+                if all(client.evidence(candidate["server"], workers[i:i+64])["survivor"] is False
+                       for i in range(0, len(workers), 64)):
+                    continue
+            raise PermissionError("A prior server or worker may retain context. Stop it and rescan.")
+        if retained:
+            history["priorWorkers"] = retained
+        else:
+            history.pop("priorWorkers", None)
+    return history
+
+
 def assignment_steps(changes, candidates, servers, pending):
     """A move closes before restart. A later, independent review can grant the new role."""
     waiting = {}
@@ -4705,8 +4777,9 @@ def review_assignments(reference, changes, deadline):
                 servers[key] = item
             finally:
                 target.close()
+        history = assignment_history(old, servers, pending, changes, candidates)
         record = {"version": 2, "revision": secrets.token_hex(8), "servers": servers, "role": "local",
-                  "enabled": bool(servers), **used_ports(old)}
+                  "enabled": bool(servers), **history}
         if pending:
             record["pendingServers"] = pending
         if old.get("cloudServers"):

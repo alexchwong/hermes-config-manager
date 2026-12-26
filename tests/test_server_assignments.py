@@ -249,6 +249,7 @@ class AssignmentTest(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.apply({key: "cloud"})
             server.update(started="567", pid=558)
+            snapshot["launch"]["members"] = [{"pid": 558, "started": "567"}]
             self.apply({key: "cloud"})
             self.assertEqual(managed_guard.private_record(self.route)["servers"][key]["authority"]["role"], "cloud")
 
@@ -328,6 +329,33 @@ class AssignmentTest(unittest.TestCase):
             path.symlink_to(self.two.settings)
             with self.assertRaises(OSError):
                 service.ollama_settings(directory, self.owner)
+
+    def test_withdrawal_and_changed_port_do_not_clear_a_surviving_worker(self):
+        boot = service.managed_inference.BOOT_ID
+        item = {"authority": {"source": "ollama", "role": "cloud"},
+                "live": {"boot": boot, "pid": 22, "start": "10", "workers": [[22, "10"], [23, "11"]]}}
+        old = {"version": 2, "servers": {"old": item}}
+        with patch.object(service.managed_inference, "process_start", side_effect=lambda pid: {23: "11"}.get(pid)):
+            withdrawn = service.used_ports(old)
+            self.assertEqual(withdrawn["priorWorkers"], [["cloud", boot, [[23, "11"]]]])
+            with self.assertRaisesRegex(PermissionError, "retain context"):
+                service.assignment_history(withdrawn, {"new": item}, {}, {"new": "local"}, {"new": {"port": 8080}})
+        with patch.object(service.managed_inference, "process_start", return_value="12"):
+            self.assertEqual(service.assignment_history(withdrawn, {"new": item}, {}, {"new": "local"},
+                                                        {"new": {"port": 8080}}), {})
+
+    def test_cancelled_windows_move_retains_native_workers_across_wsl_restart(self):
+        previous = {"pendingServers": {"old": {"principal": "host/SID", "processes": [[55, "100"]]}}}
+        withdrawn = service.used_ports(previous)
+        item = {"authority": {"source": "windows-ollama"}}
+        args = (withdrawn, {"new": item}, {}, {"new": "cloud"}, {"new": {"server": {"port": 11434}}})
+        with patch.object(service, "HelperClient") as helper:
+            helper.return_value.evidence.return_value = {"survivor": True}
+            with self.assertRaisesRegex(PermissionError, "retain context"):
+                service.assignment_history(*args)
+            helper.return_value.evidence.assert_called_once_with({"port": 11434}, [[55, "100"]])
+            helper.return_value.evidence.return_value = {"survivor": False}
+            self.assertEqual(service.assignment_history(*args), {})
 
     def test_restart_requires_all_recorded_workers_to_exit(self):
         previous = {"boot": service.managed_inference.BOOT_ID, "after": 120, "processes": [[22, "10"], [23, "11"]]}
