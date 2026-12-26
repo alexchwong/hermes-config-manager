@@ -7,13 +7,22 @@ import subprocess
 from hcm import maintenance, models
 
 
+def private_folder(folder):
+    """Only for the disposable account. mkdir(exist_ok=True) retains an earlier umask."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    assert folder.resolve(strict=True) == folder and folder.stat().st_uid == os.getuid()
+    folder.chmod(0o700)
+
+
 def main():
     os.umask(0o022)
     home = Path.home()
     assert os.getuid() and home == Path("/home/hcm-browser-owner")
     state = home / ".local/state/hermes-config-manager"
     folder = home / ".config/systemd/user"
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_folder(folder)
+    for target in ("default", "timers"):
+        private_folder(folder / (target + ".target.wants"))
 
     def systemd(*args):
         subprocess.run(["systemctl", "--user", *args], check=True, timeout=30)
@@ -35,11 +44,15 @@ def main():
     service = folder / models.SERVICE
     assert not service.exists()
     service.write_text(foreign)
+    service.chmod(0o600)
     systemd("daemon-reload")
     refused()
     assert service.read_text() == foreign
     for name, raw in models.unit_files(state).items():
-        (folder / name).write_text(raw)
+        path = folder / name
+        path.write_text(raw)
+        path.chmod(0o600)
+        assert path.lstat().st_nlink == 1 and path.lstat().st_uid == os.getuid()
     override = folder / (models.SERVICE + ".d") / "override.conf"
     override.parent.mkdir()
     override.write_text(f"[Service]\nExecStop=/usr/bin/touch {sentinel}\n")
@@ -50,7 +63,12 @@ def main():
     # Enable the oneshot without starting it. Only the real timer needs to run.
     systemd("enable", models.SERVICE, models.TIMER)
     systemd("start", models.TIMER)
-    before = review()
+    try:
+        before = review()
+    except ValueError:
+        for name in (models.SERVICE, models.WATCHDOG, models.TIMER):
+            systemd("show", "--all", "--property=LoadState,ActiveState,UnitFileState,MainPID,ControlPID,NeedDaemonReload", name)
+        raise
     assert before["units"][models.TIMER]["active"] == "active"
     assert all(before["units"][key]["link"] for key in (models.SERVICE, models.TIMER))
     record = state / "retire-automation.json"

@@ -93,6 +93,15 @@ class Retirement(unittest.TestCase):
 
         self.enterContext(patch.object(maintenance, "query", show))
         self.enterContext(patch.object(models, "call", stop))
+        from installed_user_units import private_folder
+
+        folder = models.unit_path(self.home, models.TIMER).parent
+        folder.chmod(0o775)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with self.assertRaisesRegex(ValueError, "Cannot verify"):
+            maintenance.preview(self.home, self.state, dict(action="retire-model-units"))
+        private_folder(folder)
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
         plan = maintenance.preview(self.home, self.state, dict(action="retire-model-units"))
         for key, value in (("DropInPaths", "/tmp/unit"), ("MainPID", "456"), ("NeedDaemonReload", "yes")):
             with patch.dict(fields, {key: value}), self.assertRaises(ValueError):
