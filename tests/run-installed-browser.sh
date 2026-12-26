@@ -242,8 +242,12 @@ if [ "$part" = upgrade-maintenance ]; then
     exit 0
 fi
 
+startup_test() {
+    PYTHONPATH="$fixture/candidate" python3 tests/installed_startup.py --disposable "$1"
+}
 start_browser
 if "$after_reboot"; then
+    startup_test reboot
     browser_test --verify "$fixture/created"
     echo "PASS protected service and both stores survived a new kernel boot"
     if [ -f "$fixture/reconnect" ]; then
@@ -342,6 +346,9 @@ printf 'REINSTALL\n' | SUDO_UID=$(id -u "$owner") script -qefc "/usr/bin/python3
 browser_test --verify "$fixture/created"
 echo "PASS interrupted managed removal and reinstall preserved the original stored bytes and backups"
 if [ "${HCM_TEST_DESKTOP_WSLG:-}" = 1 ]; then
+    startup_test prepare
     model_route --prepare-reboot
     touch "$fixture/reconnect"
+else
+    startup_test local
 fi

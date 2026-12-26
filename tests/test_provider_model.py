@@ -129,11 +129,13 @@ class NativeQualificationTest(unittest.TestCase):
                 else:
                     record.update(servers={}, pendingServers={"key": role}, enabled=False)
 
-            header = json.dumps(["synthetic", 12000, "fixture", source == "ollama"])
+            mode = "serve" if source.endswith("ollama") else "router"
+            header = json.dumps(["synthetic", 12000, "fixture", source == "ollama", mode])
             with (self.subTest(source=source), patch.object(route.sys, "stdin", StringIO(header + "\n" + "ready\n"*3)),
                   patch.object(route.sys, "stdout", StringIO()), patch.object(route, "wait_for_profiles"),
                   patch.object(boundary, "terminal", return_value=(0, "")), patch.object(route, "command"),
                   patch.object(boundary, "proof_until", side_effect=lambda check, *_: self.assertTrue(check())),
+                  patch.object(route, "qualify_startup") as startup,
                   patch.object(route, "MODEL_ROUTE") as path,
                   patch.object(route.managed_guard, "private_record", side_effect=lambda current: record if current is path
                                else {"roles": {"cloud": "container"}}),
@@ -142,9 +144,32 @@ class NativeQualificationTest(unittest.TestCase):
                   patch.object(route, "activate_role"), patch.object(route, "real_agent_test") as local,
                   patch.object(route.managed_runtime, "run_engine") as cloud):
                 route.qualify_native(SimpleNamespace(pw_uid=1000), source)
+                startup.assert_called_once_with(SimpleNamespace(pw_uid=1000), source, "key", 12000, mode)
                 self.assertEqual([role for role, _ in history], ["local", "local", "cloud", "cloud", "neither",
                                                                "local", "local", "neither"])
                 self.assertEqual(bool(history[0][1]), source == "ollama")
                 self.assertEqual(local.call_count, 2)
                 self.assertEqual(cloud.call_count, 1)
                 self.assertFalse(record["enabled"])
+
+
+class StudioStartupTest(unittest.TestCase):
+    def test_idle_to_first_request_and_wrong_state(self):
+        from unittest.mock import Mock, call
+        from provider_studio import check_idle, check_startup_help
+
+        page, control, api, run = Mock(), Mock(), Mock(), Mock()
+        check_startup_help(page, control)
+        self.assertEqual(control.call_count, 7)
+        self.assertEqual(page.keyboard.press.call_args_list, [call("Control+,"), call("Escape"), call("Escape")])
+        self.assertIn("Require Authentication", [args.args[1] for args in control.call_args_list])
+        idle = dict(type="llm", loaded_instances=[], key="fixture")
+        active = dict(idle, loaded_instances=[dict(id="loaded")])
+        api.side_effect = [(200, dict(models=[idle])), (200, dict(choices=[dict(message=dict(content="Hi"))])),
+                           (200, dict(models=[active]))]
+        check_idle(api, run, "model")
+        self.assertEqual(run.call_args_list, [call("unload", "model"), call("unload", "loaded")])
+        self.assertEqual(api.call_args_list[1].args[2]["model"], "fixture")
+        api.side_effect = [(200, dict(models=[active]))]
+        with self.assertRaises(AssertionError):
+            check_idle(api, run, "model")

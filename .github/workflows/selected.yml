@@ -305,6 +305,7 @@ jobs:
       - uses: ./.github/actions/wsl-installed
         with:
           part: --install-only
+      - run: "python -m pip install --only-binary=:all: pywinpty==3.1.2"
       - run: python tests/provider_exercise.py windows-ollama-wsl
       - *diagnostics
       - *evidence
@@ -346,6 +347,7 @@ jobs:
       - uses: ./.github/actions/wsl-installed
         with:
           part: --install-only
+      - run: "python -m pip install --only-binary=:all: pywinpty==3.1.2"
       - run: python tests/provider_exercise.py windows-llama-cpp-wsl
       - *diagnostics
       - *evidence

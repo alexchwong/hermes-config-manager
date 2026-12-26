@@ -59,6 +59,14 @@ def exercise(directory):
             action.first.click(timeout=5000)
             page.wait_for_timeout(800)
         if distro:
+            from provider_studio import check_startup_help, check_idle
+            cli = Path.home() / ".lmstudio/bin/lms.exe"
+            def run(*args):
+                subprocess.run([cli, *args], check=True, timeout=200)
+            check_startup_help(page, control)
+            check_idle(api, run, "hcm-small")
+            run("load", "qwen2.5-0.5b-instruct", "--identifier", "hcm-small", "--context-length", "16384",
+                "--gpu", "off", "--yes")
             verify("windows-lmstudio", "", distro)
         token = create_token(page)
         subprocess.run(["pwsh", "-NoProfile", "-Command", "Set-Clipboard -Value ''"], check=True)

@@ -85,12 +85,14 @@ class Selection(unittest.TestCase):
             self.assertFalse(ci.selection(*event, head))
 
     def test_provider_boundary(self):
-        expected = {"linux-ollama": "ollama-linux-amd64.tar.zst", "windows-ollama-wsl": "ollama-windows-amd64.zip",
+        expected = {"linux-ollama": "ollama-linux-amd64.tar.zst", "windows-ollama-wsl": "OllamaSetup.exe",
                     "linux-llama-cpp": "llama-b9000-bin-ubuntu-x64.tar.gz",
                     "windows-llama-cpp-wsl": "llama-b9000-bin-win-cpu-x64.zip"}
         self.assertEqual(ci.PROVIDERS, expected.keys() | providers.STUDIO.keys())
         for job in ci.PROVIDERS:
-            with self.subTest(job), self.assertRaisesRegex(SystemExit, "Incomplete"):
+            providers.require_complete(job)
+            with self.subTest(job), patch.object(Path, "read_text", return_value="def exercise(): pass"), \
+                    self.assertRaisesRegex(SystemExit, "Incomplete"):
                 providers.require_complete(job)
             metadata, download, invoke = Mock(), Mock(), Mock()
             if job in providers.STUDIO:

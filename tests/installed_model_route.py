@@ -1574,13 +1574,42 @@ def windows_route(owner, source, *, real, keep_for_reboot=False):
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
 
 
+def qualify_startup(owner, source, key, port, mode):
+    """Use the installed product's actual user startup and paired shortcut review paths."""
+    if source.startswith("windows-"):
+        from hcm.managed_service import HelperClient, HELPER_SOCKET
+        from windows_startup import change_shortcut
+        helper = HelperClient(HELPER_SOCKET)
+        for enable in (True, False):
+            change_shortcut(owner, helper, key, port, mode, enable)
+    else:
+        subprocess.run(["runuser", "-u", owner.pw_name, "--", "env", "PYTHONPATH=" + str(candidate_source()),
+                        f"XDG_RUNTIME_DIR=/run/user/{owner.pw_uid}", "/usr/bin/python3", "-c", """
+import os, sys
+from pathlib import Path
+from hcm import provider_startup as startup
+from hcm.managed_service import server_candidates
+home = Path.home()
+state = home / ".local/state/hermes-config-manager"
+key, mode = sys.argv[1:]
+before = server_candidates(os.getuid(), linux_only=True)[key]
+for enable in (True, False):
+    plan, target, *_ = startup.inspect_user(home, state, key, enable)
+    assert target.mode == mode
+    startup.change_user(home, state, plan)
+    assert target.observed()["state"] == ("on" if enable else "off")
+    assert before == server_candidates(os.getuid(), linux_only=True)[key]
+""", key, mode], check=True, timeout=90)
+    print(f"PASS {source} {mode} startup and reversal", flush=True)
+
+
 def qualify_native(owner, source):
     """Installed side of a disposable native job. A restart never grants access on its own."""
     from installed_boundary import proof_until, terminal
     from hcm.managed_service import product_name, server_candidates
 
     assert source in {"ollama", "llama.cpp", "windows-ollama", "windows-llama-cpp"}
-    code, port, model, enabled = json.loads(sys.stdin.readline())
+    code, port, model, enabled, mode = json.loads(sys.stdin.readline())
     assert type(port) is int and 1024 <= port <= 65535 and isinstance(model, str) and model
     if source.startswith("windows-"):
         result, _ = terminal(command(owner, "helper-pair"), [("pairing code: ", code)])
@@ -1593,6 +1622,7 @@ def qualify_native(owner, source):
 
     proof_until(lambda: len(current()) == 1, "Expected one confirmed native listener.", 60)
     key, = current()
+    qualify_startup(owner, source, key, port, mode)
     answers = [("Type disable to approve the account change: ", "disable")] if enabled else []
     try:
         for role in ("local", "cloud", "local"):

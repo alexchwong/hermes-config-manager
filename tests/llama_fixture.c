@@ -11,7 +11,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-static int authenticated;
+static int authenticated, ollama;
 
 static void *reply(void *socket_id) {
     int fd = (int)(intptr_t)socket_id;
@@ -29,6 +29,12 @@ static void *reply(void *socket_id) {
     line[length] = 0;
     const char *status = "200 OK", *body = "{}";
     if (!allowed) status = "401 Unauthorized";
+    else if (ollama && !strcmp(path, "/api/version"))
+        body = "{\"version\":\"0.40.26\"}";
+    else if (ollama && !strcmp(path, "/api/status"))
+        body = "{\"cloud\":{\"disabled\":true}}";
+    else if (ollama && !strcmp(path, "/api/tags"))
+        body = "{\"models\":[{\"name\":\"same:7b\",\"model\":\"same:7b\",\"details\":{\"format\":\"gguf\"}}]}";
     else if (!strcmp(method, "GET") && !strcmp(path, "/v1/models"))
         body = "{\"data\":[{\"id\":\"same:7b\"}]}";
     else if (!strcmp(method, "GET") && !strcmp(path, "/models"))
@@ -46,7 +52,8 @@ done:
 }
 
 int main(int argc, char **argv) {
-    int port = 0;
+    ollama = argc == 2 && !strcmp(argv[1], "serve");
+    int port = ollama ? 11434 : 0;
     for (int i = 1; i + 1 < argc; i++) {
         if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
         if (!strcmp(argv[i], "--api-key")) authenticated = 1;

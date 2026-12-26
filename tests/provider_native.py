@@ -30,6 +30,14 @@ def package(folder, url, digest):
         if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
             raise ValueError("The package did not match its release SHA-256.")
     print(f"Verified {url} SHA-256 {digest}", flush=True)
+    if archive.name == "OllamaSetup.exe":
+        destination = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ollama"
+        if destination.exists():
+            raise ValueError("Expected a fresh disposable Ollama profile.")
+        subprocess.run([archive, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=300)
+        if not (destination / "lib/Ollama.lnk").is_file():
+            raise ValueError("Missing vendor startup template.")
+        return destination
     destination = folder / "runtime"
     destination.mkdir()
     subprocess.run(["tar", "-xf", archive, "-C", destination], check=True, timeout=180)
@@ -89,15 +97,20 @@ def exercise(windows, product, mode, binary, model, owner):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    endpoint = f"127.0.0.1:{port}"
-    prefix = [] if windows else ["sudo", "-n", "-u", OWNER, "-H", "--", "env",
-                                "OLLAMA_HOST=" + endpoint, "OLLAMA_KV_CACHE_DISK_SIZE=0"]
-    env = {**os.environ, "OLLAMA_HOST": endpoint, "OLLAMA_KV_CACHE_DISK_SIZE": "0"}
+    if product == "ollama":
+        port = 11434
+    prefix = [] if windows else ["sudo", "-n", "-u", OWNER, "-H", "--"]
+    env = os.environ.copy()
+    manager = []
+    if not windows:
+        uid = subprocess.check_output(["id", "-u", OWNER], text=True).strip()
+        subprocess.run(["sudo", "-n", "systemctl", "start", f"user@{uid}.service"], check=True, timeout=45)
+        manager = ["env", "XDG_RUNTIME_DIR=/run/user/" + uid, "systemd-run", "--user", "--scope", "--quiet", "--"]
     start = launch(binary, product, mode, model, port)
 
     @contextmanager
     def server():
-        with subprocess.Popen([*prefix, *start], cwd=owner if windows else "/tmp", env=env, stdin=subprocess.DEVNULL,
+        with subprocess.Popen([*prefix, *manager, *start], cwd=owner if windows else "/tmp", env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
             try:
                 observed = wait_for_server(process, port, mode)
@@ -122,16 +135,17 @@ def exercise(windows, product, mode, binary, model, owner):
         else:
             name = observed
         if windows:
-            from windows_model_route import Helper
-            helper = Helper("powershell.exe", 12431)
-            work.callback(helper.stop)
+            from windows_startup import open_console
+            code, confirm = open_console(work)
         child = work.enter_context(subprocess.Popen(installed(windows, source), stdin=subprocess.PIPE,
                                                     stdout=subprocess.PIPE, text=True))
         work.callback(child.kill)
-        print(json.dumps([helper.code if windows else None, port, name, observed is False]), file=child.stdin, flush=True)
+        print(json.dumps([code if windows else None, port, name, observed is False, mode]), file=child.stdin, flush=True)
         restarts = 0
         for line in child.stdout:
-            if line.strip() == "RESTART":
+            if windows and line.startswith(f"CONFIRM {port} "):
+                confirm()
+            elif line.strip() == "RESTART":
                 active.close()
                 fresh = active.enter_context(server())
                 if mode == "serve":
@@ -162,7 +176,7 @@ def qualify(job, acquire):
         if windows:
             owner = Path.home()
             if product == "ollama":
-                # Start with effective disablement. Never automate a native consent keypress.
+                # The disposable test account starts with cloud disabled.
                 settings = owner / ".ollama"
                 settings.mkdir(exist_ok=False)
                 (settings / "server.json").write_text('{"disable_ollama_cloud":true}')

@@ -187,6 +187,10 @@ def exercise(package, home):
         try:
             for path in ("/api/v1/models", "/v1/models"):
                 assert api(path)[0] == 200, "Start the disposable Studio server with authentication off."
+            from provider_studio import check_startup_help, check_idle
+            check_startup_help(page, control)
+            check_idle(api, run, MODEL)
+            run(*load)
             verify_hcm_route("")
             token = create_token(page)
             for path in ("/api/v1/models", "/v1/models"):
