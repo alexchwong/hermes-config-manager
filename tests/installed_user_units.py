@@ -1,10 +1,12 @@
 """Retire actual HCM user automation in the disposable upgrade account."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 
-from hcm import maintenance, models
+from hcm import maintenance, models, provider_startup
+from hcm.managed_service import server_key
 
 
 def private_folder(folder):
@@ -12,6 +14,51 @@ def private_folder(folder):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     assert folder.resolve(strict=True) == folder and folder.stat().st_uid == os.getuid()
     folder.chmod(0o700)
+
+
+def provider_units(home, systemd):
+    """Exercise the installed user manager without running a real vendor."""
+    folder = home / "provider-fixtures"
+    folder.mkdir(mode=0o700)
+    for source, name, port, options in (
+            ("ollama", "ollama", 11434, ["serve"]),
+            ("llama.cpp", "llama-server", 8080, ["-m", str(folder / "sample model.gguf")]),
+            ("llama.cpp", "llama-server", 8081, ["--offline", "--models-dir", str(folder), "--port", "8081"])):
+        executable = folder / name
+        marker = folder / str(port)
+        executable.write_text(f"#!/usr/bin/python3\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
+        executable.chmod(0o700)
+        digest = hashlib.sha256(executable.read_bytes()).hexdigest()
+        key = server_key(os.getuid(), port, digest, source)
+        target = provider_startup.user_target(home, key, source, port, digest, [str(executable), *options], {})
+        target.install()
+        systemd("daemon-reload")
+        initial = target.observed()
+        assert initial["state"] == "off"
+        enabled = target.apply(True, initial)
+        assert not marker.exists() and enabled["state"] == "on"
+        # The installed manager must resolve this dependency through the link.
+        assert "default.target" in subprocess.check_output(
+            ["systemctl", "--user", "show", "--value", "-p", "WantedBy", target.unit.name], text=True).split()
+        override = target.unit.parent / (target.unit.name + ".d") / "override.conf"
+        override.parent.mkdir()
+        override.write_text("[Service]\nEnvironment=LLAMA_ARG_PORT=8101\n")
+        systemd("daemon-reload")
+        try:
+            target.apply(False, enabled)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Startup accepted an effective override")
+        assert target.link.is_symlink()
+        override.unlink()
+        override.parent.rmdir()
+        systemd("daemon-reload")
+        disabled = target.apply(False, target.observed())
+        assert disabled["state"] == "off" and not marker.exists()
+        target.unit.unlink()
+        systemd("daemon-reload")
+    print("PASS user provider links enabled and reversed, overrides refused, no provider started")
 
 
 def main():
@@ -80,6 +127,7 @@ def main():
         assert row["active"] == "inactive" and row["link"] is None
         assert row["digest"] == before["units"][name]["digest"]
     assert not sentinel.exists() and independent.read_text() == foreign
+    provider_units(home, systemd)
     print("PASS real user timer and startup disabled, foreign units and stop overrides refused")
 
 

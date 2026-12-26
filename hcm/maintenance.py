@@ -146,6 +146,9 @@ def preview(home, state, request):
     action = request.get("action")
     if not isinstance(action, str):
         raise ValueError("Choose a maintenance operation.")
+    if action == "provider-startup":
+        from hcm.provider_startup import inspect_user
+        return inspect_user(home, state, request.get("server"), request.get("enable"))[0]
     if action == "retire-copies":
         files = agent_tooling.retired_files(home, state)
         if not files:
@@ -293,6 +296,10 @@ def run(home, state, plan, record):
                 models.call(plan["argv"][0])
                 raise
             completed.append("Removed the selected user gateway unit")
+        elif action == "provider-startup":
+            from hcm.provider_startup import change_user
+            change_user(home, state, plan)
+            completed.append("Provider startup enabled" if plan["enable"] else "Provider startup disabled")
         elif action == "retire-model-units":
             retire_units(home, state, plan, completed)
         result.update(status="verified", message="Maintenance completed. " + ", ".join(completed))
