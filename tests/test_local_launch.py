@@ -65,48 +65,31 @@ class LocalLaunch(unittest.TestCase):
         model = managed_service.RunningModel(None)
         model.role = "cloud"
         model.failures["cloud"] = "Existing result"
-        with patch.object(model, "verify_target", side_effect=TimeoutError("/private/secret")):
+        with patch.object(model, "local_routes", side_effect=TimeoutError("/private/secret")):
             with self.assertRaises(TimeoutError):
-                model.local_target({})
+                model.check_local_routes({"version": 2})
         self.assertEqual(model.role, "cloud")
         self.assertEqual(model.failures["cloud"], "Existing result")
-        self.assertNotIn("secret", model.failures["local"])
-        self.assertFalse(model.reconnect_required)
-        with patch.object(model, "verify_target", return_value=object()):
-            model.local_target({})
+        self.assertNotIn("secret", str(model.failures))
+        with patch.object(model, "local_routes", return_value={}):
+            model.check_local_routes({"version": 2})
         self.assertNotIn("local", model.failures)
 
-    def test_connect_defaults_only_for_a_unique_live_server(self):
-        from hcm import server
-        from types import SimpleNamespace
-        app = SimpleNamespace(workspace=SimpleNamespace(home=self.home, state=self.home), platform="Native Ubuntu")
-        role = dict(environment="local", modelSource="lmstudio", modelConfigured=False, model="sample")
-        self.enterContext(patch.object(server, "workflow_status", return_value={
-            "environments": [role], "modelReference": "a"*64}))
-        self.enterContext(patch.object(managed_service, "service_version", return_value="current"))
-        row = dict(engine="lmstudio", serving="responding", detectionOnly=False)
-        scan = self.enterContext(patch.object(models, "rescan_engines", return_value=[row]))
-        action = {"operation": "model-connect", "model":"sample"}
-        self.assertEqual(server.local_connect_request(app, action), {
-            "operation": "model-bind", "model": "sample", "environment": "local",
-            "modelVendor": "lmstudio", "reference": "a"*64})
-        role["modelConfigured"] = True
-        self.assertEqual(server.local_connect_request(app, action)["operation"], "model-reconnect")
-        scan.return_value = [row, {**row, "engine": "lmstudio"}]
-        with self.assertRaises(ValueError):
-            server.local_connect_request(app, action)
-        for invalid in ({"modelVendor": "ollama"}, {"modelVendor": "windows-llmster"}, {"port": 8888}):
-            with self.assertRaises(ValueError):
-                server.local_connect_request(app, {**action, **invalid})
-    def test_manual_review_still_requires_explicit_local_approval(self):
-        with patch("builtins.input", return_value="cloud") as prompt, patch("builtins.print") as output:
-            with self.assertRaisesRegex(PermissionError, "cancelled"):
-                managed_service.confirm_local_model()
-            prompt.assert_called_once_with("Your confirmation: ")
-            self.assertIn("    local", output.call_args.args[0])
-            self.assertIn("press Enter", output.call_args.args[0])
-            prompt.return_value = "local"
-            managed_service.confirm_local_model()
+    def test_unique_listener_cannot_authorise_a_retired_request(self):
+        from hcm.privilege import managed_plan
+        for operation in ("model-connect", "model-bind", "model-reconnect"):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                managed_plan(None, "nonce", operation, "a"*64, "local", model="sample", model_vendor="lmstudio")
+
+    def test_legacy_terminal_cannot_prompt_or_replay_a_review(self):
+        for operation in ("model-bind", "model-reconnect"):
+            args = ["managed_service.py", operation, "a"*64, "--environment", "local"]
+            with (patch("sys.argv", args), patch("os.geteuid", return_value=0),
+                  patch("sys.stdin.isatty", return_value=True), patch("sys.stderr"),
+                  patch("builtins.input") as prompt, self.assertRaises(SystemExit) as result):
+                managed_service.main()
+            self.assertEqual(result.exception.code, 2)
+            prompt.assert_not_called()
 
     def test_incomplete_arguments_cannot_claim_a_full_review(self):
         args = ["managed_service.py", "model-bind", "a" * 64, "--environment", "local",

@@ -76,7 +76,7 @@ for selector in (None, "preserved", "manager"):
             os.environ["HCM_UI"] = "preserved" if manager else "manager"
             assert server.live_session(state) == url
             files = {"": "manager.html" if manager else "index.html", "style.css":"style.css"}
-            for name in (["manager.js","manager.css"] if manager else ["app.js"]):
+            for name in ["assignments.js"] + (["manager.js","manager.css"] if manager else ["app.js"]):
                 files[name] = name
             for name, expected in files.items():
                 with urllib.request.urlopen(base+"/"+name) as reply:

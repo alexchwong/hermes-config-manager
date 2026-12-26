@@ -124,13 +124,10 @@ class ExposureEvidenceTest(unittest.TestCase):
             self.assertEqual(self.model.failures["cloud"], text)
 
     def test_older_windows_approval_needs_the_new_helper(self):
-        self.model.guard.runtime.profiles.return_value = {"default"}
-        policy = self.state / "policy.json"
-        policy.write_text(json.dumps(managed_inference.policy("local", "m", {"default"}, [])))
-        with patch.object(service, "policy_paths", return_value={"local": policy}), \
-                patch.object(managed_runtime, "verify_daemon"), self.assertRaisesRegex(managed_inference.ApprovalChanged, "current helper"):
-            self.model.verify_target({"role": "local", "enabled": True, "source": "windows-lmstudio", "secret": "s", "pairing": CODE,
-                                      "evidence": {"port": 12431, "model": "m"}})
+        with self.assertRaisesRegex(PermissionError, "server assignments"):
+            self.model.check_local_routes({"role": "local", "enabled": True, "source": "windows-lmstudio",
+                                           "secret": "s", "pairing": CODE, "evidence": {"port": 12431, "model": "m"}})
+        self.helper.report.assert_not_called()
 
     def test_code_survives_only_a_restart_and_goes_on_withdrawal(self):
         self.helper.code = tuple(CODE.split("."))

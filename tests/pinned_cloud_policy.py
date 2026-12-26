@@ -7,10 +7,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from hcm.managed_inference import cloud_provider_state, local_choices, policy as inference_policy, server_policy
+from hcm.managed_inference import cloud_provider_state, local_choices, server_policy
 from hcm.cloud_boundary import PRIVATE
 from hcm.managed_runtime import CLOUD_ENDPOINT_CHECK, CLOUD_REVIEW, IMAGE, PRIVATE_PATH_CHECK, private_servers
-from hcm.managed_service import local_generation_probe
 
 
 def check_paths(image=IMAGE, *, timeout=55):
@@ -134,10 +133,11 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
 
         (home / "config.yaml").write_text("{}")
         (home / "profiles" / "research" / "config.yaml").write_text("{}")
-        installed = inference_policy("local", "approved", {"default", "research"}, [])
-        (policy / "config.yaml").write_text(json.dumps(installed))
-        local_generation_probe(PinnedRuntime(), {"default", "research"}, "approved")
-        print("PASS pinned Local profile defaults and named-profile routes", flush=True)
+        empty = server_policy({"default", "research"}, [], [])
+        (policy / "config.yaml").write_text(json.dumps(empty))
+        assert local_choices(PinnedRuntime(), {"default", "research"}, {}) == {
+            "default": "missing", "research": "missing"}
+        print("PASS pinned Local profiles have no assigned destination by default", flush=True)
 
         servers = [("hcm-" + "a" * 16, "Ollama", 11434), ("hcm-" + "b" * 16, "llama.cpp", 8080)]
         names = {"default", "research"}

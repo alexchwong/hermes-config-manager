@@ -293,14 +293,6 @@
     if (p.approval?.authentication === "disabled") return false;
     if (body.operation === "assign-servers")
       return p.operation === body.operation && p.reference === body.reference && same(p.assignments, body.assignments);
-    if (body.operation === "model-connect")
-      return (
-        ["model-bind", "model-reconnect"].includes(p.operation) &&
-        p.environment === "local" &&
-        p.modelVendor === body.modelVendor &&
-        p.model === body.model &&
-        p.reference === boundary?.modelReference
-      );
     return [
       "operation",
       "environment",
@@ -1519,7 +1511,7 @@
       ${button(
         !cloud && valid(boundary.serverReview) ? "Configure Local Providers" : "Providers",
         () => {
-          draftRoles = {};
+          assignments.reset();
           panel = role;
           paint();
         },
@@ -1612,70 +1604,10 @@
       )}${usable ? actions(managed("Withdraw private servers", "cloud-withdraw-servers", fields, { note, current })) : ""}</details>`;
     return html;
   }
-  let draftReview, draftRoles = {};
+  const assignments = createAssignmentEditor();
   function localServers() {
-    const ref = boundary.serverReview;
-    if (draftReview !== ref) {
-      draftReview = ref;
-      draftRoles = {};
-    }
-    const current = () => available() && data.serviceVersion === "current" &&
-      valid(ref) && boundary.serverReview === ref &&
-      roles.every((role) => rowFor(role).running === (boundary.serverStop?.role === role) && !rowFor(role).paused);
-    let html = desc(
-      "Local Hermes works offline. Cloud Hermes has internet access. Only Local can use LM Studio. Approval covers every eligible model on a server, including later additions. Choose the server and model in Hermes.",
-    ) + desc(
-      "Disable LM Link first. If you turn it on later, prompts could reach other devices for up to two minutes. Servers may log requests. Without authentication, other users on this computer may have access.",
-    );
-    if (boundary.localServers.length)
-      html += desc("Hermes may not detect the context window. Check it in the server app and set a matching context budget in Hermes. HCM blocks per-request Ollama options such as num_ctx.");
-    if (!current()) html += desc("Check the service and any paused gateway, then rescan before changing access.");
-    else if (boundary.serverStop)
-      html += desc(`Applying changes stops ${boundary.serverStop.role === "cloud" ? "Cloud" : "Local"} Hermes, its sessions and ${boundary.serverStop.workers} active Kanban tasks. Relaunch manually.`);
-    if (!boundary.localServers.length)
-      html += desc("No eligible server found. Start a server on loopback and rescan.");
-    for (const row of boundary.localServers) {
-      const base = `http://127.0.0.1:${row.port}/v1`;
-      const product = row.product || "LM Studio";
-      const saved = !row.pending && row.role !== "neither";
-      const changed = draftRoles[row.id];
-      const label = (role) => role[0].toUpperCase() + role.slice(1);
-      const select = (role, title) => button(title, () => {
-        if (role) draftRoles[row.id] = role;
-        else delete draftRoles[row.id];
-        paint();
-      }, "", "", title + " " + row.id);
-      html += line(product + " · " + (row.windows ? "Windows" : data.wslDistro || "Ubuntu"), row.listening ? "Listening" : "Unavailable") +
-        `<code>${esc(base)}</code>` +
-        (saved ? button("Copy address", (el) => copy(el, base), "copy", "", "copy " + row.id) : "") +
-        line("Assignment", (row.pending ? "Pending restart · " : "") + label(row.role) + (changed ? " → " + label(changed) : "")) +
-        line("Access", (row.active ? "Active" : "Closed") + " · Model activity unknown");
-      if (row.pending)
-        html += desc(row.restarted ? "The previous processes exited. Review access again." :
-          "Restart the server and its workers outside HCM, then rescan. Withdrawing leaves any Ollama cloud change in place.");
-      else if (!row.listening) html += desc("Start the saved server and rescan, or withdraw it while offline.");
-      if (product === "Ollama")
-        html += desc(row.windows ? "Use ollama serve. Local requires Ollama cloud disabled. Confirm any account change in the paired window." : "Set OLLAMA_KV_CACHE_DISK_SIZE=0 before starting Ollama. Local also requires Ollama cloud disabled.");
-      if (product === "llama.cpp")
-        html += desc("Use a local GGUF file or start an offline router with --offline and --models-dir.");
-      if (!current()) continue;
-      if (changed) html += select(null, "Undo change");
-      else {
-        if (row.listening && !row.pending) {
-          if (row.role !== "local") html += select("local", "Choose Local");
-          if (product !== "LM Studio" && row.role !== "cloud") html += select("cloud", "Choose Cloud");
-        }
-        if (row.pending && row.restarted) html += select(row.role, "Finish review");
-        if (saved || row.pending) html += select("neither", "Choose Neither");
-      }
-    }
-    if (current() && Object.keys(draftRoles).length)
-      html += actions(managed("Review assignments", "assign-servers",
-        { reference: ref, assignments: { ...draftRoles } },
-        { current, note: desc("The service pauses. Both gateways will be stopped. Enter any token only in the private terminal.") },
-        "hc-primary"),
-        button("Discard changes", () => { draftRoles = {}; paint(); }));
-    return html + button("Rescan servers", refresh, "scan");
+    return assignments.render({data, boundary, available, currentReview: () => boundary?.serverReview,
+      desc, line, button, copy, esc, paint, actions, managed, refresh});
   }
   function providerPanel(r) {
     const cloud = rowFor("cloud"),
@@ -1720,66 +1652,9 @@
         )
       );
     }
-    if (Array.isArray(boundary.localServers)) {
-      const windows = wsl && !boundary.serverMode && valid(boundary.modelReference) && available() && !cloud?.running
-        ? managed("Connect Windows LM Studio", "model-bind",
-            { modelVendor: "windows-lmstudio", environment: "local", reference: boundary.modelReference },
-            { note: desc("This connection is for one loaded model. Enter the exact model ID and token in the terminal.") })
-        : "";
-      return localServers() + (wsl ? helperControls() + windowsHelp() + windows : "");
-    }
-    const selected = engines?.protectedSelection,
-      ref = boundary.modelReference;
-    let html =
-      line(
-        "Protected selection",
-        selected
-          ? [
-              modelSourceLabel(selected.source),
-              selected.model,
-              selected.active ? "Active" : selected.reconnectRequired ? "Renew approval" : "Saved",
-            ].join(" · ")
-          : "Unknown",
-      ) +
-      desc(
-        "Load one model externally and choose it in Desktop. Changes to the model, helper, listener or credentials may require approval again. No Cloud fallback. Connecting does not launch Local.",
-      ) +
-      desc("Use an authenticated LM Studio server. Enter your dedicated token only in the private terminal.") +
-      (wsl ? helperControls() + windowsHelp() : "");
-    if (cloud?.running) return html + desc("Use Stop Cloud Hermes first.");
-    if (!valid(ref) || !available()) return html + desc("Check the protected service before connecting.");
-    const current = () => available() && !rowFor("cloud").running && boundary.modelReference === ref;
-    const connect = (vendor, label) => {
-      const again = r.modelConfigured && r.modelSource === vendor;
-      const model = again && vendor.startsWith("windows-") ? r.model : null;
-      const fields = model
-        ? { modelVendor: vendor, model }
-        : { modelVendor: vendor, environment: "local", reference: ref };
-      return managed(
-        (again ? "Reconnect " : "Connect ") + label,
-        model ? "model-connect" : again ? "model-reconnect" : "model-bind",
-        fields,
-        {
-          current,
-          note: desc(
-            "Approve only the reviewed listener and exact model. Verify the process and executable SHA-256, then enter private details in the terminal.",
-          ),
-        },
-      );
-    };
-    if (
-      engines?.engines?.some(
-        (e) => e.engine === "lmstudio" && ["listening", "responding"].includes(e.serving) && !e.detectionOnly,
-      )
-    )
-      html += connect("lmstudio", "Linux LM Studio");
-    if (r.modelConfigured && !r.running)
-      html += actions(managed("Withdraw single-model access", "model-stop", {environment: "local", reference: ref}, {current}));
-    if (wsl)
-      html += actions(
-        connect("windows-lmstudio", "Windows LM Studio"),
-      );
-    return html + button("Check connection", refresh, "scan");
+    const editor = Array.isArray(boundary.localServers) ? localServers()
+      : desc("Check the protected service and rescan before assigning servers.");
+    return editor + (wsl ? helperControls() + windowsHelp() : "");
   }
   function windowsHelp() {
     return (

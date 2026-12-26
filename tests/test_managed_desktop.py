@@ -300,19 +300,23 @@ class LocalModelAuthorityTest(unittest.TestCase):
         slow.__cause__ = subprocess.TimeoutExpired("docker", 180)
         session = service.RunningModel(Mock(lock=nullcontext()))
         session.approval = ("local", 7, "now")
-        session.channel = Mock(generations=4)
+        key = "hcm-" + "a"*16
+        session.channels[key] = Mock(generations=4, fenced=False)
+        policy = Mock()
+        policy.read_bytes.return_value = json.dumps({"providers": {key: {}}}).encode()
+        session.guard.runtime.inspect_role_config.return_value = json.dumps([key])
         plan = {"actionReference": "a" * 64, "switchReference": None}
 
         def agent(outcome, seen):
             def run(*_args, **_options):
-                session.channel.generations += seen
+                session.channels[key].generations += seen
                 if isinstance(outcome, Exception):
                     raise outcome
                 return outcome
             return run
 
-        with patch.object(session, "plan", return_value=(plan, {"evidence": {"model": "small"}}, None)), \
-                patch.object(service, "local_generation_probe"), patch.object(service.managed_runtime, "verify_daemon"), \
+        with patch.object(session, "plan", return_value=(plan, {"version": 2}, None)), \
+                patch.object(service, "policy_paths", return_value={"local": policy}), \
                 patch.object(service.managed_runtime, "run_engine") as engine:
             for reply in (b"OK\n", b"Certainly. OK!"):
                 engine.side_effect = agent(reply, 1)
@@ -338,7 +342,7 @@ class LocalModelAuthorityTest(unittest.TestCase):
                     latest = dict(plan, switchReference="changed") if failure == "drift" else plan
                     session.plan = Mock(side_effect=[(plan, {}, None), (latest, {}, None)])
                     session.prepare_guidance = Mock()
-                    session.local_target = Mock()
+                    session.check_local_routes = Mock()
                     session.start = Mock(side_effect=PermissionError("start failed"))
                     session.observed = Mock(return_value={
                         role: {"Id": role, "State": {"Running": role == source and failure == "still-running",
@@ -419,15 +423,15 @@ class LocalModelAuthorityTest(unittest.TestCase):
         writer["State"]["Paused"] = False
         self.assertIsNone(paused_writer_reference(guard, binding, "local"))
 
-    def test_managed_binding_keeps_the_selected_local_vendor(self):
+    def test_single_model_plans_never_reopen_either_role(self):
         from hcm.managed_service import select_model
         from hcm.privilege import current_plan, managed_plan
 
-        with self.assertRaisesRegex(PermissionError, "reserved for Local Hermes"):
-            select_model("0" * 64, role="cloud", source="lmstudio")
-        with self.assertRaisesRegex(ValueError, "reserved for Local Hermes"):
-            managed_plan(None, "nonce", "model-bind", "0" * 64, "cloud")
-        with patch("hcm.managed_service.service_version", return_value="current"):
-            plan = managed_plan(None, "nonce", "model-bind", "0" * 64, "local", model_vendor="lmstudio")
-            self.assertEqual(plan["actions"][0][-2:], ["--source", "lmstudio"])
-            self.assertEqual(current_plan(None, plan), plan)
+        for role in ("cloud", "local"):
+            with self.assertRaises(PermissionError):
+                select_model("0" * 64, role=role, source="lmstudio")
+            with self.assertRaises(ValueError):
+                managed_plan(None, "nonce", "model-bind", "0"*64, role)
+            with self.assertRaises(ValueError):
+                current_plan(None, dict(kind="managed", operation="model-bind", environment=role,
+                                        reference="0"*64, modelVendor="lmstudio"))

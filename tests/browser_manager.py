@@ -568,7 +568,9 @@ def A5(t):
     t.rows[0].update(
         providerState="invalid", providerReference=REF, onlineProviderSetup=True, actionReference=None
     )
-    t.status["modelReference"] = REF
+    key = "hcm-" + "f" * 16
+    t.status.update(serverReview=REF, localServers=[
+        dict(id=key, port=1234, windows=True, listening=True, role="neither")])
     t.overview["platform"] = "Ubuntu WSL2"
     t.open()
     t.click("Providers")
@@ -585,39 +587,49 @@ def A5(t):
     t.click("Apply")
     t.see("No visible entries")
     t.click("Done")
-    t.button("Providers").last.click()
+    t.click("Configure Local Providers")
     for report in ("configured", "stale", None):
         t.values["inventory"] = {"windows": report}
         t.focus()
         t.see("default NAT networking")
         t.see("-WhatIf")
     expect(t.page.locator("input")).to_have_count(0)
-    t.click("Connect Windows LM Studio")
-    assert t.calls[-1][1]["modelVendor"] == "windows-lmstudio"
+    t.click("Choose Local")
+    t.click("Review assignments")
+    assert t.calls[-1][1]["assignments"] == {key: "local"}
     t.click("Cancel")
 
 
 def phase3a(t):
-    t.status["modelReference"] = REF
-    t.overview["platform"] = "Ubuntu WSL2"
-    t.values["models/rescan"] = {"engines": [dict(engine="lmstudio", serving="listening", detectionOnly=False)]}
-    t.values["models"] = {"listener": dict(state="independent", model="sample", authentication="disabled")}
-    t.open()
-    t.button("Providers").last.click()
-    expect(t.page.get_by_role("button", name="Connect Linux llmster")).to_have_count(0)
-    expect(t.page.get_by_role("button", name="Connect Windows llmster")).to_have_count(0)
+    import io
+    import json
     from unittest.mock import patch
-
+    t.overview["platform"] = "Ubuntu WSL2"
+    keys = ["hcm-" + letter * 16 for letter in "ab"]
+    t.status.update(serverReview=REF, localServers=[
+        dict(id=key, port=1234 + index, windows=bool(index), listening=True, role="neither")
+        for index, key in enumerate(keys)])
+    t.open()
+    t.click("Configure Local Providers")
+    for vendor in ("Linux", "Windows"):
+        expect(t.button(f"Connect {vendor} llmster")).to_have_count(0)
+        expect(t.button(f"Connect {vendor} LM Studio")).to_have_count(0)
     t.values["managed/plan"] = lambda route, body: route.continue_()
     with (patch.object(server, "sudo_terminal", return_value="/usr/bin/xterm"),
           patch.object(t.app, "platform", "Ubuntu WSL2"),
-          patch("hcm.managed_service.service_version", return_value="current")):
-        for label, vendor in (("Linux", "lmstudio"), ("Windows", "windows-lmstudio")):
-            t.click(f"Connect {label} LM Studio")
+          patch("hcm.managed_service.service_version", return_value="current"),
+          patch("hcm.managed_files.FileClient.request") as request):
+        for index, key in enumerate(keys):
+            response = io.StringIO(json.dumps(t.status))
+            response.status = 200
+            request.return_value = response
+            t.button("Choose Local").nth(index).click()
+            t.click("Review assignments")
             plan = t.app.plans["managed"][1]
-            assert plan["modelVendor"] == vendor and plan["environment"] == "local"
+            assert plan["operation"] == "assign-servers" and plan["assignments"] == {key: "local"}
             assert "--local-only" not in plan["actions"][0]
             t.click("Cancel")
+            t.click("Discard changes")
     assert not any(path.endswith("/apply") for path, _ in t.calls)
 
 
@@ -1063,9 +1075,9 @@ def A12(t):
             threading.Thread(target=app.serve_forever, daemon=True).start()
             try:
                 names = (
-                    ["manager.html", "manager.js", "manager.css"]
+                    ["manager.html", "manager.js", "manager.css", "assignments.js"]
                     if choice == "manager"
-                    else ["index.html", "app.js"]
+                    else ["index.html", "app.js", "assignments.js"]
                 )
                 for name in names + ["style.css"]:
                     path = "" if name.endswith("html") else name

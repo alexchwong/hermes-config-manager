@@ -270,7 +270,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             expect(p.get_by_text("Library copy read only and Safe read and write.", exact=False).first).to_be_visible()
             click("Inference")
             expect(p.get_by_role("button", name="Test generation")).to_have_count(0)
-            expect(p.locator(".hc-list")).to_contain_text("LM Studio")
+            expect(p.locator(".hc-list")).to_contain_text("Model servers")
             expect(p.get_by_role("button", name="Apply to default agent", exact=True)).to_have_count(0)
             click("Components")
             select("Docker & sandbox")
@@ -426,7 +426,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 expect(p.get_by_role("heading", name="On-device model", exact=True)).to_be_visible()
                 click("Continue to launch")
                 expect(p.get_by_role("heading", name="Launch Hermes", exact=True)).to_be_visible()
-                expect(p.get_by_role("button", name="Review source", exact=True)).to_be_enabled()
+                expect(p.get_by_role("button", name="Configure Local Providers", exact=True)).to_be_enabled()
                 expect(p.get_by_role("button", name="Launch Cloud Hermes", exact=True)).to_be_enabled()
                 assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -463,14 +463,17 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             cloud = {"environment": "cloud", "profiles": [], "running": False, "providerState": "configured",
                      "actionReference": "a" * 64}
             p.route("**/api/files/status?*", lambda route: route.fulfill(json={
-                "reference": "c" * 64, "modelReference": "d" * 64, "environments": [local, cloud]}))
+                "reference": "c" * 64, "serverReview": "d" * 64, "environments": [local, cloud],
+                "localServers": [dict(id="hcm-" + "e"*16, role="neither", listening=True, port=1234)]}))
             p.route("**/api/managed/check-cloud", lambda route: route.fulfill(json={"status": "unreachable"}))
             for width in (1340, 420):
                 p.set_viewport_size({"width": width, "height": 800})
                 cloud["running"] = False
                 p.reload()
-                test("Reconnect Local Hermes", "managed", operation="model-reconnect",
-                     environment="local", reference="d" * 64, modelVendor="lmstudio")
+                click("Configure Local Providers")
+                click("Choose Local")
+                test("Review assignments", "managed", operation="assign-servers",
+                     reference="d" * 64, assignments={"hcm-" + "e"*16: "local"})
                 cloud["running"] = True
                 p.reload()
                 click("Check Cloud endpoint")

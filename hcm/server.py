@@ -162,35 +162,6 @@ def operation_error(error):
     return "The operation failed. Check Activity and rescan the affected component before repeating any steps."
 
 
-def local_connect_request(server, request):
-    """Resolve a single live target before entering the normal protected bind review."""
-    from hcm.managed_service import service_version
-    from hcm.vendor_model import WindowsVendorModel
-    if set(request) - {"operation", "modelVendor", "model"} or service_version() != "current":
-        raise ValueError("Review the current service and select only a Local source and loaded model.")
-    current = workflow_status(server)
-    role, = [row for row in current["environments"] if row["environment"] == "local"]
-    vendor = request.get("modelVendor")
-    model = request.get("model")
-    if not vendor:
-        detected = models.rescan_engines(server.workspace.home)
-        candidates = [row["engine"] for row in detected if not row["detectionOnly"]
-                      and row["serving"] in {"listening", "responding"}]
-        if len(candidates) != 1 or ("WSL2" in server.platform and role.get("modelSource") in WindowsVendorModel.SOURCES):
-            raise ValueError("Select one verified Linux listener or paired Windows helper.")
-        vendor, = candidates
-    if vendor in WindowsVendorModel.SOURCES and "WSL2" in server.platform:
-        if not model and vendor == role.get("modelSource"):
-            model = role.get("model")
-    elif vendor != "lmstudio":
-        raise ValueError("This source is detection-only or unavailable on this host.")
-    if not isinstance(model, str) or not model:
-        raise ValueError("Choose the exact loaded model for this server.")
-    reconnect = role.get("modelConfigured") and role.get("modelSource") == vendor and role.get("model") == model
-    return {"operation": "model-reconnect" if reconnect else "model-bind", "environment": "local",
-            "modelVendor": vendor, "model": model, "reference": current["modelReference"]}
-
-
 def workflow_status(server):
     """Both store endpoints must report the same protected boundary."""
     previous = None
@@ -393,6 +364,7 @@ class LocalServer(ThreadingHTTPServer):
         manager = os.environ.get("HCM_UI") != "preserved"
         page, script = ("manager.html", "manager.js") if manager else ("index.html", "app.js")
         self.assets = {path: ((source / name).read_bytes(), mime) for path, name, mime in (
+            ("/assignments.js", "assignments.js", "text/javascript"),
             ("/", page, "text/html"), ("/" + script, script, "text/javascript"),
             ("/style.css", "style.css", "text/css"),
         )}
@@ -1220,12 +1192,7 @@ class Handler(BaseHTTPRequestHandler):
                 if kind == "managed":
                     if request.get("operation") in {"inspect-storage", "inspect-cloud"} and set(request) != {"operation"}:
                         raise ValueError("Inspect without selecting a change.")
-                    if request.get("operation") == "model-connect":
-                        request = local_connect_request(self.server, request)
                     request = retention_request(request, self.server.popup)
-                    if request.get("operation") in {"model-bind", "model-reconnect"} and set(request) - {
-                            "operation", "environment", "modelVendor", "model", "reference"}:
-                        raise ValueError("Review the current LM Studio source and model without legacy options.")
                     if request.get("operation") == "assign-servers" and set(request) != {"operation", "reference", "assignments"}:
                         raise ValueError("Review only changed server assignments.")
                     vendor = request.get("modelVendor")

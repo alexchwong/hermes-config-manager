@@ -1,5 +1,9 @@
 """The disposable recovery entry point schedules each exercise exactly once."""
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
+import io
+import json
+import sys
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +14,27 @@ import installed_model_route as driver
 
 
 class RecoveryParts(unittest.TestCase):
+    def test_review_with_and_without_a_running_gateway(self):
+        from hcm.managed_files import FileClient
+
+        def query(command, **kwargs):
+            # Execute the same owner-side status reader without sudo.
+            offset = command.index("-c")
+            with patch.object(sys, "argv", ["-c", *command[offset+2:]]), redirect_stdout(io.StringIO()) as output:
+                exec(command[offset + 1], {})
+            return output.getvalue()
+
+        owner = SimpleNamespace(pw_name="owner", pw_dir="/home/owner")
+        for stop in (None, {"role": "local", "workers": 1}):
+            status = {"serverReview": "a"*64}
+            if stop:
+                status["serverStop"] = stop
+            response = io.StringIO(json.dumps(status))
+            response.status = 200
+            with (patch.object(FileClient, "request", return_value=response),
+                  patch.object(driver.subprocess, "check_output", side_effect=query)):
+                self.assertEqual(driver.role_status(owner, "server-review"), ["a"*64, stop])
+
     def test_combined_and_parallel_coverage_match(self):
         writer = ["exercise", "inspect_as_owner", "check_detection_only", "stop_during_transfer"]
         cloud = ["review_paused_cloud_writer", "verify_cloud_provider_terminal", "boundary", "interrupt_paused_writer"]

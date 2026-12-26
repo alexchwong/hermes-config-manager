@@ -430,11 +430,17 @@
     const draft = captureFields();
     const active = document.activeElement;
     const returnFocus = active instanceof HTMLButtonElement ? active.textContent.trim() : "";
-    if (route === "managed" && ["model-bind", "model-reconnect", "cloud-provider", "cloud-provider-online"].includes(body.operation)
+    if (route === "managed" && ["cloud-provider", "cloud-provider-online"].includes(body.operation)
         && !detailCache[managedStatusRoute]) {
       detailCache[managedStatusRoute] = await api(managedStatusRoute).catch(error => ({error: error.message}));
     }
     const plan = await api(route + "/plan", body);
+    if (body.operation === "assign-servers" &&
+        (plan.operation !== body.operation || plan.reference !== body.reference ||
+         detailCache[managedStatusRoute]?.serverReview !== body.reference ||
+         Object.keys(plan.assignments || {}).length !== Object.keys(body.assignments).length ||
+         Object.keys(body.assignments).some(key => plan.assignments[key] !== body.assignments[key])))
+      throw Error("Assignments changed. Rescan and review the current servers.");
     result = null;
     review = {
       label,
@@ -532,25 +538,6 @@
     if (nested) return {summary: summary.join(""), details: details.join("")};
     return summary.join("") + (details.length ? fold("Technical details", details.join("")) : "");
   }
-  function approvalSteps(plan, expected = false) {
-    const {vendor} = plan.approval;
-    const windows = vendor?.startsWith("windows-");
-    const steps = ["Enter your <strong>Ubuntu password</strong> to save the protected connection."];
-    if (!vendor) steps.push("Choose your model server and enter the connection details requested in the terminal.");
-    if (windows) steps.push("If the helper lists several LM Studio servers, choose one.");
-    if (vendor === "lmstudio") steps.push("Enter the listener PID, port and reviewed executable SHA-256.");
-    if (!plan.model) steps.push("Enter the exact loaded model ID.");
-    steps.push(
-      'When asked for the environment, type <span><code>local</code>' +
-      '<button type="button" class="hc-btn" data-copy-local aria-label="Copy local">Copy</button></span> in lowercase and press Enter.');
-    steps.push("Enter your dedicated <strong>model API token</strong>.");
-    return '<section class="hc-terminal-steps" aria-label="' + (expected ? "Expected inputs" : "Terminal instructions") + '">' +
-      (expected ? '<strong>Expected terminal inputs</strong><ol>' : '<strong>What to enter in the private terminal</strong><ol>') +
-      steps.map(step => "<li>" + step + "</li>").join("") + "</ol>" +
-      "Passwords and tokens stay hidden as you type. " +
-      "Keep the terminal open until it finishes.</section>";
-  }
-
   const deviceSignIn = detail => desc("Choose your provider in the terminal and follow its sign-in steps. Hermes keeps the sign-in.") +
     (detail?.startsWith("codex_") ? codexSteps() : fold("Using OpenAI Codex?", codexSteps()));
   const codexSteps = () => '<p class="hc-desc">Choose <strong>OpenAI Codex</strong> in the terminal. ' +
@@ -892,7 +879,6 @@
             btn("Go to Managed Hermes", () => managedUpdates(() => retryProvider("cloud-provider")), "right") : "",
           btn("Back to Agents", () => choose("", false)));
     }
-    const modelAccess = ["model-bind", "model-reconnect"].includes(plan.operation);
     const guidance = plan.windowsCommand
       ? "The Windows command runs separately in PowerShell."
       : plan.diagnostics
@@ -921,16 +907,16 @@
     return (
       back("Back", cancelReview) +
       heading(label, "Review changes") + (review.note ? msg(review.note, "note") : "") +
-      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${plan.operation === "restore" ? restoreFacts() : ""}${dockerReview}${terminalPrompt}${planDetails(plan)}${modelAccess ? approvalSteps({model: plan.model, approval: {vendor: plan.modelVendor}}) : msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
+      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${plan.operation === "restore" ? restoreFacts() : ""}${dockerReview}${terminalPrompt}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
       actions(
-        btn(modelAccess ? "Approve model access" : setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
+        btn(setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
         btn("Cancel", cancelReview),
       )
     );
   }
   function operationPanel(route, plan, setup) {
     const panel = view.querySelector(setup ? ".hc-setup-review" : ".hc-detail");
-    const title = providerPlan(plan) ? "Configuring Cloud provider" : plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
+    const title = providerPlan(plan) ? "Configuring Cloud provider" : plan.operation === "assign-servers" ? "Changing server access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
       prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
       "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
       (route === "managed" && plan.removalMode ? "Uninstalling managed Hermes" :
@@ -944,7 +930,7 @@
       <div class="hc-progress" role="status"></div>
       <progress aria-label="Current step" class="hc-install-meter"></progress>
       <div class="hc-elapsed"></div>` + (plan.operation === "cloud-provider-online" ? deviceSignIn(detailCache[managedStatusRoute]?.environments?.find(row => row.environment === "cloud")?.providerDetail) : "") +
-      (plan.approval ? approvalSteps(plan) : desc(plan.diagnostics ?
+      (desc(plan.diagnostics ?
       "Follow the popup terminal. Enter your password only there and keep it open until setup finishes." :
       "Keep HCM open until this step finishes.")) +
       (plan.windowsCommand ? labelPath("Run in Windows PowerShell", plan.windowsCommand) : "");
@@ -983,7 +969,7 @@
     const typed = val("confirmation");
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     review = null;
-    if (setup || (tab === 1 && !active.opened && plan.operation === "model-bind")) opened = false;
+    if (setup) opened = false;
     const panel = operationPanel(route, plan, setup);
     try {
       await execute(panel, active, typed);
@@ -1003,7 +989,7 @@
       detailCache[managedStatusRoute]?.backups?.find(entry => entry.backup === plan.backup);
     let response;
     try {
-      panel.show({message: plan.approval ? "Checking the reviewed model connection…" :
+      panel.show({message: plan.operation === "assign-servers" ? "Checking the reviewed servers…" :
         plan.diagnostics ? "Opening the terminal…" : "Starting…"});
       // After dispatch even a lost reply can mean the protected records changed.
       if (changesLifecycle) recoveryRecords = { state: "needs-check" };
@@ -1698,21 +1684,12 @@
   window.addEventListener("focus", checkDesktopClosure);
   document.addEventListener("visibilitychange", checkDesktopClosure);
 
-  function sourceKey(vendor) {
-    return vendor === "lmstudio" ? "native-lmstudio" : vendor;
-  }
-
-  function sourceName(key) {
-    const names = {
-      "native-lmstudio": "LM Studio (Ubuntu)", "windows-lmstudio": "LM Studio (Windows)",
-      unconfigured: "Not configured",
-    };
-    return Object.hasOwn(names, key) ? names[key] : "Unknown";
-  }
-
-  async function reviewSource(record = {}) {
+  const assignments = createAssignmentEditor();
+  async function reviewSource() {
+    assignments.reset();
     delete detailCache.models;
-    await move(2, 0, sourceKey(record.modelSource));
+    delete detailCache[managedStatusRoute];
+    await move(2, 0, "servers");
     view.querySelector("[data-local-access] button")?.focus();
   }
 
@@ -1722,37 +1699,12 @@
     await move(1);
   }
 
-  async function reviewCloudStop(returnTo) {
-    await backToLaunch();
-    const evidence = detailCache[managedStatusRoute];
-    const cloud = evidence?.environments?.find(row => row.environment === "cloud");
-    if (!cloud?.running) return returnTo();
-    if (!cloud.stopReference || cloud.paused || evidence.incident) return move(1, 0, "cloud");
-    stopReview = {role: "cloud", reference: cloud.stopReference, returnTo};
-    render();
-
-  }
-
-  function reconnectVendor(record) {
-    // Preserve the vendor choice only. The terminal must establish fresh process and model evidence.
-    return ["lmstudio", "windows-lmstudio"].includes(record?.modelSource)
-      ? record.modelSource : undefined;
-  }
-
-  function localAccess(evidence, vendor, onCard) {
+  function localAccess(evidence, onCard) {
     const local = evidence?.environments?.find(row => row.environment === "local");
     const cloud = evidence?.environments?.find(row => row.environment === "cloud");
-    const configured = local?.modelConfigured;
-    const changed = configured && vendor !== local.modelSource;
-    const reconnect = local?.reconnectRequired || changed;
-    const ready = local?.actionReference && !reconnect && (!cloud?.running || local.switchReference);
-    const facts = info(
-      ["Model server", "Checked when connecting"],
-      ["Approval", esc(!local ? "Unverified" : !configured ? "Not approved" :
-        (local.reconnectRequired ? "Reconnect needed" : "Model access approved") +
-        " · " + sourceName(sourceKey(local.modelSource)) + " · " + (local.model || "Unknown"))]);
-    const showSource = () => reviewSource({modelSource: vendor});
-    const resume = onCard ? backToLaunch : showSource;
+    const ready = local?.actionReference && !local.reconnectRequired && (!cloud?.running || local.switchReference);
+    const count = evidence?.localServers?.filter(row => row.role === "local" && !row.pending).length;
+    const facts = info(["Local servers", count == null ? "Unverified" : String(count)]);
     const action = (name, fn, iconName = "shield") => actions(btn(name, fn, iconName, "hc-btn hc-primary hc-role-launch"));
     const reason = text => desc(text) + (onCard ? actions(btn("Rescan", scan, "scan")) : "");
     const launch = async () => {
@@ -1783,39 +1735,16 @@
             operation: "model-stop", environment: "cloud", reference: evidence.modelReference}));
       }
       if (ready) return action(local.switchReference ? "Review switch to Local" : "Launch Local Hermes", launch, "play");
-      if (configured && !reconnect) return reason(local.launchReason || "Launch unavailable.");
-      if (!evidence.modelReference) return reason("Model approval reference unavailable.");
-      if (cloud.running) return cloud.stopReference && !cloud.paused ?
-        action("Review stopping Cloud", () => reviewCloudStop(resume)) : reason("Cloud cannot be stopped here.");
-      const label = reconnect ? "Reconnect Local Hermes" : "Review model access";
-      const previewAccess = () => {
-        if (onCard && reconnect && local.reconnectRequired && !changed) return reviewLocalReconnect(evidence);
-        return preview(label, "managed", {operation: reconnect ? "model-reconnect" : "model-bind",
-          environment: "local", reference: evidence.modelReference, modelVendor: vendor}, onCard ? null : backToLaunch);
-      };
-      return approvalSteps({approval: {vendor}}, true) + action(label, previewAccess) +
-        (local.reconnectRequired && !changed && local.actionReference ? btn("Retry launch", launch, "play") : "");
+      return reason(local.launchReason || "Review server assignments and choose your model in Hermes.");
     }
-    const step = next();
-    return facts + step + (onCard && !desktopLaunches.size && !review && !stopReview ?
-      btn("Review source", showSource, "sliders", "hc-link") : "");
+    return facts + next() + (onCard && !desktopLaunches.size && !review && !stopReview ?
+      btn("Configure Local Providers", reviewSource, "sliders", "hc-link") : "");
   }
 
   function pausedActions(row) {
     return desc("Recovery required. The private terminal asks for your Ubuntu password.") + actions(row.pausedWriterReference ? reviewBtn("Review paused writer", "managed", {
       operation: "recover-writer", reference: row.pausedWriterReference, environment: row.environment}, "shield") : "",
       btn("Backup and recovery", go(3, 1, "protected-recovery"), "shield"));
-  }
-
-  function reviewLocalReconnect(evidence) {
-    const label = "Reconnect and launch Local Hermes";
-    return preview(label, "managed", {
-      modelVendor: reconnectVendor(evidence.environments.find(row => row.environment === "local")),
-      operation: "model-reconnect", environment: "local", reference: evidence.modelReference,
-    }, async () => {
-      const local = detailCache[sectionRoute()]?.environments?.find(record => record.environment === "local");
-      if (local?.actionReference && !local.switchReference && data.managedDesktop) finishSetupLaunch("local", local);
-    });
   }
 
   function openManagedDesktop(role, evidence = {}, switched = false) {
@@ -2146,7 +2075,6 @@
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
       const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !reopen && ready &&
         record.providerState === "absent" && record.providerReference && record.onlineProviderSetup;
-      const vendor = reconnectVendor(record) || (data.wsl ? "windows-lmstudio" : "lmstudio");
       const launch = (name, fn) => actions(btn(name, fn, "play", "hc-btn hc-primary hc-role-launch"));
       const open = () => finishSetupLaunch(role, record);
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
@@ -2168,7 +2096,7 @@
         (record.desktopConnected ? desc("Desktop is open. Switch to its window.") : "") +
         (record.running && !record.desktopConnected && ready && !desktopLaunches.size && !record.paused ?
           launch((reopen ? "Reopen " : "Open ") + (reopen ? "Desktop" : name), open) : "") +
-        (local ? localAccess(evidence, vendor, true) :
+        (local ? localAccess(evidence, true) :
           incident ? actions(btn("Review incident", go(3, 0, "protected"), "shield")) :
           record.paused ? pausedActions(record) : desktopLaunches.size ? "" :
           sessionControls(evidence, record) +
@@ -2246,8 +2174,8 @@
         (record?.pausedWriterReference ? actions(reviewBtn("Review paused writer recovery", "managed", {
           operation: "recover-writer", reference: record.pausedWriterReference, environment: selected[0],
         }, "shield")) : "") +
-        (record?.modelConfigured ? section(info(["Model server", esc(record.modelSource)], ["Loaded model", esc(record.model)])) : "") +
-        (evidence.modelReference && record?.modelConfigured && !record.paused && evidence.modelEnvironment === selected[0] ?
+        (record?.modelConfigured && selected[0] === "local" ? actions(btn("Configure Local Providers", reviewSource, "sliders")) : "") +
+        (record?.modelSource !== "servers" && evidence.modelReference && record?.modelConfigured && !record.paused && evidence.modelEnvironment === selected[0] ?
           actions(reviewBtn("Review model stop", "managed", {
             operation: "model-stop", reference: evidence.modelReference, environment: selected[0],
           }, "shield")) : "");
@@ -2325,21 +2253,31 @@
   function inference() {
     const { managedLocal } = detailCache.models;
     const windowsModel = data.wsl;
-    const nativeStudio = !windowsModel;
-    focus = windowsModel ? "windows-lmstudio" : "native-lmstudio";
-    const left = list(item(focus, "LM Studio", windowsModel ? "Windows" : "Local Linux", "wave", "purple",
-      sourceKey(managedLocal?.modelSource) === focus ? "Selected" : ""));
-    let right = heading("LM Studio", windowsModel ? "Windows" : "Local Linux") +
-      '<div data-local-access>' + section(heading("Local Hermes access", "Cloud cannot use this model.") +
-      localAccess(detailCache[managedStatusRoute], windowsModel ? "windows-lmstudio" : "lmstudio", false) +
+    const boundary = detailCache[managedStatusRoute];
+    focus = "servers";
+    const left = list(item(focus, "Model servers", "Local and Cloud", "wave", "purple"));
+    const available = () => !review && !stopReview && !desktopLaunches.size &&
+      !boundary?.incident && boundary?.environments?.length === 2 && !data.managedRetained &&
+      !data.managedRemovalMode && !data.managedUpdatePending;
+    const editor = Array.isArray(boundary?.localServers) ? assignments.render({
+      boundary, data, available, currentReview: () => detailCache[managedStatusRoute]?.serverReview,
+      desc, actions, esc, copy, paint: render, refresh: scan,
+      line: (label, text) => info([esc(label), esc(text)]),
+      button: (label, fn, iconName) => btn(label, fn, iconName),
+      managed: (label, operation, fields, options) => options.note + primary(label, () => {
+        if (!options.current()) return toast("Rescan and review the current servers.");
+        return preview(label, "managed", {operation, ...fields});
+      }, "shield"),
+    }) : desc("Check the protected service and rescan before assigning servers.");
+    let right = heading("Configure Local Providers", "Choose which servers each environment may use.") +
+      '<div data-local-access>' + section(editor) + section(localAccess(boundary, false) +
       actions(btn("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))) + "</div>" +
       actions(btn("Component", go(0, 0, "studio"), "box"));
-    if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (windowsModel) {
       const helperState = detailCache[managedStatusRoute]?.windowsHelper?.state;
       right += section(heading("Windows model helper", "Open the helper, confirm the listed programs, then pair it.") +
         info(["Pairing", helperState === "connected" ? "Connected" : helperState === "waiting" ? "Waiting for its window" : "Needed"],
-          ["Target", "Local Hermes"], ["Cloud access", "Denied"]) +
+          ["Access", "Only assigned servers"]) +
         (data.windowsHelper?.command ? labelPath("Run in Windows PowerShell", data.windowsHelper.command) : "") +
         msg("Paste the pairing code in the private terminal.") +
         actions(reviewBtn("Pair Windows helper", "managed", { operation: "helper-pair" }, "shield"), btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));

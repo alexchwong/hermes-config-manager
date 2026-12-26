@@ -39,6 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: node --check hcm/app.js
+      - run: node --check hcm/assignments.js
+        if: ${{ !cancelled() }}
       - run: node --check hcm/manager.js
         if: ${{ !cancelled() }}
       - name: Shell syntax

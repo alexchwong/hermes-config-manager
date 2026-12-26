@@ -968,39 +968,39 @@ def check_session_controls():
                 card = page.locator(".hc-role-local")
                 access = page.locator("[data-local-access]")
                 cloud["running"] = False
+                key = "hcm-" + "a"*16
+                status.update(serverReview="d"*64, localServers=[
+                    dict(id=key, port=1234, windows=True, listening=True, role="neither")])
                 calls.clear()
                 page.reload()
-                for panel in (card, access):
-                    if panel == access:
-                        button("Inference").click()
-                        page.locator(".hc-list button").filter(has_text="LM Studio").click()
-                    expect(panel.get_by_role("button", name="Load saved model")).to_have_count(0)
-                    steps = panel.locator('[aria-label="Expected inputs"]')
-                    for prompt in ("Ubuntu password", "several LM Studio servers", "exact loaded model ID",
-                                   "in lowercase", "model API token"):
-                        expect(steps).to_contain_text(prompt)
-                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                expect(card.get_by_role("button", name="Load saved model")).to_have_count(0)
+                button("Configure Local Providers").click()
+                for prompt in ("LM Studio · Windows", "Disable LM Link", "two minutes", "later additions"):
+                    expect(access).to_contain_text(prompt)
+                expect(button("Choose Cloud")).to_have_count(0)
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 platform, source = "Ubuntu", "native"
                 settings.update(source=source, model="saved")
-                local.update(modelConfigured=True, modelSource="lmstudio", model="fixture", reconnectRequired=True,
+                local.update(modelConfigured=True, modelSource="servers", model="", reconnectRequired=True,
                              actionReference="e"*64)
+                status["localServers"][0]["windows"] = False
                 page.reload()
-                expected = "Reconnect needed · LM Studio (Ubuntu) · fixture"
-                expect(card).to_contain_text(expected)
+                expect(card).to_contain_text("Local servers")
                 button("Inference").click()
-                page.locator(".hc-list button").filter(has_text="LM Studio").click()
-                expect(access).to_contain_text(expected)
+                page.locator(".hc-list button").filter(has_text="Model servers").click()
+                expect(access).to_contain_text("LM Studio · Ubuntu")
                 expect(button("Launch Local Hermes")).to_have_count(0)
                 assert all(c == "status" for c in calls)
-                button("Reconnect Local Hermes").press("Enter")
+                button("Choose Local").press("Enter")
+                button("Review assignments").press("Enter")
                 expect(page.locator(".hc-review")).to_be_visible()
                 assert [c for c in calls if c != "status"] == [("managed/plan", dict(
-                    operation="model-reconnect", environment="local", reference=status["modelReference"],
-                    modelVendor="lmstudio"))]
+                    operation="assign-servers", reference=status["serverReview"], assignments={key: "local"}))]
                 button("Cancel").click()
                 local["reconnectRequired"] = False
+                status["localServers"][0].update(windows=True, role="local")
                 page.reload()
-                expect(card).to_contain_text("Model access approved · LM Studio (Ubuntu) · fixture")
+                expect(card).to_contain_text("Local servers")
                 expect(button("Launch Local Hermes")).to_be_visible()
                 local.clear()
                 local.update(environment="local", profiles=[], running=False)
@@ -1066,15 +1066,17 @@ def check_session_controls():
                         assert calls == [("managed/desktop/" + action.lower(),
                                           {"environment": "local", "reference": "9" * 64}),
                                          *(["result"] if action == "Restart" else []), "status"], calls
+                    status.update(serverReview="d"*64, localServers=[
+                        dict(id="hcm-"+"a"*16, port=1234, windows=True, listening=True, role="local")])
                     local.update(running=False, modelConfigured=True, modelSource="windows-lmstudio", model="fixture",
                                  reconnectRequired=True, actionReference="e"*64)
                     page.reload()
-                    expect(button("Reconnect Local Hermes")).to_be_visible()
+                    expect(button("Configure Local Providers")).to_be_visible()
                     expect(button("Launch Local Hermes")).to_have_count(0)
                     button("Inference").click()
                     if width == 420:
                         page.locator(".hc-list button").first.click()
-                    expect(button("Reconnect Local Hermes")).to_be_visible()
+                    expect(button("Choose Neither")).to_be_visible()
                     expect(page.locator("body")).not_to_contain_text("never-render-session")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     local.clear()

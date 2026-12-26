@@ -111,7 +111,6 @@ MANAGED_OPERATION_LABEL = {
     "remove-managed": "Remove managed software", "resume-removal": "Resume managed removal",
     "reinstall": "Reinstall managed software", "recheck": "Review isolation incident",
     "cloud-provider": "Configure Cloud provider", "recover-writer": "Recover paused writer",
-    "model-bind": "Approve Local model access", "model-reconnect": "Reconnect Local model",
 }
 
 

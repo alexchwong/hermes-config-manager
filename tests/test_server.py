@@ -662,7 +662,7 @@ class LocalSessionTest(unittest.TestCase):
 
     def test_retired_plans_are_refused_before_starting_a_terminal(self):
         with patch("hcm.server.subprocess.Popen") as terminal:
-            for source in ("llmster", "windows-llmster"):
+            for source in ("llmster", "windows-llmster", "lmstudio", "windows-lmstudio"):
                 request = dict(operation="model-bind", modelVendor=source, environment="local", reference="a"*64)
                 self.assertEqual(self.request("/api/managed/plan", "POST", request, **self.auth())[0], 409)
             for action in ("install", "configure", "start", "load-saved", "update", "apply-reload"):

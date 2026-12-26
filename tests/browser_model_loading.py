@@ -1,4 +1,5 @@
 """Exercise authenticated LM Studio review, reconnect and Desktop recovery in the preserved UI."""
+import io
 import json
 import os
 from pathlib import Path
@@ -42,8 +43,8 @@ from pathlib import Path
 import json, sys
 record = Path(sys.argv[-2]) / ("privilege-" + sys.argv[-1] + ".json")
 plan = json.loads(record.read_text())["plan"]
-assert plan["operation"] == "model-bind" and plan["environment"] == "local"
-assert "lmstudio" in plan["actions"][0] and "--local-only" not in plan["actions"][0]
+assert plan["operation"] == "assign-servers" and plan["assignments"] == {"hcm-"+"e"*16: "local"}
+assert "--assignments" in plan["actions"][0] and "--local-only" not in plan["actions"][0]
 (record.parent/"approved").touch()
 record.write_text(json.dumps(dict(status="verified", message="Approved")))
 """
@@ -59,6 +60,18 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_default_timeout(10000)
 
+    key = "hcm-" + "e"*16
+    def evidence():
+        saved = (state / "approved").exists() and recovery != "reconnect"
+        return dict(reference="c"*64, serverReview="d"*64, localServers=[
+            dict(id=key, role="local" if saved else "neither", product="LM Studio", port=1234, listening=True)])
+
+    def protected_status(*args):
+        result = io.StringIO(json.dumps(dict(evidence(), environments=[
+            dict(environment="local", running=False), dict(environment="cloud", running=cloud and "stop" not in events)])))
+        result.status = 200
+        return result
+
     def route_api(route):
         request = route.request
         path = request.url.split("/api/")[1]
@@ -69,7 +82,7 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
         if path.startswith("files/status?"):
             local = dict(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")
             if (state/"approved").exists():
-                local.update(modelConfigured=True, modelSource="lmstudio", model=MODEL,
+                local.update(modelConfigured=True, modelSource="servers", model="",
                              actionReference="f"*64, launchReason="",
                              launchAttempt=str(events.count("launch")),
                              launchFailure="Model inventory unavailable. Check again." if events[-1:] == ["failed"] else "",
@@ -82,7 +95,7 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
             if role == "cloud":
                 remote.update(actionReference="f"*64, running="connected" in events, gatewayReady="connected" in events,
                               desktopConnected=events[-1:] == ["connected"])
-            return route.fulfill(json=dict(reference="c"*64, modelReference="d"*64, environments=[local, remote]))
+            return route.fulfill(json=dict(evidence(), environments=[local, remote]))
         if path == "managed/desktop/stop":
             assert request.post_data_json == {"environment": "cloud", "reference": "e"*64}
             assert cloud and (folder/"loaded").exists() and not events
@@ -111,6 +124,8 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
         route.continue_()
 
     page.route("**/api/**", route_api)
+    client = patch("hcm.managed_files.FileClient.request", side_effect=protected_status)
+    client.start()
     button = lambda name: page.get_by_role("button", name=name, exact=True)
     card = page.locator(".hc-role-" + role)
     try:
@@ -118,8 +133,10 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
         button("Agents").click()
         if recovery:
             if recovery == "reconnect":
-                card.get_by_role("button", name="Reconnect Local Hermes", exact=True).click()
-                expect(button("Approve model access")).to_be_enabled()
+                card.get_by_role("button", name="Configure Local Providers", exact=True).click()
+                button("Choose Local").click()
+                button("Review assignments").click()
+                expect(button("Confirm")).to_be_enabled()
                 button("Cancel").click()
                 assert events == ["review"]
             else:
@@ -156,18 +173,20 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
             print("PASS approved reload, specific refusal and retry", events)
             return
         if cloud:
-            button("Review stopping Cloud").click()
+            button("Stop Cloud Hermes").click()
             button("Cancel").click()
             assert not events
-            button("Review stopping Cloud").click()
+            button("Stop Cloud Hermes").click()
             button("Confirm stop").click()
-            button("Review model access").click()
-        if not cloud:
-            button("Review model access").click()
-        expect(button("Approve model access")).to_be_enabled()
+        card.get_by_role("button", name="Configure Local Providers", exact=True).click()
+        expect(button("Choose Cloud")).to_have_count(0)
+        button("Choose Local").click()
+        button("Review assignments").click()
+        expect(button("Confirm")).to_be_enabled()
         assert events == before_review + ["review"]
-        button("Approve model access").click()
-        expect(card).to_contain_text("Model access approved")
+        button("Confirm").click()
+        button("Back to Local Hermes").click()
+        expect(card).to_contain_text("Local servers")
         button("Launch Local Hermes").click()
         expect(card).to_contain_text("Already open", timeout=15000)
         assert events == before_review + ["review", "approve", "launch", "connected"], events
@@ -176,6 +195,8 @@ def exercise(srv, state, folder, page, retry=False, cloud=False, approved=False,
     except Exception:
         print(page.locator("body").inner_text(), errors, events)
         raise
+    finally:
+        client.stop()
 
 
 with TemporaryDirectory() as directory, sync_playwright() as pw:

@@ -1,6 +1,5 @@
 """Point-to-point inference transport. No engine or owner operations are available here."""
 from contextlib import contextmanager
-from http.server import ThreadingHTTPServer
 import hashlib
 import ipaddress
 import json
@@ -18,13 +17,11 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from hcm.managed_files import UnixConnection
 from hcm.model_channel import SERVER_GRANT, ModelHandler, VerifiedLoopback, tcp_entry
 from hcm.vendor_model import link_disabled, llama_mode, local_ollama_models, MODEL, ApprovalChanged, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
 from hcm.publication import descriptor
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-PORT = 1123
 GENERATION = {
     "temperature": (float, 0, 1), "top_p": (float, .01, 1),
     "top_k": (int, 1, 200), "repeat_penalty": (float, .8, 1.5),
@@ -112,30 +109,26 @@ def cloud_provider_state(settings, cloud_ports=()):
     return "configured" if configured else "absent"
 
 
-def policy(role, model, profiles, dispatch):
-    if (role not in ("cloud", "local") or not MODEL.fullmatch(model) or ".." in model
+def policy(role, profiles, dispatch):
+    if (role not in ("cloud", "local")
             or type(dispatch) is not list or len(set(dispatch)) != len(dispatch)
             or any(name not in profiles or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) for name in dispatch)):
         raise ModelRefused("Invalid managed inference or dispatch selection. Select the environment in Agents and approve the current server and model again in Models.")
     config = {
         "terminal": {"backend": "local", "env_passthrough": [], "credential_files": []},
         "kanban": {"dispatch_profiles": dispatch},
-        "model": {"provider": "custom", "default": model, "base_url": f"http://127.0.0.1:{PORT}/v1"},
     }
     if role == "local":
         config.update({
             "fallback_model": [], "fallback_providers": [], "providers": {}, "custom_providers": [],
             "toolsets": ["terminal", "file"], "mcp_servers": {}, "plugins": {"enabled": []},
-            "auxiliary": {name: {"provider": "custom", "model": model, "base_url": config["model"]["base_url"]}
-                          for name in ("compression", "vision", "web_extract", "session_search", "title_generation")},
         })
     return config
 
 
 def server_policy(profiles, dispatch, servers):
     """Build only locked destinations. Each key survives a change of model."""
-    config = policy("local", "unbound", profiles, dispatch)
-    del config["model"], config["auxiliary"]
+    config = policy("local", profiles, dispatch)
     ports = set()
     for key, product, port in servers:
         if (not re.fullmatch(r"hcm-[a-f0-9]{16}", key) or key in config["providers"]
@@ -1158,27 +1151,6 @@ class Channel(ThreadingMixIn, UnixStreamServer):
         pass
 
 
-def bridge():
-    config = json.loads(Path("/etc/hermes/config.yaml").read_text())
-    model = config["model"]["default"]
-    if not MODEL.fullmatch(model) or os.geteuid() != 10000:
-        raise ModelRefused("Invalid contained model identity. Select the environment in Agents and approve the current server and model again in Models.")
-
-    @contextmanager
-    def connect():
-        client = UnixConnection(Path("/model/model.sock"), 0)
-        client.timeout = 430
-        try:
-            yield client
-        finally:
-            client.close()
-
-    with ThreadingHTTPServer(("127.0.0.1", PORT), ModelHandler) as server:
-        server.model = model
-        server.model_headers = {"Content-Type": "application/json"}
-        server.model_channel = connect
-        server.serve_forever()
-
 # This listener runs as the container's unprivileged user. The protected host
 # socket terminates HTTP and authorizes the PID namespace and the model request.
 BRIDGE = """
@@ -1228,6 +1200,6 @@ if sys.argv[2:] == ["--offline"]:
 if response.status != 200:
     raise SystemExit(1)
 rows = json.loads(response.read(524289))["data"]
-if not isinstance(rows, list) or (len(sys.argv) > 2 and [row["id"] for row in rows] != [sys.argv[2]]):
+if not isinstance(rows, list) or any(not isinstance(row.get("id"), str) for row in rows):
     raise SystemExit(1)
 """

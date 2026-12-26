@@ -416,7 +416,6 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                  assignments=None, review_until=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
-    from hcm.vendor_model import WindowsVendorModel
 
     if generation is not None or operation == "local-generation":
         raise ValueError("Choose generation settings in Hermes. HCM no longer writes Local overrides.")
@@ -427,10 +426,8 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         return server_assignment_plan(state, nonce, reference, assignments, review_until)
     if assignments is not None or review_until is not None:
         raise ValueError("Use the server assignment review.")
-    if model_vendor is not None and (not isinstance(model_vendor, str)
-            or model_vendor not in {"lmstudio", *WindowsVendorModel.SOURCES}
-            or operation not in {"model-bind", "model-reconnect"}):
-        raise ValueError("Choose a supported Local model server before reviewing the connection.")
+    if operation in {"model-bind", "model-reconnect", "model-connect"} or model_vendor is not None or model is not None:
+        raise ValueError("Review supported Local server assignments. Single-model approvals are retired.")
 
     from hcm.managed_service import DELETE_PHRASES, PURGES
     if operation in DELETE_PHRASES:
@@ -546,26 +543,12 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                              "The setup terminal will have Cloud network access for provider sign-in."
                              if operation == "cloud-provider-online" else "The setup process has no network access."]}
 
-    if operation in {"model-bind", "model-reconnect", "model-stop", "recover-writer"}:
-        connect = operation in {"model-bind", "model-reconnect"}
-        if connect and environment != "local":
-            raise ValueError("LM Studio is reserved for Local Hermes.")
+    if operation in {"model-stop", "recover-writer"}:
         if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
                 or environment not in ("cloud", "local")):
             raise ValueError("Rescan and choose the managed environment.")
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
-        if connect:
-            from hcm.managed_service import service_version
-            if service_version() != "current":
-                raise ValueError("Update the protected service before connecting LM Studio.")
-            if model_vendor:
-                action.extend(("--source", model_vendor))
-        if connect and model is not None:
-            from hcm.managed_inference import MODEL
-            if not isinstance(model, str) or not MODEL.fullmatch(model) or ".." in model:
-                raise ValueError("Select the exact supported model ID.")
-            action.extend(("--model", model))
         if operation == "recover-writer":
             effect = f"Stop the reviewed paused writer for {environment.title()} Hermes."
             next_step = ("Review Local model access again before starting Hermes." if environment == "local"
@@ -575,18 +558,10 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     "target": environment.title() + " Hermes",
                     "settings": ["Keep the files and completed transfers.", next_step],
                     "warnings": ["Active sessions in the affected environment will end."]}
-        effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
-        settings = ["Enter the model ID, vendor API token and process details in the private terminal."] if connect else []
-        if model_vendor == "lmstudio":
-            settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]
-        elif model_vendor in WindowsVendorModel.SOURCES:
-            vendor = "LM Studio"
-            settings = [f"{vendor} on Windows, through the paired HCM helper.",
-                        "Enter the model ID and dedicated API token in the private terminal. Cloud has no access."]
+        effect = f"Stop the former model route for {environment.title()} Hermes."
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
-                "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
-                "modelVendor": model_vendor,
-                "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}
+                "reference": reference, "environment": environment, "target": environment.title() + " Hermes",
+                "settings": [], "warnings": ["The protected service briefly pauses during this change."]}
     if operation in DATA_OPERATIONS:
         from hcm.managed_runtime import platform_image
         if not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference):
@@ -689,7 +664,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 or not isinstance(profiles, list) or not all(isinstance(name, str) for name in profiles)
                 or len(profiles) > 500):
             raise ValueError("Rescan profiles before reviewing dispatch.")
-        policy(environment, "unbound", profiles, profiles)
+        policy(environment, profiles, profiles)
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "dispatch", reference,
                   "--environment", environment, "--profiles", json.dumps(profiles)]
         effect = f"Back up both environments and set the {environment.title()} Kanban dispatch list."
@@ -1128,7 +1103,7 @@ def run(state, code):
             stream_install = action[:2] == [APT, "install"]
             stream_managed = plan["kind"] == "managed" and (plan.get("operation", "install") in {"install", "update", "recover-update"}
                                                                or reviewed_lifecycle)
-            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"assign-servers", "model-bind", "model-reconnect", "helper-pair", "helper-unpair", "resume-removal",
+            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"assign-servers", "helper-pair", "helper-unpair", "resume-removal",
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
@@ -1167,7 +1142,7 @@ def run(state, code):
                 if plan["kind"] == "managed":
                     from hcm.vendor_model import TOKEN_REFUSED_EXIT
 
-                    if operation in {"model-bind", "model-reconnect"} and process.returncode == TOKEN_REFUSED_EXIT:
+                    if operation == "assign-servers" and process.returncode == TOKEN_REFUSED_EXIT:
                         failure = "model-token"
                     for line in (process.stderr or "").splitlines():
                         marker, _, code_name = line.partition(":")
@@ -1290,8 +1265,6 @@ def run(state, code):
                 message = ("Access is closed. Restart the reviewed servers and workers, then rescan and finish the review."
                            if plan["awaitRestart"] else
                            "Server assignments verified. Choose a server and model in Hermes. Both gateways remain stopped.")
-            if operation in {"model-bind", "model-reconnect"}:
-                message = "Local model access approved."
             if operation in {"helper-pair", "helper-unpair"}:
                 message = "Windows helper connected." if operation == "helper-pair" else "Windows helper disconnected."
             if operation in PROVIDER_OPERATIONS:

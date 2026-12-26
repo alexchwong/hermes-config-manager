@@ -113,7 +113,7 @@ class RunningBoundaryTest(BoundaryCase):
         self.assertEqual(self.reason(), "No table.")
         with self.assertRaises(boundary.BoundaryRefused):
             self.model.require_boundary()
-        self.assertIn("Local model connection", self.reason("local"))
+        self.assertIn("Approve a Local server", self.reason("local"))
         self.establish.side_effect = None
         self.model.check_boundary()
         self.assertIsNone(self.reason())
@@ -134,7 +134,7 @@ class RunningBoundaryTest(BoundaryCase):
         self.model.mode = "nat"
         with patch.object(service, "MODEL_ROUTE", self.state / "model-route.json") as route:
             managed_guard.durable_record(route, {"role": "local", "enabled": False})
-            self.assertIn("Local model connection", self.reason("local"))
+            self.assertIn("Approve a Local server", self.reason("local"))
             self.assertIsNone(self.reason("cloud"))
 
     def test_losing_the_table_stops_a_running_cloud_only(self):

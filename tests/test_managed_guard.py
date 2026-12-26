@@ -175,14 +175,17 @@ class MaintenanceTest(unittest.TestCase):
                 managed_plan(self.state, "a" * 32, "backup", unsafe)
 
     def test_dispatch_never_defaults_to_another_environment(self):
-        config = policy("local", "fixed", {"default", "research"}, [])
+        config = policy("local", {"default", "research"}, [])
         self.assertEqual(config["kanban"]["dispatch_profiles"], [])
         self.assertEqual(config["fallback_providers"], [])
         self.assertEqual(config["terminal"]["backend"], "local")
         with self.assertRaises(ValueError):
-            policy("local", "fixed", {"default"}, ["cloud/research"])
+            policy("local", {"default"}, ["cloud/research"])
+        self.assertNotIn("model", config)
+        self.assertNotIn("auxiliary", config)
+        self.assertEqual(config["providers"], {})
         with self.assertRaises(ValueError):
-            policy("local", "https://remote", {"default"}, [])
+            policy("local", {"default"}, ["https://remote"])
 
     def test_policy_edit_bound_to_exact_environment_and_profile_generation(self):
         from unittest.mock import Mock

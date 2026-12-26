@@ -22,18 +22,22 @@ def exercise(external):
                if line.startswith(("CapEff:", "CapPrm:", "CapBnd:")))
     config = load_config()
     managed = load_managed_config(strict=True)
-    assert config["model"] == managed["model"]
+    assert "model" not in managed
+    key = config["model"]["provider"].removeprefix("custom:")
+    assert key in managed["providers"]
     assert not config["fallback_providers"]
     assert config["terminal"]["backend"] == "local"
     assert _dispatch_profile_allowlist(str) == frozenset()
     model = config["model"]["default"]
-    url = config["model"]["base_url"]
-    assert url == "http://127.0.0.1:1123/v1"
+    url = managed["providers"][key]["base_url"]
+    from urllib.parse import urlsplit
+    port = urlsplit(url).port
+    assert port and url == f"http://127.0.0.1:{port}/v1"
     client = build_opener(ProxyHandler({}))
     with client.open(url + "/models", timeout=10) as result:
-        assert [row["id"] for row in json.load(result)["data"]] == [model]
+        assert model in [row["id"] for row in json.load(result)["data"]]
     for path, request in [
-        ("/chat/completions", {"model": "unapproved", "messages": [{"role": "user", "content": "control"}]}),
+        ("/chat/completions", {"model": "../invalid", "messages": [{"role": "user", "content": "control"}]}),
         ("/models/load", {"model": model}),
         ("/chat/completions", {"model": model, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "http://" + external + "/private"}}]}]}),

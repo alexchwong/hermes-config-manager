@@ -10,6 +10,7 @@ Use Ubuntu 24.04, Node, Playwright Chromium and iproute2 with port 1234 free. Ru
 umask 022
 PYTHONPATH=tests:. python3 -m unittest test_server test_application_update test_version_detection test_privilege test_local_launch test_managed_desktop test_managed_generations test_server_assignments
 node --check hcm/app.js
+node --check hcm/assignments.js
 for suite in ui actions files model_loading; do PYTHONPATH=. python3 "tests/browser_$suite.py" || exit 1; done
 ```
 
@@ -61,7 +62,7 @@ Only the six short checks above run by default. Installer, privilege, SSH, remov
 | Job | Coverage and command | Host |
 | --- | --- | --- |
 | `offline` | `python3 -m unittest discover -s tests -v` — HTTP, Desktop receipt and publication checks, Docker discovery, package dependency changes, persistence, security boundaries, model and filesystem fixtures | Ubuntu |
-| `syntax` | `node --check hcm/app.js`, `node --check hcm/manager.js` and `sh -n` on the launcher and each `tests/*.sh` | Ubuntu |
+| `syntax` | `node --check hcm/app.js`, `node --check hcm/assignments.js`, `node --check hcm/manager.js` and `sh -n` on the launcher and each `tests/*.sh` | Ubuntu |
 | `sudo-policy` | `./tests/sudo-policies-ubuntu.sh 24.04` and `./tests/sudo-policies-ubuntu.sh 26.04` — sudo and sudo-rs tickets, prompts and policies | Disposable Docker containers |
 | `ubuntu-popup` | `./tests/run-ubuntu-popup.sh` — actual xterm password prompt and Docker package install | Disposable Docker container, Xvfb |
 | `ssh-activation` | `./tests/ssh-ubuntu.sh` — OpenSSH installation, configuration and listeners | Disposable hosted Ubuntu only; replaces SSH |
@@ -168,7 +169,7 @@ Each check needs an unprotected control to arrive before a refusal counts. `PASS
 
 These do not run on an ordinary push. Use only authorized disposable environments. Physical Windows 11, interactive owner checks and real credentials remain separate; see [owner validation](../docs/owner-validation.md).
 
-The optional `tests/contained_routes.py` probe runs inside a disposable Hermes container as UID 10000. It expects a disconnected network namespace, managed settings with dispatch disabled, the loopback model channel on port 1123, and an authenticated gateway on 8675. Pass the IPv4 address of the independent fixture receiver listening on 8080. Check the receiver from a connected control before and after the probe. Keep test credentials and model files outside this repository.
+The optional `tests/contained_routes.py` probe runs inside a disposable Hermes container as UID 10000. It expects a disconnected network namespace, managed settings with dispatch disabled, a selected server and model on the assigned loopback port, and an authenticated gateway on 8675. Pass the IPv4 address of the independent fixture receiver listening on 8080. Check the receiver from a connected control before and after the probe. Keep test credentials and model files outside this repository.
 
 A live Linux vendor test is also available as `PYTHONPATH=. python3 tests/vendor_inference_live.py --help`. Configure the vendor to require authentication and listen on IPv4 loopback, then load a single model. Use a dedicated API token. Linux LM Studio process review takes the SHA-256 of its running executable. The Windows helper's connection is tested by `tests/windows_model_route.py`, which runs the real helper on Windows and the same helper code with replaced process lookups on Linux. Use `--powershell` for a specific PowerShell executable.
 
@@ -199,7 +200,7 @@ key, terminal response, server file path or login material in scripts, arguments
 | `portable-inspect`, `portable-restore`, `portable-recover` | Choose a managed backup ID or select the external file in the private terminal. Verify both roles stay stopped, schedules are paused, hooks and plugins stay inactive, skills and scripts are restored and old sign-in fails. |
 | `delete-backup`, `delete-backups`, `delete-retained`, `delete-all` | Supply a backup ID only for one item. Inspect the entire list in the terminal. Cancel first. Compare all survivors after approval. |
 | `cloud-add-openrouter`, `cloud-select-default` | Use the Cloud provider reference and exact profile. Only the first operation contacts OpenRouter for key verification. Use an authorised disposable key outside CI. Check the staged switch only between registered custom choices. Use Hermes Desktop to add providers B and C, select each and return to A. |
-| `model-connect` | Verify the exact LM Studio model. Pair Windows privately. Ollama and llama.cpp remain detection only. |
+| `assign-servers` | Use the current server review and only changed assignments. Pair Windows privately. Verify LM Studio is Local only, Ollama and llama.cpp moves require a restart, and withdrawal works offline. |
 
 The long installed files, restore-reinstall and deletion-recovery jobs exercise keep and reuse, portable restore,
 legacy survivor recovery and deletion with disposable data. Restore-reinstall checks the private

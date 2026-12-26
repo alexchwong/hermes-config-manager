@@ -108,7 +108,7 @@ If a transfer stops, check the destination and any source folder, recover a paus
 
 Cloud Hermes can use the Cloud Library. Local Hermes uses the read-only independent copy and can write to the Local Safe. The background copier handles ordinary files even when HCM is closed. The File Browser permits downloads but no owner changes to Cloud Library. Downloads inherit the destination's permissions.
 
-After a Linux or WSL restart, an upgrade from an approval without a boot identity, or a change to the approved Local server or loaded model, use **Reconnect Local Hermes** from Agents. Verify the process and model in the private terminal. HCM rechecks the new approval before continuing the launch. Cancel to leave the proposed connection unapproved.
+After restarting Linux or WSL, open **Configure Local Providers** and rescan. Check any changed or unavailable server before launching Hermes. For a different model on an approved server, make the selection in Hermes. Applying an assignment stops active managed work. Review the affected gateway and Kanban tasks first, then relaunch manually.
 
 For a running, configured Cloud role, **Check Cloud endpoint** checks the explicit model URL from inside Cloud. A reachable TCP port establishes connectivity only. Hermes checks authentication and generation when you use the provider. A provider without an explicit URL needs verification in Hermes. The provider picker runs offline unless you explicitly approve online setup. Opening either terminal stops the active managed environment.
 
@@ -129,7 +129,7 @@ Use Ollama 0.40.26 on loopback with local GGUF models. For a manual launch set `
 
 Each approval covers all eligible models on that server, including future additions. A server can be idle. Use **Copy address** to check its base URL and choose a server and model in Hermes. To withdraw access, choose **Neither**, even if the server is offline. A saved choice can outlive access. Choose another approved server in Hermes. If a review is interrupted, use recovery before granting access again.
 
-Existing single-model approvals remain restricted. Use **Withdraw single-model access** before changing to server assignments. Windows and Ubuntu servers can share the list. Give each a distinct port.
+A service update closes former single-model approvals. Review each server before using it. In the preserved interface, open **Inference → Model servers**. Windows and Ubuntu servers can share the list. Give each a distinct port.
 
 On Ubuntu, disable LM Link in LM Studio first. Run `sha256sum ~/.lmstudio/bin/lms` and verify that this is the CLI from your trusted installation. Paste its digest in the private terminal when prompted. HCM checks Link as your regular account on approval and launch and renews the result while Local runs. If you turn Link on, prompts could reach another device for up to two minutes. If the check fails, disable Link, verify the CLI and reconnect. Existing Linux approvals without a CLI digest need a fresh review.
 

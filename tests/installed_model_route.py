@@ -381,7 +381,7 @@ with FileClient(Path(sys.argv[1])).request('GET', '/status?store=library&path=',
     assert response.status == 200, response.status
     status = json.load(response)
     if sys.argv[2] == 'server-review':
-        print(json.dumps([status['serverReview'], status['serverStop']]))
+        print(json.dumps([status['serverReview'], status.get('serverStop')]))
     else:
         print(json.dumps(next(row for row in status['environments'] if row['environment'] == sys.argv[2])))
 """

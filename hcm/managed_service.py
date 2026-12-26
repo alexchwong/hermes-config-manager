@@ -280,9 +280,7 @@ def install(owner_state, *, reinstall=False, choice=None, reviewed=None, prepari
         for role in managed_runtime.ROLES:
             path = managed_runtime.POLICY / role
             root_directory(path, 0o755)
-            policy = managed_inference.policy(role, "unbound", {"default"}, [])
-            if role == "cloud":
-                del policy["model"]
+            policy = managed_inference.policy(role, {"default"}, [])
             policy_dir = stack.enter_context(descriptor(path, DIRECTORY))
             if not boundary.exists():
                 publish_file(policy_dir, "config.yaml", json.dumps(policy, sort_keys=True).encode(), 0o644)
@@ -367,7 +365,7 @@ def dispatch_policy(runtime, root, role, reviewed, names, expected):
         raise PermissionError("Profile membership or the environment changed. Refresh Agents, check the current selection and approve a new plan.")
     path = managed_runtime.POLICY / role / "config.yaml"
     current = json.loads(path.read_bytes())
-    current["kanban"] = managed_inference.policy(role, "unbound", profiles, names)["kanban"]
+    current["kanban"] = managed_inference.policy(role, profiles, names)["kanban"]
     return path, current
 
 
@@ -1123,9 +1121,7 @@ def quiet_volumes(root, keys):
 def fresh_policies():
     result = {}
     for role in managed_runtime.ROLES:
-        policy = managed_inference.policy(role, "unbound", {"default"}, [])
-        if role == "cloud":
-            del policy["model"]
+        policy = managed_inference.policy(role, {"default"}, [])
         result[role] = json.dumps(policy, sort_keys=True).encode()
     return result
 
@@ -2776,7 +2772,7 @@ def replace_storage_metadata(runtime, root, source, expected, *, rebind):
         profiles = runtime.profiles(root, role)
         restored = json.loads(data)
         names = restored["kanban"]["dispatch_profiles"]
-        expected_dispatch = managed_inference.policy(role, "unbound", profiles, names)["kanban"]
+        expected_dispatch = managed_inference.policy(role, profiles, names)["kanban"]
         selected = restored_local_policy(runtime, profiles, path, restored) if rebind and role == "local" else None
         if selected is not None:
             data = selected
@@ -4220,48 +4216,6 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
                 start_after_review()
 
 
-def local_generation_probe(runtime, profiles, model):
-    script = """
-import contextlib
-import json
-import sys
-from pathlib import Path
-sys.path.insert(0, "/opt/hermes")
-from hermes_cli.config import get_config_path
-from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
-from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
-from hermes_constants import set_hermes_home_override, reset_hermes_home_override
-
-profiles, model, port = json.loads(sys.argv[1])
-with contextlib.redirect_stdout(sys.stderr):
-    for name in profiles:
-        home = Path('/opt/data') if name == 'default' else Path('/opt/data/profiles') / name
-        scope = set_hermes_home_override(home)
-        try:
-            store = ConfigStore.for_path(get_config_path())
-            config = store.read(ConfigLayer.MERGED, on_error=OnReadError.RAISE, backup=False)
-            with frozen_runtime_config(config):
-                route = resolve_runtime_provider(requested=config['model'].get('provider') or 'auto',
-                                                 target_model=model)
-            assert route['base_url'].rstrip('/') == f'http://127.0.0.1:{port}/v1'
-            assert route['api_mode'] == 'chat_completions'
-            assert route.get('request_overrides', {}).get('extra_body', {}) == {}
-        finally:
-            reset_hermes_home_override(scope)
-print('verified')
-"""
-    output = runtime.inspect_role_config("local", script, json.dumps([sorted(profiles), model, managed_inference.PORT]))
-    if output.strip() != b"verified":
-        raise PermissionError("The pinned Hermes Agent did not verify the proposed default and named Local routes.")
-
-
-def confirm_local_model():
-    print("\nConfirm access for Local Hermes\n"
-              "Type the word below in lowercase and press Enter.\n\n    local\n")
-    if input("Your confirmation: ").strip() != "local":
-        raise PermissionError("Model approval cancelled. Review model access in Agents to try again.")
-
-
 def server_key(owner, port, digest, source="lmstudio"):
     return "hcm-" + managed_guard.reference([source, owner, port, digest])[:16]
 
@@ -4981,12 +4935,10 @@ def server_mode(record, owner):
     return bool(checked_assignments(record, owner) or record.get("pendingServers"))
 
 
-def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
-                 recover_writer=False, reconnect=False, proposed_model=None):
-    if source is not None and source not in {"lmstudio", *managed_inference.WindowsVendorModel.SOURCES}:
-        raise PermissionError("Unsupported model server. Review LM Studio in Local Hermes.")
-    if source is not None and role != "local":
-        raise PermissionError("LM Studio is reserved for Local Hermes. Remove any former Cloud binding in Agents.")
+def select_model(reference, role=None, source=None, *, recover_writer=False):
+    """Only stop a legacy binding or recover a paused writer."""
+    if source is not None:
+        raise PermissionError("Single-model approval is retired. Review server assignments.")
     config = owner_configuration()
     if (int(os.environ.get("SUDO_UID", "0")) != config["owner"]
             or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
@@ -5008,7 +4960,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         # server assignments or replace the protected provider list.
         stop_only = recover_writer and (bool(prior and prior.get("version") == 2)
                                         or role == "cloud" and (not prior or prior["role"] != role or not prior["enabled"]))
-        if source is None and not stop_only and (not prior or retired_binding(prior) or prior.get("version") == 2
+        if not stop_only and (not prior or retired_binding(prior) or prior.get("version") == 2
                                                  or not prior["enabled"] or prior["role"] != role):
             raise ValueError("There is no configured model route to stop. Refresh Models or stop an independent server through its own controls.")
         expected = (paused_writer_reference(guard, prior, role) if recover_writer
@@ -5026,58 +4978,6 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             return
         if role == "local" and runtime.role("cloud", guard.expected["image"])["State"]["Running"]:
             raise PermissionError("Stop Cloud through Agents before changing Local model authority.")
-        if reconnect and (not prior or retired_binding(prior) or prior.get("version") == 2 or not prior["enabled"] or prior["role"] != "local"):
-            raise PermissionError("There is no existing Local approval. Review a new model connection.")
-        if source is not None:
-            if prior and prior["enabled"] and prior["role"] != role:
-                raise PermissionError("The vendor installation is reserved for its original environment. Select the original environment or configure a separate model source.")
-            if prior and prior["enabled"] and not reconnect:
-                raise PermissionError("Stop the current model route before reviewing another process.")
-            if not sys.stdin.isatty():
-                raise PermissionError("Use a private terminal to review the model and enter its token.")
-            windows = source in managed_inference.WindowsVendorModel.SOURCES
-            if windows and cloud_boundary.mode_refusal(cloud_boundary.network_mode()):
-                protected_engine.refuse("wsl-mode")
-            if windows and "wsl2" not in os.uname().release.lower():
-                raise ValueError("A Windows model requires WSL2 and the native Windows helper. Launch the Windows companion under your normal Windows account and repeat pairing from WSL2.")
-            if not windows and (type(pid) is not int or pid < 2):
-                raise ValueError("Select the PID of the vendor's native Linux listener.")
-            helper = HelperClient(HELPER_SOCKET) if windows else None
-            if windows:
-                server = helper_choice(helper, source)
-                port = server["port"]
-                if not server.get("linkDigest"):
-                    raise PermissionError(managed_inference.LINK_REFUSAL)
-                print(f"Windows account {server['principal']} · review .lmstudio/bin/lms.exe SHA-256 {server['linkDigest']}")
-            executable = None if windows else Path(f"/proc/{pid}/exe").resolve(strict=True)
-            model = proposed_model or input("Exact loaded model ID: ").strip()
-            if not managed_inference.MODEL.fullmatch(model) or ".." in model:
-                raise ValueError("Enter the exact supported loaded model ID.")
-            print("Reconnect Local Hermes" if reconnect else "Approve Local model access")
-            location = "Windows, through the paired helper" if windows else f"PID {pid}, {executable}"
-            print(f"Server: {source} · 127.0.0.1:{port}\nProcess: {location}\nModel: {model}")
-            print("Only Local Hermes will receive access after verification. Cloud access stays blocked.")
-            print("Disable LM Link before approval. Turning it on between checks can send prompts to another device for up to two minutes.")
-            confirm_local_model()
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", GetPassWarning)
-                secret = getpass("Dedicated vendor API token: ")
-            if windows:
-                target = managed_inference.WindowsSelection(helper, server, model, secret)
-            else:
-                target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
-                                                            secret, desktop_digest=digest)
-            try:
-                evidence = target.approval()
-                if not windows:
-                    print("Verify the installed LM Studio CLI with sha256sum ~/.lmstudio/bin/lms in your Ubuntu terminal.")
-                    link_digest = input("Reviewed lms SHA-256: ").strip()
-                    managed_inference.check_link(target, link_digest)
-            finally:
-                target.close()
-        else:
-            role = prior["role"]
-
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         guard.check()
         if recover_writer:
@@ -5089,18 +4989,11 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         original_policy = path.read_bytes()
         profiles = runtime.profiles(managed_runtime.verify_daemon(config["owner"]), role)
         dispatch = json.loads(original_policy)["kanban"]["dispatch_profiles"]
-        next_policy = managed_inference.policy(role, model if source else "unbound", profiles, dispatch)
-        if role == "cloud" and not source:
-            del next_policy["model"]
-        record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
-                  if source else {"role": role, "enabled": False})
-        if source == "lmstudio":
-            record["linkDigest"] = link_digest
+        next_policy = managed_inference.policy(role, profiles, dispatch)
+        record = {"role": role, "enabled": False}
         record.update(used_ports(prior or {}))
         if prior and "cloudServers" in prior:
             record["cloudServers"] = prior["cloudServers"]
-        if source is not None:
-            yield_to_local(record)
         journal = STATE / "pending-policy.json"
         rollback = {"role": role, "operation": "model-route", "before": guard.expected,
                     "binding": prior, "policy": base64.b64encode(original_policy).decode("ascii")}
@@ -5163,21 +5056,6 @@ def pair_helper(operation):
     print("The Windows helper is connected.", flush=True)
     for server in helper.report()["servers"]:
         print(f"  {server['source'].removeprefix('windows-')} · 127.0.0.1:{server['port']} · {server['path']}")
-
-
-def helper_choice(helper, source):
-    """Pick one confirmed Windows server for review. The helper window already showed its program."""
-    if helper.state() != "connected":
-        protected_engine.refuse("helper-closed")
-    found = [server for server in helper.report()["servers"] if server["source"] == source and server["listeners"] == ["127.0.0.1"]]
-    if not found:
-        protected_engine.refuse("helper-server")
-    for number, server in enumerate(found, 1):
-        print(f"{number}. {server['path']}\n   SHA-256 {server['sha256']}\n   127.0.0.1:{server['port']}", flush=True)
-    chosen = 1 if len(found) == 1 else int(input("Server number: "))
-    if not 0 < chosen <= len(found):
-        raise ValueError("Choose a listed server.")
-    return found[chosen - 1]
 
 
 # Docker's own restrictions keep a managed role away from the socket family that WSL uses to start Windows programs.
@@ -5308,12 +5186,9 @@ class RunningModel:
         self.guard = guard
         self.work = ExitStack()
         self.role = None
-        self.reconnect_required = False
         self.failures = {}
         self.attempts = {}
         self.approval = None
-        self.target = None
-        self.channel = None
         self.channels = {}
         self.desktop = None
         self.gateway_token = None
@@ -5543,8 +5418,6 @@ class RunningModel:
                     self.boundary.permit(())
                 except cloud_boundary.BoundaryRefused:
                     pass  # The kernel ends each one by itself within seconds.
-            self.target = None
-            self.channel = None
             self.channels.clear()
             self.role = None
             self.cloud_fingerprint = None
@@ -5592,19 +5465,9 @@ class RunningModel:
                 notes = "Approve a Local server in Configure Local Providers before launching."
             elif all(auth["source"].startswith("windows-") for auth in local):
                 notes = self.network_problem() or (HELPER_NEEDED if self.helper.state() != "connected" else None)
-        elif role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES and self.network_problem():
-            notes = self.network_problem()
-        elif (role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES
-              and self.helper.state() != "connected"):
-            notes = HELPER_NEEDED
-        elif role == "local" and (not record or not record["enabled"] or record["role"] != "local"):
-            notes = "Review the Local model connection before launching."
-        elif role == "local" and retired_binding(record):
-            notes = "Complete service recovery before reviewing LM Studio in Local Hermes."
-        elif (role == "local" and record["source"] not in managed_inference.WindowsVendorModel.SOURCES
-              and record["evidence"].get("boot") != managed_inference.BOOT_ID):
-            self.reconnect_required = True
-            notes = "The previous model process cannot be verified after restart. Reconnect Local Hermes."
+        elif role == "local":
+            notes = ("Complete the reviewed service update before assigning servers." if record and record.get("enabled")
+                     else "Approve a Local server in Configure Local Providers before launching.")
         elif role == "cloud":
             if record and record["enabled"] and record["role"] == "cloud":
                 provider = "blocked"
@@ -5728,62 +5591,6 @@ class RunningModel:
                 "exec", identity, PYTHON, "-I", "-c", INTEROP_TEST, timeout=10) != b"closed\n":
             raise managed_runtime.RuntimeRefused("The managed environment could reach Windows programs. Keep it stopped and review Docker's security settings.")
 
-    def model_failure(self, error):
-        changed = isinstance(error, managed_inference.ApprovalChanged)
-        self.reconnect_required = changed
-        if changed:
-            message = str(error)[:200]
-        elif isinstance(error, HelperClosed):
-            message = HELPER_NEEDED
-        elif isinstance(error, managed_inference.ModelRefused):
-            message = "The model listener or inventory could not be verified. Review source and check again."
-        elif isinstance(error, (TimeoutError, ConnectionError)):
-            message = "The model server did not respond. Check the source and retry."
-        elif isinstance(error, PermissionError):
-            message = "Local model access or policy could not be verified. Review source and Checks."
-        else:
-            message = "Cannot verify the approved model process. Check the source and retry."
-        self.failures["local"] = message
-
-    def local_target(self, record):
-        try:
-            target = self.verify_target(record)
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
-            self.model_failure(error)
-            raise
-        self.reconnect_required = False
-        self.failures.pop("local", None)
-        return target
-
-    def verify_target(self, record):
-        if record["role"] != "local":
-            raise PermissionError("The approved model channel is available to Local Hermes only.")
-        if not record.get("enabled") or retired_binding(record) or "executableSha256" in record:
-            raise managed_inference.ApprovalChanged("Unsupported approval. Review LM Studio in Local Hermes.")
-        guard = self.guard
-        policy = json.loads(policy_paths()["local"].read_bytes())
-        evidence = record["evidence"]
-        model = evidence["model"]
-        profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), "local")
-        if policy != managed_inference.policy("local", model, profiles, policy["kanban"]["dispatch_profiles"]):
-            raise PermissionError("The configured model policy differs from the reviewed route. Review the current model source and approve the intended route again.")
-        if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
-            if "nativePort" not in evidence:
-                raise managed_inference.ApprovalChanged("This Windows approval predates the current helper. Open the helper, pair it and review Local access again.")
-            server = next((row for row in self.helper.report()["servers"]
-                           if row["source"] == record["source"] and row["port"] == evidence["nativePort"]), None)
-            if not server:
-                raise managed_inference.ApprovalChanged("Check the paired Windows server and rescan.")
-            return managed_inference.WindowsSelection(self.helper, server, model, record["secret"], expected=evidence)
-        target = managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
-                                                          source=record["source"])
-        try:
-            managed_inference.check_link(target, record.get("linkDigest", ""))
-            return target
-        except BaseException:
-            target.close()
-            raise
-
     def prepare_guidance(self, role):
         try:
             guidance(role, create=True)
@@ -5793,10 +5600,7 @@ class RunningModel:
 
     def local_routes(self, record, work, *, launching=False):
         if record.get("version") != 2:
-            target = self.local_target(record)
-            work.callback(target.close)
-            digest = record["evidence"].get("linkDigest") if record["source"] == "windows-lmstudio" else record.get("linkDigest")
-            return {"model": (target, managed_inference.PORT, record["evidence"]["model"], digest)}
+            raise PermissionError("Review server assignments before launching Local Hermes.")
         runtime = self.guard.runtime
         servers = checked_assignments(record, runtime.owner)
         profiles = runtime.profiles(managed_runtime.verify_daemon(runtime.owner), "local")
@@ -5839,10 +5643,7 @@ class RunningModel:
 
     def check_local_routes(self, record):
         with ExitStack() as work:
-            if record.get("version") == 2:
-                self.local_routes(record, work)
-            else:
-                self.local_target(record).close()
+            self.local_routes(record, work)
 
     def socket_directory(self, role):
         directory = policy_paths()[role].parent
@@ -5878,17 +5679,14 @@ class RunningModel:
             raise PermissionError("The approved environment requires a private PID namespace. Restore the approved Docker isolation configuration before starting Hermes.")
         slots = threading.BoundedSemaphore(4)
         for key, (target, port, model, digest) in routes.items():
-            name = "model.sock" if key == "model" else f"{key}-{record['revision']}.sock"
-            verify = None
-            if model is managed_inference.SERVER_GRANT and target is not None:
-                verify = self.grant_check(record, key, state, identity)
+            if model is not managed_inference.SERVER_GRANT:
+                raise PermissionError("Review server assignments before launching.")
+            name = f"{key}-{record['revision']}.sock"
+            verify = self.grant_check(record, key, state, identity) if target is not None else None
             channel = self.bind_channel(identity, owner_namespace, target, port, directory / name, model, digest, slots, verify)
-            if key == "model":
-                self.channel, self.target = channel, target
-            else:
-                channel.assignment = record["servers"][key]
-                channel.revision = record["revision"]
-                self.channels[key] = channel
+            channel.assignment = record["servers"][key]
+            channel.revision = record["revision"]
+            self.channels[key] = channel
 
     def remember_workers(self, key, channel):
         """Under the service guard, keep worker evidence current without renewing a changed grant."""
@@ -5952,7 +5750,7 @@ class RunningModel:
 
     def bind_channel(self, identity, namespace, target, port, path, model, digest, slots, verify):
         def link(deadline):
-            if isinstance(target, (managed_inference.WindowsStudio, managed_inference.WindowsSelection)):
+            if isinstance(target, managed_inference.WindowsStudio):
                 return target.observe(deadline)
             return managed_inference.linux_link_disabled(target, digest, deadline)
 
@@ -5965,7 +5763,7 @@ class RunningModel:
         self.work.callback(channel.shutdown)
         managed_runtime.run_engine("exec", "--detach", identity, PYTHON, "-I", "-c", managed_inference.BRIDGE,
                                    str(port), path.name)
-        expected = ["--offline"] if target is None else [] if model is managed_inference.SERVER_GRANT else [model]
+        expected = ["--offline"] if target is None else []
         for attempt in range(12):
             try:
                 managed_runtime.run_engine("exec", identity, PYTHON, "-I", "-c", managed_inference.PROBE,
@@ -6099,17 +5897,11 @@ class RunningModel:
             if temporary:
                 self.start("local", record)
             try:
-                if record.get("version") == 2:
-                    providers = json.loads(policy_paths()["local"].read_bytes())["providers"]
-                    selected = managed_inference.local_choices(self.guard.runtime, {"default"}, providers, selected=True)
-                    channel = self.channels.get(selected["default"])
-                    if channel is None or channel.target is None or channel.fenced:
-                        raise PermissionError("Choose an available server and model in the default Hermes profile.")
-                else:
-                    model = record["evidence"]["model"]
-                    profiles = self.guard.runtime.profiles(managed_runtime.verify_daemon(self.guard.runtime.owner), "local")
-                    local_generation_probe(self.guard.runtime, profiles, model)
-                    channel = self.channel
+                providers = json.loads(policy_paths()["local"].read_bytes())["providers"]
+                selected = managed_inference.local_choices(self.guard.runtime, {"default"}, providers, selected=True)
+                channel = self.channels.get(selected["default"])
+                if channel is None or channel.target is None or channel.fenced:
+                    raise PermissionError("Choose an available server and model in the default Hermes profile.")
                 generations = channel.generations
                 try:
                     result = managed_runtime.run_engine("exec", self.approval[0], managed_runtime.GATEWAY,
@@ -6162,23 +5954,6 @@ class RunningModel:
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                     channel.interrupt()
                     self.failures[role] = "A server stopped or changed. Check Local provider assignments."
-        if self.target is not None:
-            try:
-                role = self.guard.runtime.role(self.role, self.guard.expected["image"])
-                if not role["State"]["Running"] or not self.approved(role):
-                    self.close()
-                    self.failures["local"] = "The Local runtime stopped or changed. Review the environment in Checks."
-                    return
-                if self.channel and self.channel.lease:
-                    self.channel.lease.tick()
-                    if self.channel.fenced:
-                        self.failures["local"] = managed_inference.LINK_REFUSAL
-                        return
-                if self.target.probe() != self.target.instance:
-                    raise managed_inference.ApprovalChanged("The loaded instance changed. Review source and reconnect.")
-            except (OSError, ValueError, KeyError, RuntimeError) as error:
-                self.close()
-                self.model_failure(error)
 
 
 @contextmanager
@@ -6372,19 +6147,14 @@ def serve():
             row["unverifiedHints"] = [name for name in hints if hints[name] is None]
             if sorted(profiles) != row["profiles"]:
                 raise PermissionError("Profiles changed during the scan. Refresh Agents, check the current selection and approve a new plan.")
-            if (role == "local" and binding and binding["enabled"] and binding["role"] == role
-                    and (binding.get("version") != 2 or any(item["authority"]["role"] == role for item in binding["servers"].values()))):
+            if (role == "local" and binding and binding.get("version") == 2
+                    and any(item["authority"]["role"] == role for item in binding["servers"].values())):
                 row["reason"] = model.failures.get(role, "")
-                row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
-                row["reconnectRequired"] = model.reconnect_required
+                row["modelReady"] = (model.approval is not None and row["running"] and not row["paused"]
+                                     and any(c.target is not None and not c.fenced for c in model.channels.values()))
                 row["modelConfigured"] = True
-                if binding.get("version") == 2:
-                    row["modelReady"] = row["modelReady"] and any(c.target is not None and not c.fenced for c in model.channels.values())
-                    row["modelSource"] = "servers"
-                    row["model"] = ""
-                else:
-                    row["modelSource"] = binding["source"]
-                    row["model"] = binding["evidence"]["model"]
+                row["modelSource"] = "servers"
+                row["model"] = ""
             if row["paused"]:
                 row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
             if role == "cloud" and binding and binding["role"] == "cloud" and binding["enabled"]:
@@ -6536,7 +6306,7 @@ def main():
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               *DELETE_PHRASES, "portable-handoff", "portable-inspect", "portable-restore", "portable-recover",
                                               "portable-create", "portable-export", "inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
-                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "helper-pair", "helper-unpair"))
+                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "helper-pair", "helper-unpair"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--state-fd", type=int)
     parser.add_argument("--input-fd", type=int)
@@ -6550,10 +6320,6 @@ def main():
     parser.add_argument("--digest")
     parser.add_argument("--backup")
     parser.add_argument("--image")
-    parser.add_argument("--source", choices=("lmstudio", *sorted(managed_inference.WindowsVendorModel.SOURCES)))
-    parser.add_argument("--pid", type=int)
-    parser.add_argument("--port", type=int)
-    parser.add_argument("--model")
     parser.add_argument("--assignments")
     parser.add_argument("--review-until", type=int, default=0)
     args = parser.parse_args()
@@ -6650,24 +6416,6 @@ def main():
             raise SystemExit(configure_cloud(str(args.owner_state), online=args.operation == "cloud-provider-online"))
         elif args.operation == "assign-servers" and args.owner_state and args.assignments:
             review_assignments(str(args.owner_state), json.loads(args.assignments), args.review_until)
-        elif args.operation in {"model-bind", "model-reconnect"} and args.owner_state and args.environment:
-            if args.environment != "local":
-                raise PermissionError("LM Studio is reserved for Local Hermes.")
-            if not sys.stdin.isatty():
-                raise PermissionError("Use the reviewed password-required terminal to connect the model.")
-            source = args.source or input("Model server (lmstudio or windows-lmstudio): ").strip()
-            windows = source in managed_inference.WindowsVendorModel.SOURCES
-            if not windows and source != "lmstudio":
-                raise ValueError("Use a supported native vendor.")
-            pid = None if windows else args.pid or int(input("PID of the Linux loopback listener: "))
-            port = args.port
-            if port is None and not windows:
-                port = 1234 if args.pid else int(input("Model server port [1234]: ") or 1234)
-            digest = args.digest
-            if source == "lmstudio" and not digest:
-                digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()
-            select_model(str(args.owner_state), args.environment, source, pid, port, digest,
-                         reconnect=args.operation == "model-reconnect", proposed_model=args.model)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:
             select_model(str(args.owner_state), args.environment, recover_writer=args.operation == "recover-writer")
         elif args.operation in {"helper-pair", "helper-unpair"} and args.owner_state is None:

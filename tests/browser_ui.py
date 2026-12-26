@@ -199,7 +199,7 @@ def exercise(browser, home, platform):
             state_file.write_text(json.dumps({"source": "cloud"}))
             click("Inference")
             expect(page.get_by_text("Cloud only", exact=True)).to_have_count(0)
-            expect(page.locator(".hc-list")).to_contain_text("LM Studio")
+            expect(page.locator(".hc-list")).to_contain_text("Model servers")
             expect(page.get_by_role("button", name="Save preset")).to_have_count(0)
             assert json.loads(state_file.read_text()) == {"source": "cloud"}
             click("Components")
@@ -286,21 +286,24 @@ def exercise(browser, home, platform):
                     response = route.fetch().json()
                     route.fulfill(json={**response, "modelReference": "c" * 64})
 
+                key = "hcm-" + "a"*16
                 def review_studio_connection(route):
-                    assert route.request.post_data_json == {"operation": "model-bind", "environment": "local",
-                                                           "reference": "c" * 64, "modelVendor": "lmstudio"}
-                    route.fulfill(json={"code": "fixture", "effect": "Approve the Linux LM Studio listener"})
+                    request = route.request.post_data_json
+                    assert request == {"operation": "assign-servers", "reference": "c"*64, "assignments": {key: "local"}}
+                    route.fulfill(json={**request, "code": "fixture", "effect": "Approve the Linux LM Studio listener"})
 
                 page.route("**/api/files/status?*", lambda route: route.fulfill(json={
-                    "modelReference": "c" * 64, "environments": [{"environment": "local"}, {"environment": "cloud"}]}))
+                    "serverReview": "c"*64, "localServers": [dict(id=key, role="neither", port=1234, listening=True)],
+                    "environments": [dict(environment=role, running=False) for role in ("local", "cloud")]}))
                 page.route("**/api/models", local_models)
                 page.route("**/api/overview", lambda route: route.fulfill(json={**route.fetch().json(),
                         "managedServiceInstalled": True, "serviceVersion": "current", "managedInstallation": "Installed"}))
                 click("Rescan")
                 page.route("**/api/managed/plan", review_studio_connection)
                 click("Inference")
-                select("LM Studio")
-                click("Review model access")
+                select("Model servers")
+                click("Choose Local")
+                click("Review assignments")
                 expect(detail).to_contain_text("Approve the Linux LM Studio listener")
                 click("Cancel")
             assert not errors, errors
