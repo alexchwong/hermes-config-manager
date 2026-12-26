@@ -99,12 +99,13 @@ class Selection(unittest.TestCase):
                               invoke.call_args.args[0])
                 download.assert_not_called()
                 continue
-            project, tag = ("ollama/ollama", "v1.2.3") if "ollama" in job else ("ggml-org/llama.cpp", "b9000")
+            project, tag = ("ollama/ollama", "v0.40.26") if "ollama" in job else ("ggml-org/llama.cpp", "b9000")
             url = f"https://github.com/{project}/releases/download/{tag}/{expected[job]}"
             asset = dict(name=expected[job], browser_download_url=url, digest="sha256:" + "a" * 64)
             metadata.return_value = dict(assets=[asset], tag_name=tag)
             providers.acquire(job, metadata, download, invoke)
-            metadata.assert_called_once_with(f"https://api.github.com/repos/{project}/releases/latest")
+            selector = "tags/v0.40.26" if "ollama" in job else "latest"
+            metadata.assert_called_once_with(f"https://api.github.com/repos/{project}/releases/{selector}")
             download.assert_called_once_with(url, "a" * 64)
             asset["browser_download_url"] = "https://invalid.example"
             with self.assertRaises(ValueError):

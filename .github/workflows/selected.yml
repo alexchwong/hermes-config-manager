@@ -277,6 +277,9 @@ jobs:
       - id: current
         run: python .github/selection.py --check-head
       - run: python tests/provider_exercise.py linux-ollama --require-complete
+      - uses: ./.github/actions/ubuntu-installed
+        with:
+          part: --install-only
       - run: python tests/provider_exercise.py linux-ollama
       - *diagnostics
       - *evidence
@@ -299,6 +302,9 @@ jobs:
         uses: ./.github/actions/boot-wsl
       - id: wsl-browser-setup
         uses: ./.github/actions/wsl-browser-setup
+      - uses: ./.github/actions/wsl-installed
+        with:
+          part: --install-only
       - run: python tests/provider_exercise.py windows-ollama-wsl
       - *diagnostics
       - *evidence
@@ -312,6 +318,9 @@ jobs:
       - id: current
         run: python .github/selection.py --check-head
       - run: python tests/provider_exercise.py linux-llama-cpp --require-complete
+      - uses: ./.github/actions/ubuntu-installed
+        with:
+          part: --install-only
       - run: python tests/provider_exercise.py linux-llama-cpp
       - *diagnostics
       - *evidence
@@ -334,6 +343,9 @@ jobs:
         uses: ./.github/actions/boot-wsl
       - id: wsl-browser-setup
         uses: ./.github/actions/wsl-browser-setup
+      - uses: ./.github/actions/wsl-installed
+        with:
+          part: --install-only
       - run: python tests/provider_exercise.py windows-llama-cpp-wsl
       - *diagnostics
       - *evidence

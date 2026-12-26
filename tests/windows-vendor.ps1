@@ -19,8 +19,7 @@ for ($attempt = 0; $attempt -lt 60 -and !(Test-Path $lms); $attempt++) { Start-S
 & $lms --version
 $directory = Join-Path $env:USERPROFILE '.lmstudio\models\Qwen\Qwen2.5-0.5B-Instruct-GGUF'
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
-$file = 'qwen2.5-0.5b-instruct-q4_k_m.gguf'
-curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 300 -o "$directory\$file" "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/$file"
+python "$PSScriptRoot\provider_model.py" $directory
 if ($Vendor -eq 'studio') {
     # The CLI can be installed before the Electron model service is accepting requests.
     $ready = $false

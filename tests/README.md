@@ -122,7 +122,7 @@ Ubuntu has nine independent parts and WSL has ten. Each part gets a fresh host. 
 | `linux-ollama`, `windows-ollama-wsl` | Ollama CPU release | Ubuntu or Windows with WSL2 |
 | `linux-llama-cpp`, `windows-llama-cpp-wsl` | llama.cpp CPU release | Ubuntu or Windows with WSL2 |
 
-At phase A, `test_selection` exercises acquisition with offline inputs. Real jobs report incomplete until the installed routing and startup exercises are available.
+`test_selection` and `test_provider_model` use offline release metadata, synthetic model files and disposable command boundaries. The Studio driver reviews the installed server in both authentication modes. The Ollama and llama.cpp drivers use a fresh installed owner and restart the vendor outside HCM before a grant or move. The CPU model must match its published revision, size and SHA-256. These scripts are for disposable hosted runners only. All six opt-in selections still fail before setup until the remaining qualification and startup checks are complete.
 
 ## Retired macOS feasibility experiment
 

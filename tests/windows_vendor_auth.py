@@ -14,8 +14,11 @@ from qualify_real_studio import api, control, create_token
 
 
 def verify(source, token, distro):
-    assert api("/api/v1/models")[0] in (401, 403)
-    assert api("/api/v1/models", token)[0] == 200
+    for path in ("/api/v1/models", "/v1/models"):
+        if token:
+            assert api(path)[0] in (401, 403)
+            assert api(path, "synthetic:wrong-token")[0] in (401, 403)
+        assert api(path, token)[0] == 200
     helper, hub = Helper("powershell.exe", 12431), WindowsHelper()
     try:
         if not distro:
@@ -55,6 +58,8 @@ def exercise(directory):
                 break
             action.first.click(timeout=5000)
             page.wait_for_timeout(800)
+        if distro:
+            verify("windows-lmstudio", "", distro)
         token = create_token(page)
         subprocess.run(["pwsh", "-NoProfile", "-Command", "Set-Clipboard -Value ''"], check=True)
         verify("windows-lmstudio", token, distro)

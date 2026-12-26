@@ -18,6 +18,7 @@ from urllib.request import urlopen
 from playwright.sync_api import Error, expect, sync_playwright
 
 from hcm.vendor_model import valid_vendor_token
+from provider_model import acquire_model, REPO
 if os.name != "nt":
     from hcm import models
     from official_studio_input import verify_package
@@ -27,8 +28,6 @@ if os.name != "nt":
 MODEL = "hcm-studio-small"
 MODEL_KEY = "qwen2.5-0.5b-instruct"
 AGENT_CONTEXT = "16384"
-REPO = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
-FILE = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 PORT = 1234
 PINNED_FAILURES = []
 
@@ -81,7 +80,8 @@ def verify_hcm_route(token, source="lmstudio", model=MODEL):
     binary = Path(f"/proc/{pid}/exe").resolve(strict=True)
     with binary.open("rb") as process:
         digest = hashlib.file_digest(process, "sha256").hexdigest()
-    exercise_protected_channel(source, pid, PORT, model, token, digest if source == "lmstudio" else None)
+    if token:
+        exercise_protected_channel(source, pid, PORT, model, token, digest if source == "lmstudio" else None)
     if os.environ.get("HCM_QUALIFY_PINNED_VENDOR") == "1" and model == MODEL:
         installed_route = Path(__file__).with_name("installed_model_route.py").resolve()
         outcome = subprocess.run(["sudo", "-n", "/usr/bin/python3", installed_route, "--disposable-linux-vendor",
@@ -151,11 +151,7 @@ def create_token(page):
 
 
 def exercise(package, home):
-    model = home / ".lmstudio/models" / REPO / FILE
-    model.parent.mkdir(parents=True)
-    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
-                    "--max-time", "300", "--max-filesize", "2147483648", "-o", str(model),
-                    f"https://huggingface.co/{REPO}/resolve/main/{FILE}"], check=True, timeout=310)
+    model = acquire_model(home / ".lmstudio/models" / REPO)
     with model.open("rb") as loaded:
         assert loaded.read(4) == b"GGUF" and model.stat().st_size > 100_000_000
     with studio(package, home) as (app, port, env), sync_playwright() as playwright:
@@ -188,11 +184,15 @@ def exercise(package, home):
             run("runtime", "get", "llama.cpp", "--yes")
             run(*load)
         run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
-        token = create_token(page)
         try:
+            for path in ("/api/v1/models", "/v1/models"):
+                assert api(path)[0] == 200, "Start the disposable Studio server with authentication off."
+            verify_hcm_route("")
+            token = create_token(page)
             for path in ("/api/v1/models", "/v1/models"):
                 anonymous = api(path)[0]
                 assert anonymous in {401, 403}, f"The real vendor server answered anonymous {path} with HTTP {anonymous}."
+                assert api(path, "synthetic:wrong-token")[0] in (401, 403)
                 status, payload = api(path, token)
                 assert status == 200 and MODEL in json.dumps(payload), f"The token or model check at {path} returned HTTP {status}."
             status, response = api("/v1/chat/completions", token, {
@@ -216,5 +216,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=args.runner_temp, ignore_cleanup_errors=True) as staged:
         directory = Path(staged)
         package = verify_package(directory)
-        exercise(package, directory / "home")
+        if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or (Path.home() / ".lmstudio").exists():
+            raise SystemExit("Use a fresh hosted account with no Studio settings.")
+        exercise(package, Path.home())
         assert not PINNED_FAILURES, "Installed pinned Agent test failed for " + ", ".join(PINNED_FAILURES)

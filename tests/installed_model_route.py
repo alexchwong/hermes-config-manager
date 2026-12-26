@@ -1451,11 +1451,10 @@ def windows_route(owner, source, *, real):
         from hcm.vendor_model import valid_vendor_token
         code, _ = sys.stdin.readline().split()
         token = sys.stdin.readline(514).strip()
-        assert valid_vendor_token(token)
+        assert not token or valid_vendor_token(token)
         result, text = installed_boundary.terminal(command(owner, "helper-pair"), [("pairing code: ", code)])
         assert result == 0, text[-600:]
-        binding(owner, source, 1234, token=token, model="hcm-small", start=False)
-        return real_agent_test(owner, source, "hcm-small", token)
+        return real_studio(owner, source, "hcm-small", token)
     roles = managed_guard.private_record(STATE / "boundary.json")["roles"]
     try:
         installed_boundary.windows_helper(owner, command, binding, confirm_generation, activate_role, role_status, roles,
@@ -1469,58 +1468,128 @@ def windows_route(owner, source, *, real):
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
 
 
-def real_linux_route(source, pid, model):
-    from hcm.vendor_model import valid_vendor_token
+def qualify_native(owner, source):
+    """Installed side of a disposable native job. A restart never grants access on its own."""
+    from installed_boundary import proof_until, terminal
+    from hcm.managed_service import product_name, server_candidates
 
-    owner = pwd.getpwuid(int(os.environ["SUDO_UID"]))
-    token = sys.stdin.read(514).strip()
-    assert valid_vendor_token(token) and source == "lmstudio"
-    executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
-    binding(owner, source, 1234, pid, executable, model=model, token=token, start=False)
-    real_agent_test(owner, source, model, token)
+    assert source in {"ollama", "llama.cpp", "windows-ollama", "windows-llama-cpp"}
+    code, port, model, enabled = json.loads(sys.stdin.readline())
+    assert type(port) is int and 1024 <= port <= 65535 and isinstance(model, str) and model
+    if source.startswith("windows-"):
+        result, _ = terminal(command(owner, "helper-pair"), [("pairing code: ", code)])
+        assert result == 0 and not enabled
+    wait_for_profiles(owner)
 
+    def current():
+        return {key: row for key, row in server_candidates(owner.pw_uid).items()
+                if row["source"] == source and row["port"] == port}
 
-def real_agent_test(owner, source, model, token):
-    started = time.time()
+    proof_until(lambda: len(current()) == 1, "Expected one confirmed native listener.", 60)
+    key, = current()
+    answers = [("Type disable to approve the account change: ", "disable")] if enabled else []
     try:
-        try:
-            activate_role(owner, "local", test=True)
-        except subprocess.CalledProcessError:
-            identity = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
-            result = subprocess.run([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "logs", "--tail", "24", identity],
-                                    timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if source.startswith("windows-"):
-                # Docker events distinguish an exec timeout from an unexpected reply.
-                events = managed_runtime.run_engine("events", "--since", str(int(started)), "--until", str(int(time.time()) + 1),
-                    "--filter", f"container={identity}", "--format", "{{json .}}")
-                for event in map(json.loads, events.splitlines()):
-                    action = event["Action"].partition(":")[0]
-                    if action in {"start", "stop", "exec_start", "exec_die", "kill"}:
-                        print(source, action, round(event["timeNano"] / 1e9 - started, 2),
-                              event["Actor"]["Attributes"].get("exitCode", ""), flush=True)
+        for role in ("local", "cloud", "local"):
+            # The first move is direct. The return move follows an explicit withdrawal.
+            before = current()[key]
+            installed_assign(owner, {key: role}, answers)
+            answers = []
+            pending = managed_guard.private_record(MODEL_ROUTE)
+            assert key in pending["pendingServers"] and key not in pending["servers"]
+            print("RESTART", flush=True)
+            assert sys.stdin.readline().strip() == "ready"
+            proof_until(lambda: current()[key]["start"] != before["start"], "No fresh process report.", 60)
+            installed_assign(owner, {key: role})
+            approved = managed_guard.private_record(MODEL_ROUTE)
+            assert approved["servers"][key]["authority"]["role"] == role
+            if role == "local":
+                real_agent_test(owner, key, product_name(source), port, model)
             else:
-                print(result.stdout.replace(token, "[redacted]")[-4096:], flush=True)
-            activate_role(owner, "local")
-            # The protected test never exposes the reply. Repeat its synthetic prompt to show the text and its time.
-            asked = time.monotonic()
-            try:
-                answer = managed_runtime.run_engine(
-                    "exec", identity, managed_runtime.GATEWAY, "chat", "--oneshot", "--quiet", "--ignore-rules",
-                    "--max-turns", "1", "--toolsets", "file", "--query", "Respond with exactly OK.", timeout=LOCAL_TEST_TIMEOUT)
-                answer = repr(answer.decode("utf-8", errors="replace").replace(token, "[redacted]")[:600])
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                answer = type(error).__name__
-            print(f"Repeated {source} Agent prompt after {time.monotonic() - asked:.0f}s: {answer}", flush=True)
-            # Then check the stream alone inside the same protected runtime.
-            activate_role(owner, "local")
-            code = '''
+                identity = managed_guard.private_record(STATE / "boundary.json")["roles"]["cloud"]
+                activate_role(owner, "cloud")
+                try:
+                    managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", """
 from http.client import HTTPConnection
 import json, sys
+client = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=160)
+client.request("POST", "/v1/chat/completions", json.dumps({"model": sys.argv[2], "max_tokens": 12,
+               "messages": [{"role":"user", "content":"Say hello to Cloud."}]}), {"Content-Type":"application/json"})
+with client.getresponse() as response:
+    assert response.status == 200 and json.load(response)["choices"][0]["message"]["content"]
+client.close()
+""", str(port), model, timeout=180)
+                finally:
+                    activate_role(owner, "cloud", endpoint="stop")
+                installed_assign(owner, {key: "neither"})
+                assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
+            print(f"PASS {source} {role} delivery after restart", flush=True)
+    finally:
+        if MODEL_ROUTE.exists():
+            record = managed_guard.private_record(MODEL_ROUTE)
+            if key in record.get("servers", {}) or key in record.get("pendingServers", {}):
+                installed_assign(owner, {key: "neither"})
+    assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
 
-request = {"model": sys.argv[1], "messages": [{"role": "user", "content": "Say hello."}],
-           "temperature": 0, "max_tokens": 12, "stream": True}
-connection = HTTPConnection("127.0.0.1", 1123, timeout=45)
+
+def real_linux_route(source, pid, model):
+    owner = pwd.getpwuid(int(os.environ["SUDO_UID"]))
+    token = sys.stdin.read(514).strip()
+    assert source == "lmstudio"
+    real_studio(owner, source, model, token, pid=pid)
+
+
+def real_studio(owner, source, model, token, *, pid=None):
+    """No fallback to a legacy port or a direct vendor call if the installed path fails."""
+    from installed_boundary import proof_until
+    from hcm.managed_service import server_candidates
+    from hcm.vendor_model import valid_vendor_token
+
+    assert not token or valid_vendor_token(token)
+    wait_for_profiles(owner)
+
+    def candidates():
+        return [key for key, row in server_candidates(owner.pw_uid).items()
+                if row["source"] == source and row["port"] == 1234 and (pid is None or row["pid"] == pid)]
+
+    proof_until(lambda: len(candidates()) == 1, "Expected one reviewed LM Studio listener.", 60)
+    key, = candidates()
+    answers = []
+    if source == "lmstudio":
+        cli = Path(owner.pw_dir) / ".lmstudio/bin/lms"
+        answers.append(("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ", hashlib.sha256(cli.read_bytes()).hexdigest()))
+    if token:
+        answers.append(("Dedicated vendor API token: ", token))
+    installed_assign(owner, {key: "local"}, answers)
+    try:
+        item = managed_guard.private_record(MODEL_ROUTE)["servers"][key]
+        assert item["authority"]["linkDigest"] and item["authenticated"] is bool(token)
+        assert item["authority"]["role"] == "local" and item["authority"]["source"] == source
+        real_agent_test(owner, key, "LM Studio", 1234, model)
+    finally:
+        installed_assign(owner, {key: "neither"})
+    assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
+    print("PASS installed Studio detection, Link proof, Local generation and withdrawal",
+          "authenticated" if token else "anonymous", flush=True)
+
+
+def real_agent_test(owner, key, product, port, model):
+    """Select the server with the pinned CLI, then check streaming and a full Agent response."""
+    identity = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
+    picker = Path(__file__).with_name("pinned_picker.py").read_text().split("def exercise():")[0]
+    activate_role(owner, "local")
+    try:
+        managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", picker + """
+from http.client import HTTPConnection
+from ruamel.yaml import YAML
+import subprocess
+key, product, port, model = sys.argv[1:]
+select_provider("HCM " + product + " " + port, model)
+choice = YAML(typ="safe").load(Path("/opt/data/config.yaml").read_text())["model"]
+assert choice["provider"] == "custom:" + key and choice["default"] == model
+connection = HTTPConnection("127.0.0.1", int(port), timeout=160)
 try:
+    request = {"model": model, "messages": [{"role": "user", "content": "Say hello."}],
+               "temperature": 0, "max_tokens": 12, "stream": True}
     connection.request("POST", "/v1/chat/completions", json.dumps(request), {"Content-Type": "application/json"})
     with connection.getresponse() as response:
         assert response.status == 200, response.status
@@ -1528,18 +1597,18 @@ try:
         assert any(choice.get("delta", {}).get("content") for chunk in chunks for choice in chunk["choices"])
 finally:
     connection.close()
-'''
-            managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", code, model, timeout=65)
-            print(f"PASS the installed protected Local runtime streamed real {source} inference directly", flush=True)
-            raise
+result = subprocess.run(["/opt/hermes/.venv/bin/hermes", "chat", "--oneshot", "-Q", "-q", "Respond with exactly OK."],
+                        capture_output=True, timeout=180, check=True)
+assert result.stdout.strip()
+""", key, product, str(port), model, timeout=400)
     finally:
-        subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
-                       check=True, timeout=220)
-    print(f"PASS the installed pinned Hermes Agent generated through the verified real {source} listener", flush=True)
+        activate_role(owner, "local", endpoint="stop")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--windows-servers" and os.geteuid() == 0:
+    if len(sys.argv) == 4 and sys.argv[1] == "--qualify-native" and os.geteuid() == 0:
+        qualify_native(pwd.getpwnam(sys.argv[2]), sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--windows-servers" and os.geteuid() == 0:
         windows_servers(pwd.getpwnam(sys.argv[2]))
     elif len(sys.argv) == 4 and sys.argv[1] in ("--disposable-windows", "--real-windows") and os.geteuid() == 0:
         windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], real=sys.argv[1] == "--real-windows")
