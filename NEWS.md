@@ -1,5 +1,7 @@
 # Development
 
+- Service updates withdraw single-model access and privately show saved Local tuning values. Select models and manage tuning in Hermes.
+
 - Assign Ubuntu and Windows Ollama and llama.cpp servers to Cloud or Local. Moving between environments requires a verified restart.
 - After a service crash, HCM checks the running session before stopping matching gateways. Uncertain sessions require recovery.
 

@@ -1204,6 +1204,32 @@ class Lifecycle:
         self.no_update_remains()
         print("PASS updating the older service kept both homes and retired only its unedited guides", flush=True)
 
+        # A second package transition covers legacy LM Studio independently of
+        # llmster retirement. Stop after the grant is closed, before activation.
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=self.package.parent) as location:
+            alternate = Path(location) / "candidate"
+            shutil.copytree(self.package, alternate)
+            with (alternate / "hcm/managed_guard.py").open("a") as module:
+                module.write("\n# disposable migration build\n")
+            before_images = set(PROTECTED.glob("legacy-model-*.json"))
+            legacy = dict(role="local", source="windows-lmstudio", enabled=True, secret="private-fixture",
+                          generation={"temperature": 0, "seed": 0}, evidence={"nativePort": 1234, "model": "old"})
+            self.guard.durable_record(route, legacy)
+            digest, reference = self.update_review(alternate)
+            assert self.crash("activation", reference, digest, alternate)
+            closed = self.guard.private_record(route)
+            assert not closed["enabled"] and closed["withdrawnWindows"] == [1234] and not closed["servers"]
+            copy, = set(PROTECTED.glob("legacy-model-*.json")) - before_images
+            assert self.guard.private_record(copy) == legacy
+            self.call("recover-update", self.records()["reference"], package=alternate)
+            assert self.installed(alternate) and self.active() and self.guard.private_record(route) == closed
+            digest, reference = self.update_review(self.package)
+            self.call("update", reference, "--digest", digest)
+            assert self.guard.private_record(route) == closed and self.homes() == homes
+            self.no_update_remains()
+            print("PASS interrupted single-model migration recovered forward with no restored grant or tuning", flush=True)
+
     def updates(self):
         """R7-R8: automatic restore, rollback, retained recovery data and cleanup."""
         # A second compatible build makes every service update a real package change.

@@ -83,9 +83,10 @@ REVISION_4 = "# HCM service revision 4\n" + UNIT_WITH_LOOPBACK
 REVISION_5 = "# HCM service revision 5\n" + UNIT_WITH_LOOPBACK.replace(
     "Restart=on-failure\n", "FileDescriptorStoreMax=4\nFileDescriptorStorePreserve=yes\nRestart=on-failure\n")
 REVISION_6 = REVISION_5.replace("service revision 5", "service revision 6")
-UNIT = REVISION_6.replace("service revision 6", "service revision 7")
+REVISION_7 = REVISION_6.replace("service revision 6", "service revision 7")
+UNIT = REVISION_7.replace("service revision 7", "service revision 8")
 REVISION_3 = "# HCM service revision 3\n" + UNIT_WITH_LOOPBACK
-SUPPORTED_UNITS = (UNIT.encode(), REVISION_6.encode(), REVISION_5.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
+SUPPORTED_UNITS = (UNIT.encode(), REVISION_7.encode(), REVISION_6.encode(), REVISION_5.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
 MODEL_ROUTE = STATE / "model-route.json"
 CLOUD_TABLE = "cloud-boundary.json"
 CLOUD_SETUP = "cloud-setup.json"
@@ -517,7 +518,7 @@ def verified_table(runtime):
 def release_cloud_boundary(runtime):
     """Let systemd drop the kept table once no managed container can run."""
     remove_setup(runtime)
-    if UNIT_PATH.exists() and UNIT_PATH.read_bytes() in (REVISION_5.encode(), REVISION_6.encode(), UNIT.encode()):
+    if UNIT_PATH.exists() and UNIT_PATH.read_bytes() in (REVISION_5.encode(), REVISION_6.encode(), REVISION_7.encode(), UNIT.encode()):
         # Cleaning needs a stopped unit without a recorded failure.
         subprocess.run([SYSTEMD, "reset-failed", SERVICE], check=False, timeout=30)
         subprocess.run([SYSTEMD, "clean", "--what=fdstore", SERVICE], check=True, timeout=30)
@@ -1671,7 +1672,8 @@ def deletion_plan(runtime, root, scope, selection):
                                 "generations": sorted(os.listdir(directory))}
     held_controls()
     for path in [STATE / "profile-folders.json", STATE / PORTABLE_AUTH, MODEL_ROUTE, STATE / "retired-model.json", STATE / "boundary.json",
-                 *sorted(STATE.glob("restore-*"))]:
+                 *sorted(STATE.glob("restore-*")),
+                 *sorted(p for p in STATE.iterdir() if re.fullmatch("(?:legacy-model|ollama-before)-[0-9a-f]{16}[.]json", p.name))]:
         if os.path.lexists(path):
             if path.name.startswith("restore-") and not managed_backup.ARCHIVE_ID.fullmatch(path.name[8:]):
                 protected_engine.refuse("recovery-changed")
@@ -2286,6 +2288,79 @@ def retire_binding(record):
     return {"role": record["role"], "enabled": False}
 
 
+def tuning_handoff(binding):
+    """Only the private review terminal can see previous overrides, including zero."""
+    values = managed_inference.generation_settings(binding.get("generation", {}))
+    if not values:
+        return
+    try:
+        with open("/dev/tty", "w", encoding="utf-8") as terminal:
+            print("Previous Local settings for manual entry in Hermes. Unlisted values were unset.", file=terminal)
+            for key in managed_inference.GENERATION:
+                if key in values:
+                    print(f"  {key} = {values[key]}", file=terminal)
+            terminal.flush()
+    except OSError:
+        print("No private display available. The previous settings remain in protected recovery storage.")
+
+
+def migrate_model_access(guard, record):
+    """Once the forward-only marker exists, recovery can only finish with the old grants closed."""
+    journal = STATE / "pending-policy.json"
+    path = policy_paths()["local"]
+    marker = record.get("modelMigration")
+    binding = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
+    if marker is None and (not binding or binding.get("version") == 2 or not binding.get("enabled")):
+        return
+    if not re.fullmatch("[a-f0-9]{16}", record["transaction"]):
+        raise PermissionError("Check the update transaction before retiring access.")
+    archive = STATE / ("legacy-model-" + record["transaction"] + ".json")
+    if marker is None:
+        if binding.get("role") != "local" or binding.get("source") not in STUDIOS:
+            raise PermissionError("Review the unknown model connection before updating.")
+        if binding.get("generation"):
+            managed_inference.generation_settings(binding["generation"])
+        dispatch = json.loads(path.read_bytes())["kanban"]["dispatch_profiles"]
+        closed = {"role": "local", "enabled": False, "version": 2, "revision": secrets.token_hex(8),
+                  "servers": {}, **used_ports(binding)}
+        if binding.get("cloudServers"):
+            closed["cloudServers"] = binding["cloudServers"]
+        checked_assignments(closed, guard.runtime.owner)
+        managed_guard.durable_record(archive, binding)
+        if managed_guard.private_record(archive) != binding:
+            raise PermissionError("Check the private model recovery copy.")
+        marker = {"digest": managed_guard.reference(binding), "closed": closed, "dispatch": dispatch, "shown": False}
+        record["modelMigration"] = marker
+        if len(json.dumps(record).encode()) > 512 * 1024:
+            raise PermissionError("The update journal would exceed its limit.")
+        managed_guard.durable_record(journal, record)
+    previous = managed_guard.private_record(archive)
+    if managed_guard.reference(previous) != marker["digest"] or binding not in (previous, marker["closed"]):
+        raise PermissionError("The previous approval changed. Keep both environments stopped.")
+    old = record["boundary"]
+    policy = assignment_policy({}, record["profiles"]["local"], marker["dispatch"])
+    changed = hashlib.sha256(json.dumps(policy, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    new = {**old, "files": {**old["files"], str(path): changed}}
+    files = [Path(name) for name in old["files"]]
+    if managed_guard.inventory(guard.runtime, files) not in (old, new):
+        raise PermissionError("Check the installation and Local policy before continuing.")
+    if not marker["shown"]:
+        tuning_handoff(previous)
+        marker["shown"] = True
+        managed_guard.durable_record(journal, record)
+    managed_guard.durable_record(MODEL_ROUTE, marker["closed"])
+    managed_guard.durable_record(path, policy, 0o644)
+    if (managed_guard.private_record(MODEL_ROUTE) != marker["closed"]
+            or managed_guard.inventory(guard.runtime, files) != new):
+        raise PermissionError("Model access is closed. Review the interrupted service update.")
+    managed_guard.durable_record(STATE / "boundary.json", new)
+    record.update(boundary=new, after=new)
+    managed_guard.durable_record(journal, record)
+    guard.expected, guard.files = new, files
+    print("Single-model access withdrawn. Review server-wide access in Configure Local Providers.")
+    print("If a profile uses custom:hcm-local, choose an approved server and model again in Hermes.")
+
+
 def update_service(guard, reviewed):
     """Install a reviewed package, then restore both homes from a temporary archive."""
     contents = payload()
@@ -2350,6 +2425,7 @@ def update_service(guard, reviewed):
         if managed_guard.inventory(runtime, guard.files) != after:
             protected_engine.refuse("update-drift")
         restore_update(guard, record, "after")
+        migrate_model_access(guard, record)
         activate_update(guard, record, "after")
     except (OSError, RuntimeError, ValueError, KeyError, SyntaxError, subprocess.SubprocessError) as error:
         if isinstance(error, OSError) and error.errno == errno.ENOSPC:
@@ -2399,10 +2475,15 @@ def recover_update(reviewed):
             if record["phase"] == "backup":
                 return restart_previous(guard, record)
             check_archive(record["archive"])
-            print("Restoring the previous service version.", flush=True)
-            select_package(record, "before")
-            restore_update(guard, record, "before")
-            activate_update(guard, record, "before")
+            if "modelMigration" in record:
+                print("Finishing the service update with earlier model access closed.", flush=True)
+                migrate_model_access(guard, record)
+                activate_update(guard, record, "after")
+            else:
+                print("Restoring the previous service version.", flush=True)
+                select_package(record, "before")
+                restore_update(guard, record, "before")
+                activate_update(guard, record, "before")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError, managed_runtime.RuntimeRefused) as error:
             if isinstance(error, OSError) and error.errno == errno.ENOSPC:
                 protected_engine.refuse("update-storage-full")
@@ -2628,9 +2709,31 @@ def restore_control_policy(source, *, rebind):
     managed_guard.durable_record(policy, restored)
 
 
+def restored_local_policy(runtime, profiles, path, archived):
+    """Only dispatch comes from the backup. Check the live allowlist before and after rebinding."""
+    route = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
+    if route.get("version") != 2:
+        return None
+    servers = checked_assignments(route, runtime.owner)
+    current = json.loads(path.read_bytes())
+    dispatch = current["kanban"]["dispatch_profiles"]
+    expected = assignment_policy(servers, set(profiles) | set(dispatch), dispatch)
+    if current != expected:
+        raise PermissionError("The current server list changed. Review recovery before restoring profiles.")
+    desired = assignment_policy(servers, profiles, archived["kanban"]["dispatch_profiles"])
+    # Do not import old destinations or tuning. Other enforcement differences
+    # still indicate an incompatible policy and must not be ignored.
+    def enforced(policy):
+        return {k: v for k, v in policy.items() if k not in {"model", "providers", "auxiliary"}}
+    if enforced(desired) != enforced(archived):
+        raise PermissionError("The saved Local safety policy differs from the current installation.")
+    return json.dumps(desired, sort_keys=True, allow_nan=False).encode()
+
+
 def replace_storage_metadata(runtime, root, source, expected, *, rebind):
     restore_control_policy(source, rebind=rebind)
     policies = policy_paths()
+    applied = {}
     for role, path in policies.items():
         data = (source / (role + "-config.yaml")).read_bytes()
         if hashlib.sha256(data).hexdigest() != expected["files"][str(path)]:
@@ -2639,23 +2742,36 @@ def replace_storage_metadata(runtime, root, source, expected, *, rebind):
         restored = json.loads(data)
         names = restored["kanban"]["dispatch_profiles"]
         expected_dispatch = managed_inference.policy(role, "unbound", profiles, names)["kanban"]
-        if rebind:
+        selected = restored_local_policy(runtime, profiles, path, restored) if rebind and role == "local" else None
+        if selected is not None:
+            data = selected
+        elif rebind:
             compatible = json.loads(path.read_bytes())
             compatible["kanban"] = expected_dispatch
             if compatible != restored:
                 raise PermissionError("The saved policy requires a different enforcement configuration. Select a verified backup matching the installation, storage format and security policy.")
+        applied[str(path)] = hashlib.sha256(data).hexdigest()
         replace_private(path, data, 0o644)
+        if path.read_bytes() != data:
+            raise PermissionError("The restored policy changed. Keep managed work stopped and review recovery.")
+        if selected is not None:
+            verdicts = managed_inference.local_choices(runtime, profiles, json.loads(data)["providers"])
+            for profile, verdict in verdicts.items():
+                if verdict not in {"verified", "missing", "selection"}:
+                    raise PermissionError("A restored profile conflicts with the protected list. Review recovery.")
+                if verdict == "selection":
+                    print(f"{profile} needs an approved server selection in Hermes. The profile was not changed.")
     assignments = STATE / "profile-folders.json"
     original = source / assignments.name
     if not original.exists():
         assignments.unlink(missing_ok=True)
         with descriptor(STATE, DIRECTORY) as parent:
             os.fsync(parent)
-        return
+        return applied
     data = original.read_bytes()
     if not rebind:
         replace_private(assignments, data, 0o600)
-        return
+        return applied
     records = json.loads(data)
     # A home restore can remove profiles without removing their original documents.
     replacement = dict(records)
@@ -2674,6 +2790,7 @@ def replace_storage_metadata(runtime, root, source, expected, *, rebind):
                         raise PermissionError("An assigned folder crosses a mount. Restore the approved folder ownership and mount layout before restarting the environment.")
                     replacement[key] = {"profile": identity, "folder": managed_runtime.directory_identity(folder)}
     managed_guard.durable_record(assignments, replacement)
+    return applied
 
 
 def image_migration(guard, transaction):
@@ -3281,10 +3398,9 @@ def data_transition(guard, operation, saved, source, roots, root):
         for key, path in roots.items():
             if managed_backup.tree_digest(path) != snapshot["digests"][key]:
                 raise PermissionError("The activated volume differs from the verified snapshot. Keep both environments stopped. Preserve the recovery data and review the verified pre-change backup in Agents before proceeding.")
-        replace_storage_metadata(runtime, root, source / "installation", snapshot["boundary"], rebind=True)
+        applied = replace_storage_metadata(runtime, root, source / "installation", snapshot["boundary"], rebind=True)
         boundary = {**before, "volumes": {key: pair["after"] for key, pair in record["volumes"].items()},
-                    "files": {**before["files"], **{
-                        str(path): snapshot["boundary"]["files"][str(path)] for path in policy_paths().values()}}}
+                    "files": {**before["files"], **applied}}
     publish_data_boundary(guard, journal, boundary)
 
 
@@ -3362,11 +3478,32 @@ def recover_model_policy(guard, record):
                 os.fsync(parent)
         else:
             replace_private(config, base64.b64decode(previous_config, validate=True), 0o600, managed_runtime.AGENT)
-    replace_private(policy, policy_bytes, 0o644)
-    if record["binding"] is None:
-        MODEL_ROUTE.unlink(missing_ok=True)
+    binding = record["binding"]
+    if (binding and binding.get("role") == "local" and binding.get("enabled")
+            and not retired_binding(binding) and binding.get("version") != 2):
+        # Finishing a legacy journal must not reinstate a revoked model or its locked tuning.
+        archive = STATE / ("legacy-model-" + managed_guard.reference(binding)[:16] + ".json")
+        if not archive.exists():
+            managed_guard.durable_record(archive, binding)
+            tuning_handoff(binding)
+        if managed_guard.private_record(archive) != binding:
+            raise PermissionError("Check the protected copy of the previous approval before continuing.")
+        closed = {"version": 2, "enabled": False, "role": "local", "servers": {},
+                  "revision": managed_guard.reference(record)[:16], **used_ports(binding)}
+        if binding.get("cloudServers"):
+            closed["cloudServers"] = binding["cloudServers"]
+        managed_guard.durable_record(MODEL_ROUTE, closed)
+        dispatch = json.loads(policy_bytes)["kanban"]["dispatch_profiles"]
+        empty = assignment_policy({}, runtime.profiles(root, "local"), dispatch)
+        managed_guard.durable_record(policy, empty, 0o644)
+        digest = hashlib.sha256(json.dumps(empty, sort_keys=True).encode()).hexdigest()
+        previous = {**previous, "files": {**previous["files"], str(policy): digest}}
     else:
-        managed_guard.durable_record(MODEL_ROUTE, retire_binding(record["binding"]))
+        replace_private(policy, policy_bytes, 0o644)
+        if binding is None:
+            MODEL_ROUTE.unlink(missing_ok=True)
+        else:
+            managed_guard.durable_record(MODEL_ROUTE, retire_binding(binding))
     publish_data_boundary(guard, STATE / "pending-policy.json", previous)
 
 
@@ -4040,7 +4177,7 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
                 start_after_review()
 
 
-def local_generation_probe(runtime, profiles, model, generation):
+def local_generation_probe(runtime, profiles, model):
     script = """
 import contextlib
 import json
@@ -4052,7 +4189,7 @@ from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
 from hermes_constants import set_hermes_home_override, reset_hermes_home_override
 
-profiles, model, generation, port = json.loads(sys.argv[1])
+profiles, model, port = json.loads(sys.argv[1])
 with contextlib.redirect_stdout(sys.stderr):
     for name in profiles:
         home = Path('/opt/data') if name == 'default' else Path('/opt/data/profiles') / name
@@ -4065,106 +4202,14 @@ with contextlib.redirect_stdout(sys.stderr):
                                                  target_model=model)
             assert route['base_url'].rstrip('/') == f'http://127.0.0.1:{port}/v1'
             assert route['api_mode'] == 'chat_completions'
-            assert route.get('request_overrides', {}).get('extra_body', {}) == (generation if name == 'default' else {})
+            assert route.get('request_overrides', {}).get('extra_body', {}) == {}
         finally:
             reset_hermes_home_override(scope)
 print('verified')
 """
-    output = runtime.inspect_role_config("local", script, json.dumps([sorted(profiles), model, generation, managed_inference.PORT]))
+    output = runtime.inspect_role_config("local", script, json.dumps([sorted(profiles), model, managed_inference.PORT]))
     if output.strip() != b"verified":
         raise PermissionError("The pinned Hermes Agent did not verify the proposed default and named Local routes.")
-
-
-def configure_local_generation(reviewed, generation):
-    generation = managed_inference.generation_settings(generation)
-    config = owner_configuration()
-    if (int(os.environ.get("SUDO_UID", "0")) != config["owner"]
-            or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
-        raise PermissionError("Review Local generation settings in the verified owner terminal.")
-    runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
-    with state_lock() as state:
-        guard = managed_guard.Guard(runtime, STATE, installed_files())
-        prior = managed_guard.private_record(MODEL_ROUTE)
-        if (guard.blocked or pending_maintenance() or retired_binding(prior) or prior.get("version") == 2 or not prior["enabled"] or prior["role"] != "local"
-                or model_reference(guard.expected, prior) != reviewed
-                or managed_guard.inventory(runtime, installed_files()) != guard.expected):
-            raise PermissionError("The approved Local connection changed. Rescan before applying generation settings.")
-        if runtime.role("cloud", guard.expected["image"])["State"]["Running"]:
-            raise PermissionError("Stop Cloud in Agents before changing Local generation settings.")
-        subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
-        try:
-            guard.check()
-            apply_local_generation(guard, state, prior, generation)
-        finally:
-            if not pending_maintenance():
-                start_after_review()
-
-
-def apply_local_generation(guard, state, prior, generation):
-    runtime = guard.runtime
-    root = managed_runtime.verify_daemon(runtime.owner)
-    model = prior["evidence"]["model"]
-    profiles = runtime.profiles(root, "local")
-    policy = policy_paths()["local"]
-    previous_policy = policy.read_bytes()
-    default_file = runtime.volume(root, "local-home") / "config.yaml"
-    try:
-        with descriptor(default_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK) as source:
-            info = os.fstat(source)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != managed_runtime.AGENT[0] or info.st_size > 262144:
-                raise PermissionError("The Local default configuration is not a verified profile file.")
-            previous_default = os.read(source, 262145)
-    except FileNotFoundError:
-        previous_default = None
-    raw = json.loads(runtime.inspect_role_config("local", """
-import json, sys
-sys.path.insert(0, "/opt/hermes")
-from hermes_cli.config import get_config_path
-from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
-store = ConfigStore.for_path(get_config_path())
-raw = store.read(ConfigLayer.RAW, on_error=OnReadError.RAISE, backup=False)
-print(json.dumps(raw))
-"""))
-    current = raw.get("model", {})
-    default = {"default": current} if isinstance(current, str) else dict(current)
-    provider = "custom:" + managed_inference.LOCAL_PROVIDER
-    previous_provider = prior.get("generationProvider", default.get("provider"))
-    if previous_provider == provider:
-        previous_provider = None
-    if generation:
-        default["provider"] = provider
-    elif default.get("provider") == provider:
-        if previous_provider is None:
-            default.pop("provider")
-        else:
-            default["provider"] = previous_provider
-    raw["model"] = default
-    dispatch = json.loads(previous_policy)["kanban"]["dispatch_profiles"]
-    updated_policy = managed_inference.policy("local", model, profiles, dispatch, generation)
-    updated_record = {**prior, "generation": generation, "generationProvider": previous_provider}
-    journal = STATE / "pending-policy.json"
-    before = guard.expected
-    record = {
-        "operation": "local-generation", "before": before, "binding": prior,
-        "policy": base64.b64encode(previous_policy).decode("ascii"),
-        "previousConfig": base64.b64encode(previous_default).decode("ascii") if previous_default is not None else None,
-    }
-    managed_guard.durable_record(journal, record)
-    try:
-        replace_private(default_file, json.dumps(raw).encode(), 0o600, managed_runtime.AGENT)
-        managed_guard.durable_record(policy, updated_policy, 0o644)
-        local_generation_probe(runtime, profiles, model, generation)
-        updated = managed_guard.inventory(runtime, installed_files())
-        allowed = {**before, "files": {**before["files"], **managed_guard.fingerprint([policy])}}
-        if updated != allowed:
-            raise PermissionError("The Local boundary changed while applying the generation settings.")
-        managed_guard.durable_record(MODEL_ROUTE, updated_record)
-        managed_guard.durable_record(STATE / "boundary.json", updated)
-    except Exception:
-        recover_model_policy(guard, record)
-        raise
-    journal.unlink()
-    os.fsync(state)
 
 
 def confirm_local_model():
@@ -4841,8 +4886,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         original_policy = path.read_bytes()
         profiles = runtime.profiles(managed_runtime.verify_daemon(config["owner"]), role)
         dispatch = json.loads(original_policy)["kanban"]["dispatch_profiles"]
-        kept = (prior.get("generation", {}) if reconnect and prior["evidence"]["model"] == model else {})
-        next_policy = managed_inference.policy(role, model if source else "unbound", profiles, dispatch, kept)
+        next_policy = managed_inference.policy(role, model if source else "unbound", profiles, dispatch)
         if role == "cloud" and not source:
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
@@ -4854,8 +4898,6 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             record["cloudServers"] = prior["cloudServers"]
         if source is not None:
             yield_to_local(record)
-        if kept:
-            record.update(generation=kept, generationProvider=prior.get("generationProvider"))
         journal = STATE / "pending-policy.json"
         rollback = {"role": role, "operation": "model-route", "before": guard.expected,
                     "binding": prior, "policy": base64.b64encode(original_policy).decode("ascii")}
@@ -5510,7 +5552,7 @@ class RunningModel:
         evidence = record["evidence"]
         model = evidence["model"]
         profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), "local")
-        if policy != managed_inference.policy("local", model, profiles, policy["kanban"]["dispatch_profiles"], record.get("generation")):
+        if policy != managed_inference.policy("local", model, profiles, policy["kanban"]["dispatch_profiles"]):
             raise PermissionError("The configured model policy differs from the reviewed route. Review the current model source and approve the intended route again.")
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
             if "nativePort" not in evidence:
@@ -5806,7 +5848,7 @@ class RunningModel:
                     raise PermissionError("Select a model and test it in Hermes.")
                 model = record["evidence"]["model"]
                 profiles = self.guard.runtime.profiles(managed_runtime.verify_daemon(self.guard.runtime.owner), "local")
-                local_generation_probe(self.guard.runtime, profiles, model, record.get("generation", {}))
+                local_generation_probe(self.guard.runtime, profiles, model)
                 generations = self.channel.generations
                 try:
                     result = managed_runtime.run_engine("exec", self.approval[0], managed_runtime.GATEWAY,
@@ -6046,7 +6088,6 @@ def serve():
                 else:
                     row["modelSource"] = binding["source"]
                     row["model"] = binding["evidence"]["model"]
-                row["generation"] = binding.get("generation", {})
             if row["paused"]:
                 row["pausedWriterReference"] = paused_writer_reference(guard, binding, role)
             if role == "cloud" and binding and binding["role"] == "cloud" and binding["enabled"]:
@@ -6196,7 +6237,7 @@ def main():
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               *DELETE_PHRASES, "portable-handoff", "portable-inspect", "portable-restore", "portable-recover",
                                               "portable-create", "portable-export", "inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
-                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation", "helper-pair", "helper-unpair"))
+                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "helper-pair", "helper-unpair"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--state-fd", type=int)
     parser.add_argument("--input-fd", type=int)
@@ -6214,7 +6255,6 @@ def main():
     parser.add_argument("--pid", type=int)
     parser.add_argument("--port", type=int)
     parser.add_argument("--model")
-    parser.add_argument("--generation")
     parser.add_argument("--assignments")
     parser.add_argument("--review-until", type=int, default=0)
     args = parser.parse_args()
@@ -6283,11 +6323,11 @@ def main():
                 raise PermissionError("Use the installed service and the verified owner login.")
             record = interrupted_change()
             if record["operation"] == "local-generation":
-                print("Restore the previous Local default generation settings and the reviewed connection.")
+                print("Recover the previous profile file and keep the old Local approval and tuning off.")
             elif record["operation"] == "assign-servers":
                 print("Keep Local assignments closed and clear the interrupted review. Approve the servers again afterward.")
             elif record["operation"] == "model-route":
-                print("Restore the previous managed model policy and its reviewed connection.")
+                print("Recover the last consistent policy. Review withdrawn Local access separately.")
             else:
                 print(f"{record['operation']} / Private rollback backup {record['backup']}")
             reviewed = managed_guard.reference(record)

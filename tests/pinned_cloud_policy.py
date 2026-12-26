@@ -130,13 +130,11 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
                     raise AssertionError(result.stderr.decode("utf-8", errors="replace")[-1800:])
                 return result.stdout
 
-        settings = {"temperature": 0.36, "top_p": 0.81, "top_k": 25, "repeat_penalty": 1.14, "seed": 37}
-        for generation in (settings, {}):
-            (home / "config.yaml").write_text('{"model":{"provider":"custom:hcm-local"}}' if generation else "{}")
-            (home / "profiles" / "research" / "config.yaml").write_text("{}")
-            installed = inference_policy("local", "approved", {"default", "research"}, [], generation)
-            (policy / "config.yaml").write_text(json.dumps(installed))
-            local_generation_probe(PinnedRuntime(), {"default", "research"}, "approved", generation)
+        (home / "config.yaml").write_text("{}")
+        (home / "profiles" / "research" / "config.yaml").write_text("{}")
+        installed = inference_policy("local", "approved", {"default", "research"}, [])
+        (policy / "config.yaml").write_text(json.dumps(installed))
+        local_generation_probe(PinnedRuntime(), {"default", "research"}, "approved")
         print("PASS pinned Local profile defaults and named-profile routes", flush=True)
 
         servers = [("hcm-" + "a" * 16, "Ollama", 11434), ("hcm-" + "b" * 16, "llama.cpp", 8080)]

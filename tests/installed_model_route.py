@@ -151,19 +151,18 @@ assert operation not in {"test", "restart"} or result == {"status": "verified"},
 
 def verify_local_defaults(owner, identity, received):
     settings = {"temperature": 0.36, "top_p": 0.81, "top_k": 25, "repeat_penalty": 1.14, "seed": 37}
-    subprocess.run(command(owner, "local-generation", review_route(), "--generation", json.dumps(settings)),
-                   check=True, timeout=240)
+    before = review_route()
+    for values in (settings, {}):
+        result = subprocess.run(command(owner, "local-generation", before, "--generation", json.dumps(values)),
+                                capture_output=True, timeout=20)
+        assert result.returncode and review_route() == before
+    assert managed_runtime.inspect("container", identity)["State"]["Running"]
+    activate_role(owner, "local", endpoint="stop")
     assert not managed_runtime.inspect("container", identity)["State"]["Running"]
     activate_role(owner, "local", test=True)
-    assert json.loads(Path(str(received) + "-generation").read_text()) == settings
-    assert not managed_runtime.inspect("container", identity)["State"]["Running"]
-    subprocess.run(command(owner, "local-generation", review_route(), "--generation", "{}"), check=True, timeout=240)
-    observed = Path(str(received) + "-generation")
-    observed.unlink()
-    activate_role(owner, "local", test=True)
-    defaults = json.loads(observed.read_text())
+    defaults = json.loads(Path(str(received) + "-generation").read_text())
     assert all(defaults[key] != value for key, value in settings.items()), defaults
-    print("PASS all five Local generation settings reached the approved model and cleared on reset", flush=True)
+    print("PASS obsolete tuning requests refused and default agent used untuned policy", flush=True)
     activate_role(owner, "local")
 
 

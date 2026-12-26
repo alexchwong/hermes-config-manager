@@ -423,7 +423,6 @@
         el.checked = field[2];
       }
     }
-    syncGenerationSliders();
   }
   async function preview(label, route, body = {}, afterVerified = null) {
     updateReturn = null;
@@ -503,13 +502,6 @@
           ["context", "Context tokens"], ["gpu", "GPU offload"], ["parallel", "Parallel predictions"]]) {
         const value = plan.entry[key];
         if (typeof value === "string" || typeof value === "number") summary.push(info([label, esc(value)]));
-      }
-      if (plan.entry.generation && typeof plan.entry.generation === "object") {
-        for (const [key, label] of [["temperature", "Temperature"], ["top_p", "Top P"],
-            ["top_k", "Top K"], ["repeat_penalty", "Repeat penalty"], ["seed", "Seed"]]) {
-          const value = plan.entry.generation[key];
-          if (typeof value === "number") summary.push(info([label, esc(value)]));
-        }
       }
     }
     for (const setting of Array.isArray(plan.settings) ? plan.settings : []) {
@@ -781,7 +773,7 @@
 
   function restoreFacts() {
     return msg("A full restore replaces both homes, Cloud Library, its Local copy, Local Safe and both dispatch lists. Older credentials can return. HCM saves the current state first.", "note") +
-      desc("The installed service and Local model approval stay unchanged. Approve the same Local model and generation settings first, or keep approval off if none was saved. A mismatch returns you to the current data.");
+      desc("Review current server assignments and reselect unavailable providers in Hermes. Backups do not grant model access.");
   }
 
   function backupDetails(evidence, offered) {
@@ -2330,64 +2322,13 @@
         ),
       ),
     );
-  const generationFields = [
-    ["temperature", "Temperature", 0, 1, 0.01, "Higher values make responses less predictable."],
-    ["top_p", "Top P", 0.01, 1, 0.01, "Limits sampling to a cumulative probability."],
-    ["top_k", "Top K", 1, 200, 1, "Limits sampling to the most likely tokens."],
-    ["repeat_penalty", "Repeat penalty", 0.8, 1.5, 0.01, "Values above 1 discourage repetition."],
-    ["seed", "Seed", 0, 2147483647, 1, "A fixed seed helps compare runs; it does not guarantee identical output."],
-  ];
-
-  function optionalNumber(label, name, value, min, max, step, help) {
-    return grid(field(label, name, value ?? "", `type="number" min="${min}" max="${max}" step="${step}" placeholder="Default"`), desc(help));
-  }
-
-  function generationControl(label, name, value, min, max, step, help) {
-    return grid(
-      optionalNumber(label, name, value, min, max, step, help),
-      name === "seed" ? "" : `<input class="hc-range" type="range" name="${name}Range" data-generation-range="${name}" aria-label="${label} slider" min="${min}" max="${max}" step="${step}">`,
-    );
-  }
-
-  function syncGenerationSliders() {
-    const custom = view.querySelector("#temperature-custom");
-    if (custom) {
-      custom.hidden = val("temperatureMode") !== "Custom";
-      const value = val("temperature");
-      const outOfRange = value && (Number(value) < 0 || Number(value) > 1);
-      custom.querySelector("#temperature-warning").textContent = outOfRange
-        ? `Temperature ${value} is outside 0–1. Choose Use default or enter a value in range.` : "";
-    }
-    for (const slider of view.querySelectorAll("[data-generation-range]")) {
-      const input = view.querySelector(`[name="${slider.dataset.generationRange}"]`);
-      slider.max = input.max;
-      const value = input.value;
-      slider.value = value || (Number(slider.min) + Number(slider.max)) / 2;
-      slider.setAttribute("aria-valuetext", value && Number(value) >= Number(slider.min) && Number(value) <= Number(slider.max)
-        ? value : (slider.dataset.generationRange === "temperature" ? "Move to choose a value" : "Default; move to override"));
-    }
-  }
-
   function inference() {
-    const { managedLocal, modelReference } = detailCache.models;
+    const { managedLocal } = detailCache.models;
     const windowsModel = data.wsl;
     const nativeStudio = !windowsModel;
     focus = windowsModel ? "windows-lmstudio" : "native-lmstudio";
     const left = list(item(focus, "LM Studio", windowsModel ? "Windows" : "Local Linux", "wave", "purple",
       sourceKey(managedLocal?.modelSource) === focus ? "Selected" : ""));
-    if (mode === "managed-generation") {
-      const activeGeneration = managedLocal?.generation || {};
-      const fields = generationFields.map(([id, label, min, max, step, help]) =>
-        generationControl(label, id, activeGeneration[id], min, max, step, help));
-      return [left, back("Inference", () => show()) +
-        formHead("Configure and Test Local Hermes", "Blank generation fields use the model defaults.") +
-        info(["Loaded model", esc(managedLocal?.model || "Unknown")]) +
-        `<div class="hc-inference-fields">${fields.join("")}</div>` +
-        formEnd("Review overrides", () => preview("Apply default Local generation settings", "managed", {
-          operation: "local-generation", environment: "local", reference: modelReference,
-          generation: Object.fromEntries(generationFields.flatMap(([id]) => val(id) ? [[id, Number(val(id))]] : [])),
-        }))];
-    }
     let right = heading("LM Studio", windowsModel ? "Windows" : "Local Linux") +
       '<div data-local-access>' + section(heading("Local Hermes access", "Cloud cannot use this model.") +
       localAccess(detailCache[managedStatusRoute], windowsModel ? "windows-lmstudio" : "lmstudio", false) +
@@ -2404,13 +2345,8 @@
         actions(reviewBtn("Pair Windows helper", "managed", { operation: "helper-pair" }, "shield"), btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));
     }
     if (managedLocal?.modelConfigured) {
-      right += section(heading("Managed Local default agent", "Blank overrides inherit model defaults. The agent test is optional and uses the protected route.") +
-        info(["Loaded model", esc(managedLocal.model || "Unknown")],
-          ["Local route", managedLocal.modelReady ? "Verified" : managedLocal.reconnectRequired ? "Reconnect required" : "Configured"],
-          ["Applied overrides", esc(Object.entries(managedLocal.generation || {}).map(([key, value]) =>
-            key + " " + value).join(", ") || "Model defaults")]) +
-        actions(btn("Configure and Test", () => show("managed-generation"), "sliders"),
-          ...(managedLocal.actionReference && !managedLocal.switchReference ? [btn("Test Local default agent", async () => {
+      right += section(heading("Managed Local default agent", "Choose model and generation settings in Hermes.") +
+        actions(...(managedLocal.actionReference && !managedLocal.switchReference ? [btn("Test Local default agent", async () => {
             let response = await api("models/default-test", { reference: managedLocal.actionReference });
             toast("Testing the Local default agent through the approved model.");
             while (response.status === "pending") {
@@ -4238,7 +4174,6 @@
     if (review)
       for (const el of view.querySelectorAll("button,input,select,textarea"))
         if (!el.closest(".hc-detail")) el.disabled = true;
-    syncGenerationSliders();
     if (review || opened || result) window.scrollTo(0, 0);
     showSwitchDialog();
   }
@@ -4266,13 +4201,6 @@
     if (review?.confirmation && event.target.name === "confirmation")
       view.querySelector(":is(.hc-detail, .hc-setup-review) .hc-primary").disabled = event.target.value !== review.confirmation;
     if (event.target.name === "launcher") instance = event.target.selectedIndex;
-    if (event.target.dataset.generationRange)
-      view.querySelector(`[name="${event.target.dataset.generationRange}"]`).value = event.target.value;
-    if (event.target.name === "temperatureMode" && val("temperatureMode") === "Use default")
-      view.querySelector('[name="temperature"]').value = "";
-    if (event.target.name === "temperatureMode" || event.target.dataset.generationRange ||
-        generationFields.some(([id]) => id === event.target.name))
-      syncGenerationSliders();
   });
   async function start() {
     try {

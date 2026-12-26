@@ -59,6 +59,79 @@ class AssignmentTest(unittest.TestCase):
         with patch("builtins.input", side_effect=[answer, "b" * 64, "b" * 64]):
             service.review_assignments(ref or self.reference(), changes, int(time.monotonic()) + 600)
 
+    def test_restore_uses_live_servers_and_never_the_saved_model_or_tuning(self):
+        self.apply(self.changes)
+        original = json.loads(self.policy.read_bytes())
+        saved = service.managed_inference.policy("local", "old", {"default"}, [])
+        saved["providers"] = {"hcm-local": {"extra_body": {"seed": 7}}}
+        actual = json.loads(service.restored_local_policy(self.guard.runtime, {"default"}, self.policy, saved))
+        self.assertEqual(actual, {**original, "kanban": {"dispatch_profiles": []}})
+        saved["fallback_providers"] = ["other"]
+        with self.assertRaises(PermissionError):
+            service.restored_local_policy(self.guard.runtime, {"default"}, self.policy, saved)
+        self.assertEqual(json.loads(self.policy.read_bytes()), original)
+
+    def test_stale_tuning_is_refused_at_review(self):
+        from hcm import privilege
+        with self.assertRaises(ValueError):
+            privilege.managed_plan(self.route.parent, "nonce", "local-generation", "a" * 64, "local", generation={"seed": 0})
+
+    def test_migration_private_handoff_survives_interruption_without_reopening(self):
+        legacy = {"role": "local", "source": "windows-lmstudio", "enabled": True, "secret": TOKEN,
+                  "generation": {"temperature": 0, "seed": 0, "top_p": 0.75, "top_k": 21, "repeat_penalty": 1.2},
+                  "evidence": {"nativePort": 1234, "model": "approved"}}
+        managed_guard.durable_record(self.route, legacy)
+        record = {"transaction": "a" * 16, "boundary": self.guard.expected, "profiles": {"local": ["default"]}}
+        original = managed_guard.durable_record
+
+        def interrupt(path, *args):
+            if path == self.policy:
+                raise InterruptedError()
+            return original(path, *args)
+
+        terminal = self.route.parent / "tty"
+        with (patch("builtins.open", side_effect=lambda _, *a, **kw: terminal.open(*a, **kw)),
+              patch.object(managed_guard, "durable_record", side_effect=interrupt), self.assertRaises(InterruptedError)):
+            service.migrate_model_access(self.guard, record)
+        self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+        self.assertIn("seed = 0", terminal.read_text())
+        self.assertIn("temperature = 0", terminal.read_text())
+        self.assertNotIn(TOKEN, terminal.read_text() + self.output.getvalue())
+        self.assertNotIn("0.75", self.output.getvalue())
+        self.assertEqual(legacy, managed_guard.private_record(next(self.route.parent.glob("legacy-model-*.json"))))
+        with patch.object(service, "tuning_handoff") as show:
+            service.migrate_model_access(self.guard, managed_guard.private_record(self.journal))
+            show.assert_not_called()
+        self.assertNotIn("model", json.loads(self.policy.read_text()))
+        self.assertEqual(json.loads(self.policy.read_text())["providers"], {})
+        self.assertIn(1234, service.reserved_ports())
+        self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+
+    def test_old_generation_rollback_closes_approval_and_keeps_private_copy(self):
+        import base64
+        self.guard.worker = None
+        home = self.route.parent / "home"
+        home.mkdir()
+        self.guard.runtime.volume.return_value = home
+        policy = self.policy.read_bytes()
+        record = {"operation": "local-generation", "previousConfig": None, "before": self.guard.expected,
+                  "policy": base64.b64encode(policy).decode(), "binding": {"source": "windows-lmstudio",
+                  "enabled": True, "role": "local", "evidence": {"nativePort": 1240}, "generation": {"seed": 0}}}
+        managed_guard.durable_record(self.journal, record)
+        with patch.object(service, "no_volume_writers"), patch.object(service, "tuning_handoff") as display:
+            service.recover_model_policy(self.guard, record)
+            display.assert_called_once_with(record["binding"])
+        self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+        self.assertIn(1240, service.reserved_ports())
+        self.assertNotIn("extra_body", self.policy.read_text())
+        self.assertFalse(self.journal.exists())
+
+    def test_no_saved_tuning_needs_no_private_display(self):
+        with patch("builtins.open") as terminal:
+            service.tuning_handoff({})
+            service.tuning_handoff({"generation": {}})
+            terminal.assert_not_called()
+
     def test_cancel_stale_and_ambiguous_grants_have_no_effect(self):
         for changes, ref, answer in [(self.changes, None, "cancel"), (self.changes, "0" * 64, "approve"),
                                      ({self.keys[0]: "cloud"}, None, "approve"),

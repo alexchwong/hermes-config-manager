@@ -380,7 +380,8 @@ def server_assignment_plan(state, nonce, reference, changes, deadline):
         if product not in ("LM Studio", "Ollama", "llama.cpp") or product == "LM Studio" and role == "cloud":
             raise ValueError("LM Studio is available only to Local Hermes.")
         previous = "Pending restart" if row.get("pending") else row["role"].title()
-        settings.append(f"{product} on Ubuntu · http://127.0.0.1:{row['port']}/v1 · {previous} → {role.title()}")
+        host = "Windows" if row.get("windows") else "Ubuntu"
+        settings.append(f"{product} on {host} · http://127.0.0.1:{row['port']}/v1 · {previous} → {role.title()}")
         if product != "LM Studio" and role != "neither" and not (row.get("restarted") and row["role"] == role):
             waiting.append(key)
             if product == "Ollama" and role == "local":
@@ -407,6 +408,9 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
     from hcm.vendor_model import WindowsVendorModel
+
+    if generation is not None or operation == "local-generation":
+        raise ValueError("Choose generation settings in Hermes. HCM no longer writes Local overrides.")
 
     if operation == "assign-servers":
         if any(x is not None for x in (environment, profiles, profile, keys, backup, model, generation, model_vendor, mode, choice)):
@@ -489,19 +493,6 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         return {**with_sudo([action], effects[operation]), "kind": "managed", "operation": operation,
                 "reference": reference, "nonce": nonce, "target": "Managed Hermes", "desktopTarget": target,
                 "settings": [*VOLUMES.values(), "Existing independent applications, Docker and models stay in place."]}
-
-    if operation == "local-generation":
-        from hcm.managed_inference import generation_settings
-        if environment != "local" or not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):
-            raise ValueError("Review the approved Local model before setting generation overrides.")
-        generation = generation_settings(generation)
-        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
-                  "--generation", json.dumps(generation, sort_keys=True)]
-        return {**with_sudo([action], "Apply generation settings to the managed Local default agent."),
-                "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
-                "environment": environment, "target": "Local Hermes", "generation": generation,
-                "settings": [f"{key}: {value}" for key, value in sorted(generation.items())] or ["Use model defaults."],
-                "warnings": ["Local sessions will stop. The service verifies the default and named profile routes before saving."]}
 
     if operation in {"helper-pair", "helper-unpair"}:
         pair = operation == "helper-pair"
@@ -638,14 +629,14 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         effect = "Stop both environments, replace the protected service, then restore both homes automatically on the new version."
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
                 "reference": reference, "nonce": nonce, "target": str(CODE), "sourceDigests": files,
-                "settings": ["Package " + digest, "Preserve the installed image, policies and five volumes",
-                             "Disable retired model access and retain its private record. Review LM Studio separately.",
+                "settings": ["Package " + digest, "Preserve the installed image, dispatch and five volumes",
+                             "Withdraw single-model access and keep a private recovery copy. Note any previous tuning shown in the private terminal.",
                              "Apply folder guidance for each role, taking precedence over personal environment hints."],
                 "warnings": ["This replaces the installed service with this ZIP’s code. Confirm you have the intended build.",
                              "Upgrading from the old folder layout removes exact copies of HCM’s original README.md in verified Cloud agent folders, including retained folders. Edited guides are kept.",
                              "HCM saves a temporary private ZIP of both homes, including credentials. It is deleted after the update verifies.",
                              "Allow free space of about three times the combined size of both homes for the backup, update and rollback. HCM checks before stopping work.",
-                             "If the update stops, Hermes stays blocked and HCM offers to restore the previous version and data."]}
+                             "After model migration, recovery finishes the update with old access closed. Earlier failures can return to the previous package."]}
     if operation == "recheck":
         if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference):
             raise ValueError("Review the protected incident before rechecking.")
