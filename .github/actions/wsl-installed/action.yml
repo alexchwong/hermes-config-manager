@@ -56,7 +56,7 @@ runs:
       if: inputs.part == 'files'
       id: startup
       shell: powershell
-      run: python tests/windows_startup.py --disposable
+      run: ./tests/windows-startup-owner.ps1
     - name: Record inner step conclusions for failure diagnostics
       if: always()
       shell: bash

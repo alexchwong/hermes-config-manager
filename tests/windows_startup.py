@@ -45,7 +45,7 @@ def ubuntu():
             key = keys[port]
             change_shortcut(owner, helper, key, port, mode, enable)
         print("ENABLED" if enable else "DISABLED", flush=True)
-        assert input() == "checked"
+        assert input().strip() == "checked"
     helper.unpair()
 
 
@@ -65,7 +65,7 @@ def open_console(work):
         try:
             while console.isalive():
                 chunks.put(console.read(1024))
-        except EOFError:
+        except (EOFError, ConnectionAbortedError):
             pass
 
     def wait(pattern):
@@ -91,10 +91,27 @@ def open_console(work):
 
 
 def windows():
-    from wsl_windows_foundation import DISTRO, SOURCE
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("Windows startup checks require a fresh hosted runner.")
-    startup = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup"
+    import ctypes
+    identity = subprocess.check_output(["whoami.exe"], text=True).strip().split("\\")[-1]
+    if identity.lower() != "hcmstartuptest" or sys.stdout.isatty():
+        raise SystemExit("Requires the disposable standard account and private pipes.")
+
+    def folder(number):
+        path = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, number | 0x8000, None, 0, path):
+            raise RuntimeError("Could not resolve the test user's folders.")
+        return Path(path.value)
+
+    # The alternate logon can inherit environment variables from the runner.
+    profile = folder(0x28)
+    if profile.name.lower() != identity.lower():
+        raise SystemExit("Unexpected profile.")
+    local = folder(0x1C)
+    startup = folder(0x07)
+    temp = local / "Temp"
+    temp.mkdir(exist_ok=True)
+    os.environ.update(USERPROFILE=str(profile), USERNAME=identity, APPDATA=str(folder(0x1A)),
+                      LOCALAPPDATA=str(local), TEMP=str(temp), TMP=str(temp))
     root = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ollama"
     assert not root.exists() and startup.is_dir() and not (startup / "Ollama.lnk").exists()
     prior = set(startup.iterdir())
@@ -107,13 +124,14 @@ def windows():
     model.touch()
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([compiler, "/nologo", "/platform:x64", "/out:" + str(program),
-                    Path(__file__).with_name("WindowsServerFixture.cs")], check=True, timeout=30)
+                    Path(__file__).with_name("WindowsServerFixture.cs")], check=True, stdout=subprocess.DEVNULL, timeout=30)
     shutil.copyfile(program, launcher)
     shutil.copyfile(program, llama)
     subprocess.run(["powershell.exe", "-NoProfile", "-Command",
                     "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TEST_LINK); "
                     "$link.TargetPath = $env:TEST_TARGET; $link.Save()"],
-                   env={**os.environ, "TEST_LINK": str(template), "TEST_TARGET": str(launcher)}, check=True)
+                   env={**os.environ, "TEST_LINK": str(template), "TEST_TARGET": str(launcher)},
+                   stdout=subprocess.DEVNULL, check=True)
     launches = [[program, "serve"], [llama, "--port", "19315", "--model", model],
                 [llama, "--port", "19316", "--offline", "--models-dir", root]]
     with contextlib.ExitStack() as work:
@@ -125,15 +143,10 @@ def windows():
             assert child.stdout.readline().strip() == "ready"
             children.append(child)
         code, confirm = open_console(work)
-        inside = work.enter_context(subprocess.Popen(
-            ["wsl.exe", "--distribution", DISTRO, "--user", "root", "--cd", SOURCE, "--exec",
-             "env", "PYTHONPATH=/var/tmp/hcm-installed-browser/candidate", "python3",
-             "tests/windows_startup.py", "--disposable"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
-        work.callback(inside.kill)
-        print(code, file=inside.stdin, flush=True)
+        print(code, flush=True)
         links = set()
         phases = []
-        for line in inside.stdout:
+        for line in sys.stdin:
             if line.startswith("CONFIRM "):
                 _, port, key = line.split()
                 assert re.fullmatch("hcm-[a-f0-9]{16}", key)
@@ -147,14 +160,18 @@ def windows():
                     child.terminate()
                     assert not child.communicate(timeout=10)[0].strip()
                 phases.append("enabled")
-                print("checked", file=inside.stdin, flush=True)
+                print("checked", flush=True)
             elif line.strip() == "DISABLED":
                 assert set(startup.iterdir()) == prior
                 phases.append("disabled")
-                print("checked", file=inside.stdin, flush=True)
-        assert inside.wait(30) == 0 and phases == ["enabled", "disabled"]
-    print("PASS paired sign-in changes, exact template, router and single model, offline withdrawal")
+                print("checked", flush=True)
+        assert phases == ["enabled", "disabled"]
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--disposable"]:
-    windows() if os.name == "nt" else ubuntu()
+if __name__ == "__main__":
+    if os.name == "nt" and sys.argv[1:] == ["--native"]:
+        windows()
+    elif sys.platform == "linux" and sys.argv[1:] == ["--disposable"]:
+        ubuntu()
+    else:
+        raise SystemExit("Use the disposable Windows startup fixture.")

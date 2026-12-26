@@ -150,6 +150,7 @@ class Selection(unittest.TestCase):
         startup, = [s for s in actions if s.get("id") == "startup"]
         self.assertEqual(startup["if"], "inputs.part == 'files'")
         self.assertEqual(startup["shell"], "powershell")
+        self.assertEqual(startup["run"], "./tests/windows-startup-owner.ps1")
         graph = yaml.safe_load((root / "workflows/selected.yml").read_text())["jobs"]
         for job in ("windows-ollama-wsl", "windows-llama-cpp-wsl"):
             exercise, = [s for s in graph[job]["steps"] if s.get("run") == "python tests/provider_exercise.py " + job]

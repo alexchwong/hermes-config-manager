@@ -106,7 +106,7 @@ def toggle(owner, name, enabled):
 
 def install(owner, name):
     source = service.SYSTEM_PROVIDERS[name]
-    executable = Path("/usr/local/bin") / name.removesuffix(".service")
+    executable = Path("/usr/bin") / name.removesuffix(".service")
     unit = service.UNIT_PATH.parent / name
     assert not os.path.lexists(executable) and not os.path.lexists(unit)
     subprocess.run(["cc", "-pthread", "-Wall", "-Werror", "tests/llama_fixture.c", "-o", executable], check=True)
