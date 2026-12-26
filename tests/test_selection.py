@@ -23,6 +23,8 @@ class Selection(unittest.TestCase):
                 result = json.loads(ci.output(ids))
                 group, _, part = job.partition(":")
                 expected = ["writer-recovery", "cloud-recovery", "model-routing"] if part == "recovery" else [part or job]
+                if job == "installed-wsl:recovery":
+                    expected.append("windows-relay")
                 self.assertEqual(result[group if part else "jobs"], expected)
         self.assertEqual(ci.parse(b"Title\n\nHCM-Long: worker,browser\n"), ["worker", "browser"])
 
@@ -39,7 +41,9 @@ class Selection(unittest.TestCase):
                     ci.parse(f"Title\n\nHCM-Long: {host}:{part},{host}:recovery\n".encode())
 
     def test_reserved(self):
-        for invalid in ("HCM-Long: *", "HCM-Long: ", "HCM-Long: browser,", "HCM-Long: browser,browser",
+        for invalid in ("HCM-Long: installed-ubuntu:windows-relay",
+                        "HCM-Long: installed-wsl:recovery,installed-wsl:windows-relay",
+                        "HCM-Long: *", "HCM-Long: ", "HCM-Long: browser,", "HCM-Long: browser,browser",
                         "HCM-Long: installed-wsl:other", "HCM-Long: browser\nHCM-Providers: linux-studio",
                         "HCM-Long: browser\nHCM-Long: worker", "HCM-long: browser", "HCM-Long browser",
                         " HCM-Long: browser", "HCM-Long=browser", "HCM-Providers: browser",
@@ -128,7 +132,7 @@ class Selection(unittest.TestCase):
             self.assertFalse(graph[job]["strategy"]["fail-fast"])
         wsl = {step.get("id"): step for step in graph["installed-wsl"]["steps"]}
         for step in ("wsl-foundation", "wsl-relay"):
-            self.assertEqual(wsl[step]["if"], "matrix.part == 'model-routing'")
+            self.assertEqual(wsl[step]["if"], "matrix.part == 'windows-relay'")
         for job in ci.PROVIDERS:
             self.assertEqual(graph[job]["steps"][2]["run"].split(),
                              ["python", "tests/provider_exercise.py", job, "--require-complete"])

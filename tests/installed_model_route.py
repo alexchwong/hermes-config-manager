@@ -1042,7 +1042,7 @@ assert (call("remote")[0] == 200) == (sys.argv[2] == "cloud")
     print("PASS installed Ollama restart, Local alias refusal, Cloud delivery and withdrawal", flush=True)
 
 
-def same_name_servers(owner, identity):
+def same_name_servers(owner, identity, *, prepare_relay=False):
     """Exercise the installed private terminal, both bridges and the pinned picker."""
     from contextlib import ExitStack
     from hcm.managed_service import server_key
@@ -1079,6 +1079,13 @@ def same_name_servers(owner, identity):
         installed_assign(owner, dict.fromkeys(servers, "local"), [prompt, prompt, ("Dedicated vendor API token: ", TOKEN)])
         approved = managed_guard.private_record(MODEL_ROUTE)
         assert set(approved["servers"]) == set(servers)
+        if prepare_relay:
+            # The paired Windows exercise must follow an actual Ubuntu withdrawal.
+            installed_assign(owner, dict.fromkeys(servers, "neither"))
+            withdrawn = managed_guard.private_record(MODEL_ROUTE)
+            assert withdrawn["version"] == 2 and not withdrawn["enabled"] and not withdrawn["servers"]
+            print("PASS two Ubuntu server approvals withdrawn before the Windows relay", flush=True)
+            return
         activate_role(owner, "local")
         clean_crash(owner, "local", identity)
         first, second = servers
@@ -1170,7 +1177,7 @@ assert request("chat/completions", chat)["choices"][0]["message"]["content"] == 
 
 def main():
     parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot",
-             "--writer-recovery", "--cloud-recovery", "--model-routing")
+             "--writer-recovery", "--cloud-recovery", "--model-routing", "--windows-relay")
     if os.geteuid() != 0 or len(sys.argv) != 4 or sys.argv[1] != "--disposable" or sys.argv[3] not in parts:
         raise SystemExit("Use --disposable OWNER with one of " + ", ".join(parts) + " on the disposable installed-service test host.")
     owner, part = pwd.getpwnam(sys.argv[2]), sys.argv[3]
@@ -1196,9 +1203,11 @@ def main():
         import installed_boundary
         installed_boundary.exercise(owner, roles["cloud"], command, activate_role, role_status, managed_runtime.IMAGE)
         interrupt_paused_writer(owner, roles["cloud"])
+    if part in ("--model-routing", "--windows-relay"):
+        studio_fixture(owner)
+    if part == "--windows-relay":
+        same_name_servers(owner, roles["local"], prepare_relay=True)
     if part in ("--model-routing", "--recovery"):
-        if part == "--model-routing":
-            studio_fixture(owner)
         same_name_servers(owner, roles["local"])
         move_ollama(owner, roles)
     if part == "--check":

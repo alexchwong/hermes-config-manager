@@ -24,12 +24,16 @@ class RecoveryParts(unittest.TestCase):
                                              return_value={"roles": {"local": "one", "cloud": "two"}}))
             for name in writer + cloud + routing + ["studio_fixture"]:
                 target, method = (installed_boundary, "exercise") if name == "boundary" else (driver, name)
-                stack.enter_context(patch.object(target, method, side_effect=lambda *args, label=name: calls.append(label)))
+                stack.enter_context(patch.object(target, method, side_effect=lambda *args, label=name, **kw: calls.append(label)))
             for part, steps in (("recovery", writer + cloud + routing), ("writer-recovery", writer),
-                                ("cloud-recovery", cloud), ("model-routing", ["studio_fixture"] + routing)):
+                                ("cloud-recovery", cloud), ("model-routing", ["studio_fixture"] + routing),
+                                ("windows-relay", ["studio_fixture", "same_name_servers"])):
                 calls.clear()
                 with self.subTest(part=part), patch.object(driver.sys, "argv", ["test", "--disposable", "owner", "--" + part]):
                     driver.main()
                     self.assertEqual(calls, steps)
+                    if "same_name_servers" in steps:
+                        self.assertEqual(driver.same_name_servers.call_args.kwargs.get("prepare_relay", False),
+                                         part == "windows-relay")
                     if "exercise" in steps:
                         self.assertEqual(driver.exercise.call_args.args[-1], "--recovery")

@@ -75,7 +75,7 @@ Only the six short checks above run by default. Installer, privilege, SSH, remov
 | `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry. The actions suite includes browser_decisions.py for exact removal targets, terminal prompts, Docker readiness and package or socket remedies at both widths, Desktop comparisons, incident resolution, refused starts, lost replies, failed refreshes and rechecking interrupted updates and removals | Chromium/Playwright, free loopback port 1234 |
 | `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
 | `installed-ubuntu` | `tests/run-installed-browser.sh --disposable <part>` for each part below, each on its own host | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
-| `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `model-routing` adds `tests/wsl_windows_foundation.py`: before installation, which servers are recognised at Windows' own addresses and what Cloud then reaches, opening the helper from Ubuntu, and the transfer pattern through WSL NAT. Then the paired helper with the installed service | Windows Server with real Ubuntu WSL2 |
+| `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `windows-relay` adds `tests/wsl_windows_foundation.py`: before installation, which servers are recognised at Windows' own addresses and what Cloud then reaches, opening the helper from Ubuntu, and the transfer pattern through WSL NAT. Then the paired helper with the installed service | Windows Server with real Ubuntu WSL2 |
 
 ### Installed parts (long)
 
@@ -83,9 +83,9 @@ For manual compatibility, `tests/run-installed-browser.sh --disposable failure-r
 
 Linux Desktop staging and installation on Ubuntu and WSL2 use the same Nous Research stable feed, not GitHub release metadata or credentials. The installer fetches the feed again before installing and rejects a changed release. Offline tests cover both architectures, request destinations, invalid metadata and changes after review. Windows Desktop uses its separate release receipt.
 
-Selecting `installed-ubuntu:recovery` or `installed-wsl:recovery` schedules **writer-recovery**, **cloud-recovery** and **model-routing** in parallel on that platform. All three must pass for the full selection. For a focused fix use the exact part, for example `HCM-Long: installed-wsl:model-routing`. A partial run cannot satisfy a phase gate. Do not combine an aggregate and one of its parts on the same platform. Manual `tests/run-installed-browser.sh --disposable recovery` still runs the Linux cases in sequence.
+Selecting `installed-ubuntu:recovery` or `installed-wsl:recovery` schedules **writer-recovery**, **cloud-recovery** and **model-routing** in parallel on that platform. WSL also schedules **windows-relay**. All selected parts must pass for full recovery. For a focused fix use the exact part, for example `HCM-Long: installed-wsl:model-routing`. A partial run cannot satisfy a phase gate. Do not combine an aggregate and one of its parts on the same platform. Manual `tests/run-installed-browser.sh --disposable recovery` still runs the Linux cases in sequence.
 
-Each platform runs eight independent parts on fresh hosts. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
+Ubuntu has eight independent parts and WSL has nine. Each part gets a fresh host. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
 
 | Part | Coverage |
 | --- | --- |
@@ -96,7 +96,8 @@ Each platform runs eight independent parts on fresh hosts. Only `upgrade-mainten
 | `desktop` | `.github/actions/ubuntu-desktop` checks pinned Hermes entry points and Cloud routing, verifies the official Linux package against the stable feed and exercises Desktop against the pinned gateway HTTP listener | Ubuntu 24.04, Docker and Xvfb |
 | `writer-recovery` | Ubuntu LM Studio approval and drift, Local writer pauses, owner inspection, detection and interrupted file transfer |
 | `cloud-recovery` | Paused Cloud writer, provider terminal, network isolation and approved servers, verified crash cleanup and incident recovery |
-| `model-routing` | Native server grants, default and named profiles, equal model names, session cleanup, withdrawal and staged Ollama moves. WSL runs foundation before installation and native helper delivery after Ubuntu withdrawal |
+| `model-routing` | Native server grants, default and named profiles, equal model names, session cleanup, withdrawal and staged Ollama moves |
+| `windows-relay` (WSL only) | Windows foundation before installation, two real Ubuntu fixture approvals and withdrawal, then paired helper delivery, restart, Windows approval and Cloud with the helper connected and closed |
 
 ## Models and vendor software
 
