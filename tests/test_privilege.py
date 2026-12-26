@@ -233,6 +233,32 @@ class LifecyclePlanTest(unittest.TestCase):
         self.assertEqual(plan, current_plan(self.state, plan))
         return plan
 
+    def test_only_live_server_choices_reach_the_private_terminal(self):
+        from contextlib import nullcontext
+        import io
+        import json
+        key = "hcm-" + "1" * 16
+        row = dict(id=key, role="neither", port=1234, listening=True)
+        status = dict(serverReview="a" * 64, localServers=[row],
+                      environments=[dict(environment=role, running=False) for role in ("local", "cloud")])
+
+        def evidence(*args):
+            reply = io.StringIO(json.dumps(status))
+            reply.status = 200
+            return nullcontext(reply)
+
+        with patch("hcm.managed_service.service_version", return_value="current"), \
+                patch("hcm.managed_files.FileClient.request", side_effect=evidence):
+            plan = self.plan("assign-servers", assignments={key: "local"})
+            self.assertIn("assign-servers", plan["actions"][0])
+            self.assertIn("1234", plan["settings"][0])
+            for changes in ({}, {key: "cloud"}, {key: "neither"}, {"hcm-" + "2" * 16: "local"}):
+                with self.assertRaises(ValueError):
+                    self.plan("assign-servers", assignments=changes)
+            row["listening"] = False
+            with self.assertRaises(ValueError):
+                self.plan("assign-servers", assignments={key: "local"})
+
     def test_inspect_cloud_is_read_only(self):
         plan = self.plan("inspect-cloud", reference=None)
         self.assertEqual(plan["actions"][0][-1], "inspect-cloud")

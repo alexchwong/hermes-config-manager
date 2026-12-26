@@ -254,7 +254,11 @@ def review_linux_vendor(source, owner, executable, *, desktop_digest=None):
             raise ModelRefused("Review the exact Linux LM Studio binary before use.")
     else:
         raise ModelRefused("This process check applies to native Linux vendor servers. Verify the vendor installation and executable ownership before approving the server again.")
-    with descriptor(executable, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK) as binary:
+    return reviewed_binary(executable, owner, desktop_digest, os.O_NOFOLLOW)
+
+
+def reviewed_binary(path, owner, desktop_digest, flags):
+    with descriptor(path, os.O_RDONLY | flags | os.O_NONBLOCK) as binary:
         status = os.fstat(binary)
         if not stat.S_ISREG(status.st_mode) or status.st_mode & 0o022 or status.st_uid not in {0, owner}:
             raise ModelRefused("The model executable is outside the approved ownership boundary. Verify the vendor installation and executable ownership before approving the server again.")
@@ -310,6 +314,79 @@ class LinuxVendorModel(VendorModel):
             raise ModelRefused("An approved model and a dedicated API token are required. Create a dedicated token in the model server and approve the selected model in HCM.")
         approved = review_linux_vendor(source, owner, executable, desktop_digest=desktop_digest)
         self.bind(owner, pid, executable, port, model, secret, approved, expected_start=expected_start)
+
+    @classmethod
+    def studio(cls, owner, port, digest, link_digest, *, approved=None, ask_token=None):
+        pid = listener_process(owner, port)
+        process_exe = Path(f"/proc/{pid}/exe")
+        if approved is None:
+            executable = process_exe.resolve(strict=True)
+            binary = review_linux_vendor("lmstudio", owner, executable, desktop_digest=digest)
+        else:
+            # ProtectHome hides the pathname. Check the live inode through procfs.
+            executable = Path(os.readlink(process_exe))
+            if executable.name != "lm-studio" or not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ApprovalChanged("Review the changed LM Studio executable before use.")
+            binary = reviewed_binary(process_exe, owner, digest, 0)
+        target = cls.__new__(cls)
+        target.loopback = VerifiedLoopback(pid, executable, port, exclusive=True, binary=binary)
+        try:
+            if target.loopback.process.stat().st_uid != owner:
+                raise ApprovalChanged("The server account changed. Review the listener again.")
+            target.model = SERVER_GRANT
+            target.secret = None
+            target.link_digest = link_digest
+            target.authority = {"source": "lmstudio", "owner": owner, "port": port,
+                                "executable": str(executable), "sha256": digest, "linkDigest": link_digest,
+                                "launch": target.launch_identity(), "role": "local"}
+            if approved is not None and target.authority != approved["authority"]:
+                raise ApprovalChanged("The LM Studio program or launch changed. Review its Local assignment.")
+            check_link(target, link_digest)
+            requires_token = target.studio_inventory(review=True)
+            if approved is not None:
+                if requires_token != approved["authenticated"]:
+                    raise ApprovalChanged("LM Studio authentication changed. Review its Local assignment.")
+                target.secret = approved["secret"]
+            elif requires_token:
+                if ask_token is None:
+                    raise ApprovalChanged("LM Studio requires authentication. Review its token in the private terminal.")
+                target.secret = ask_token()
+            target.probe()
+            return target
+        except BaseException:
+            target.close()
+            raise
+
+    def launch_identity(self):
+        peer = self.loopback
+        peer.verify_binding()
+        with (peer.process / "cmdline").open("rb") as source:
+            command = source.read(131073)
+        if not command or len(command) > 131072:
+            raise ModelRefused("The model server launch is unreadable. Restart it and rescan.")
+        return hashlib.sha256(command).hexdigest()
+
+    def probe(self):
+        if self.model is not SERVER_GRANT:
+            return super().probe()
+        if self.launch_identity() != self.authority["launch"]:
+            raise ApprovalChanged("The server launch changed. Review it again.")
+        self.studio_inventory()
+        return self.loopback.start
+
+    @contextmanager
+    def connection(self):
+        if self.model is not SERVER_GRANT:
+            with super().connection() as client:
+                yield client
+            return
+        self.probe()
+        with self.transport() as client:
+            yield client
+
+    def server_record(self):
+        return {"authority": self.authority, "authenticated": self.secret is not None, "secret": self.secret,
+                "live": {"pid": int(self.loopback.process.name), "start": self.loopback.start, "boot": BOOT_ID}}
 
     def bind(self, owner, pid, executable, port, model, secret, binary, expected_start=None):
         self.loopback = VerifiedLoopback(pid, executable, port, exclusive=True, binary=binary)
@@ -508,7 +585,7 @@ class Channel(ThreadingMixIn, UnixStreamServer):
     """One protected listener per runtime, bound to one process and PID namespace."""
     daemon_threads = True
 
-    def __init__(self, path, target, model, secret, namespace, uid=10000, *, link_status=None):
+    def __init__(self, path, target, model, secret, namespace, uid=10000, *, link_status=None, slots=None):
         if model is SERVER_GRANT:
             if not namespace or (secret is not None and not valid_vendor_token(secret)):
                 raise ModelRefused("Review the server authentication mode and reconnect Hermes.")
@@ -521,7 +598,8 @@ class Channel(ThreadingMixIn, UnixStreamServer):
         self.model_headers = {"Content-Type": "application/json", "Connection": "close"}
         if secret is not None:
             self.model_headers["Authorization"] = "Bearer " + secret
-        self.slots = threading.BoundedSemaphore(4)
+        self.slots = slots or threading.BoundedSemaphore(4)
+        self.delivered = threading.Event()
         self.connections = threading.BoundedSemaphore(16)
         self.generations = 0
         self.generations_lock = threading.Lock()
@@ -621,6 +699,7 @@ class Channel(ThreadingMixIn, UnixStreamServer):
                     connection.on_connect = connected
                 else:
                     connected(connection.sock)
+                self.delivered.set()
                 yield connection
         finally:
             if upstream is not None:

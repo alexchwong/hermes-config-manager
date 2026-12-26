@@ -609,6 +609,43 @@ class LocalSessionTest(unittest.TestCase):
                 self.assertIn("Existing access is preserved", reply["error"])
                 self.assertNotIn("prerequisite", self.server.plans)
 
+    def test_server_assignments_revalidate_and_consume_review_before_terminal(self):
+        from contextlib import nullcontext
+        import io
+
+        key = "hcm-" + "a" * 16
+        status = {"serverReview": "a" * 64,
+                  "environments": [{"environment": name, "running": False} for name in ("local", "cloud")],
+                  "localServers": [{"id": key, "port": 1235, "role": "neither", "listening": True}]}
+        change = {"operation": "assign-servers", "reference": status["serverReview"], "assignments": {key: "local"}}
+
+        def evidence(*args):
+            reply = io.StringIO(json.dumps(status))
+            reply.status = 200
+            return nullcontext(reply)
+
+        def post(name, request):
+            return self.request("/api/managed/" + name, "POST", request, **self.auth())
+
+        with patch("hcm.server.sudo_terminal", return_value="xterm"), patch("hcm.server.subprocess.Popen") as terminal, \
+                patch("hcm.managed_service.service_version", return_value="current"), \
+                patch("hcm.managed_files.FileClient.request", side_effect=evidence):
+            self.assertEqual(post("plan", dict(change, port=9999))[0], 409)
+            self.assertEqual(post("plan", dict(change, assignments={key: "cloud"}))[0], 409)
+            code, first = post("plan", change)
+            self.assertEqual(code, 200)
+            self.assertIn("1235", first["settings"][0])
+            status["environments"][0]["running"] = True
+            self.assertEqual(post("apply", {"code": first["code"]})[0], 409)
+            status["environments"][0]["running"] = False
+            self.assertEqual(post("apply", {"code": first["code"]})[0], 409)
+            terminal.assert_not_called()
+            _, latest = post("plan", change)
+            self.assertEqual(post("apply", {"code": latest["code"]})[0], 202)
+            terminal.assert_called_once()
+            self.assertEqual(post("apply", {"code": latest["code"]})[0], 409)
+            terminal.assert_called_once()
+
     def test_missing_xterm_explains_install_at_preview_and_apply(self):
         request = {"operation": "restore", "backup": "a" * 32, "reference": "b" * 64}
         with patch("hcm.server.shutil.which", return_value=None) as which:

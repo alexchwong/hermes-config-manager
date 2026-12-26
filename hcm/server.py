@@ -682,6 +682,7 @@ class Handler(BaseHTTPRequestHandler):
                 "clientIsolation": os.access(BWRAP, os.X_OK),
                 "desktopDisplay": desktop_display,
                 "cloudFirewall": os.access(NFT, os.X_OK),
+                "wslDistro": os.environ.get("WSL_DISTRO_NAME") if "WSL2" in self.server.platform else None,
                 "windowsHelper": windows_helper() if "WSL2" in self.server.platform else None,
                 "x11IsolationRequired": desktop_display == "x11-needs-xephyr",
                 "managedServiceInstalled": managed_installation == "Installed",
@@ -1225,6 +1226,8 @@ class Handler(BaseHTTPRequestHandler):
                     if request.get("operation") in {"model-bind", "model-reconnect"} and set(request) - {
                             "operation", "environment", "modelVendor", "model", "reference"}:
                         raise ValueError("Review the current LM Studio source and model without legacy options.")
+                    if request.get("operation") == "assign-servers" and set(request) != {"operation", "reference", "assignments"}:
+                        raise ValueError("Review only changed server assignments.")
                     vendor = request.get("modelVendor")
                     if vendor == "windows-lmstudio" and "WSL2" not in self.server.platform:
                         raise ValueError("Review Windows model pairing from the managed Ubuntu WSL2 distribution.")
@@ -1232,7 +1235,8 @@ class Handler(BaseHTTPRequestHandler):
                                         request.get("reference"), request.get("environment"), request.get("profiles"),
                                         request.get("profile"), request.get("keys"), request.get("backup"),
                                         model=request.get("model"), generation=request.get("generation"),
-                                        model_vendor=vendor, mode=request.get("removalMode"), choice=request.get("choice"))
+                                        model_vendor=vendor, mode=request.get("removalMode"), choice=request.get("choice"),
+                                        assignments=request.get("assignments"))
                 elif kind == "wsl":
                     plan = wsl_plan(self.server.workspace.state, nonce)
                 elif kind == "wsl-restore":

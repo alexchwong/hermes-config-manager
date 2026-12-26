@@ -14,7 +14,7 @@ import termios
 import time
 
 
-def answer(output, target, stage):
+def answer(output, target, stage, model=None):
     # Prompt-toolkit redraws the previous prompt on accept and on Ctrl-C.
     text = re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", output.decode(errors="replace"))
     if stage == 0 and re.search(r"Choice [^\n]*:", text):
@@ -23,13 +23,13 @@ def answer(output, target, stage):
         numbers = re.findall(r"(?m)^.*?\s(\d+)\. " + re.escape(target) + r" \(", text)
         assert len(numbers) == 1
         return numbers[0].encode() + b"\r"
-    if stage == 1 and target and re.search(re.escape(target + "model") + r".*?Choice [^\n]*:", text, re.S):
+    if stage == 1 and target and re.search(re.escape(model or target + "model") + r".*?Choice [^\n]*:", text, re.S):
         return b"1\r"
     if 2 <= stage < 6 and "reasoning" in text.lower() and re.search(r"Choice [^\n]*:", text):
         return b"\r"
 
 
-def select_provider(target):
+def select_provider(target, model=None):
     pid, fd = pty.fork()
     if pid == 0:
         os.environ.update(TERM="hcm-numbered", NO_COLOR="1", PROMPT_TOOLKIT_NO_CPR="1")
@@ -50,7 +50,7 @@ def select_provider(target):
             if not block:
                 break
             output = (output + block)[-32768:]
-            reply = answer(output, target, stage)
+            reply = answer(output, target, stage, model)
             if reply:
                 os.write(fd, reply)
                 stage += 1

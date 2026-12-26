@@ -323,7 +323,8 @@ def current_plan(state, plan):
         current = managed_plan(state, plan.get("nonce"), plan.get("operation", "install"), plan.get("reference"),
                             plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"),
                             plan.get("backup"), model=plan.get("model"), generation=plan.get("generation"),
-                            model_vendor=plan.get("modelVendor"), mode=plan.get("removalMode"), choice=plan.get("choice"))
+                            model_vendor=plan.get("modelVendor"), mode=plan.get("removalMode"), choice=plan.get("choice"),
+                            assignments=plan.get("assignments"), review_until=plan.get("reviewUntil"))
         return current
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
@@ -348,12 +349,58 @@ def current_plan(state, plan):
     raise ValueError("Unknown privileged operation. Refresh HCM and request a new preview.")
 
 
+def server_assignment_plan(state, nonce, reference, changes, deadline):
+    from hcm.managed_files import FileClient
+    from hcm.managed_service import CODE, service_version
+    import secrets
+
+    if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
+            or not isinstance(changes, dict) or not changes
+            or any(not isinstance(key, str) or not re.fullmatch("hcm-[0-9a-f]{16}", key)
+                   or role not in ("local", "neither") for key, role in changes.items())
+            or service_version() != "current"):
+        raise ValueError("Rescan with the current service and choose Local or Neither for LM Studio.")
+    if deadline is None:
+        deadline = int(time.monotonic()) + 600
+    if type(deadline) is not int or not time.monotonic() < deadline <= time.monotonic() + 600:
+        raise ValueError("The server review expired. Rescan and choose the assignments again.")
+    with FileClient(state).request("GET", "/status?store=safe&path=", secrets.token_urlsafe(32)) as response:
+        status = json.load(response) if response.status == 200 else {}
+    if (reference != status.get("serverReview") or status.get("incident")
+            or {row["environment"] for row in status["environments"] if row["running"] is False} != {"local", "cloud"}):
+        raise ValueError("Stop both environments and refresh the server list before reviewing changes.")
+    rows = {row["id"]: row for row in status["localServers"]}
+    settings = []
+    for key, role in sorted(changes.items()):
+        row = rows.get(key)
+        if not row or row["role"] == role or (role == "local" and not row["listening"]):
+            raise ValueError("A server is unavailable or already assigned. Rescan and review changed rows only.")
+        settings.append(f"LM Studio on Ubuntu · http://127.0.0.1:{row['port']}/v1 · {row['role'].title()} → {role.title()}")
+    ports = [row["port"] for key, row in rows.items() if changes.get(key, row["role"]) == "local"]
+    if len(ports) != len(set(ports)):
+        raise ValueError("Two Local servers would share a port. Select a different port in the server and rescan.")
+    action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "assign-servers", reference,
+              "--assignments", json.dumps(changes, sort_keys=True, separators=(",", ":")), "--review-until", str(deadline)]
+    return {**with_sudo([action], "Change access to the selected servers. Both gateways stay stopped."),
+            "kind": "managed", "operation": "assign-servers", "nonce": nonce, "reference": reference,
+            "assignments": changes, "reviewUntil": deadline, "target": "Local Hermes", "settings": settings,
+            "warnings": ["File access pauses while the protected service restarts. Review affected choices in Hermes.",
+                         "Approval covers all eligible models, including later additions. Enter credentials only in the terminal."]}
+
+
 def managed_plan(state, nonce, operation="install", reference=None, environment=None, profiles=None,
-                 profile=None, keys=None, backup=None, *, model=None, generation=None, model_vendor=None, mode=None, choice=None):
+                 profile=None, keys=None, backup=None, *, model=None, generation=None, model_vendor=None, mode=None, choice=None,
+                 assignments=None, review_until=None):
     from hcm.managed_runtime import IMAGE, VOLUMES
     from hcm.managed_service import CODE, DATA_OPERATIONS, MODULES, SERVICE
     from hcm.vendor_model import WindowsVendorModel
 
+    if operation == "assign-servers":
+        if any(x is not None for x in (environment, profiles, profile, keys, backup, model, generation, model_vendor, mode, choice)):
+            raise ValueError("Review only server assignments in this operation.")
+        return server_assignment_plan(state, nonce, reference, assignments, review_until)
+    if assignments is not None or review_until is not None:
+        raise ValueError("Use the server assignment review.")
     if model_vendor is not None and (not isinstance(model_vendor, str)
             or model_vendor not in {"lmstudio", *WindowsVendorModel.SOURCES}
             or operation not in {"model-bind", "model-reconnect"}):
@@ -1068,7 +1115,7 @@ def run(state, code):
             stream_install = action[:2] == [APT, "install"]
             stream_managed = plan["kind"] == "managed" and (plan.get("operation", "install") in {"install", "update", "recover-update"}
                                                                or reviewed_lifecycle)
-            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"model-bind", "model-reconnect", "helper-pair", "helper-unpair", "resume-removal",
+            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"assign-servers", "model-bind", "model-reconnect", "helper-pair", "helper-unpair", "resume-removal",
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
@@ -1226,6 +1273,8 @@ def run(state, code):
                            "Hermes reinstalled and both homes restored. The ZIP was kept. ") + "Dispatch is off. Review Desktop and model setup before launching."
             if operation == "repair-service":
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
+            if operation == "assign-servers":
+                message = "Server assignments verified. Choose a server and model in Hermes. Both gateways remain stopped."
             if operation in {"model-bind", "model-reconnect"}:
                 message = "Local model access approved."
             if operation in {"helper-pair", "helper-unpair"}:

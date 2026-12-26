@@ -40,7 +40,7 @@ def valid_vendor_token(secret):
 class VendorModel:
     """A fixed vendor API with one approved authentication mode and loaded instance."""
 
-    def listing(self, path, authorized):
+    def listing(self, path, authorized, *, inspect_mode=False):
         with self.transport() as client:
             headers = {"Connection": "close"}
             if authorized:
@@ -48,7 +48,7 @@ class VendorModel:
             client.sock.settimeout(6)
             client.request("GET", path, headers=headers)
             with client.getresponse() as response:
-                if not authorized:
+                if not authorized and (not inspect_mode or response.status in {401, 403}):
                     if response.status not in {401, 403}:
                         raise ModelRefused("API authentication could not be verified. Check both model APIs and review access again.")
                     return None
@@ -63,6 +63,28 @@ class VendorModel:
                 if not isinstance(record, dict):
                     raise ModelRefused("The model inventory is invalid. Check the model server and review access again.")
                 return record
+
+    def studio_inventory(self, *, review=False):
+        """Inspect both APIs anonymously first. Only an agreed refusal permits a token."""
+        paths = ("/api/v1/models", "/v1/models")
+        native, compatible = (self.listing(path, False, inspect_mode=True) for path in paths)
+        if (native is None) != (compatible is None):
+            raise ApprovalChanged("LM Studio authentication differs between APIs. Check both and review the server.")
+        required = native is None
+        if review and required:
+            return True
+        if required != (self.secret is not None):
+            raise ApprovalChanged("LM Studio authentication changed. Review the server again.")
+        if required:
+            if not valid_vendor_token(self.secret):
+                raise ModelTokenRefused("Enter a valid dedicated LM Studio API token.")
+            native, compatible = (self.listing(path, True) for path in paths)
+        rows, exposed = native.get("models"), compatible.get("data")
+        if (not isinstance(rows, list) or not isinstance(exposed, list)
+                or any(not isinstance(row, dict) or not isinstance(row.get("loaded_instances"), list) for row in rows)
+                or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in exposed)):
+            raise ModelRefused("LM Studio returned an unreadable inventory. Check both APIs and rescan.")
+        return required
 
     def probe(self):
         try:

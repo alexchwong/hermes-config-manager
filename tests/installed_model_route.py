@@ -771,7 +771,10 @@ assert 0 < int(sys.argv[-1]) <= 65535
 print(json.dumps(dict(issues=['deviceDisabled'], peers=[], status='offline')))
 """
     if not cli.exists():
-        cli.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        for folder in (cli.parent.parent, cli.parent):
+            if not folder.exists():
+                folder.mkdir()
+                folder.chmod(0o755)
         cli.write_text(script)
         cli.chmod(0o755)
     assert cli.read_text() == script
@@ -934,6 +937,105 @@ for cfg in (read_raw_config(), load_config()):
     return desktop_error
 
 
+def same_name_servers(owner, identity):
+    """Exercise the installed private terminal, both bridges and the pinned picker."""
+    from contextlib import ExitStack
+    from installed_boundary import terminal
+    from hcm.managed_service import studio_key, studio_review, studio_candidates
+
+    home = Path(owner.pw_dir)
+    binary = home / "lm-studio"
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    cli = hashlib.sha256((home / ".lmstudio/bin/lms").read_bytes()).hexdigest()
+    servers = {}
+    interpreter = "/opt/hermes/.venv/bin/python"
+
+    def change(requested, answers=()):
+        ref = studio_review(managed_guard.private_record(STATE / "boundary.json"), managed_guard.private_record(MODEL_ROUTE),
+                            owner.pw_uid, studio_candidates(owner.pw_uid))
+        args = command(owner, "assign-servers", ref, "--assignments", json.dumps(requested),
+                       "--review-until", str(int(time.monotonic()) + 600))
+        status, output = terminal(args, [("Type approve to continue: ", "approve"), *answers])
+        assert TOKEN not in output and status == 0, f"Server review failed ({status})."
+        assert not managed_runtime.inspect("container", identity)["State"]["Running"]
+
+    def client(code, *args):
+        return managed_runtime.run_engine("exec", identity, interpreter, "-I", "-c", code, *map(str, args), timeout=110)
+
+    picker = Path(__file__).with_name("pinned_picker.py").read_text().split("def exercise():")[0]
+    with ExitStack() as work:
+        for index in range(2):
+            receiver = home / f"multi-{index}"
+            settings = home / f"multi-loaded-{index}"
+            settings.write_text("2048" if index else "0")
+            os.chown(settings, owner.pw_uid, owner.pw_gid)
+            Path(f"{receiver}-multi").touch()
+            if not index:
+                Path(f"{receiver}-anonymous").touch()
+            process = work.enter_context(subprocess.Popen(
+                ["runuser", "-u", owner.pw_name, "--", str(binary), "-c", VENDOR, "127.0.0.1",
+                 str(settings), str(receiver)], stdout=subprocess.PIPE, text=True))
+            work.callback(process.terminate)
+            assert select.select([process.stdout], [], [], 12)[0]
+            port, pid = map(int, process.stdout.readline().split())
+            servers[studio_key(owner.pw_uid, port, digest)] = (port, receiver)
+        assert len(servers) == 2
+        prompt = ("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ", cli)
+        change(dict.fromkeys(servers, "local"), [prompt, prompt, ("Dedicated vendor API token: ", TOKEN)])
+        approved = managed_guard.private_record(MODEL_ROUTE)
+        assert set(approved["servers"]) == set(servers)
+        activate_role(owner, "local")
+        for key, (port, receiver) in servers.items():
+            client(MULTI_REQUESTS, port)
+            client(picker + """
+import subprocess
+select_provider("HCM LM Studio " + sys.argv[1], "common:7b")
+result = subprocess.run(["/opt/hermes/.venv/bin/hermes", "chat", "--oneshot", "-Q", "-q", "Respond with OK."],
+                        capture_output=True, timeout=65, check=True)
+assert b"PINE" in result.stdout
+""", port)
+            assert Path(f"{receiver}-delivery").read_text().splitlines() == ["second:3b", "common:7b"]
+        assert managed_guard.private_record(MODEL_ROUTE) == approved
+        activate_role(owner, "local", endpoint="stop")
+        first, second = servers
+        change({first: "neither"})
+        removed, receiver = servers[first]
+        requests = Path(f"{receiver}-requests")
+        before = requests.read_bytes()
+        activate_role(owner, "local")
+        client("""import socket, sys
+with socket.socket() as sock:
+    assert sock.connect_ex(("127.0.0.1", int(sys.argv[1]))) != 0
+""", removed)
+        client(MULTI_REQUESTS, servers[second][0])
+        assert requests.read_bytes() == before
+        activate_role(owner, "local", endpoint="stop")
+        change({second: "neither"})
+        assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
+        print("PASS installed Local picker, equal names, idle server, both auth modes and withdrawal", flush=True)
+
+
+MULTI_REQUESTS = """
+import json, sys
+from http.client import HTTPConnection
+def request(path, body=None, expected=200):
+    conn = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=10)
+    conn.request("POST" if body else "GET", "/v1/" + path, json.dumps(body) if body else None,
+                 {"Content-Type": "application/json"})
+    response = conn.getresponse()
+    assert response.status == expected, response.status
+    raw = response.read()
+    conn.close()
+    if expected == 200:
+        return json.loads(raw)
+assert request("models")["data"] == [{"id": name, "object": "model"} for name in ("common:7b", "second:3b")]
+assert request("embeddings", {"model": "second:3b", "input": "probe"})["data"][0]["embedding"] == [0.5]
+chat = {"model": "second:3b", "messages": [{"role": "user", "content": "test"}]}
+request("chat/completions", dict(chat, options={"num_ctx": 8192}), 400)
+assert request("chat/completions", chat)["choices"][0]["message"]["content"] == "PINE"
+"""
+
+
 def main():
     parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot")
     if os.geteuid() != 0 or len(sys.argv) != 4 or sys.argv[1] != "--disposable" or sys.argv[3] not in parts:
@@ -957,6 +1059,7 @@ def main():
         import installed_boundary
         installed_boundary.exercise(owner, roles["cloud"], command, activate_role, role_status, managed_runtime.IMAGE)
         interrupt_paused_writer(owner, roles["cloud"])
+        same_name_servers(owner, roles["local"])
     if part == "--check":
         # Later tests compare whole homes. HCM drops these stale sockets before its own home operations.
         runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])

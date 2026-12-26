@@ -8,7 +8,7 @@ Use Ubuntu 24.04, Node, Playwright Chromium and iproute2 with port 1234 free. Ru
 
 ```sh
 umask 022
-PYTHONPATH=tests:. python3 -m unittest test_server test_application_update test_version_detection test_privilege test_local_launch test_managed_desktop test_managed_generations
+PYTHONPATH=tests:. python3 -m unittest test_server test_application_update test_version_detection test_privilege test_local_launch test_managed_desktop test_managed_generations test_server_assignments
 node --check hcm/app.js
 for suite in ui actions files model_loading; do PYTHONPATH=. python3 "tests/browser_$suite.py" || exit 1; done
 ```
@@ -47,6 +47,8 @@ Only the final trailer block of the pushed devel tip can select long jobs. Use o
 Real inference jobs require separate, explicit owner authorisation for each named job and a separate `HCM-Providers` trailer. Never combine the selectors. Missing exercises fail before acquisition. Use disposable CI hosts for installed tests. Routine and selected engineering jobs use synthetic model endpoints. Independent Hermes Desktop tests use the official stable feed.
 
 ## App and managed service
+
+Run `PYTHONPATH=. python3 tests/browser_manager.py phase3b` for assignment review, cancellation and invalidation. The installed recovery part also launches two synthetic Ubuntu listeners with the same model ID, checks real picker and chat delivery, then withdraws each listener. The synthetic lms command tests account and port binding. It cannot establish real vendor behaviour.
 
 Platform procedures live in [local composite actions](../.github/actions/). The workflows own the gates, matrices, boot and step timeouts, and artifacts. Automatic long tests on devel are intentional.
 

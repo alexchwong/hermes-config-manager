@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers", "windows_helper"],
+        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers", "phase3b", "windows_helper"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -1239,6 +1239,36 @@ def desktop(t):
     t.click("Apply")
     expect(t.button("Apply")).to_be_disabled()
     t.click("Cancel")
+
+
+def phase3b(t):
+    local_servers(t)
+
+
+def local_servers(t):
+    first, second = "hcm-" + "a" * 16, "hcm-" + "b" * 16
+    t.status.update(serverReview=REF, localServers=[
+        dict(id=first, port=1234, listening=False, role="local"),
+        dict(id=second, port=1235, listening=True, role="neither")])
+    t.open()
+    t.click("Configure Local Providers")
+    t.see("withdraw it while offline")
+    t.see("http://127.0.0.1:1235/v1")
+    expect(t.button("Copy address")).to_have_count(1)
+    expect(t.button("Review assignments")).to_have_count(0)
+    t.click("Choose Local")
+    t.click("Discard changes")
+    expect(t.button("Review assignments")).to_have_count(0)
+    t.click("Choose Neither")
+    t.click("Choose Local")
+    t.click("Review assignments")
+    assert t.calls[-1] == ("managed/plan", dict(operation="assign-servers", reference=REF,
+                                                assignments={first: "neither", second: "local"}))
+    t.click("Cancel")
+    t.status["serverReview"] = OTHER
+    t.focus()
+    expect(t.button("Review assignments")).to_have_count(0)
+    assert not any(path.endswith("/apply") for path, _ in t.calls)
 
 
 def private_servers(t):

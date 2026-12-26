@@ -14,6 +14,10 @@ class SimulatedVendor(BaseHTTPRequestHandler):
         mime = "application/json"
         raw = None
         anonymous = pathlib.Path(sys.argv[3] + "-anonymous").exists()
+        multi = pathlib.Path(sys.argv[3] + "-multi").exists()
+        if multi:
+            with open(sys.argv[3] + "-requests", "a") as log:
+                log.write(self.path + "\\n")
         if self.headers.get("Authorization") != (None if anonymous else "Bearer __FIXTURE_TOKEN__"):
             data = {}
             status = 401
@@ -22,11 +26,24 @@ class SimulatedVendor(BaseHTTPRequestHandler):
             metadata = {"elapsed": time.monotonic_ns()} if pathlib.Path(sys.argv[3] + "-telemetry").exists() else {}
             data = {"models": [{"key": "vendor/model", "type": "llm",
                     "loaded_instances": [{"id": "approved", "config": config, **metadata}]}]}
+            if multi and not config["context_length"]:
+                data["models"][0]["loaded_instances"] = []
         elif self.path == "/v1/models":
             data = {"data": [{"id": "approved"}, {"id": "unapproved"}]}
+            if multi:
+                data["data"] = [{"id": "common:7b", "private": True}, {"id": "second:3b"}, {"id": "../invalid"}]
+        elif multi and self.path == "/v1/embeddings":
+            submitted = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert submitted["model"] == "second:3b"
+            data = {"data": [{"embedding": [0.5]}]}
         elif self.path == "/v1/chat/completions":
             submitted = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            assert submitted["model"] == "approved"
+            if multi:
+                assert submitted["model"] in ("common:7b", "second:3b")
+                with open(sys.argv[3] + "-delivery", "a") as log:
+                    log.write(submitted["model"] + "\\n")
+            else:
+                assert submitted["model"] == "approved"
             local_test = any(message.get("role") == "user" and message.get("content") == "Respond with exactly OK."
                              for message in submitted["messages"])
             desktop_test = any(message.get("role") == "user" and message.get("content") == "Official Desktop synthetic marker"
@@ -61,7 +78,7 @@ class SimulatedVendor(BaseHTTPRequestHandler):
                 with open(sys.argv[3], "a") as log:
                     log.write(submitted["messages"][0]["content"] + "\\n")
             answer = {"role": "assistant", "content": "OK" if local_test else "Cedar answer ready" if desktop_test else "PINE"}
-            data = {"id": "chatcmpl-test", "model": "approved", "created": 1, "object": "chat.completion",
+            data = {"id": "chatcmpl-test", "model": submitted["model"], "created": 1, "object": "chat.completion",
                     "choices": [{"index": 0, "message": answer, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}}
             if submitted.get("stream"):

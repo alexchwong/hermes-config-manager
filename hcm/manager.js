@@ -291,6 +291,8 @@
     if (p.kind !== "managed") return false;
     if (p.operation === "migrate-image" && !p.settings?.includes(boundary?.migrationImage)) return false;
     if (p.approval?.authentication === "disabled") return false;
+    if (body.operation === "assign-servers")
+      return p.operation === body.operation && p.reference === body.reference && same(p.assignments, body.assignments);
     if (body.operation === "model-connect")
       return (
         ["model-bind", "model-reconnect"].includes(p.operation) &&
@@ -1515,8 +1517,9 @@
       );
     html += `<div class="manager-line"><strong>${esc(cloud ? providerStateLabel(r.providerState) || "Provider unknown" : r.model || "Check Local connection")}</strong>
       ${button(
-        "Providers",
+        !cloud && valid(boundary.serverReview) ? "Configure Local Providers" : "Providers",
         () => {
+          draftRoles = {};
           panel = role;
           paint();
         },
@@ -1609,6 +1612,51 @@
       )}${usable ? actions(managed("Withdraw private servers", "cloud-withdraw-servers", fields, { note, current })) : ""}</details>`;
     return html;
   }
+  let draftReview, draftRoles = {};
+  function localServers() {
+    const ref = boundary.serverReview;
+    if (draftReview !== ref) {
+      draftReview = ref;
+      draftRoles = {};
+    }
+    const current = () => available() && data.serviceVersion === "current" &&
+      boundary.serverReview === ref && roles.every((role) => rowFor(role).running === false);
+    let html = desc(
+      "Local Hermes works offline. Cloud Hermes has internet access and cannot use LM Studio. Approval covers every eligible model on a server, including later additions. Choose the server and model in Hermes.",
+    ) + desc(
+      "Disable LM Link first. If you turn it on later, prompts could reach other devices for up to two minutes. Servers may log requests. Without authentication, other users on this computer may have access.",
+    );
+    if (!current()) html += desc("Stop both gateways and check the current service before changing access.");
+    if (!boundary.localServers.length)
+      html += desc("No eligible Ubuntu listener found. Start LM Studio on loopback and rescan.");
+    for (const row of boundary.localServers) {
+      const base = `http://127.0.0.1:${row.port}/v1`;
+      const saved = row.role === "local";
+      const changed = draftRoles[row.id];
+      const next = saved ? "neither" : "local";
+      const label = changed ? "Undo change" : saved ? "Choose Neither" : "Choose Local";
+      const access = row.active ? "Active" : "Closed";
+      html += line("LM Studio · " + (data.wslDistro || "Ubuntu"), row.listening ? "Listening" : "Unavailable") +
+        `<code>${esc(base)}</code>` +
+        (saved ? button("Copy address", (el) => copy(el, base), "copy", "", "copy " + row.id) : "") +
+        line("Assignment", (saved ? "Local" : "Neither") + (changed ? (saved ? " → Neither" : " → Local") : "")) +
+        line("Access", access + " · Model activity unknown");
+      if (!row.listening) html += desc("Start the saved server and rescan, or withdraw it while offline.");
+      if (current() && (saved || row.listening))
+        html += button(label, () => {
+          if (changed) delete draftRoles[row.id];
+          else draftRoles[row.id] = next;
+          paint();
+        }, "", "", label + " " + row.id);
+    }
+    if (current() && Object.keys(draftRoles).length)
+      html += actions(managed("Review assignments", "assign-servers",
+        { reference: ref, assignments: { ...draftRoles } },
+        { current, note: desc("The service pauses. Both gateways stay stopped. Enter any token only in the private terminal.") },
+        "hc-primary"),
+        button("Discard changes", () => { draftRoles = {}; paint(); }));
+    return html + button("Rescan servers", refresh, "scan");
+  }
   function providerPanel(r) {
     const cloud = rowFor("cloud"),
       wsl = data.platform?.includes("WSL2");
@@ -1651,6 +1699,14 @@
             : "",
         )
       );
+    }
+    if (valid(boundary.serverReview) && Array.isArray(boundary.localServers)) {
+      const windows = wsl && !boundary.serverMode && valid(boundary.modelReference) && available() && !cloud?.running
+        ? managed("Connect Windows LM Studio", "model-bind",
+            { modelVendor: "windows-lmstudio", environment: "local", reference: boundary.modelReference },
+            { note: desc("This connection is for one loaded model. Enter the exact model ID and token in the terminal.") })
+        : "";
+      return localServers() + (wsl ? helperControls() + windowsHelp() + windows : "");
     }
     const selected = engines?.protectedSelection,
       ref = boundary.modelReference;
@@ -1697,6 +1753,8 @@
       )
     )
       html += connect("lmstudio", "Linux LM Studio");
+    if (r.modelConfigured && !r.running)
+      html += actions(managed("Withdraw single-model access", "model-stop", {environment: "local", reference: ref}, {current}));
     if (wsl)
       html += actions(
         connect("windows-lmstudio", "Windows LM Studio"),

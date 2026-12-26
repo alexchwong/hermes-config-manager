@@ -97,6 +97,32 @@ class VendorRouteTest(unittest.TestCase):
             self.assertEqual(fixture.received.read_text(), "private marker\n")
             self.assertEqual(channel.generations, 1)
 
+    def test_server_approval_tracks_authentication_not_loaded_model(self):
+        from unittest.mock import Mock
+        with self.vendor("lmstudio") as f, patch("hcm.managed_inference.linux_link_disabled", return_value=True):
+            args = os.getuid(), f.authority[4], self.desktop_digest(f), "b" * 64
+            anonymous = Path(str(f.received) + "-anonymous")
+            anonymous.touch()
+            prompt = Mock(return_value=TOKEN)
+            with closing(LinuxVendorModel.studio(*args, ask_token=prompt)) as route:
+                prompt.assert_not_called()
+                self.assertFalse(route.server_record()["authenticated"])
+                f.settings.write_text("4096")
+                route.probe()
+                anonymous.unlink()
+                with self.assertRaises(ModelRefused):
+                    route.probe()
+            with closing(LinuxVendorModel.studio(*args, ask_token=prompt)) as route:
+                prompt.assert_called_once_with()
+                record = route.server_record()
+                self.assertTrue(record["authenticated"])
+                with closing(LinuxVendorModel.studio(*args, approved=record)) as resumed:
+                    self.assertEqual(resumed.server_record(), record)
+                anonymous.touch()
+                with self.assertRaises(ModelRefused):
+                    LinuxVendorModel.studio(*args, approved=record)
+            self.assertFalse(f.received.exists())
+
     def test_retired_approvals_never_probe(self):
         with patch.object(LinuxVendorModel, "probe") as probe:
             for source, evidence in (("llmster", {}), ("lmstudio", {"localOnly": True})):

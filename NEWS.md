@@ -1,5 +1,7 @@
 # Development
 
+- Configure Local Providers can assign several Ubuntu LM Studio servers to Local Hermes. Models on an approved server can change without another approval. Windows still uses the single-model connection.
+
 - Ubuntu checks that LM Link is disabled before Local Hermes uses LM Studio and while it runs.
 
 - Cloud Hermes can no longer reach private network addresses, such as a NAS, printer or router page.
