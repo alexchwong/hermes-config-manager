@@ -6104,7 +6104,9 @@ def serve():
             evidence["localServers"] = assignment_rows(binding, candidates, runtime.owner, model.helper)
             for server in evidence["localServers"]:
                 channel = model.channels.get(server["id"])
-                server["active"] = channel is not None and channel.target is not None and not channel.fenced
+                server["active"] = server["listening"] and channel is not None and channel.target is not None and not channel.fenced
+                if server["active"]:
+                    server["modelActivity"] = getattr(channel.target, "model_activity", "unknown")
         if binding and binding["enabled"]:
             evidence["modelEnvironment"] = binding["role"]
         evidence["backups"] = restore_choices(guard.expected)

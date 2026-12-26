@@ -248,7 +248,7 @@ def first_install(t):
     import json
     from types import SimpleNamespace
     from unittest.mock import patch
-    from hcm import desktop_client, discovery, inventory, managed_service, versions
+    from hcm import desktop_client, discovery, inventory, managed_service, privilege, versions
 
     state = t.app.workspace.state
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -258,6 +258,13 @@ def first_install(t):
         t.values[path] = lambda route, body: route.continue_()
 
     nft = state / "nft"
+    invoke = privilege.invoke
+
+    def package_status(args, **kwargs):
+        # The planner checks both the binary and its owning package.
+        if args == [privilege.DPKG, "--show", "--showformat=${db:Status-Status}", "nftables"]:
+            return SimpleNamespace(returncode=0, stdout="installed" if nft.exists() else "not-installed")
+        return invoke(args, **kwargs)
 
     def terminal(args):
         target = state / ("privilege-" + args[-1] + ".json")
@@ -292,6 +299,7 @@ def first_install(t):
         patch.object(discovery, "docker_evidence", return_value={"socketState": "valid"}),
         patch.object(discovery, "docker_absence", side_effect=lambda _: "absent" if docker and not done else "present"),
         patch.object(server, "NFT", nft),
+        patch.object(privilege, "invoke", side_effect=package_status),
         patch.object(desktop_client, "BWRAP", "/bin/true"),
         patch.object(desktop_client, "display_problem", return_value=None),
         patch.object(desktop_client, "installed_package_evidence", side_effect=lambda _: receipt.copy()),
@@ -1307,6 +1315,8 @@ def local_servers(t):
     t.open()
     t.click("Configure Local Providers")
     t.see("withdraw it while offline")
+    t.see("Cloud access is unavailable for LM Studio")
+    expect(t.button("Choose Cloud")).to_have_count(0)
     t.see("set a matching context budget in Hermes")
     t.see("num_ctx")
     t.see("http://127.0.0.1:1235/v1")

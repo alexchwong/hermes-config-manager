@@ -674,6 +674,7 @@ class NativeServer(LinuxVendorModel):
         if not listing or not isinstance(listing.get("data"), list):
             raise ModelRefused("Check llama.cpp model access.")
         expected = []
+        states = set()
         names = set()
         for row in listing["data"]:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in names:
@@ -686,6 +687,7 @@ class NativeServer(LinuxVendorModel):
                         or not model_path.lower().endswith(".gguf") or not isinstance(state, dict)
                         or state.get("value") not in {"loaded", "unloaded", "sleeping", "loading"}):
                     raise ModelRefused("Use only local GGUF models in the offline router.")
+                states.add(state["value"])
                 args = state.get("args", [])
                 if args and auth["source"] == "windows-llama-cpp":
                     args = ["llama-server", *windows_options(args[1:])]
@@ -701,6 +703,7 @@ class NativeServer(LinuxVendorModel):
                 raise ModelRefused("The active Windows router workers changed. Rescan after model loading.")
         else:
             llama_workers(self.loopback, expected)
+        self.model_activity = next(iter(states)) if len(states) == 1 else "mixed" if states else "unknown"
         return names
 
     def probe(self):

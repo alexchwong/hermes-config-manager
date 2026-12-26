@@ -558,12 +558,13 @@ class Handler(BaseHTTPRequestHandler):
             current = self.server.workflow
             self.reply(200, json.loads(current.read_text()) if isinstance(current, Path) else current)
         elif self.path == "/api/models/rescan":
-            engines = models.rescan_engines(self.server.workspace.home)
+            protected = []
             selected = None
             try:
                 with self.server.file_client.request("GET", "/status?store=safe&path=", self.server.token) as response:
                     status = json.load(response) if response.status == 200 else {}
                 if not status.get("incident"):
+                    protected = status.get("localServers", [])
                     local = next((item for item in status.get("environments", [])
                                   if item.get("environment") == "local" and item.get("modelConfigured")), None)
                     if local:
@@ -572,6 +573,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "reconnectRequired": local.get("reconnectRequired") is True}
             except (OSError, HTTPException, ValueError):
                 pass
+            engines = models.rescan_engines(self.server.workspace.home, protected)
             self.reply(200, {"engines": engines, "protectedSelection": selected})
         elif self.path == "/api/models":
             try:

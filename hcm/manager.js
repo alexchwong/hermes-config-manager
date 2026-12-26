@@ -892,7 +892,7 @@
         (engines?.engines
           ?.map((e) =>
             line(
-              modelSourceLabel(e.engine),
+              [modelSourceLabel(e.engine), e.platform === "windows" ? "Windows" : data.wslDistro || "Ubuntu", e.port].filter(Boolean).join(" · "),
               [e.serving, e.detectionOnly ? "Detection only" : e.version].filter(Boolean).join(" · "),
               "cpu",
             ),
@@ -1461,7 +1461,7 @@
     );
   }
   const modelSourceLabel = (source) => ({
-    lmstudio: "LM Studio", "windows-lmstudio": "Windows LM Studio",
+    lmstudio: "LM Studio", ollama: "Ollama", "llama.cpp": "llama.cpp",
   })[source] || source;
   const providerStateLabel = (state) => ({
     configured: "Configured", saved: "Saved", absent: "No provider", invalid: "Invalid settings",

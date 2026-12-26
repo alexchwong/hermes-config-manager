@@ -78,24 +78,35 @@ def unverified_listener(row, port):
         row["claimedModels"] = sorted(keys)[:256]
 
 
-def rescan_engines(home):
+def rescan_engines(home, protected=()):
     """Discovery evidence is separate from the protected model binding."""
     from hcm.managed_inference import listener_process
     from hcm.model_channel import VerifiedLoopback
 
-    from hcm.managed_service import server_candidates
+    from hcm.managed_service import server_candidates, product_name
     from hcm.managed_inference import PRODUCTS
-    engines = []
+    engines, observed, linux = [], {}, {}
+    # Windows loopback is not WSL loopback. Never use a helper observation
+    # as a Linux probe address or collapse a saved grant into a new listener.
     ports = {1234: "lmstudio", 11434: "ollama", 8080: "llama.cpp"}
     if Path("/proc").is_dir():
-        for candidate in server_candidates(os.getuid()).values():
-            ports[candidate["port"]] = candidate["source"]
+        for key, candidate in server_candidates(os.getuid()).items():
+            source, port = candidate["source"], candidate["port"]
+            if source in PRODUCTS:
+                ports[port] = source
+                linux[port] = key
+            else:
+                observed[key] = dict(id=key, product=product_name(source), windows=True, port=port, listening=True)
+    for item in protected:
+        observed[item["id"]] = item
+    hints = {}
     for port, source in ports.items():
         names = {PRODUCTS[source][0]: source}
         row = {"engine": next(iter(names.values())),
                "platform": "linux", "serving": "unknown", "version": None, "models": None,
                "port": port, "detectionOnly": source != "lmstudio"}
         engines.append(row)
+        hints[port] = row
         try:
             try:
                 pid = listener_process(os.getuid(), port)
@@ -133,6 +144,26 @@ def rescan_engines(home):
                 route.close()
         except (OSError, ValueError, IndexError, RuntimeError, http.client.HTTPException):
             continue
+    sources = {name: source for source, (_, name) in PRODUCTS.items()}
+    for key, item in observed.items():
+        source = sources.get(item.get("product"))
+        if not source:
+            continue
+        port = item["port"]
+        windows = item.get("windows", False)
+        serving = ("unavailable" if not item["listening"] else "blocked" if item.get("pending")
+                   else "sleeping" if item.get("modelActivity") == "sleeping"
+                   else "ready" if item.get("active") else "listening")
+        hint = None if windows else hints.get(port)
+        if (hint and hint["engine"] == source and linux.get(port, key) == key
+                and (item["listening"] or hint["serving"] == "unknown")):
+            hints.pop(port)
+            hint["detectionOnly"] = False
+            if serving != "listening" or hint["serving"] == "unknown":
+                hint["serving"] = serving
+        else:
+            engines.append(dict(engine=source, platform="windows" if windows else "linux", port=port,
+                                serving=serving, models=None, version=None, detectionOnly=False))
     return engines
 
 

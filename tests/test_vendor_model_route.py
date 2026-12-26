@@ -151,6 +151,7 @@ class VendorRouteTest(unittest.TestCase):
         target.listing = lambda *a, **kw: {"data": [row]}
         with patch.object(inference, "serving_processes", return_value=[]) as workers:
             self.assertEqual(target.permitted_models(), {"cold"})
+            self.assertEqual(target.model_activity, "unloaded")
             row["status"].update(value="loaded", args=args)
             with self.assertRaises(ModelRefused):
                 target.permitted_models()
@@ -159,6 +160,10 @@ class VendorRouteTest(unittest.TestCase):
             with (patch.object(os.path, "samefile", return_value=True),
                   patch.object(inference, "process_arguments", return_value=(args, {})) as command):
                 self.assertEqual(target.permitted_models(), {"cold"})
+                self.assertEqual(target.model_activity, "loaded")
+                row["status"]["value"] = "sleeping"
+                target.permitted_models()
+                self.assertEqual(target.model_activity, "sleeping")
                 for observed in ((args, {"LLAMA_ARG_CACHE_DISK": "/data"}),
                                  (args + ["--agent"], {}), (args[:-1] + ["9123"], {})):
                     command.return_value = observed

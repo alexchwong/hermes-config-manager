@@ -149,6 +149,7 @@ class VendorModel:
                 or any(not isinstance(row, dict) or not isinstance(row.get("loaded_instances"), list) for row in rows)
                 or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in exposed)):
             raise ModelRefused("LM Studio returned an unreadable inventory. Check both APIs and rescan.")
+        self.model_activity = "loaded" if any(row["loaded_instances"] for row in rows) else "unloaded"
         return required
 
     def probe(self):

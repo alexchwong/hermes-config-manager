@@ -19,7 +19,7 @@ function createAssignmentEditor() {
     let html = desc(
       "Local Hermes works offline. Cloud Hermes has internet access. Only Local can use LM Studio. Approval covers every eligible model on a server, including later additions. Choose the server and model in Hermes.",
     ) + desc(
-      "Disable LM Link first. If you turn it on later, prompts could reach other devices for up to two minutes. Servers may log requests. Without authentication, other users on this computer may have access.",
+      "Disable LM Link first. If you turn it on later, prompts could reach other devices for up to two minutes. HCM keeps server tokens outside Hermes. Servers may log requests. Without authentication, other users on this computer may have access.",
     );
     if (boundary.localServers.length)
       html += desc("Hermes may not detect the context window. Check it in the server app and set a matching context budget in Hermes. HCM blocks per-request Ollama options such as num_ctx.");
@@ -43,11 +43,12 @@ function createAssignmentEditor() {
         `<code>${esc(base)}</code>` +
         (saved ? button("Copy address", (el) => copy(el, base), "copy", "", "copy " + row.id) : "") +
         line("Assignment", (row.pending ? "Pending restart · " : "") + label(row.role) + (changed ? " → " + label(changed) : "")) +
-        line("Access", (row.active ? "Active" : "Closed") + " · Model activity unknown");
+        line("Access", (row.active ? "Active" : "Closed") + " · Model activity " + (row.active && row.modelActivity || "unknown"));
       if (row.pending)
         html += desc(row.restarted ? "The previous processes exited. Review access again." :
           "Restart the server and its workers outside HCM, then rescan. Withdrawing leaves any Ollama cloud change in place.");
       else if (!row.listening) html += desc("Start the saved server and rescan, or withdraw it while offline.");
+      if (product === "LM Studio") html += desc("Cloud access is unavailable for LM Studio.");
       if (product === "Ollama")
         html += desc(row.windows ? "Use ollama serve. Local requires Ollama cloud disabled. Confirm any account change in the paired window." : "Set OLLAMA_KV_CACHE_DISK_SIZE=0 before starting Ollama. Local also requires Ollama cloud disabled.");
       if (product === "llama.cpp")

@@ -142,6 +142,45 @@ class EngineRescan(unittest.TestCase):
             self.assertTrue(all(row["serving"] == "unknown" for row in models.rescan_engines(home)))
             request.assert_not_called()
 
+    def test_windows_and_linux_can_report_the_same_port_without_cross_host_probing(self):
+        port = 11434
+        native = {"port": port, "source": "windows-ollama"}
+        with (patch("hcm.managed_service.server_candidates", return_value={"one": native}),
+              patch("hcm.managed_inference.listener_process", side_effect=ValueError),
+              patch.object(models, "unverified_listener") as inspect,
+              patch.object(models, "engine_listing") as ask):
+            rows = models.rescan_engines(Path("/home/fixture"))
+            linux, windows = [row for row in rows if row["port"] == port]
+            self.assertEqual((linux["platform"], linux["serving"]), ("linux", "unknown"))
+            self.assertEqual((windows["platform"], windows["serving"]), ("windows", "listening"))
+            self.assertIsNone(windows["models"])
+            self.assertEqual(inspect.call_count, 3)
+            ask.assert_not_called()
+
+    def test_unavailable_saved_servers_and_distinct_hosts_survive_rescan(self):
+        saved = dict(id="saved", product="LM Studio", port=17431,
+                     listening=False, windows=False, role="local", active=False)
+        windows = dict(id="native", product="Ollama", port=18444,
+                       listening=True, windows=True, role="cloud", active=True)
+        with (patch("hcm.managed_service.server_candidates", return_value={}),
+              patch("hcm.managed_inference.listener_process", side_effect=ValueError),
+              patch.object(models, "unverified_listener") as inspect):
+            rows = models.rescan_engines(Path("/home/fixture"), [saved, windows, saved])
+            self.assertEqual(inspect.call_count, 3)
+            observed = [(row["port"], row["serving"]) for row in rows if row["port"] >= 17000]
+            self.assertEqual(sorted(observed), [(17431, "unavailable"), (18444, "ready")])
+
+    def test_reused_linux_port_keeps_the_old_identity_unavailable(self):
+        old = dict(id="old", product="Ollama", port=11434, listening=False)
+        new = dict(old, id="new", listening=True)
+        with (patch("hcm.managed_service.server_candidates", return_value={
+                "new": {"port": 11434, "source": "ollama"}}),
+              patch("hcm.managed_inference.listener_process", side_effect=ValueError),
+              patch.object(models, "unverified_listener")):
+            rows = models.rescan_engines(Path("/home/fixture"), [old, new])
+            self.assertEqual([row["serving"] for row in rows if row["port"] == 11434],
+                             ["listening", "unavailable"])
+
     def test_changed_process_discards_discovery(self):
         info = Path(__file__).stat()
         with (patch("hcm.managed_inference.listener_process", side_effect=[ValueError(), 30, 31, ValueError()]),
