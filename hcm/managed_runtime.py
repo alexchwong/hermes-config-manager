@@ -5,6 +5,7 @@ from io import BytesIO
 from urllib.parse import quote
 import json
 import inspect as python_inspect
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ import tarfile
 import time
 
 from hcm import protected_engine
+from hcm.cloud_boundary import PRIVATE, private_address
 from hcm.managed_files import UnixConnection
 from hcm.publication import descriptor, mount_identity
 from hcm.store_files import StoreFiles, DIRECTORY, FileRequestError, directory_identity as store_directory_identity
@@ -452,13 +454,88 @@ def review(names):
             reset_hermes_home_override(scope)
     return verdict + ":" + known_model if known_model is not None else verdict
 
+def model_servers(names):
+    # Ask Hermes itself which address each model provider resolves to. A setting it ignores,
+    # overrides or uses for something other than a model never appears here.
+    from hermes_cli.config import load_config
+    from hermes_cli.config_providers import get_compatible_custom_providers
+    from hermes_cli.fallback_config import get_fallback_chain
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from agent.auxiliary_client import _resolve_task_provider_model
+    found, local_names = set(), False
+    PRIVATE = [ipaddress.ip_network(block) for block in json.loads(sys.argv[2])]
+
+    def use(url):
+        nonlocal local_names
+        host = ""
+        try:
+            endpoint = urlsplit(url if isinstance(url, str) else "")
+            host = (endpoint.hostname or "").rstrip(".").lower()
+            port = endpoint.port or {"http": 80, "https": 443}[endpoint.scheme]
+            address = ipaddress.IPv4Address(host)
+        except (KeyError, ValueError):
+            local_names |= host != "localhost" and bool(
+                re.fullmatch(r"[a-z0-9-]*[a-z][a-z0-9-]*|.+[.](local|lan|home|internal|home[.]arpa)", host))
+            return
+        if not address.is_loopback and any(address in block for block in PRIVATE):
+            found.add((str(address), port))
+
+    def route(provider, url=None):
+        if url:
+            return use(url)
+        try:
+            use(resolve_runtime_provider(requested=provider or None).get("base_url"))
+        except Exception:
+            pass  # Hermes cannot use this provider, so it needs no access.
+
+    for name in names:
+        home = Path("/opt/data") / "profiles" / name if name else Path("/opt/data")
+        scope = set_hermes_home_override(home)
+        try:
+            config = load_config()
+            route(None)
+            for entry in get_compatible_custom_providers(config):
+                route(entry.get("provider_key") or "custom:" + str(entry.get("name", "")))
+            chains = [get_fallback_chain(config)]
+            for task, settings in (config.get("auxiliary") or {}).items():
+                if isinstance(settings, dict):
+                    provider, _, url, _, _ = _resolve_task_provider_model(task)
+                    if provider != "auto":
+                        route(provider, url)
+                    chains.append(get_fallback_chain({"fallback_providers": settings.get("fallback_chain")}))
+            for entry in sum(chains, []):
+                route(entry["provider"], entry.get("base_url"))
+        finally:
+            reset_hermes_home_override(scope)
+    return {"servers": sorted(found), "localNames": local_names}
+
 try:
     with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
         verdict = review(json.loads(sys.argv[1]))
+        servers = None
+        if verdict.split(":")[0] == "configured":
+            try:
+                servers = model_servers(json.loads(sys.argv[1]))
+            except Exception:
+                pass  # Without this answer every private server stays closed.
     print(verdict)
+    print(json.dumps(servers))
 except Exception as error:
     print("invalid:" + type(error).__name__)
 """
+
+
+def private_servers(text):
+    """Check the reviewed list again outside the container that produced it."""
+    try:
+        value = json.loads(text or "null") or {"servers": [], "localNames": False}
+        servers = [(str(ipaddress.IPv4Address(address)), port) for address, port in value["servers"]]
+        if (set(value) != {"servers", "localNames"} or type(value["localNames"]) is not bool
+                or any(type(port) is not int or not 0 < port < 65536 or not private_address(address) for address, port in servers)):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeRefused("The Cloud model server review was not recognized.") from error
+    return {"servers": servers, "localNames": value["localNames"]}
 
 
 class ManagedDocker:
@@ -469,6 +546,8 @@ class ManagedDocker:
         self.installation = installation
         self.agent_versions = {}
         self.cloud_review = None
+        # Private model servers in the reviewed settings. For the protected service only, never for a report.
+        self.cloud_servers = {"servers": [], "localNames": False}
 
     def cloud_home(self):
         return self.volume(verify_daemon(self.owner), "cloud-home")
@@ -494,7 +573,9 @@ class ManagedDocker:
                 return self.cloud_review
             names = [name for name, _ in starting]
             verdict = self.inspect_role_config("cloud", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
-                                               json.dumps(names)).decode("ascii").strip()
+                                               json.dumps(names), json.dumps(PRIVATE)).decode("ascii").strip()
+            verdict, _, listed = verdict.partition("\n")
+            servers = private_servers(listed)
             detail = None
             if re.fullmatch(r"invalid:[A-Za-z_]+", verdict):
                 print("Cloud configuration reader returned " + verdict, file=sys.stderr, flush=True)
@@ -505,6 +586,7 @@ class ManagedDocker:
                 raise RuntimeRefused("Cloud configuration review did not return a recognized result.")
             if cloud_policy_fingerprint(home) == starting:
                 self.cloud_review = (starting, verdict, detail)
+                self.cloud_servers = servers
                 return self.cloud_review
         raise RuntimeRefused("Cloud provider settings changed during review. Rescan Agents before activating Cloud.")
 

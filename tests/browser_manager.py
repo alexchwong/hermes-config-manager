@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff"],
+        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -1232,6 +1232,31 @@ def desktop(t):
     t.rows[0]["launchReason"] = None
     t.click("Apply")
     expect(t.button("Apply")).to_be_disabled()
+    t.click("Cancel")
+
+
+def private_servers(t):
+    REVIEW = "Approve private servers"
+    cloud = next(row for row in t.rows if row["environment"] == "cloud")
+    cloud.update(providerReference=REF, providerState="configured",
+                 privateServers=dict(approved=0, needApproval=2, unidentified=0, localNames=True))
+    t.open()
+    t.click("Providers") if t.button("cloud providers").count() == 0 else t.click("cloud providers")
+    t.see("a NAS, printer or router")
+    t.see("2 private model servers in Cloud's settings are blocked")
+    t.see("Enter its numeric address")
+    t.click(REVIEW)
+    assert t.calls[-1][1] == dict(operation="cloud-approve-servers", environment="cloud", reference=REF)
+    t.see("Active sessions stop")
+    t.click("Cancel")
+    cloud["privateServers"] = dict(approved=1, needApproval=0, unidentified=1, localNames=False)
+    t.focus()
+    expect(t.button(REVIEW)).to_have_count(0)
+    t.see("could not be identified as another computer")
+    expect(t.button("Withdraw private servers")).to_be_hidden()
+    t.page.get_by_text("Advanced", exact=True).click()
+    t.click("Withdraw private servers")
+    assert t.calls[-1][1]["operation"] == "cloud-withdraw-servers"
     t.click("Cancel")
 
 

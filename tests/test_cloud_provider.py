@@ -29,11 +29,11 @@ class CloudStatusTest(unittest.TestCase):
             "hermes_constants": SimpleNamespace(set_hermes_home_override=Mock(), reset_hermes_home_override=Mock()),
         }
 
-        def inspect(role, script, names):
+        def inspect(role, script, names, private):
             self.assertEqual(role, "cloud")
             output = StringIO()
             with (patch.dict(sys.modules, modules), patch.dict(os.environ, {}, clear=True),
-                  patch.object(sys, "path", sys.path.copy()), patch.object(sys, "argv", ["", names]),
+                  patch.object(sys, "path", sys.path.copy()), patch.object(sys, "argv", ["", names, private]),
                   redirect_stdout(output), redirect_stderr(output)):
                 exec(script, {})
             self.assertNotIn("fixture-secret", output.getvalue())

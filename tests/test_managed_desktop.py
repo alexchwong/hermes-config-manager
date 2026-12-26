@@ -333,6 +333,7 @@ class LocalModelAuthorityTest(unittest.TestCase):
 
         guard = Mock(expected={})
         guard.runtime.cloud_provider.return_value = ("cloud-config", "absent", None)
+        guard.runtime.cloud_servers = {"servers": [], "localNames": False}
         session = service.RunningModel(guard)
         session.role = "local"
         session.approval = ("local", 7, "now")

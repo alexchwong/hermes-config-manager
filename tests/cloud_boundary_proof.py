@@ -379,6 +379,7 @@ def proof(lab):
     following.check()
 
     setup_containers(lab)
+    identity()
     # Without any boundary the same traffic arrives, so the denials above are the boundary's.
     following.close()
     lab.cloud.ask("tcp", host=lab.address, port=PORT, token="open")
@@ -427,6 +428,87 @@ def private_network(lab, boundary):
     boundary.permit(())
     boundary.check()
     record("An unapproved entry in the kernel is detected", refused)
+
+
+WINDOWS, ETHERNET, ELSEWHERE = "172.31.250.1", "192.168.88.2", "192.168.88.60"
+IDENTIFY = r"""
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from hcm import cloud_boundary as boundary
+boundary.network_mode = lambda: "nat"
+# The product runs this through systemd. The lab runs the same code as an unprivileged user.
+boundary.one_shot = lambda code, value, timeout: json.loads(subprocess.run(
+    ["setpriv", "--reuid", "65534", "--clear-groups", "/usr/bin/python3", "-I", "-c", code],
+    input=json.dumps(value).encode(), capture_output=True, timeout=timeout + 2, check=True).stdout)
+print(json.dumps([[*server, verdict] for server, verdict in boundary.identify([tuple(s) for s in json.loads(sys.argv[2])]).items()]))
+"""
+
+
+def identity():
+    """Ubuntu, a stand-in for Windows that forwards for it, and another computer on the owner's network."""
+    names = ("hcmubuntu", "hcmwindows", "hcmlan")
+    inside = lambda name, *argv, **options: run("ip", "netns", "exec", name, *argv, **options)
+    receivers = []
+    try:
+        for name in names:
+            run("ip", "netns", "add", name)
+            run("ip", "-n", name, "link", "set", "lo", "up")
+        for left, right, one, two in (("hcmubuntu", "hcmwindows", "172.31.250.9/24", WINDOWS + "/24"),
+                                      ("hcmwindows", "hcmlan", ETHERNET + "/24", ELSEWHERE + "/24")):
+            run("ip", "link", "add", "a0" if left == "hcmubuntu" else "b0", "netns", left, "type", "veth",
+                "peer", "name", "a1" if left == "hcmubuntu" else "b1", "netns", right)
+            for name, device, address in ((left, "a0" if left == "hcmubuntu" else "b0", one), (right, "a1" if left == "hcmubuntu" else "b1", two)):
+                run("ip", "-n", name, "addr", "add", address, "dev", device)
+                run("ip", "-n", name, "link", "set", device, "up")
+        run("ip", "-n", "hcmubuntu", "route", "add", "default", "via", WINDOWS)
+        run("ip", "-n", "hcmlan", "route", "add", "default", "via", ETHERNET)
+        inside("hcmwindows", "sysctl", "-qw", "net.ipv4.ip_forward=1")
+        receivers = [Receiver(("ip", "netns", "exec", name)) for name in ("hcmwindows", "hcmlan")]
+
+        def check(title, expected, *servers):
+            found = json.loads(inside("hcmubuntu", sys.executable, "-c", IDENTIFY, str(Path(__file__).resolve().parents[1]),
+                                      json.dumps(servers)))
+            verdicts = [verdict for _, _, verdict in found]
+            record(title, verdicts == expected, verdicts)
+
+        filtered = 31673
+        inside("hcmwindows", "nft", "add table ip f; add chain ip f i { type filter hook input priority 0; }; "
+               f"add rule ip f i tcp dport {filtered} drop")
+        check("This computer: gateway and Ethernet address, open and closed", ["own"] * 4,
+              (WINDOWS, PORT), (WINDOWS, CLOSED), (ETHERNET, PORT), (ETHERNET, CLOSED))
+        check("This computer behind its firewall is never another computer", ["unknown", "own"], (ETHERNET, filtered), (WINDOWS, filtered))
+        check("Another computer: open, closed and switched off", ["remote"] * 3,
+              (ELSEWHERE, PORT), (ELSEWHERE, CLOSED), ("192.168.88.61", PORT))
+        record("Identification never reaches the other computer", not receivers[1].seen()[1:], receivers[1].seen()[1:])
+        # Lose the first packet each way round. V5 mistook this for another computer.
+        inside("hcmwindows", "nft", f"add rule ip f i tcp dport {PORT} limit rate over 1/minute burst 1 packets counter accept; "
+               "flush chain ip f i; add set ip f seen { type ipv4_addr . inet_service; flags dynamic; }; "
+               f"add rule ip f i tcp dport {{ {PORT}, {CLOSED} }} ip daddr . tcp dport != @seen add @seen {{ ip daddr . tcp dport }} drop")
+        check("A lost first packet still identifies this computer", ["own", "own"], (ETHERNET, PORT), (ETHERNET, CLOSED))
+        inside("hcmwindows", "nft", "add chain ip f o { type filter hook output priority 0; }; add rule ip f o icmp type time-exceeded drop")
+        check("No reply proves nothing", ["unknown"], (ELSEWHERE, PORT))
+        # A reply that names another router is not Windows' own.
+        inside("hcmwindows", "nft", "flush chain ip f o; add table ip n; add chain ip n p { type nat hook postrouting priority 100; }")
+        run("ip", "-n", "hcmwindows", "addr", "add", "172.31.250.77/24", "dev", "a1")
+        inside("hcmwindows", "sysctl", "-qw", "net.ipv4.icmp_errors_use_inbound_ifaddr=0")
+        run("ip", "-n", "hcmwindows", "route", "replace", "172.31.250.9/32", "dev", "a1", "src", "172.31.250.77")
+        check("A reply from an address other than the gateway proves nothing", ["unknown"], (ELSEWHERE, PORT))
+        run("ip", "-n", "hcmwindows", "route", "del", "172.31.250.9/32")
+        inside("hcmwindows", "nft", "delete table ip f")
+        check("The same server is identified again", ["remote"], (ELSEWHERE, PORT))
+        run("ip", "-n", "hcmlan", "addr", "del", ELSEWHERE + "/24", "dev", "b1")
+        run("ip", "-n", "hcmwindows", "addr", "add", ELSEWHERE + "/32", "dev", "b0")
+        check("An address that moves to this computer is caught", ["own"], (ELSEWHERE, PORT))
+        run("ip", "-n", "hcmubuntu", "link", "add", "hcmdocker", "type", "bridge")
+        run("ip", "-n", "hcmubuntu", "addr", "add", "192.168.200.1/24", "dev", "hcmdocker")
+        run("ip", "-n", "hcmubuntu", "link", "set", "hcmdocker", "up")
+        check("Ubuntu's own addresses and virtual bridges are this computer", ["own"] * 3,
+              ("172.31.250.9", PORT), ("192.168.200.1", PORT), ("192.168.200.5", PORT))
+    finally:
+        for item in receivers:
+            item.child.kill()
+        for name in names:
+            run("ip", "netns", "del", name, check=False)
 
 
 def setup_containers(lab):

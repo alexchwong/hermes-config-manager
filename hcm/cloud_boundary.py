@@ -2,14 +2,17 @@
 import array
 import ctypes
 import ipaddress
+import json
 import os
 import re
 import select
 import socket
 import subprocess
+import time
 
 NFT = "/usr/sbin/nft"
 WSLINFO = "/usr/bin/wslinfo"
+IP = "/usr/sbin/ip"
 TABLES = ("hcm_cloud_a", "hcm_cloud_b")
 BRIDGE = re.compile(r"br-[0-9a-f]{12}\Z")
 ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
@@ -53,6 +56,12 @@ def mode_refusal(mode):
     return (f"WSL uses {mode} networking, which this version does not support. Cloud and Windows model servers stay closed. "
             "Remove the networkingMode line from .wslconfig in your Windows user folder, save your work, "
             "run wsl --shutdown in Windows PowerShell, then reopen Ubuntu.")
+
+
+def private_address(value):
+    """An address Cloud reaches only through an approved server. Loopback is always this computer."""
+    address = ipaddress.IPv4Address(value)
+    return not address.is_loopback and any(address in ipaddress.ip_network(block) for block in PRIVATE)
 
 
 def bridge_name(network):
@@ -149,7 +158,7 @@ class Boundary:
             raise BoundaryRefused("Two Cloud boundaries already exist. " + REPAIR)
         self.table = free[0]
         self.context = None
-        self.remote = set()
+        self.remote = {}
         try:
             self.library = ctypes.CDLL("libnftables.so.1")
         except OSError as error:
@@ -194,7 +203,7 @@ class Boundary:
         for _ in range(3):
             text = listing(self.table)
             # An expired server is only unavailable. One that was never approved is possible exposure.
-            if structure(text) == self.expected and permitted(text) <= self.remote:
+            if structure(text) == self.expected and permitted(text) <= self.remote.keys():
                 return
         raise BoundaryRefused("The Cloud boundary changed. " + REPAIR)
 
@@ -211,20 +220,23 @@ class Boundary:
     def withdraw(self):
         self.run(f"flush set inet {self.table} probe\n")
 
-    def permit(self, servers):
-        """Replace the approved servers in one step. Each ends by itself unless renewed."""
+    def permit(self, servers, keep=()):
+        """Open or renew servers in one step. Those in keep only live out their remaining time. All others close now."""
+        now = time.monotonic()
+        ends = {server: end for server, end in self.remote.items() if server in keep and end - now > .1}
+        ends.update((server, now + REMOTE_SECONDS) for server in servers)
         values = []
-        for address, port in sorted(servers):
+        for (address, port), end in sorted(ends.items()):
             if type(port) is not int or not 0 < port < 65536:
                 raise ValueError("Invalid approved server.")
-            values.append(f"{ipaddress.IPv4Address(address)} . {port} timeout {REMOTE_SECONDS}s")
+            values.append(f"{ipaddress.IPv4Address(address)} . {port} timeout {int((end - now) * 1000)}ms")
         text = f"flush set inet {self.table} remote\n"
         if values:
             text += f"add element inet {self.table} remote {{ {', '.join(values)} }}\n"
         # Widen the record before the kernel admits a server, and narrow it only afterwards.
-        self.remote |= set(servers)
+        self.remote = {**self.remote, **ends}
         self.run(text)
-        self.remote = set(servers)
+        self.remote = ends
 
     def close(self):
         if self.context:
@@ -328,3 +340,97 @@ def verify_stored(record, network):
         if structure(text) == record["rules"] and "elements" not in text:
             return
     raise BoundaryRefused("The stored Cloud boundary is incomplete. " + REPAIR)
+
+
+# Runs outside the service, which cannot send to the network. One packet per server, limited to the first
+# hop. Windows is that hop, so it answers for its own addresses and reports the rest as "time exceeded".
+HOP_TEST = r"""
+import errno, json, select, socket, struct, sys, time
+gateway, servers = json.load(sys.stdin)
+deadline, poll, waiting, found = time.monotonic() + 2.4, select.poll(), {}, []
+def settle(sock, verdict):
+    poll.unregister(sock); server = waiting.pop(sock.fileno())[1]; found.append([*server, verdict]); sock.close()
+for server in servers:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK)
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
+    sock.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_RECVERR", 11), 1)
+    waiting[sock.fileno()] = sock, server
+    poll.register(sock, select.POLLOUT)
+    code = sock.connect_ex(tuple(server))
+    if code == errno.ECONNREFUSED: settle(sock, "own")
+    elif code not in (0, errno.EINPROGRESS): settle(sock, "unknown")
+def reported(sock):
+    # The kernel queues an error only on the socket whose packet caused it.
+    try: data, control, flags, _ = sock.recvmsg(256, 512, socket.MSG_ERRQUEUE)
+    except OSError: return "unknown"
+    for level, kind, value in control:
+        if (level, kind) == (socket.IPPROTO_IP, getattr(socket, "IP_RECVERR", 11)) and len(value) >= 24:
+            origin, typ, code = struct.unpack_from("BBB", value, 4)
+            if (origin, typ, code) == (2, 11, 0) and socket.inet_ntoa(value[20:24]) == gateway: return "remote"
+    return "unknown"
+while waiting and (left := deadline - time.monotonic()) > 0:
+    for number, event in poll.poll(left * 1000):
+        sock = waiting[number][0]
+        verdict = reported(sock)
+        code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        settle(sock, verdict if verdict == "remote" else "own" if code in (0, errno.ECONNREFUSED) and verdict == "unknown" else "unknown")
+for sock, server in list(waiting.values()): settle(sock, "unknown")
+print(json.dumps(found))
+"""
+
+
+def one_shot(code, value, timeout):
+    """Run fixed code as a temporary unprivileged unit with its own deadline."""
+    settings = ("DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "ProtectSystem=strict", "ProtectHome=yes",
+                "PrivateDevices=yes", "RestrictAddressFamilies=AF_INET", f"RuntimeMaxSec={timeout}")
+    done = subprocess.run(["/usr/bin/systemd-run", "--quiet", "--collect", "--wait", "--pipe",
+                           *(item for setting in settings for item in ("--property", setting)),
+                           "/usr/bin/python3", "-I", "-c", code], input=json.dumps(value).encode(),
+                          capture_output=True, timeout=timeout + 2, check=True, env=ENVIRONMENT)
+    if len(done.stdout) > 65536:
+        raise ValueError("Unexpected output.")
+    return json.loads(done.stdout)
+
+
+def route(address):
+    """The kernel's own route decides first: "own", "remote" or, in WSL, "gateway" for anything behind Windows."""
+    def query(*arguments):
+        done = subprocess.run([IP, "-j", "-4", "route", *arguments], capture_output=True, timeout=5, check=True, env=ENVIRONMENT)
+        return json.loads(done.stdout)
+
+    try:
+        found, = query("get", str(ipaddress.IPv4Address(address)))
+        device = found["dev"]
+        if found.get("type", "unicast") != "unicast" or device == "lo":
+            return "own"
+        bridge = os.path.join("/sys/class/net", device, "brif")
+        if os.path.isdir(bridge) and not any(os.path.exists(os.path.join("/sys/class/net", port, "device"))
+                                             for port in os.listdir(bridge)):
+            return "own"  # A bridge without a physical adapter ends on this computer.
+        if network_mode() is None:
+            return "remote"
+        default, = query("show", "default")
+        if address == default["gateway"]:
+            return "own"
+        if device != default["dev"]:
+            return "remote"
+        return "gateway" if found.get("gateway") == default["gateway"] else "unknown"
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def identify(servers):
+    """Map each approved server to "remote", "own" or "unknown". Silence is never evidence."""
+    found = {(address, port): route(address) for address, port in servers}
+    behind = [server for server, verdict in found.items() if verdict == "gateway"]
+    found.update((server, "unknown") for server in behind)
+    if behind:
+        try:
+            done = subprocess.run([IP, "-j", "-4", "route", "show", "default"], capture_output=True, timeout=5,
+                                  check=True, env=ENVIRONMENT)
+            for address, port, verdict in one_shot(HOP_TEST, [json.loads(done.stdout)[0]["gateway"], behind], 3):
+                if (address, port) in behind and verdict in {"remote", "own"}:
+                    found[address, port] = verdict
+        except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+            pass
+    return found

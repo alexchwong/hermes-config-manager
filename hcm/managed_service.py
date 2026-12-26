@@ -88,6 +88,9 @@ MODEL_ROUTE = STATE / "model-route.json"
 CLOUD_TABLE = "cloud-boundary.json"
 CLOUD_SETUP = "cloud-setup.json"
 SETUP_LABEL = "io.hermes-config-manager.setup"
+OWN_SERVER = ("Assign a server on this computer to Cloud in HCM and use its 127.0.0.1 address in Hermes. "
+              "Until then, remove this address from Cloud's settings.")
+UNKNOWN_SERVER = "If it is this computer's own address, assign the server in HCM and use 127.0.0.1 instead."
 OLD_CLOUD = "Replace the older Cloud container before launching. Its name lookups can depend on this network."
 
 
@@ -355,6 +358,62 @@ def dispatch_policy(runtime, root, role, reviewed, names, expected):
 def payload():
     return {**{name + ".py": Path(__file__).with_name(name + ".py").read_bytes() for name in MODULES},
             SERVICE: UNIT.encode()}
+
+
+def approved_servers():
+    """Exact private addresses the owner approved for Cloud. Backups and restores never carry them."""
+    record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
+    servers = {(address, port) for address, port in record.get("cloudServers", [])}
+    if any(not cloud_boundary.private_address(address) or type(port) is not int for address, port in servers):
+        raise ValueError("The approved server record is invalid.")
+    return servers
+
+
+def save_servers(servers):
+    record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {"role": "local", "enabled": False}
+    record.pop("cloudServers", None)
+    if servers:
+        record["cloudServers"] = [list(server) for server in sorted(servers)]
+    managed_guard.durable_record(MODEL_ROUTE, record)
+
+
+def review_servers(runtime, operation):
+    """Show each private address once in the owner's terminal and record an exact answer."""
+    approved = approved_servers()
+    if operation == "cloud-withdraw-servers":
+        remaining = set(approved)
+        for address, port in sorted(approved):
+            if input(f"\n{address}:{port} is approved for Cloud.\nType withdraw to block it, or press Enter to keep it: ").strip() == "withdraw":
+                remaining.discard((address, port))
+        if remaining == approved:
+            return protected_engine.PROVIDER_UNCHANGED
+        save_servers(remaining)
+        return 0
+    if runtime.cloud_provider()[1] != "configured":
+        return protected_engine.PROVIDER_INVALID
+    pending = set(runtime.cloud_servers["servers"]) - approved
+    if not pending:
+        print("Cloud's settings name no private model server that needs approval.", flush=True)
+        return protected_engine.PROVIDER_UNCHANGED
+    found = cloud_boundary.identify(pending)
+    added = set()
+    for server in sorted(pending):
+        shown = f"{server[0]}:{server[1]}"
+        if found[server] == "own":
+            print(f"\n{shown} is this computer, so it cannot be approved here. {OWN_SERVER}", flush=True)
+            continue
+        if found[server] == "unknown":
+            print(f"\n{shown} could not be identified as another computer. You can approve it now. It stays blocked until it is. "
+                  + UNKNOWN_SERVER, flush=True)
+        else:
+            print(f"\n{shown} is another computer.", flush=True)
+        print("Every Cloud agent can then reach this address and port. HCM cannot check what that server does with a request.")
+        if input("Type approve to allow it, or press Enter to keep it blocked: ").strip() == "approve":
+            added.add(server)
+    if not added:
+        return protected_engine.PROVIDER_CANCELLED
+    save_servers(approved | added)
+    return 0
 
 
 def verified_table(runtime):
@@ -3491,6 +3550,7 @@ def provider_policy(online):
 
 CLOUD_SETTINGS = ("config.yaml", "auth.json", ".env")
 CLOUD_WRITES = {"cloud-add-openrouter", "cloud-select-default"}
+CLOUD_SERVERS = {"cloud-approve-servers", "cloud-withdraw-servers"}
 
 
 def cloud_files(home):
@@ -3820,7 +3880,7 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
                 managed_guard.inventory(runtime, installed_files()) != guard.expected or
                 cloud_setup_reference(guard) != reviewed):
             raise PermissionError("Cloud setup or the running environment changed. Rescan before continuing.")
-        if (online or operation == "cloud-add-openrouter") and cloud_boundary.mode_refusal(cloud_boundary.network_mode()):
+        if (online or operation in {"cloud-add-openrouter", "cloud-approve-servers"}) and cloud_boundary.mode_refusal(cloud_boundary.network_mode()):
             protected_engine.refuse("wsl-mode")
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         guard.check()
@@ -3837,6 +3897,8 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
                 verified_table(runtime)
                 print("Choose a provider and follow its sign-in steps. For OpenAI Codex, open https://auth.openai.com/codex/device in your browser and enter the code shown here.", flush=True)
             else:
+                if operation in CLOUD_SERVERS:
+                    return review_servers(runtime, operation)
                 print("OpenRouter key verification uses the reviewed Cloud network." if operation == "cloud-add-openrouter"
                       else "Offline provider setup. Sign-in requires online setup.", flush=True)
             terminal = os.environ.get("TERM", "dumb")
@@ -4116,6 +4178,8 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                   if source else {"role": role, "enabled": False})
         if pairing:
             record["pairing"] = pairing
+        if prior and "cloudServers" in prior:
+            record["cloudServers"] = prior["cloudServers"]
         if kept:
             record.update(generation=kept, generationProvider=prior.get("generationProvider"))
         journal = STATE / "pending-policy.json"
@@ -4173,6 +4237,64 @@ class RunningModel:
         self.boundary_problem = "The Cloud boundary is not ready yet. Check again shortly."
         self.stored = {}
         self.mode = "unknown"
+        self.identified, self.identified_at = {}, 0
+
+    def used_servers(self):
+        """Private servers that Cloud's reviewed settings use and the owner approved."""
+        return set(self.guard.runtime.cloud_servers["servers"]) & approved_servers()
+
+    def server_problem(self):
+        """This computer's own address in Cloud's settings is a mistake to repair, whoever approved it."""
+        recent = self.identified if time.monotonic() - self.identified_at < 60 else {}
+        for address, port in self.guard.runtime.cloud_servers["servers"]:
+            if cloud_boundary.route(address) == "own" or recent.get((address, port)) == "own":
+                return "Cloud's settings use this computer's own network address. " + OWN_SERVER
+        return None
+
+    def server_status(self):
+        """Counts only. Addresses stay inside the protected service."""
+        listed = self.guard.runtime.cloud_servers
+        used = self.used_servers()
+        return {"approved": len(used), "needApproval": len(set(listed["servers"]) - used), "localNames": listed["localNames"],
+                "unidentified": sum(self.identified.get(server) == "unknown" for server in used)}
+
+    def permit_servers(self, found):
+        """Open or renew only servers that are configured, approved and proved to be another computer."""
+        self.identified, self.identified_at = found, time.monotonic()
+        if any(verdict == "own" for verdict in found.values()):
+            self.boundary.permit(())
+            raise PermissionError("An approved server address now belongs to this computer.")
+        used = self.used_servers()
+        # One lost reply does not cut a working stream. It ends by itself if the next replies are missing too.
+        self.boundary.permit({server for server in used if found.get(server) == "remote"},
+                             keep={server for server in used if found.get(server) == "unknown"})
+
+    def boundary_deadline(self, server):
+        return self.boundary.remote.get(server, 0) if self.boundary is not None else 0
+
+    def renew_servers(self):
+        """Identify outside the lock, so Stop and status stay responsive, then renew what is still current."""
+        with self.guard.lock:
+            approval, fingerprint = self.approval, self.cloud_fingerprint
+            used = self.used_servers() if self.role == "cloud" and approval and self.boundary else set()
+        if not used:
+            return
+        # Those closest to expiry go first, because Windows may limit how many replies it sends.
+        found = cloud_boundary.identify(sorted(used, key=lambda server: self.boundary_deadline(server)))
+        with self.guard.lock:
+            if self.guard.blocked or self.role != "cloud" or self.approval != approval or self.boundary is None:
+                return
+            try:
+                self.verify_cloud_provider()
+                if self.cloud_fingerprint != fingerprint:
+                    return  # Changed settings were reviewed just now. The next cycle identifies them.
+                self.permit_servers(found)
+            except (OSError, ValueError, RuntimeError) as error:
+                own = "own" in found.values()
+                print("Cloud supervision stopped the runtime (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
+                self.close()
+                self.failures["cloud"] = ("Cloud's settings use this computer's own network address. " + OWN_SERVER if own else
+                                          "Cloud settings could not be verified. Review the provider in Agents.")
 
     def network_problem(self):
         """Why Cloud cannot start on this network, or None. NAT cannot change without restarting WSL."""
@@ -4233,6 +4355,11 @@ class RunningModel:
             self.desktop = None
             self.gateway_token = None
             self.approval = None
+            if self.boundary is not None and self.boundary.remote:
+                try:
+                    self.boundary.permit(())
+                except cloud_boundary.BoundaryRefused:
+                    pass  # The kernel ends each one by itself within seconds.
             self.target = None
             self.channel = None
             self.role = None
@@ -4295,6 +4422,8 @@ class RunningModel:
                 "blocked": "Cloud cannot use LM Studio or llmster. Configure an allowed provider in Hermes.",
                 "invalid": "Cloud provider routing could not be verified. Review the Cloud configuration before launching.",
             }.get(provider)
+            if notes is None:
+                notes = self.server_problem()
         if role == "cloud" and os.path.lexists(STATE / PORTABLE_AUTH):
             try:
                 check_restored_cloud(self.guard.runtime)
@@ -4346,6 +4475,12 @@ class RunningModel:
         identity = self.guard.expected["roles"]["cloud"]
         self.work.callback(self.halt, identity)
         self.require_boundary()
+        used = self.used_servers()
+        try:
+            self.permit_servers(cloud_boundary.identify(used) if used else {})
+        except PermissionError:
+            self.failures["cloud"] = "Cloud's settings use this computer's own network address. " + OWN_SERVER
+            raise
         managed_runtime.run_engine("start", identity, timeout=90)
         item = runtime.role("cloud", self.guard.expected["image"])
         state = item["State"]
@@ -4689,6 +4824,11 @@ def serve():
 
     def supervise():
         nonlocal folder_issue
+        if not guard.blocked and not unverified():
+            try:
+                model.renew_servers()
+            except (OSError, ValueError, RuntimeError, KeyError):
+                pass  # Nothing is renewed, so the kernel closes every approved server.
         with guard.lock:
             guard.check()
             if unverified():
@@ -4785,6 +4925,7 @@ def serve():
             elif role == "cloud" and row["providerState"] == "absent":
                 row["reason"] = "No provider configured. Cloud Desktop is available. Configure a provider in Hermes before using inference."
             if role == "cloud":
+                row["privateServers"] = model.server_status()
                 try:
                     row["providerReference"] = cloud_setup_reference(guard)
                     row["onlineProviderSetup"] = True
@@ -4915,7 +5056,7 @@ def main():
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               *DELETE_PHRASES, "portable-handoff", "portable-inspect", "portable-restore", "portable-recover",
                                               "portable-create", "portable-export", "inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
-                                              *CLOUD_WRITES, "cloud-settings-recover", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation"))
+                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--state-fd", type=int)
     parser.add_argument("--input-fd", type=int)
@@ -5019,7 +5160,7 @@ def main():
             maintain(str(args.owner_state), args.environment, json.loads(args.keys), args.profile)
         elif args.operation == "remove-profile" and args.owner_state and args.environment and args.profile:
             maintain(str(args.owner_state), args.environment, remove_profile=args.profile)
-        elif args.operation in {*CLOUD_WRITES, "cloud-settings-recover"} and args.owner_state:
+        elif args.operation in {*CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover"} and args.owner_state:
             raise SystemExit(configure_cloud(str(args.owner_state), operation=args.operation,
                                              profile=args.profile or "default"))
         elif args.operation in {"cloud-provider", "cloud-provider-online"} and args.owner_state:

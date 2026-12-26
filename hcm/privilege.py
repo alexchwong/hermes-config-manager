@@ -23,7 +23,7 @@ SUDO = "/usr/bin/sudo"
 UNINSTALL_OPERATIONS = {"remove-managed", "resume-removal", "uninstall-update"}
 UNCHANGED_REMOVALS = {"removal-unstarted", "removal-changed", "removal-blocked", "removal-holder", "storage-full", "setup-busy"}
 PROVIDER_OPERATIONS = {"cloud-provider", "cloud-provider-online", "cloud-add-openrouter",
-                       "cloud-select-default", "cloud-settings-recover"}
+                       "cloud-select-default", "cloud-settings-recover", "cloud-approve-servers", "cloud-withdraw-servers"}
 APT = "/usr/bin/apt-get"
 DPKG = "/usr/bin/dpkg-query"
 DPKG_REMOVE = ["/usr/bin/dpkg", "--remove", "--refuse-depends,depends-version,hold,remove-essential,remove-protected,remove-reinstreq"]
@@ -460,6 +460,16 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     "nonce": nonce, "reference": reference, "environment": environment, "profile": profile,
                     "target": "Cloud Hermes", "warnings": ["Managed sessions will stop. Launch separately. "
                     "On cancellation, review whether any new remote grants need revocation."]}
+        if operation in {"cloud-approve-servers", "cloud-withdraw-servers"}:
+            approve = operation == "cloud-approve-servers"
+            return {**with_sudo([action], "Review each private model server in Cloud's settings and approve it once." if approve
+                                else "Review approved private model servers and block them again."),
+                    "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
+                    "environment": environment, "target": "Cloud Hermes",
+                    "settings": ["Addresses appear only in the private terminal.",
+                                 "An approval covers one exact address and port, for every Cloud agent."],
+                    "warnings": ["Managed sessions will stop. Launch separately.",
+                                 "HCM cannot check what a server on another computer does with a request."]}
         return {**with_sudo([action], "Open Hermes provider settings in the private Cloud home."),
                 "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
                 "environment": environment, "target": "Cloud Hermes",
@@ -1210,7 +1220,8 @@ def run(state, code):
             if operation in {"model-bind", "model-reconnect"}:
                 message = "Local model access approved."
             if operation in PROVIDER_OPERATIONS:
-                message = "Cloud provider settings updated. Authentication and inference remain unverified."
+                message = ("Private server approvals updated. Launch Cloud separately." if operation.endswith("-servers") else
+                           "Cloud provider settings updated. Authentication and inference remain unverified.")
             if outstanding:
                 message += " Temporary recovery data remains. Check the recovery records to retry cleanup."
             result.update(status="verified", message=message)

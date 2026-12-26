@@ -1,12 +1,13 @@
 import os
 from pathlib import Path
 import subprocess
+import threading
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from hcm import cloud_boundary as boundary, managed_guard, managed_runtime, managed_service as service
+from hcm import cloud_boundary as boundary, managed_guard, managed_runtime, managed_service as service, protected_engine
 
 
 class NetworkModeTest(unittest.TestCase):
@@ -37,9 +38,7 @@ class NetworkModeTest(unittest.TestCase):
         self.assertIn("wsl --update", boundary.mode_refusal("unknown"))
 
 
-class RunningBoundaryTest(unittest.TestCase):
-    """What the service does when the kernel table is unavailable, wrong or lost."""
-
+class BoundaryCase(unittest.TestCase):
     def setUp(self):
         self.state = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(service, "STATE", self.state))
@@ -47,9 +46,11 @@ class RunningBoundaryTest(unittest.TestCase):
         self.route.exists.return_value = False
         self.guard = Mock(expected={"network": "a" * 64, "roles": {"cloud": "c", "local": "l"}, "image": "i"})
         self.guard.runtime.cloud_provider.return_value = ("fingerprint", "absent", None)
+        self.guard.runtime.cloud_servers = {"servers": [], "localNames": False}
         self.model = service.RunningModel(self.guard)
         self.model.mode = None
-        self.table = Mock(table="hcm_cloud_a", bridge="br-" + "a" * 12, expected="rules", fd=os.open("/dev/null", os.O_RDONLY))
+        self.table = Mock(table="hcm_cloud_a", bridge="br-" + "a" * 12, expected="rules", fd=os.open("/dev/null", os.O_RDONLY),
+                          remote={})
         self.addCleanup(os.close, self.table.fd)
         self.establish = self.enterContext(patch.object(boundary, "establish", return_value=self.table))
         self.roles = {role: {"Id": role, "Config": {"Cmd": managed_runtime.GATEWAY_ARGS},
@@ -58,6 +59,10 @@ class RunningBoundaryTest(unittest.TestCase):
 
     def reason(self, role="cloud"):
         return self.model.plan(role, self.roles)[0]["launchReason"]
+
+
+class RunningBoundaryTest(BoundaryCase):
+    """What the service does when the kernel table is unavailable, wrong or lost."""
 
     def test_cloud_waits_for_the_boundary_and_says_why(self):
         self.assertIn("not ready", self.reason())
@@ -105,6 +110,111 @@ class RunningBoundaryTest(unittest.TestCase):
         self.model.unprotect()
         self.assertEqual([call[0] for call in self.table.mock_calls], ["permit", "withdraw", "close"])
         self.table.permit.assert_called_once_with(())
+
+
+class PrivateServerTest(BoundaryCase):
+    """A server opens only while it is configured, approved and proved to be another computer."""
+    SERVER, OTHER = ("192.168.1.50", 8080), ("10.0.0.5", 11434)
+
+    def setUp(self):
+        super().setUp()
+        self.route = self.enterContext(patch.object(service, "MODEL_ROUTE", self.state / "model-route.json"))
+        self.guard.lock = threading.RLock()
+        self.guard.blocked = False
+        self.settings = self.guard.runtime.cloud_servers = {"servers": [self.SERVER], "localNames": False}
+        self.found = self.enterContext(patch.object(boundary, "identify", side_effect=lambda used: {
+            server: self.verdicts.get(server, "remote") for server in used}))
+        self.kernel = self.enterContext(patch.object(boundary, "route", return_value="remote"))
+        self.verdicts = {}
+        self.model.protect()
+        self.model.role, self.model.approval, self.model.cloud_fingerprint = "cloud", ("id", 7, "now"), "fingerprint"
+        self.review = self.enterContext(patch.object(self.model, "verify_cloud_provider"))
+
+    def renewed(self):
+        self.table.permit.reset_mock()
+        self.model.renew_servers()
+        return self.table.permit.call_args
+
+    def test_setting_and_approval_are_both_needed(self):
+        self.assertIsNone(self.renewed())
+        self.found.assert_not_called()  # An unapproved address is never tested.
+        self.assertEqual(self.model.server_status(), {"approved": 0, "needApproval": 1, "localNames": False, "unidentified": 0})
+        service.save_servers({self.SERVER, self.OTHER})
+        self.assertEqual(self.renewed().args[0], {self.SERVER})
+        # An agent edits the settings while Cloud runs: another address, then another port.
+        for server in (("192.168.1.1", 80), (self.SERVER[0], 8081)):
+            self.settings["servers"] = [server]
+            self.assertIsNone(self.renewed())
+        self.settings["servers"] = [self.OTHER, *((f"10.1.0.{n}", 8000) for n in range(1, 31))]
+        self.assertEqual(self.renewed().args[0], {self.OTHER})
+        self.assertEqual(self.model.server_status()["needApproval"], 30)
+
+    def test_identity_is_renewed_or_runs_out(self):
+        service.save_servers({self.SERVER})
+        self.verdicts[self.SERVER] = "unknown"
+        call = self.renewed()
+        self.assertEqual((call.args[0], call.kwargs["keep"]), (set(), {self.SERVER}))
+        self.assertIsNotNone(self.model.approval)
+        self.assertEqual(self.model.server_status()["unidentified"], 1)
+        self.verdicts[self.SERVER] = "own"
+        self.assertEqual(self.renewed().args, ((),))
+        self.assertIsNone(self.model.approval)
+        self.assertIn("127.0.0.1", self.model.failures["cloud"])
+        self.assertIn("own network address", self.reason())
+        # The address may move back. The next launch tests it again.
+        self.model.identified_at -= 61
+        self.assertIsNone(self.reason())
+
+    def test_changed_settings_wait_for_review(self):
+        service.save_servers({self.SERVER})
+        self.review.side_effect = lambda: setattr(self.model, "cloud_fingerprint", "changed")
+        self.assertIsNone(self.renewed())
+        self.review.side_effect = PermissionError("blocked")
+        self.assertIsNone(self.renewed())
+        self.assertIsNone(self.model.approval)
+
+    def test_own_address_blocks_launch_even_without_approval(self):
+        self.kernel.return_value = "own"
+        self.assertIn("own network address", self.reason())
+
+    def test_status_never_contains_an_address(self):
+        service.save_servers({self.SERVER})
+        self.renewed()
+        self.assertNotIn("192.168", str(self.model.server_status()) + str(self.reason()))
+
+    def test_owner_answers_for_each_exact_address(self):
+        runtime = self.guard.runtime
+        runtime.cloud_provider.return_value = ("f", "configured", None)
+        self.settings["servers"] = [self.SERVER, self.OTHER, ("172.20.0.1", 9)]
+        self.verdicts.update({self.OTHER: "unknown", ("172.20.0.1", 9): "own"})
+        with patch("builtins.input", side_effect=["yes", ""]), patch("builtins.print"):
+            self.assertEqual(service.review_servers(runtime, "cloud-approve-servers"), protected_engine.PROVIDER_CANCELLED)
+        self.assertFalse(self.route.exists())
+        with patch("builtins.input", side_effect=["approve", "approve"]) as asked, patch("builtins.print") as shown:
+            self.assertEqual(service.review_servers(runtime, "cloud-approve-servers"), 0)
+        self.assertEqual(asked.call_count, 2)
+        self.assertIn("10.0.0.5:11434", str(shown.mock_calls))
+        self.assertEqual(service.approved_servers(), {self.SERVER, self.OTHER})
+        with patch("builtins.input", side_effect=["", "withdraw"]) as asked, patch("builtins.print"):
+            self.assertEqual(service.review_servers(runtime, "cloud-withdraw-servers"), 0)
+        self.assertEqual(len(service.approved_servers()), 1)
+        service.save_servers(set())
+        self.assertEqual(managed_guard.private_record(self.route), {"role": "local", "enabled": False})
+
+    def test_record_rejects_public_and_loopback_addresses(self):
+        for server in (("8.8.8.8", 80), ("127.0.0.1", 80), ("192.168.1.5", "80")):
+            managed_guard.durable_record(self.route, {"role": "local", "enabled": False, "cloudServers": [server]})
+            with self.assertRaises(ValueError):
+                service.approved_servers()
+
+    def test_reviewed_list_is_checked_again_outside_the_container(self):
+        good = '{"servers": [["192.168.1.50", 8080]], "localNames": true}'
+        self.assertEqual(managed_runtime.private_servers(good), {"servers": [self.SERVER], "localNames": True})
+        self.assertEqual(managed_runtime.private_servers("null")["servers"], [])
+        for bad in ('{"servers": [["8.8.8.8", 80]], "localNames": false}', '{"servers": [["nas", 80]], "localNames": false}',
+                    '{"servers": [["192.168.1.50", "80"]], "localNames": false}', '{"servers": []}', "[1]", "text"):
+            with self.assertRaises(managed_runtime.RuntimeRefused):
+                managed_runtime.private_servers(bad)
 
 
 class SetupContainerTest(unittest.TestCase):

@@ -1544,6 +1544,32 @@
       );
     return card(html);
   }
+  function privateServers(r, fields, note, current) {
+    const found = r.privateServers;
+    const usable = valid(fields.reference) && available();
+    let html = desc(
+      "Cloud agents cannot reach private network addresses, including this computer, a NAS, printer or router. A model server on another computer needs your approval once.",
+    );
+    if (!found) return html;
+    if (found.needApproval)
+      html +=
+        desc(
+          found.needApproval === 1
+            ? "1 private model server in Cloud's settings is blocked until you approve it."
+            : found.needApproval + " private model servers in Cloud's settings are blocked until you approve them.",
+        ) + (usable ? actions(managed("Approve private servers", "cloud-approve-servers", fields, { note, current })) : "");
+    if (found.unidentified)
+      html += desc(
+        "An approved private server is blocked because it could not be identified as another computer. If it is this computer's own address, assign the server in HCM and use 127.0.0.1 instead.",
+      );
+    if (found.localNames)
+      html += desc("Cloud's settings use a local computer name. Enter its numeric address in Hermes, because names of private computers stay blocked.");
+    if (found.approved)
+      html += `<details><summary>Advanced</summary>${desc(
+        found.approved + (found.approved === 1 ? " private model server is approved." : " private model servers are approved."),
+      )}${usable ? actions(managed("Withdraw private servers", "cloud-withdraw-servers", fields, { note, current })) : ""}</details>`;
+    return html;
+  }
   function providerPanel(r) {
     const cloud = rowFor("cloud"),
       wsl = data.platform?.includes("WSL2");
@@ -1573,6 +1599,7 @@
           ? providers.map((p) => line(p.profile, p.raw + " → " + p.selected + " · " + providerStateLabel(p.state))).join("") ||
             desc("No visible entries. Provider state remains unknown.")
           : "") +
+        privateServers(r, fields, note, current) +
         actions(
           managed("Check providers", "inspect-cloud"),
           valid(ref) && available()

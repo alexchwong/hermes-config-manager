@@ -23,7 +23,7 @@ This development build prepares the protected runtimes and the owner file explor
 | Browser | A browser on the same machine |
 | Privileged changes | An xterm popup and a supported, password-required sudo policy |
 
-Run the app as your regular Linux user. For terminal authentication and reading YAML profiles, install the Ubuntu packages with `sudo apt-get install xterm python3-yaml`.
+Run the app as your regular Linux user. For terminal authentication and reading YAML profiles, install the Ubuntu packages with `sudo apt-get install xterm python3-yaml`. HCM offers to install `nftables` if it is missing.
 
 ## Launch the app
 
@@ -202,6 +202,30 @@ If HCM refuses a change before opening the terminal, follow the displayed instru
 | Uninstall interrupted | Continue only the remaining work of the recorded choice. |
 
 If recovery refuses because files changed, keep the recovery data and ask your administrator to review the installation. Finish or recover an interrupted update before installing an older HCM version.
+
+## Cloud and your private network
+
+Cloud Hermes and every tool it runs can reach public internet addresses only. HCM blocks private network addresses, including this computer, a NAS, a printer and your router's page. The block needs Ubuntu's `nftables` package and stays in place while the protected service restarts. If it cannot be verified, Cloud does not start. Local Hermes is unaffected.
+
+**A model server on another computer** needs your approval once.
+
+1. Set it up in Cloud Hermes by its numeric address, such as `http://192.168.1.50:8080/v1`. Computer names stay blocked.
+2. Open **Managed Hermes → Cloud Hermes → Providers → Approve private servers** and answer in the private terminal.
+3. Launch Cloud. A changed address or port needs a new approval. **Advanced → Withdraw private servers** blocks a server again.
+
+HCM opens a server only while it is in Cloud's settings, approved and identified as another computer. A stopped or unidentified server is unavailable. It never stops Cloud. This computer's own network address stops Cloud from launching, with the repair.
+
+Limits:
+
+- HCM cannot check what a server on another computer does with a request.
+- Cloud needs direct internet access. A web proxy on a private address is blocked.
+- A private service that uses public addresses, as on some company networks, looks like the internet.
+- A Docker network set up with public addresses relies on Docker's own isolation.
+- On Windows, a virtual machine on this PC counts as another computer.
+- If this PC takes over the address of an approved server, closing it can take about five seconds.
+- If Windows itself holds a public internet address, Cloud could reach a server that is opened to that address and allowed by Windows Firewall.
+
+**After upgrading**, approve each private model server you already use. If HCM asks, use **Replace containers** once. Your data stays.
 
 ## Windows 11 and WSL2
 

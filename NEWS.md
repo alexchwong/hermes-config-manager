@@ -1,6 +1,7 @@
 # Development
 
 - Cloud Hermes can no longer reach private network addresses, including this computer, a NAS, printer or router page.
+- A Cloud model server on another computer needs your approval once, by its numeric address.
 - Cloud needs direct internet access. A web proxy on a private address is blocked.
 - Cloud launches need Ubuntu's nftables package. Use Resume installation if it is missing.
 - An older Cloud container needs Replace containers once before launching. Your data stays.

@@ -126,7 +126,7 @@ These checks use synthetic traffic and the installed app's own `hcm/cloud_bounda
 
 | Check | Class | Command and host |
 | --- | --- | --- |
-| `cloud_boundary_proof.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_proof.py` on a disposable Linux host with Docker. It covers private addresses, approved servers and their expiry, and setup containers. It flushes the firewall, so restart Docker afterwards. Set `HCM_PROOF_IMAGE` to use the pinned Hermes image |
+| `cloud_boundary_proof.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_proof.py` on a disposable Linux host with Docker. It covers private addresses, approved servers and their expiry, setup containers, and how this computer is told apart from another, with network namespaces standing in for Windows and the LAN. It flushes the firewall, so restart Docker afterwards. Set `HCM_PROOF_IMAGE` to use the pinned Hermes image |
 | `cloud_boundary_service.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_service.py` on a disposable host with systemd 254 or later. It proves that systemd keeps the table across stop, crash, reload and an interrupted restart, with the product's unit settings |
 | `wsl-cloud-boundary.sh` | Manual | `bash tests/wsl-cloud-boundary.sh` as an ordinary user in Ubuntu on Windows 11 with WSL2, in NAT or mirrored mode, and LM Studio's server running in Windows. It stops before testing if its receiver cannot start or nothing in Windows listens on port 1234. It removes its temporary Docker objects and firewall table, and saves `report/wsl-cloud-boundary.txt` with network addresses relabelled |
 

@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 from hcm.managed_inference import cloud_provider_state, policy as inference_policy
-from hcm.managed_runtime import CLOUD_ENDPOINT_CHECK, CLOUD_REVIEW, IMAGE, PRIVATE_PATH_CHECK
+from hcm.cloud_boundary import PRIVATE
+from hcm.managed_runtime import CLOUD_ENDPOINT_CHECK, CLOUD_REVIEW, IMAGE, PRIVATE_PATH_CHECK, private_servers
 from hcm.managed_service import local_generation_probe
 
 
@@ -80,11 +81,38 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
         ):
             (home / "config.yaml").write_text(json.dumps(default))
             (home / "profiles" / "research" / "config.yaml").write_text(json.dumps(named))
-            actual = subprocess.run([*command, script, '["","research"]'], check=True, capture_output=True,
-                                    text=True, timeout=timeout).stdout.strip()
+            actual = subprocess.run([*command, script, '["","research"]', json.dumps(PRIVATE)], check=True, capture_output=True,
+                                    text=True, timeout=timeout).stdout.partition("\n")[0]
             assert actual == expected, (name, actual, expected)
             print(f"PASS pinned Cloud policy · {name}", flush=True)
 
+        # Which private servers does the pinned client itself resolve? Only these can ever be offered for approval.
+        base = {"model": {"provider": "openrouter", "default": "m"}}
+        url = "http://192.168.7.{}:8080/v1"
+        for name, default, named, env, expected in (
+            ("main", {"model": {"provider": "custom", "default": "m", "base_url": url.format(1)}}, {}, "", [1]),
+            ("named profile", base, {"model": {"provider": "custom", "default": "m", "base_url": url.format(2)}}, "", [2]),
+            ("registered and disabled", {**base, "providers": {"a": {"base_url": url.format(3)},
+                                                                 "b": {"base_url": url.format(4), "enabled": False}}}, {}, "", [3]),
+            ("fallback", {**base, "fallback_providers": [{"provider": "custom", "model": "f", "base_url": url.format(5)}]}, {}, "", [5]),
+            ("auxiliary", {**base, "auxiliary": {"vision": {"provider": "custom", "model": "v", "base_url": url.format(6)}}}, {}, "", [6]),
+            ("environment", {"model": {"provider": "openai-api", "default": "m"}}, {},
+             "OPENAI_API_KEY=sk-synthetic-synthetic-key\nOPENAI_BASE_URL=" + url.format(7) + "\n", [7]),
+            ("unrelated and unused", base, {}, "TELEMETRY_ENDPOINT=http://192.168.7.8/\nSMART_HOME_BASE_URL=http://192.168.7.9/\n"
+             "OLLAMA_HOST=192.168.7.10:11434\nDEEPSEEK_BASE_URL=http://192.168.7.11/v1\n", []),
+        ):
+            (home / "config.yaml").write_text(json.dumps(default))
+            (home / "profiles" / "research" / "config.yaml").write_text(json.dumps(named))
+            (home / ".env").write_text(env)
+            (home / ".env").chmod(0o644)
+            output = subprocess.run([*command, script, '["","research"]', json.dumps(PRIVATE)], check=True, capture_output=True,
+                                    text=True, timeout=timeout).stdout.partition("\n")
+            assert output[0] == "configured" and output[2].strip() != "null", (name, output)
+            found = [address for address, _ in private_servers(output[2])["servers"]]
+            assert found == [f"192.168.7.{number}" for number in expected], (name, found)
+            print(f"PASS pinned private server review · {name}", flush=True)
+        (home / ".env").unlink()
+        (home / "profiles" / "research" / "config.yaml").write_text("{}")
         (home / "config.yaml").write_text(json.dumps({"model": {
             "provider": "ollama", "base_url": "http://127.0.0.1:11434/v1"}}))
         listener = "import socket; server = socket.create_server(('127.0.0.1', 11434))"
