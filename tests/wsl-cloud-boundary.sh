@@ -21,6 +21,16 @@ for tool in docker ip nft python3 iconv base64; do
   command -v "$tool" >/dev/null || [ -x "/usr/sbin/$tool" ] || stop "$tool is missing. Install it with: sudo apt install docker.io iproute2 nftables python3"
 done
 
+mode=$(/usr/bin/wslinfo --networking-mode 2>/dev/null)
+if [ "$mode" != mirrored ] && [ "${HCM_ALLOW_NAT:-}" != 1 ]; then
+  stop "WSL is using '${mode:-unknown}' networking and HCM needs mirrored, so nothing was tested.
+In Windows, open %USERPROFILE%\\.wslconfig and add these two lines:
+  [wsl2]
+  networkingMode=mirrored
+Save your work in every WSL window, run 'wsl --shutdown' in PowerShell, reopen Ubuntu and try again.
+To undo it, remove the networkingMode line and run 'wsl --shutdown' again."
+fi
+
 work=$(mktemp -d) || exit 1
 receiver=
 finish() {
@@ -46,12 +56,29 @@ $lines = @()
 if (Test-Path -LiteralPath $config) {
   $lines = @(Get-Content -LiteralPath $config | Where-Object { $_ -match '^\s*(networkingMode|hostAddressLoopback|firewall|dnsTunneling|ignoredPorts|localhostForwarding)\s*=' } | ForEach-Object { $_.Trim() })
 }
-$ports = @(Get-NetTCPConnection -State Listen -LocalPort 1234,11434,8080,12431 -ErrorAction SilentlyContinue | ForEach-Object {
-  [ordered]@{ port = $_.LocalPort; address = $_.LocalAddress; process = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } })
+$ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  [ordered]@{ port = $_.LocalPort; address = $_.LocalAddress; process = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName }
+} | Where-Object { $_.port -in 1234,11434,8080,12431 -or $_.process -match '^(LM Studio|lms|llmster|ollama|llama-server)' })
 $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.AddressState -eq 'Preferred' } | ForEach-Object { [ordered]@{ address = $_.IPAddress; name = $_.InterfaceAlias } })
 $firewall = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)=$($_.Enabled)" })
 ConvertTo-Json -Compress -Depth 4 ([ordered]@{ build = [Environment]::OSVersion.Version.ToString(); wslconfig = $lines; listeners = $ports; addresses = $addresses; firewall = $firewall })
 PS
+
+# HCM supports LM Studio on its default port only.
+listening=$(python3 - "$work/windows.json" <<'PY'
+import json, sys
+text = open(sys.argv[1], errors="replace").read()
+try:
+    rows = json.loads(text[text.index("{"):text.rindex("}") + 1])["listeners"]
+except (ValueError, KeyError):
+    sys.exit("Windows details could not be read: " + text[:400])
+print("yes" if any(row["port"] == 1234 for row in rows) else "Model servers seen in Windows: " + (json.dumps(rows) if rows else "none"))
+PY
+) || stop "Windows did not report its listening ports."
+if [ "$listening" != yes ] && [ "${HCM_ALLOW_NO_SERVER:-}" != 1 ]; then
+  stop "Nothing in Windows is listening on port 1234, so nothing was tested. $listening
+In LM Studio open Developer, set the port to 1234 and switch the server to Running. Then try again."
+fi
 
 echo "Starting a temporary Windows test receiver. If Windows Firewall asks about PowerShell, choose Cancel."
 windows > "$work/receiver.log" <<PS &
