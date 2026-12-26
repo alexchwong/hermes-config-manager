@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers"],
+        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers", "windows_helper"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -1258,6 +1258,35 @@ def private_servers(t):
     t.click("Withdraw private servers")
     assert t.calls[-1][1]["operation"] == "cloud-withdraw-servers"
     t.click("Cancel")
+
+
+def windows_helper(t):
+    t.overview.update(platform="Ubuntu WSL2", wsl=True, windowsHelper=dict(command="powershell -File x -ManagedModel", opens=True))
+    local = next(row for row in t.rows if row["environment"] == "local")
+    local["launchReason"] = managed_service.HELPER_NEEDED
+    t.status["windowsHelper"] = dict(state="closed", problem=None, needed=True)
+    t.values["windows-helper/open"] = {"status": "opened"}
+    t.open()
+    t.see("Open the Windows helper and pair it")
+    t.click("Open Windows helper")
+    assert t.calls[-1] == ("windows-helper/open", {})
+    t.see("then choose Pair Windows helper")
+    t.click("Pair Windows helper")
+    assert t.calls[-1][1] == {"operation": "helper-pair"}
+    t.click("Cancel")
+    t.overview["windowsHelper"]["opens"] = False
+    t.status["windowsHelper"].update(state="waiting", problem="port")
+    t.focus()
+    expect(t.button("Open Windows helper")).to_have_count(0)
+    t.see("powershell -File x -ManagedModel")
+    t.see("uses port 12431")
+    local["launchReason"] = None
+    t.status["windowsHelper"] = dict(state="connected", problem=None, needed=True)
+    cloud = next(row for row in t.rows if row["environment"] == "cloud")
+    cloud["exposureNotice"] = managed_service.EXPOSURE_NOTICE
+    t.focus()
+    t.see("another Windows address is not tested")
+    t.see("Windows helper connected")
 
 
 def loss(t):

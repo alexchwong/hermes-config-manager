@@ -95,7 +95,7 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJSON(inputs.request).installed-wsl }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -109,6 +109,10 @@ jobs:
         uses: ./.github/actions/boot-wsl
       - id: wsl-browser-setup
         uses: ./.github/actions/wsl-browser-setup
+      - id: wsl-foundation
+        uses: ./.github/actions/wsl-foundation
+        if: matrix.part == 'recovery'
+        timeout-minutes: 12
       - id: wsl-installed
         uses: ./.github/actions/wsl-installed
         with:

@@ -1,0 +1,9 @@
+name: WSL2 foundation
+description: Check Windows identification, the NAT transfer pattern and opening the helper before anything is installed
+runs:
+  using: composite
+  steps:
+    - name: Prove the three Windows-only assumptions
+      id: foundation
+      shell: powershell
+      run: python tests/wsl_windows_foundation.py first

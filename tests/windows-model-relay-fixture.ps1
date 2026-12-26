@@ -1,14 +1,16 @@
-# Exercise the actual SslStream relay on Ubuntu. Windows qualification calls the helper directly.
-param([string]$Source, [string]$Digest, [int]$Port)
+# Run the helper's own connection code on Ubuntu. Only the Windows process and socket lookups are replaced.
+param([int]$Port)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $project 'hermes-config-manager-windows.ps1'), [ref]$null, [ref]$null)
-foreach ($name in @('Read-ModelPairing','Start-ManagedModelRelay','Connect-ManagedModel')) {
-    $function = $ast.Find({ param($node)
-        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
-    }, $true)
-    . ([scriptblock]::Create($function.Extent.Text))
+foreach ($item in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+    . ([scriptblock]::Create($item.Extent.Text))
+}
+foreach ($name in 'modelProducts', 'modelNames') {
+    $item = $ast.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -eq "`$$name" }, $true)
+    . ([scriptblock]::Create($item.Extent.Text))
 }
 function New-SelfSignedCertificate($DnsName, $CertStoreLocation, $NotAfter, $KeyExportPolicy) {
     $key = [Security.Cryptography.RSA]::Create(2048)
@@ -17,16 +19,45 @@ function New-SelfSignedCertificate($DnsName, $CertStoreLocation, $NotAfter, $Key
         [Security.Cryptography.RSASignaturePadding]::Pkcs1)
     return $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5), [DateTimeOffset]::UtcNow.AddHours(1))
 }
-function Get-ManagedModelIdentity($source, $digest) {
-    $process = Get-Process -Id ([int]$env:HCM_FIXTURE_MODEL_PID)
-    return @{ source=$source; pid=$process.Id; started=[string]$process.StartTime.ToUniversalTime().Ticks; sha256=$digest }
+if (-not $env:USERPROFILE) { $env:USERPROFILE = $env:HOME }
+function Test-Path($Path, $LiteralPath) { return $LiteralPath -and [IO.File]::Exists($LiteralPath) }
+function Read-Sockets([string]$state) {
+    # Inode owners, for the processes this test can read.
+    $owners = @{}
+    foreach ($folder in [IO.Directory]::GetDirectories('/proc')) {
+        $id = 0
+        if (-not [int]::TryParse([IO.Path]::GetFileName($folder), [ref]$id)) { continue }
+        try {
+            foreach ($handle in [IO.Directory]::GetFiles("$folder/fd")) {
+                $target = [IO.FileInfo]::new($handle).LinkTarget
+                if ($target -match '^socket:\[(\d+)\]$') { $owners[$Matches[1]] = $id }
+            }
+        } catch { }
+    }
+    foreach ($line in [IO.File]::ReadAllLines('/proc/net/tcp') | Select-Object -Skip 1) {
+        $row = $line.Trim() -split '\s+'
+        if ($row[3] -ne $state) { continue }
+        $local, $remote = foreach ($end in $row[1], $row[2]) {
+            $bytes = [BitConverter]::GetBytes([Convert]::ToUInt32($end.Split(':')[0], 16))
+            , @([Net.IPAddress]::new($bytes).ToString(), [Convert]::ToInt32($end.Split(':')[1], 16))
+        }
+        @{ address = $local[0]; port = $local[1]; remote = $remote[0]; remotePort = $remote[1]; pid = [int]$owners[$row[9]] }
+    }
 }
-function Get-ModelBindings {
-    return @{ LocalAddress='127.0.0.1'; OwningProcess=[int]$env:HCM_FIXTURE_MODEL_PID }
+function Get-ModelListeners { return @(Read-Sockets '0A') }
+function Get-ModelConnection([int]$port, [int]$remotePort) {
+    # Linux names the owner only after the server accepts. Windows knows it at once.
+    foreach ($attempt in 1..30) {
+        $found = @(Read-Sockets '01' | Where-Object { $_.port -eq $port -and $_.remotePort -eq $remotePort })
+        if ($found.Count -and $found[0].pid) { break }
+        Start-Sleep -Milliseconds 50
+    }
+    return $found
 }
-function Get-NetTCPConnection($LocalPort, $RemotePort, $State, $ErrorAction) {
-    $address = '{0:X4}' -f $RemotePort
-    $entry = Get-Content '/proc/net/tcp' | Where-Object { $_ -match "0100007F:04D2\s+0100007F:$address\s+01" }
-    if ($entry) { @{ LocalAddress='127.0.0.1'; RemoteAddress='127.0.0.1'; OwningProcess=[int]$env:HCM_FIXTURE_MODEL_PID } }
+function Get-ModelProcess([int]$id) {
+    if (-not $id) { return $null }
+    $path = [IO.FileInfo]::new("/proc/$id/exe").LinkTarget
+    if (-not $path -or -not $modelProducts.ContainsKey([IO.Path]::GetFileName($path))) { return $null }
+    return @{ path = $path; started = ([IO.File]::ReadAllText("/proc/$id/stat") -split '\) ')[1].Split(' ')[19] }
 }
-Start-ManagedModelRelay $Source $Digest $Port
+Start-ManagedModelHelper $Port

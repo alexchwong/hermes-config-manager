@@ -12,7 +12,7 @@ runs:
       shell: bash -e {0}
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y -qq apparmor dbus-user-session bubblewrap xterm libatomic1 curl xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
+        sudo apt-get install -y -qq apparmor nftables dbus-user-session bubblewrap xterm libatomic1 curl xvfb xauth xserver-xephyr xdotool imagemagick tesseract-ocr
         python3 -m venv "$RUNNER_TEMP/hcm-browser"
         "$RUNNER_TEMP/hcm-browser/bin/pip" install 'playwright==1.57.0'
         sudo "$RUNNER_TEMP/hcm-browser/bin/python" -m playwright install --with-deps chromium

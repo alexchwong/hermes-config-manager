@@ -73,7 +73,7 @@ Only the six short checks above run by default. Installer, privilege, SSH, remov
 | `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry. The actions suite includes browser_decisions.py for exact removal targets, terminal prompts, Docker readiness and package or socket remedies at both widths, Desktop comparisons, incident resolution, refused starts, lost replies, failed refreshes and rechecking interrupted updates and removals | Chromium/Playwright, free loopback port 1234 |
 | `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
 | `installed-ubuntu` | `tests/run-installed-browser.sh --disposable <part>` for each part below, each on its own host | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
-| `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `recovery` adds `tests/windows_model_route.py --installed-wsl` | Windows Server with real Ubuntu WSL2 |
+| `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `recovery` adds `tests/wsl_windows_foundation.py`: three Windows-only checks before installation, then the paired helper with the installed service | Windows Server with real Ubuntu WSL2 |
 
 ### Installed parts (long)
 
@@ -90,7 +90,7 @@ Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenan
 | `restore-reinstall` | Restore from an independent portable ZIP before installing, recover interruptions, reinstall, exercise schedule controls and verify both stopped roles and assignments after deleting the second ZIP |
 | `deletion-recovery` | Fresh install with empty backup inventory, backups-only reinstall and bulk deletion, then current install with synthetic profiles, documents in both stores and a prior backup; incomplete removal, failed backup, interrupted uninstall, reinstall, archive restoration and update recovery |
 | `desktop` | `.github/actions/ubuntu-desktop` checks pinned Hermes entry points and Cloud routing, verifies the official Linux package against the stable feed and exercises Desktop against the pinned gateway HTTP listener | Ubuntu 24.04, Docker and Xvfb |
-| `recovery` | Writer pause timing, LM Studio routing, paused Local and Cloud writers, Cloud provider terminal and service loss |
+| `recovery` | Writer pause timing, LM Studio routing, paused Local and Cloud writers, Cloud provider terminal, Cloud's network block and approved servers, and service loss |
 
 ## Models and vendor software
 
@@ -99,7 +99,7 @@ Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenan
 | Job | Coverage and command | Host |
 | --- | --- | --- |
 | `model-logic` (short) | `python3 -m unittest` on the model, vendor and Desktop modules named in the workflow. `offline` also runs them | Ubuntu |
-| `windows-helper` (short) | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
+| `windows-helper` (short) | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native process checks and the paired connection | Windows Server, Windows PowerShell 5.1 |
 | `ubuntu-installers` (long) | `sh tests/installed-progress.sh` — interrupt and retry the Desktop download | Disposable Ubuntu |
 | `wsl-installers` (long) | The same installer test in WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
 
@@ -159,7 +159,7 @@ These do not run on an ordinary push. Use only authorized disposable environment
 
 The optional `tests/contained_routes.py` probe runs inside a disposable Hermes container as UID 10000. It expects a disconnected network namespace, managed settings with dispatch disabled, the loopback model channel on port 1123, and an authenticated gateway on 8675. Pass the IPv4 address of the independent fixture receiver listening on 8080. Check the receiver from a connected control before and after the probe. Keep test credentials and model files outside this repository.
 
-A live Linux vendor test is also available as `PYTHONPATH=. python3 tests/vendor_inference_live.py --help`. Configure the vendor to require authentication and listen on IPv4 loopback, then load a single model. Use a dedicated API token. Linux LM Studio process review takes the SHA-256 of its running executable. The Windows helper has a separate transport test in `tests/windows_model_route.py`. Use `--powershell` for a specific PowerShell executable. Linux uses the same SslStream relay with a fixture for Windows process inspection. Windows uses native listener inspection. The installed WSL2 CI job uses a loopback-only SSH forward over WSL NAT to exercise the native endpoint through the protected service on hosted Windows Server. The test forward carries the existing TLS pairing and inference traffic to the native helper.
+A live Linux vendor test is also available as `PYTHONPATH=. python3 tests/vendor_inference_live.py --help`. Configure the vendor to require authentication and listen on IPv4 loopback, then load a single model. Use a dedicated API token. Linux LM Studio process review takes the SHA-256 of its running executable. The Windows helper's connection is tested by `tests/windows_model_route.py`, which runs the real helper on Windows and the same helper code with replaced process lookups on Linux. Use `--powershell` for a specific PowerShell executable.
 
 The native Desktop chat check uses the actual upstream Hermes Light renderer with a separately authenticated, contained gateway and a synthetic inference receiver. For a disposable native client launched with Chromium debugging on loopback, run `node tests/native_desktop_chat.cjs http://127.0.0.1:9223 http://127.0.0.1:9120`. Set `HCM_DESKTOP_PLAYWRIGHT` to a Playwright module path if it lives in the upstream checkout. The disposable dev renderer must have an exact origin explicitly allowed by its fixture gateway. Keep Chromium debugging off in an ordinary client. The installed-service test also launches a deterministic client through HCM's ordinary Linux Desktop launcher and its isolated network. It exercises dashboard authentication and WebSocket upgrade through the selected contained runtime. Install bubblewrap, Xvfb and xauth for this check. On the disposable Ubuntu GitHub runner, CI loads `tests/apparmor/bwrap` for the system Bubblewrap binary so it can bring up loopback inside its private network namespace.
 

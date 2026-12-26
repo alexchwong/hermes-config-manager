@@ -31,7 +31,7 @@ from hcm import managed_profiles, managed_inference, managed_backup, managed_fil
 from hcm import cloud_boundary, managed_folders
 from hcm.publication import descriptor, exchange, mount_identity
 from hcm.store_files import CloudImports, DIRECTORY
-from hcm.vendor_model import ModelTokenRefused, TOKEN_REFUSED_EXIT
+from hcm.vendor_model import HelperClient, HelperClosed, HelperControl, ModelTokenRefused, TOKEN_REFUSED_EXIT, WindowsHelper
 
 
 SERVICE = "hermes-config-manager.service"
@@ -87,6 +87,9 @@ SUPPORTED_UNITS = (UNIT.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT
 MODEL_ROUTE = STATE / "model-route.json"
 CLOUD_TABLE = "cloud-boundary.json"
 CLOUD_SETUP = "cloud-setup.json"
+HELPER_CODE = "helper-pairing.json"
+HELPER_SOCKET = Path("/run/hermes-config-manager/helper.sock")
+HELPER_NEEDED = "Open the Windows helper and pair it. Local Hermes uses a model server on Windows."
 SETUP_LABEL = "io.hermes-config-manager.setup"
 OWN_SERVER = ("Assign a server on this computer to Cloud in HCM and use its 127.0.0.1 address in Hermes. "
               "Until then, remove this address from Cloud's settings.")
@@ -439,7 +442,8 @@ def release_cloud_boundary(runtime):
             if time.monotonic() > deadline:
                 raise PermissionError("The Cloud boundary is still held by another process.")
             time.sleep(.1)
-    (STATE / CLOUD_TABLE).unlink(missing_ok=True)
+    for name in (CLOUD_TABLE, HELPER_CODE):
+        (STATE / name).unlink(missing_ok=True)
 
 
 def setup_target(runtime, record):
@@ -4118,7 +4122,6 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             raise PermissionError("Stop Cloud through Agents before changing Local model authority.")
         if reconnect and (not prior or retired_binding(prior) or not prior["enabled"] or prior["role"] != "local"):
             raise PermissionError("There is no existing Local approval. Review a new model connection.")
-        pairing = None
         if source is not None:
             if prior and prior["enabled"] and prior["role"] != role:
                 raise PermissionError("The vendor installation is reserved for its original environment. Select the original environment or configure a separate model source.")
@@ -4133,22 +4136,23 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                 raise ValueError("A Windows model requires WSL2 and the native Windows helper. Launch the Windows companion under your normal Windows account and repeat pairing from WSL2.")
             if not windows and (type(pid) is not int or pid < 2):
                 raise ValueError("Select the PID of the vendor's native Linux listener.")
+            helper = HelperClient(HELPER_SOCKET) if windows else None
+            if windows:
+                port = helper_choice(helper, source)["port"]
             executable = None if windows else Path(f"/proc/{pid}/exe").resolve(strict=True)
             model = proposed_model or input("Exact loaded model ID: ").strip()
             if not managed_inference.MODEL.fullmatch(model) or ".." in model:
                 raise ValueError("Enter the exact supported loaded model ID.")
             print("Reconnect Local Hermes" if reconnect else "Approve Local model access")
-            location = "Windows helper via WSL2 · pairing pending" if windows else f"PID {pid}, {executable}"
+            location = "Windows, through the paired helper" if windows else f"PID {pid}, {executable}"
             print(f"Server: {source} · 127.0.0.1:{port}\nProcess: {location}\nModel: {model}")
             print("Only Local Hermes will receive access after verification. Cloud access stays blocked.")
             confirm_local_model()
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
                 secret = getpass("Dedicated vendor API token: ")
-                if windows:
-                    pairing = getpass("Windows model pairing code: ")
             if windows:
-                target = managed_inference.WindowsVendorModel(source, port, model, secret, pairing)
+                target = managed_inference.WindowsVendorModel(source, port, model, secret, helper)
             else:
                 target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
                                                             secret, desktop_digest=digest)
@@ -4176,10 +4180,13 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
                   if source else {"role": role, "enabled": False})
-        if pairing:
-            record["pairing"] = pairing
         if prior and "cloudServers" in prior:
             record["cloudServers"] = prior["cloudServers"]
+        withdrawn = set((prior or {}).get("withdrawnWindows", []))
+        if prior and prior["enabled"] and prior["source"] in managed_inference.WindowsVendorModel.SOURCES:
+            withdrawn.add(prior["evidence"].get("nativePort", 1234))
+        if withdrawn:
+            record["withdrawnWindows"] = sorted(withdrawn)
         if kept:
             record.update(generation=kept, generationProvider=prior.get("generationProvider"))
         journal = STATE / "pending-policy.json"
@@ -4201,6 +4208,98 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         journal.unlink()
         os.fsync(state)
         start_after_review()
+
+
+PYTHON = "/opt/hermes/.venv/bin/python"
+EXPOSED = ("A Windows model server reserved for Local Hermes is open beyond this computer's 127.0.0.1, so Cloud was not allowed to run. "
+           "In that application, turn off network access so that it listens on 127.0.0.1 only, then check again.")
+UNTESTED = "HCM could not check whether a Windows model server reserved for Local is open to the network. Cloud stays stopped. Check again."
+EXPOSURE_NOTICE = ("The Windows helper is closed, so HCM tested Local's Windows servers from Cloud's network only. A firewall can hide an "
+                   "open server, and a server opened only to another Windows address is not tested. Open the helper for a full check.")
+
+
+def pair_helper(operation):
+    """Pass one code from the owner's terminal to the service, then wait for that window."""
+    config = owner_configuration()
+    if (int(os.environ.get("SUDO_UID", "0")) != config["owner"] or not sys.stdin.isatty()
+            or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
+        raise PermissionError("Pair the Windows helper from the verified owner terminal.")
+    if cloud_boundary.network_mode() != "nat":
+        protected_engine.refuse("wsl-mode")
+    helper = HelperClient(HELPER_SOCKET)
+    if operation == "helper-unpair":
+        helper.unpair()
+        return
+    print("In the Windows helper window, confirm the listed programs. Then paste its pairing code here.", flush=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", GetPassWarning)
+        code = getpass("Windows helper pairing code: ").strip()
+    try:
+        state = helper.pair(code)
+        print("Waiting for that window. Press Ctrl+C to cancel.", flush=True)
+        while state == "waiting":
+            time.sleep(.5)
+            state = helper.state()
+    except KeyboardInterrupt:
+        helper.unpair()
+        raise PermissionError("Pairing cancelled.") from None
+    except managed_inference.ModelRefused as error:
+        print(error, file=sys.stderr, flush=True)
+        protected_engine.refuse("helper-port" if "port" in str(error) else "helper-code")
+    if state != "connected":
+        protected_engine.refuse("helper-timeout")
+    print("The Windows helper is connected.", flush=True)
+    for server in helper.report()["servers"]:
+        print(f"  {server['source'].removeprefix('windows-')} · 127.0.0.1:{server['port']} · {server['path']}")
+
+
+def helper_choice(helper, source):
+    """Pick one confirmed Windows server for review. The helper window already showed its program."""
+    if helper.state() != "connected":
+        protected_engine.refuse("helper-closed")
+    found = [server for server in helper.report()["servers"] if server["source"] == source and server["listeners"] == ["127.0.0.1"]]
+    if not found:
+        protected_engine.refuse("helper-server")
+    for number, server in enumerate(found, 1):
+        print(f"{number}. {server['path']}\n   SHA-256 {server['sha256']}\n   127.0.0.1:{server['port']}", flush=True)
+    chosen = 1 if len(found) == 1 else int(input("Server number: "))
+    if not 0 < chosen <= len(found):
+        raise ValueError("Choose a listed server.")
+    return found[chosen - 1]
+
+
+# Docker's own restrictions keep a managed role away from the socket family that WSL uses to start Windows programs.
+INTEROP_TEST = r"""
+import os, socket
+if os.path.exists("/run/WSL") or "WSL_INTEROP" in os.environ: raise SystemExit("reachable")
+try: socket.socket(40, socket.SOCK_STREAM).close()
+except OSError: print("closed")
+"""
+
+
+def ask_probe(arguments, targets, admit):
+    """Run the exposure test in an existing container and admit its held source ports. Anything unusual is a failure."""
+    process = subprocess.Popen([managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", *arguments],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=managed_runtime.ENGINE_ENV)
+    timer = threading.Timer(12, process.kill)
+    timer.start()
+    try:
+        source, ports = json.loads(process.stdout.readline(4096))
+        if len(ports) != len(targets):
+            raise ValueError
+        with admit([(source, port, *target) for port, target in zip(ports, targets)]):
+            process.stdin.write(b"go\n")
+            process.stdin.flush()
+            found = json.loads(process.stdout.readline(4096))
+        if process.wait(timeout=5) or len(found) != len(targets) or not set(found) <= {"answered", "refused", "silent"}:
+            raise ValueError
+        return found
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        raise managed_runtime.RuntimeRefused(UNTESTED) from error
+    finally:
+        timer.cancel()
+        process.kill()
+        process.communicate()
 
 
 # Inspect only inside the approved role. Return a count and digest, never task names or process environments.
@@ -4238,6 +4337,38 @@ class RunningModel:
         self.stored = {}
         self.mode = "unknown"
         self.identified, self.identified_at = {}, 0
+        self.exposure_notice = None
+        self.helper = WindowsHelper()
+        self.helper_saved = self.helper_problem = None
+
+    def resume_helper(self):
+        """After a restart, listen again for the same window. A closed window makes its code useless."""
+        path = STATE / HELPER_CODE
+        if not path.exists() or self.network_problem() or self.mode is None:
+            return
+        try:
+            code = managed_guard.private_record(path)["code"]
+            self.helper.hold(code)
+            self.helper_saved, self.helper_problem = code, None
+        except managed_inference.ModelRefused:
+            self.helper_problem = "port"
+
+    def remember_helper(self):
+        code = self.helper.code
+        if code and self.helper_saved != ".".join(code):
+            self.helper_saved = ".".join(code)
+            managed_guard.durable_record(STATE / HELPER_CODE, {"code": self.helper_saved})
+
+    def forget_helper(self):
+        self.helper.release()
+        self.helper_saved = None
+        (STATE / HELPER_CODE).unlink(missing_ok=True)
+
+    def helper_status(self):
+        if self.mode is None:
+            return None
+        return {"state": self.helper.state(), "problem": self.helper.problem or self.helper_problem,
+                "needed": bool(self.windows_targets())}
 
     def used_servers(self):
         """Private servers that Cloud's reviewed settings use and the owner approved."""
@@ -4268,6 +4399,75 @@ class RunningModel:
         # One lost reply does not cut a working stream. It ends by itself if the next replies are missing too.
         self.boundary.permit({server for server in used if found.get(server) == "remote"},
                              keep={server for server in used if found.get(server) == "unknown"})
+
+    def windows_targets(self):
+        """Native ports of Windows servers reserved for Local, or withdrawn from it without proof of separation."""
+        record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
+        ports = set(record.get("withdrawnWindows", []))
+        if record.get("enabled") and record["role"] == "local" and record["source"] in managed_inference.WindowsVendorModel.SOURCES:
+            ports.add(record["evidence"].get("nativePort", 1234))
+        return sorted(ports)
+
+    @contextmanager
+    def admit(self, connections):
+        with self.guard.lock:
+            for connection in connections:
+                self.boundary.allow(*connection)
+        try:
+            yield
+        finally:
+            with self.guard.lock:
+                if self.boundary is not None:
+                    self.boundary.withdraw()
+
+    def probe_exposure(self, ports, container=None):
+        """Test Windows servers at the WSL gateway from Cloud's network. Raises unless every answer is negative."""
+        targets = [(cloud_boundary.windows_gateway(), port) for port in ports]
+        script = (PYTHON, "-I", "-c", cloud_boundary.EXPOSURE_TEST, json.dumps(targets))
+        if container:
+            found = ask_probe(("exec", "-i", container, *script), targets, self.admit)
+        else:
+            with setup_container(
+                self.guard.runtime, self.guard.expected["network"], "-i", "--log-driver", "none", "--read-only", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--user", f"{managed_runtime.AGENT[0]}:{managed_runtime.AGENT[1]}",
+                "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--entrypoint", script[0], managed_runtime.IMAGE,
+                *script[1:]) as identity:
+                found = ask_probe(("start", "--attach", "--interactive", identity), targets, self.admit)
+        if "answered" in found:
+            raise PermissionError(EXPOSED)
+
+    def verify_exposure(self, container=None):
+        """Known exposure, or a check that cannot finish, keeps Cloud stopped."""
+        self.exposure_notice = None
+        ports = self.windows_targets()
+        if not ports or self.mode != "nat":
+            return
+        if self.helper.state() == "connected":
+            try:
+                bindings = self.helper.report(ports)["bindings"]
+            except HelperClosed:
+                if self.helper.state() == "connected":
+                    raise managed_runtime.RuntimeRefused(UNTESTED) from None
+            else:
+                if any(row not in {"127.0.0.1", "::1"} for rows in bindings.values() for row in rows):
+                    raise PermissionError(EXPOSED)
+                return
+        self.probe_exposure(ports, container)
+        self.exposure_notice = EXPOSURE_NOTICE
+
+    def recheck_exposure(self):
+        """Repeat from the running Cloud container. Another process there can disturb the test, never the block."""
+        with self.guard.lock:
+            approval = self.approval if self.role == "cloud" else None
+        if not approval:
+            return
+        try:
+            self.verify_exposure(approval[0])
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            with self.guard.lock:
+                if self.role == "cloud" and self.approval == approval:
+                    self.close()
+                    self.failures["cloud"] = EXPOSED if str(error) == EXPOSED else UNTESTED
 
     def boundary_deadline(self, server):
         return self.boundary.remote.get(server, 0) if self.boundary is not None else 0
@@ -4402,6 +4602,9 @@ class RunningModel:
             notes = self.network_problem() or self.boundary_problem
         elif role == "local" and record and record["source"] in managed_inference.WindowsVendorModel.SOURCES and self.network_problem():
             notes = self.network_problem()
+        elif (role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES
+              and self.helper.state() != "connected"):
+            notes = HELPER_NEEDED
         elif role == "local" and (not record or not record["enabled"] or record["role"] != "local"):
             notes = "Review the Local model connection before launching."
         elif role == "local" and retired_binding(record):
@@ -4481,11 +4684,17 @@ class RunningModel:
         except PermissionError:
             self.failures["cloud"] = "Cloud's settings use this computer's own network address. " + OWN_SERVER
             raise
+        try:
+            self.verify_exposure()
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            self.failures["cloud"] = EXPOSED if str(error) == EXPOSED else UNTESTED
+            raise
         managed_runtime.run_engine("start", identity, timeout=90)
         item = runtime.role("cloud", self.guard.expected["image"])
         state = item["State"]
         if item["Id"] != identity or not state["Running"] or not state["Pid"]:
             raise managed_runtime.RuntimeRefused("The reviewed Cloud process did not start.")
+        self.verify_no_interop(identity)
         self.cloud_fingerprint = fingerprint
         self.verify_cloud_provider()
         self.approval = (identity, state["Pid"], state["StartedAt"])
@@ -4500,11 +4709,19 @@ class RunningModel:
                 raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
             self.cloud_fingerprint = fingerprint
 
+    def verify_no_interop(self, identity):
+        """On WSL, refuse a role that could start or command a Windows program."""
+        if self.mode is not None and managed_runtime.run_engine(
+                "exec", identity, PYTHON, "-I", "-c", INTEROP_TEST, timeout=10) != b"closed\n":
+            raise managed_runtime.RuntimeRefused("The managed environment could reach Windows programs. Keep it stopped and review Docker's security settings.")
+
     def model_failure(self, error):
         changed = isinstance(error, managed_inference.ApprovalChanged)
         self.reconnect_required = changed
         if changed:
             message = str(error)[:200]
+        elif isinstance(error, HelperClosed):
+            message = HELPER_NEEDED
         elif isinstance(error, managed_inference.ModelRefused):
             message = "The model listener or inventory could not be verified. Review source and check again."
         elif isinstance(error, (TimeoutError, ConnectionError)):
@@ -4538,8 +4755,10 @@ class RunningModel:
         if policy != managed_inference.policy("local", model, profiles, policy["kanban"]["dispatch_profiles"], record.get("generation")):
             raise PermissionError("The configured model policy differs from the reviewed route. Review the current model source and approve the intended route again.")
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
-            return managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
-                                                        record["secret"], record["pairing"], expected=evidence)
+            if "nativePort" not in evidence:
+                raise managed_inference.ApprovalChanged("This Windows approval predates the current helper. Open the helper, pair it and review Local access again.")
+            return managed_inference.WindowsVendorModel(record["source"], evidence["nativePort"], model,
+                                                        record["secret"], self.helper, expected=evidence)
         return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
                                                           source=record["source"])
 
@@ -4568,6 +4787,7 @@ class RunningModel:
         state = current["State"]
         if current["Id"] != identity or not state["Running"] or not state["Pid"]:
             raise managed_runtime.RuntimeRefused("The reviewed Hermes environment did not start. Check Docker, the approved image in Agents and server status in Models.")
+        self.verify_no_interop(identity)
         namespace = self.work.enter_context(descriptor(f"/proc/{state['Pid']}/ns/pid", os.O_RDONLY))
         owner_namespace = os.fstat(namespace).st_ino
         if owner_namespace == Path("/proc/self/ns/pid").stat().st_ino:
@@ -4827,6 +5047,7 @@ def serve():
         if not guard.blocked and not unverified():
             try:
                 model.renew_servers()
+                model.recheck_exposure()
             except (OSError, ValueError, RuntimeError, KeyError):
                 pass  # Nothing is renewed, so the kernel closes every approved server.
         with guard.lock:
@@ -4859,6 +5080,7 @@ def serve():
         evidence = runtime.status()
         observed = model.observed()
         evidence["checkedAt"] = guard.checked
+        evidence["windowsHelper"] = model.helper_status()
         evidence["reference"] = managed_guard.reference(guard.expected)
         evidence["folderIssue"] = bool(folder_issue)
         if folder_issue:
@@ -4926,6 +5148,8 @@ def serve():
                 row["reason"] = "No provider configured. Cloud Desktop is available. Configure a provider in Hermes before using inference."
             if role == "cloud":
                 row["privateServers"] = model.server_status()
+                row["exposureNotice"] = model.exposure_notice if model.role == "cloud" else (
+                    EXPOSURE_NOTICE if model.windows_targets() else None)
                 try:
                     row["providerReference"] = cloud_setup_reference(guard)
                     row["onlineProviderSetup"] = True
@@ -4968,6 +5192,11 @@ def serve():
     with ExitStack() as session:
         stores = session.enter_context(runtime.stores())
         session.callback(model.unprotect)
+        control = HelperControl(HELPER_SOCKET, model.helper, model.remember_helper, model.forget_helper)
+        session.callback(control.close)
+        session.callback(model.helper.release)
+        if not guard.blocked:
+            model.resume_helper()
         session.callback(model.close)
         if not guard.blocked:
             guard.approved_running = model.approved
@@ -5056,7 +5285,7 @@ def main():
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               *DELETE_PHRASES, "portable-handoff", "portable-inspect", "portable-restore", "portable-recover",
                                               "portable-create", "portable-export", "inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
-                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation"))
+                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "model-bind", "model-reconnect", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "local-generation", "helper-pair", "helper-unpair"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--state-fd", type=int)
     parser.add_argument("--input-fd", type=int)
@@ -5177,10 +5406,9 @@ def main():
             if not windows and source != "lmstudio":
                 raise ValueError("Use a supported native vendor.")
             pid = None if windows else args.pid or int(input("PID of the Linux loopback listener: "))
-            default_port = 12431 if windows else 1234
             port = args.port
-            if port is None:
-                port = default_port if args.pid and not windows else int(input(f"Model server port [{default_port}]: ") or default_port)
+            if port is None and not windows:
+                port = 1234 if args.pid else int(input("Model server port [1234]: ") or 1234)
             digest = args.digest
             if source == "lmstudio" and not digest:
                 digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()
@@ -5188,6 +5416,8 @@ def main():
                          reconnect=args.operation == "model-reconnect", proposed_model=args.model)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:
             select_model(str(args.owner_state), args.environment, recover_writer=args.operation == "recover-writer")
+        elif args.operation in {"helper-pair", "helper-unpair"} and args.owner_state is None:
+            pair_helper(args.operation)
         elif args.operation == "serve" and args.owner_state is None:
             serve()
         else:

@@ -3,7 +3,7 @@ description: Run WSL2 relay checks on the disposable runner
 runs:
   using: composite
   steps:
-    - name: Route contained WSL inference to a paired native Windows fixture
+    - name: Use the paired native helper through the installed service
       id: relay
       shell: powershell
-      run: python tests/windows_model_route.py --installed-wsl Ubuntu-24.04 hcm-browser-owner
+      run: python tests/wsl_windows_foundation.py installed

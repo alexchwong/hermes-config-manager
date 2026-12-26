@@ -545,14 +545,13 @@
     const windows = vendor?.startsWith("windows-");
     const steps = ["Enter your <strong>Ubuntu password</strong> to save the protected connection."];
     if (!vendor) steps.push("Choose your model server and enter the connection details requested in the terminal.");
-    if (windows) steps.push("Enter the Windows helper relay port.");
+    if (windows) steps.push("If the helper lists several LM Studio servers, choose one.");
     if (vendor === "lmstudio") steps.push("Enter the listener PID, port and reviewed executable SHA-256.");
     if (!plan.model) steps.push("Enter the exact loaded model ID.");
     steps.push(
       'When asked for the environment, type <span><code>local</code>' +
       '<button type="button" class="hc-btn" data-copy-local aria-label="Copy local">Copy</button></span> in lowercase and press Enter.');
     steps.push("Enter your dedicated <strong>model API token</strong>.");
-    if (windows || !vendor) steps.push((windows ? "Enter" : "For a Windows server, enter") + " the Windows pairing code.");
     return '<section class="hc-terminal-steps" aria-label="' + (expected ? "Expected inputs" : "Terminal instructions") + '">' +
       (expected ? '<strong>Expected terminal inputs</strong><ol>' : '<strong>What to enter in the private terminal</strong><ol>') +
       steps.map(step => "<li>" + step + "</li>").join("") + "</ol>" +
@@ -2396,12 +2395,13 @@
       actions(btn("Component", go(0, 0, "studio"), "box"));
     if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (windowsModel) {
-      const paired = managedLocal?.modelReady && managedLocal.modelSource === focus;
-      right += section(heading("Windows model helper", "Start the helper for the selected model server, then review pairing.") +
-        info(["Windows helper", esc(data.parts.helper.status)],
-          ["Pairing", paired ? "Verified" : "Requires verification"], ["Target", "Local Hermes"], ["Cloud access", "Denied"]) +
-        msg("Enter the pairing code and API token in the private terminal.") +
-        actions(btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));
+      const helperState = detailCache[managedStatusRoute]?.windowsHelper?.state;
+      right += section(heading("Windows model helper", "Open the helper, confirm the listed programs, then pair it.") +
+        info(["Pairing", helperState === "connected" ? "Connected" : helperState === "waiting" ? "Waiting for its window" : "Needed"],
+          ["Target", "Local Hermes"], ["Cloud access", "Denied"]) +
+        (data.windowsHelper?.command ? labelPath("Run in Windows PowerShell", data.windowsHelper.command) : "") +
+        msg("Paste the pairing code in the private terminal.") +
+        actions(reviewBtn("Pair Windows helper", "managed", { operation: "helper-pair" }, "shield"), btn("Windows helper", go(0, 1, "helper"), "monitor"), btn("Rescan", scan, "scan")));
     }
     if (managedLocal?.modelConfigured) {
       right += section(heading("Managed Local default agent", "Blank overrides inherit model defaults. The agent test is optional and uses the protected route.") +
@@ -2501,7 +2501,7 @@
           (data.desktopDisplay === "unavailable" ? msg("Save your work, run wsl --update and wsl --shutdown in Windows PowerShell, then reopen this Ubuntu distribution.", "note") : "") +
           actions(btn("Check again", scan, "scan"), btn("Windows helper", go(0, 1, "helper"), "monitor"))) +
         section(findings(data.hardening)) +
-        msg("Enable systemd and disable drive automount and Windows interop. Restart WSL after applying.", "note") +
+        msg("Enable systemd and disable drive automount and Windows interop. Restart WSL after applying. HCM can then no longer open the Windows helper for you, and shows a command to paste instead.", "note") +
         options(
           run("Review hardening", "wsl", {}, "shield"),
           run("Restore previous settings", "wsl-restore", {}, "archive"),

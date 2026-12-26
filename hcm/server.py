@@ -109,6 +109,45 @@ def choose_desktop_appimage():
     return source
 
 
+WINDOWS_POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def windows_helper(*, start=False):
+    """Describe, or open, HCM's own helper window. No caller supplies a path, option or server."""
+    def path(option, value):
+        done = subprocess.run(["/usr/bin/wslpath", option, value], capture_output=True, text=True, timeout=5, check=True)
+        found = done.stdout.rstrip("\n")
+        if not found or not found.isprintable() or '"' in found:
+            raise ValueError
+        return found
+
+    script = Path(__file__).resolve().parent.parent / "hermes-config-manager-windows.ps1"
+    try:
+        native = path("-w", str(script))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"command": None, "opens": False}
+    arguments = f'-NoProfile -ExecutionPolicy Bypass -File "{native}" -ManagedModel'
+    result = {"command": "powershell " + arguments, "opens": False}
+    try:
+        interop = Path("/proc/sys/fs/binfmt_misc/WSLInterop").read_text().startswith("enabled")
+        program = path("-u", WINDOWS_POWERSHELL)
+        result["opens"] = interop and os.access(program, os.X_OK)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    if start:
+        if not result["opens"]:
+            raise ValueError("Ubuntu cannot start Windows programs here. Copy the shown command into Windows PowerShell instead.")
+        quoted = arguments.replace("'", "''")
+        # -ExecutionPolicy applies to that one window. No Windows setting changes.
+        done = subprocess.run([program, "-NoProfile", "-NonInteractive", "-Command",
+                               f"Start-Process -FilePath '{WINDOWS_POWERSHELL}' -ArgumentList '{quoted}' -WorkingDirectory $env:USERPROFILE"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        if done.returncode:
+            raise ValueError("Windows did not open the helper. A company policy may block scripts. Copy the shown command into Windows PowerShell instead.")
+        return {"status": "opened"}
+    return result
+
+
 def operation_error(error):
     if isinstance(error, ValueError):
         return str(error)
@@ -643,6 +682,7 @@ class Handler(BaseHTTPRequestHandler):
                 "clientIsolation": os.access(BWRAP, os.X_OK),
                 "desktopDisplay": desktop_display,
                 "cloudFirewall": os.access(NFT, os.X_OK),
+                "windowsHelper": windows_helper() if "WSL2" in self.server.platform else None,
                 "x11IsolationRequired": desktop_display == "x11-needs-xephyr",
                 "managedServiceInstalled": managed_installation == "Installed",
                 "managedInstallation": managed_installation,
@@ -837,6 +877,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.restart_required = True
                     worker.start()
                     self.reply(202, {"status": "pending"})
+            elif self.path == "/api/windows-helper/open":
+                if request or "WSL2" not in self.server.platform:
+                    raise ValueError("Open the helper from HCM in Ubuntu on WSL2.")
+                self.reply(200, windows_helper(start=True))
             elif self.path == "/api/desktop/choose":
                 self.reply(200, {"source": choose_desktop_appimage()})
             elif self.path in ("/api/desktop/plan", "/api/desktop/apply"):

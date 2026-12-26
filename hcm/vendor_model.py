@@ -1,11 +1,17 @@
 """Authenticated vendor model inventory and the paired Windows transport."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
+import hmac
 from http.client import HTTPConnection, HTTPException
 import json
+import os
 import re
+import select
 import socket
 import ssl
+import struct
+import threading
+import time
 
 
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]{0,159}\Z")
@@ -105,61 +111,431 @@ class VendorModel:
             yield client
 
 
+class HelperClosed(ModelRefused):
+    """No paired Windows helper is connected."""
+
+
+HELPER_PORT = 12431
+HELPER_WAIT = 600       # One pairing may wait this long.
+HELPER_LINE = 256 * 1024
+STALL_SECONDS = 30
+REQUEST_LIMIT = 2 * 1024 * 1024 + 128 * 1024  # The body limit and bounded headers.
+PAIRING = re.compile(r"([0-9a-f]{64})[.]([A-Za-z0-9_-]{43})")
+SERVER_FIELDS = {"source", "path", "sha256", "port", "pid", "started"}
+WINDOWS_SOURCES = {"windows-lmstudio", "windows-ollama", "windows-llama-cpp"}
+
+
+def helper_server(value, fields=SERVER_FIELDS):
+    """Check one server description from the paired helper."""
+    if (not isinstance(value, dict) or set(value) != fields or value["source"] not in WINDOWS_SOURCES
+            or not isinstance(value["path"], str) or not 0 < len(value["path"]) < 1024 or not value["path"].isprintable()
+            or not isinstance(value["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"])
+            or type(value["port"]) is not int or not 0 < value["port"] < 65536
+            or type(value["pid"]) is not int or value["pid"] <= 0
+            or not isinstance(value["started"], str) or not re.fullmatch(r"[0-9]{1,20}", value["started"])):
+        raise ModelRefused("The Windows helper sent an invalid server description. Close its window and open it again.")
+    return value
+
+
+def read_line(sock, seconds):
+    """Read one answer. The helper sends nothing after a line until HCM continues."""
+    sock.settimeout(seconds)
+    data = bytearray()
+    while not data.endswith(b"\n"):
+        # One byte at a time only after an identity line, where the reply follows directly.
+        block = sock.recv(1)
+        if not block or len(data) > HELPER_LINE:
+            raise ConnectionError("The Windows helper closed the connection.")
+        data += block
+    return bytes(data[:-1])
+
+
+def send_all(sock, data):
+    """Send in small steps, so an upload that stops making progress is closed and never repeated."""
+    sock.settimeout(STALL_SECONDS)
+    try:
+        for start in range(0, len(data), 65536):
+            sock.sendall(data[start:start + 65536])
+    except TimeoutError as error:
+        raise UploadStalled("The request to the Windows model server made no progress for 30 seconds and was closed. "
+                            "Check that server, then send the request again.") from error
+
+
+class UploadStalled(ModelRefused):
+    """Nothing is known about delivery, so nothing may retry it."""
+
+
+class WindowsHelper:
+    """Ubuntu's side of the connection that the Windows helper opens. Held by the protected service."""
+
+    def __init__(self, port=HELPER_PORT):
+        self.port = port
+        self.lock = threading.Condition()
+        self.code = None
+        self.expires = None
+        self.listener = None
+        self.idle = []
+        self.checking = 0
+        self.active = set()
+        self.problem = None
+
+    def hold(self, code, *, seconds=None):
+        """Listen for the one window that showed this code. A new code replaces the last."""
+        match = PAIRING.fullmatch(code or "")
+        if not match:
+            raise ModelRefused("Paste the whole pairing code from the Windows helper window.")
+        self.release()
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", self.port))
+            listener.listen(16)
+        except OSError as error:
+            listener.close()
+            self.problem = "port"
+            raise ModelRefused(f"Another program in Ubuntu uses port {self.port}, which the Windows helper needs. "
+                               f"Find it with: ss -ltnp 'sport = :{self.port}'. Stop it, then pair again.") from error
+        with self.lock:
+            self.problem = None
+            self.code, self.listener = match.groups(), listener
+            self.expires = time.monotonic() + seconds if seconds else None
+        threading.Thread(target=self.accept, args=(listener, self.code), daemon=True).start()
+
+    def release(self):
+        """Stop listening and end every connection at once."""
+        with self.lock:
+            listener, self.listener, self.code, self.expires = self.listener, None, None, None
+            sockets, self.idle = [*self.idle, *self.active], []
+            self.lock.notify_all()
+        if listener:
+            try:
+                listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            listener.close()
+        for sock in sockets:
+            self.drop(sock)
+
+    @staticmethod
+    def drop(sock):
+        try:
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
+        sock.close()
+
+    def accept(self, listener, code):
+        while True:
+            try:
+                raw, _ = listener.accept()
+            except OSError:
+                return
+            with self.lock:
+                # A stranger can fill these places. That can only cause a refusal.
+                refused = self.code != code or self.checking >= 12 or len(self.idle) >= 12
+                if not refused:
+                    self.checking += 1
+            if refused:
+                raw.close()
+                continue
+            threading.Thread(target=self.authenticate, args=(raw, code), daemon=True).start()
+
+    def authenticate(self, raw, code):
+        sock = None
+        try:
+            raw.settimeout(5)
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE  # The pinned certificate below is the only proof that counts.
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            sock = context.wrap_socket(raw, server_hostname="localhost")
+            found = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
+            if not hmac.compare_digest(found, code[0]):
+                raise ModelRefused("Unknown certificate.")
+            sock.sendall(f"HCM Windows Helper 3 {code[1]}\n".encode("ascii"))
+            if read_line(sock, 5) != b"ready":
+                raise ModelRefused("Unexpected answer.")
+            with self.lock:
+                if self.code != code:
+                    raise ModelRefused("Replaced.")
+                self.expires = None
+                self.idle.append(sock)
+                sock = None
+                self.lock.notify_all()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self.lock:
+                self.checking -= 1
+            if sock is not None:
+                self.drop(sock)
+            elif raw.fileno() != -1:
+                raw.close()
+
+    def prune(self):
+        # A closed window leaves readable sockets. An idle helper never speaks first.
+        for sock in list(self.idle):
+            if select.select([sock], [], [], 0)[0]:
+                self.idle.remove(sock)
+                self.drop(sock)
+
+    def state(self):
+        """closed: no code. waiting: a code is held. connected: its window has proved itself."""
+        with self.lock:
+            if self.expires and time.monotonic() > self.expires:
+                expired = True
+            else:
+                expired = False
+                self.prune()
+                state = "closed" if self.code is None else "connected" if self.idle or self.active else "waiting"
+        if expired:
+            self.release()
+            return "closed"
+        return state
+
+    @contextmanager
+    def session(self, seconds=4):
+        """Take one authenticated connection. Each carries exactly one operation."""
+        limit = time.monotonic() + seconds
+        with self.lock:
+            while True:
+                self.prune()
+                if self.code is None:
+                    raise HelperClosed("The Windows helper is not connected. Open it, then pair it in HCM.")
+                if self.idle:
+                    sock = self.idle.pop(0)
+                    self.active.add(sock)
+                    break
+                if not self.active and not self.checking and limit - time.monotonic() < seconds - 1.5:
+                    raise HelperClosed("The Windows helper window is closed. Open it, then pair it in HCM.")
+                if not self.lock.wait(max(0, min(.25, limit - time.monotonic()))) and time.monotonic() >= limit:
+                    raise HelperClosed("The Windows helper did not answer. Check its window, then try again.")
+        try:
+            yield sock
+        finally:
+            with self.lock:
+                self.active.discard(sock)
+            self.drop(sock)
+
+    def report(self, ports=()):
+        """A fresh list of confirmed servers and of every listener on the given ports."""
+        with self.session() as sock:
+            send_all(sock, json.dumps({"operation": "list", "ports": sorted(ports)}).encode() + b"\n")
+            value = json.loads(read_line(sock, 20))
+        if (not isinstance(value, dict) or set(value) != {"servers", "bindings"} or not isinstance(value["servers"], list)
+                or not isinstance(value["bindings"], dict) or set(value["bindings"]) != {str(port) for port in ports}
+                or any(not isinstance(rows, list) or any(not isinstance(row, str) for row in rows) for rows in value["bindings"].values())):
+            raise ModelRefused("The Windows helper report was not recognized. Close its window and open it again.")
+        for server in value["servers"]:
+            helper_server({key: item for key, item in server.items() if key not in {"id", "listeners"}})
+            if server["id"] != f"{server['source']}/{server['port']}" or not isinstance(server["listeners"], list):
+                raise ModelRefused("The Windows helper report was not recognized. Close its window and open it again.")
+        return value
+
+    @contextmanager
+    def serve(self, server, length):
+        """Open one request of a stated length to one confirmed server."""
+        with self.session() as sock:
+            send_all(sock, json.dumps({"operation": "serve", "server": server, "length": length}).encode() + b"\n")
+            value = json.loads(read_line(sock, 20))
+            if value == {"error": "unavailable"}:
+                raise ModelRefused("The Windows model server is closed, changed or open to the network. Check it in the helper window.")
+            yield sock, helper_server(value)
+
+
+class HelperRequest(HTTPConnection):
+    """Collect one HTTP request, so its exact length is known before any of it is sent."""
+
+    def __init__(self, port, open_server, check):
+        super().__init__("127.0.0.1", port, timeout=420)
+        self.open_server, self.check = open_server, check
+        self.pending = bytearray()
+        self.stack = ExitStack()
+        self.sock = self  # http.client asks only whether a connection exists before it sends.
+        self.sent = False
+
+    def settimeout(self, seconds):
+        self.reply_seconds = seconds
+
+    def send(self, data):
+        self.pending += data
+        if self.sent or len(self.pending) > REQUEST_LIMIT:
+            raise ModelRefused("The request is larger than the 2 MiB limit.")
+
+    def getresponse(self):
+        self.sent = True
+        sock, identity = self.stack.enter_context(self.open_server(len(self.pending)))
+        # The helper has checked the program and its connection. HCM checks the approval before any private byte leaves.
+        self.check(identity)
+        send_all(sock, bytes(self.pending))
+        sock.settimeout(getattr(self, "reply_seconds", 420))
+        self.sock = sock
+        return super().getresponse()
+
+    def close(self):
+        # http.client calls this as soon as the headers arrive, while the reply is still being read.
+        self.sock = None
+        super().close()
+
+    def finish(self):
+        self.close()
+        self.stack.close()
+
+
 class WindowsVendorModel(VendorModel):
-    """Use the paired Windows helper through WSL's IPv4 loopback."""
+    """Use one confirmed server through the paired Windows helper."""
 
     SOURCES = {"windows-lmstudio"}
 
-    def __init__(self, source, port, model, secret, pairing, *, expected=None):
-        if (source not in self.SOURCES or type(port) is not int or not 1024 <= port < 65536
+    def __init__(self, source, port, model, secret, helper, *, expected=None):
+        if (source not in self.SOURCES or type(port) is not int or not 0 < port < 65536
                 or not MODEL.fullmatch(model) or not valid_vendor_token(secret)):
             raise ModelRefused("Choose a supported Windows source, model and API token.")
-        match = re.fullmatch(r"([0-9a-f]{64})[.]([A-Za-z0-9_-]{43})", pairing)
-        if not match:
-            raise ModelRefused("Paste the pairing code from the verified Windows helper.")
-        self.source, self.port, self.model, self.secret = source, port, model, secret
-        self.fingerprint, self.key = match.groups()
+        self.source, self.port, self.model, self.secret, self.helper = source, port, model, secret, helper
         self.identity = expected and expected["identity"]
         self.instance = self.probe()
         if expected is not None and self.approval() != expected:
-            raise ModelRefused("The approved Windows model process or loaded instance changed. Refresh Models and approve the current instance again.")
+            raise ApprovalChanged("The approved Windows program or loaded model changed. Review Local model access again.")
 
     def approval(self):
-        return {"port": self.port, "model": self.model, "instance": self.instance, "identity": self.identity}
+        return {"nativePort": self.port, "model": self.model, "instance": self.instance, "identity": self.identity}
 
     def close(self):
         pass
 
+    def check(self, found):
+        # A restarted server is the same approval. A different program, place or port is not.
+        durable = {key: found[key] for key in ("source", "path", "sha256", "port")}
+        if durable["source"] != self.source or durable["port"] != self.port:
+            raise ModelRefused("The Windows helper opened a different server. Close its window and open it again.")
+        if self.identity is None:
+            self.identity = durable
+        if durable != self.identity:
+            raise ApprovalChanged("The approved Windows program changed. Review Local model access again.")
+
     @contextmanager
     def transport(self):
-        # The owner pins the certificate of the ephemeral native helper.
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        with socket.create_connection(("127.0.0.1", self.port), timeout=4) as raw:
-            with context.wrap_socket(raw, server_hostname="localhost") as sock:
-                if hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest() != self.fingerprint:
-                    raise ModelRefused("The Windows helper certificate changed. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
-                sock.sendall(("HCM Windows Model 2 " + self.key + "\n").encode("ascii"))
-                with sock.makefile("rb", buffering=0) as response:
-                    line = response.readline(1024)
-                if not line.endswith(b"\n"):
-                    raise ModelRefused("The Windows listener did not attest its identity. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
-                found = json.loads(line)
-                if (not isinstance(found, dict) or set(found) != {"source", "pid", "started", "sha256"}
-                        or found["source"] != self.source or type(found["pid"]) is not int or found["pid"] <= 0
-                        or not isinstance(found["started"], str) or not re.fullmatch(r"[0-9]{16,20}", found["started"])
-                        or not isinstance(found["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", found["sha256"])):
-                    raise ModelRefused("The Windows model listener did not identify its approved process. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
-                if self.identity is None:
-                    self.identity = found
-                if found != self.identity:
-                    raise ApprovalChanged("The Windows model listener changed after approval. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
-                sock.settimeout(420)
-                client = HTTPConnection("127.0.0.1", 1234, timeout=420)
-                client.sock = sock
+        client = HelperRequest(self.port, lambda length: self.helper.serve(f"{self.source}/{self.port}", length), self.check)
+        try:
+            yield client
+        finally:
+            client.finish()
+
+
+class HelperControl:
+    """Lets the owner's private root terminal use the connection that the service holds. Nobody else can."""
+
+    def __init__(self, path, helper, remember, forget):
+        self.path, self.helper, self.remember, self.forget = path, helper, remember, forget
+        self.path.unlink(missing_ok=True)
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path))
+        os.chmod(path, 0o600)
+        self.listener.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def close(self):
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.listener.close()
+        self.path.unlink(missing_ok=True)
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle, args=(client,), daemon=True).start()
+
+    def handle(self, client):
+        with client:
+            try:
+                _, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                if uid != os.geteuid():
+                    return
+                request = json.loads(read_line(client, 10))
+                operation = request.pop("operation")
+                if operation == "serve":
+                    with self.helper.serve(request["server"], request["length"]) as (helper, identity):
+                        client.sendall(json.dumps({"result": identity}).encode() + b"\n")
+                        self.carry(client, helper, request["length"])
+                    return
+                if operation == "pair":
+                    self.helper.hold(request["code"], seconds=HELPER_WAIT)
+                elif operation == "unpair":
+                    self.forget()
+                elif operation == "report":
+                    client.sendall(json.dumps({"result": self.helper.report(request["ports"])}).encode() + b"\n")
+                    return
+                elif operation != "state":
+                    raise ModelRefused("Unknown helper operation.")
+                state = self.helper.state()
+                if state == "connected":
+                    self.remember()
+                client.sendall(json.dumps({"result": state}).encode() + b"\n")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                kind = "closed" if isinstance(error, HelperClosed) else "refused"
+                text = str(error) if isinstance(error, ModelRefused) else "The Windows helper connection failed. Try again."
                 try:
-                    yield client
-                finally:
-                    client.close()
+                    client.sendall(json.dumps({"error": kind, "message": text}).encode() + b"\n")
+                except OSError:
+                    pass
+
+    @staticmethod
+    def carry(client, helper, length):
+        client.settimeout(STALL_SECONDS)
+        while length:
+            block = client.recv(min(65536, length))
+            if not block:
+                return
+            length -= len(block)
+            send_all(helper, block)
+        helper.settimeout(420)
+        while block := helper.recv(65536):
+            client.sendall(block)
+
+
+class HelperClient:
+    """The same operations as WindowsHelper, from the private terminal."""
+
+    def __init__(self, path):
+        self.path = path
+
+    @contextmanager
+    def ask(self, operation, seconds=40, **fields):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(seconds)
+            try:
+                sock.connect(str(self.path))
+            except OSError as error:
+                raise HelperClosed("The protected service is not ready for the Windows helper. Check Managed Hermes.") from error
+            sock.sendall(json.dumps({"operation": operation, **fields}).encode() + b"\n")
+            answer = json.loads(read_line(sock, seconds))
+            if "error" in answer:
+                raise (HelperClosed if answer["error"] == "closed" else ModelRefused)(answer["message"])
+            yield sock, answer["result"]
+
+    def simple(self, operation, **fields):
+        with self.ask(operation, **fields) as (_, result):
+            return result
+
+    def state(self):
+        return self.simple("state")
+
+    def pair(self, code):
+        return self.simple("pair", code=code)
+
+    def unpair(self):
+        return self.simple("unpair")
+
+    def report(self, ports=()):
+        return self.simple("report", ports=sorted(ports))
+
+    @contextmanager
+    def serve(self, server, length):
+        with self.ask("serve", server=server, length=length) as (sock, identity):
+            yield sock, helper_server(identity)

@@ -976,8 +976,8 @@ def check_session_controls():
                         page.locator(".hc-list button").filter(has_text="LM Studio").click()
                     expect(panel.get_by_role("button", name="Load saved model")).to_have_count(0)
                     steps = panel.locator('[aria-label="Expected inputs"]')
-                    for prompt in ("Ubuntu password", "Windows helper relay port", "exact loaded model ID",
-                                   "in lowercase", "model API token", "Windows pairing code"):
+                    for prompt in ("Ubuntu password", "several LM Studio servers", "exact loaded model ID",
+                                   "in lowercase", "model API token"):
                         expect(steps).to_contain_text(prompt)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 platform, source = "Ubuntu", "native"

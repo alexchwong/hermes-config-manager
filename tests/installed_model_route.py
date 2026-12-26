@@ -45,10 +45,12 @@ def review_route():
     return model_reference(managed_guard.private_record(STATE / "boundary.json"), previous)
 
 
-def binding(owner, source, port, pid=None, executable=None, pairing=None, *, model=MODEL, token=TOKEN,
+def binding(owner, source, port, pid=None, executable=None, *, model=MODEL, token=TOKEN,
             start=True, token_refused=False, reconnect=False):
     review = review_route()
-    args = command(owner, "model-reconnect" if reconnect else "model-bind", review, "--environment", "local", "--source", source, "--port", str(port))
+    args = command(owner, "model-reconnect" if reconnect else "model-bind", review, "--environment", "local", "--source", source)
+    if not source.startswith("windows-"):
+        args.extend(("--port", str(port)))
     if pid is not None:
         args.extend(("--pid", str(pid)))
     if source == "lmstudio":
@@ -62,8 +64,6 @@ def binding(owner, source, port, pid=None, executable=None, pairing=None, *, mod
         deadline = time.monotonic() + 220
         prompts = [(b"Exact loaded model ID: ", model), ((b"Your confirmation: ", b"to approve: "), "local"),
                    (b"Dedicated vendor API token: ", token)]
-        if pairing:
-            prompts.append((b"Windows model pairing code: ", pairing))
         for prompt, answer in prompts:
             choices = prompt if isinstance(prompt, tuple) else (prompt,)
             while not any(choice in transcript for choice in choices):
@@ -916,6 +916,8 @@ def main():
         # Starting Cloud first gives the provider terminal an initialized home.
         review_paused_cloud_writer(owner, roles["cloud"])
         verify_cloud_provider_terminal(owner, roles["cloud"])
+        import installed_boundary
+        installed_boundary.exercise(owner, roles["cloud"], command, activate_role, role_status, managed_runtime.IMAGE)
         interrupt_paused_writer(owner, roles["cloud"])
     if part == "--check":
         # Later tests compare whole homes. HCM drops these stale sockets before its own home operations.
@@ -926,19 +928,21 @@ def main():
         raise desktop_error
 
 
-def windows_route(owner, source, port, *, real):
-    pairing = sys.stdin.readline().strip()
-    assert pairing and source == "windows-lmstudio"
-    boundary = managed_guard.private_record(STATE / "boundary.json")
+def windows_route(owner, source, *, real):
+    import installed_boundary
+    assert source == "windows-lmstudio"
     if real:
         from hcm.vendor_model import valid_vendor_token
+        code, _ = sys.stdin.readline().split()
         token = sys.stdin.readline(514).strip()
         assert valid_vendor_token(token)
-        binding(owner, source, port, pairing=pairing, token=token, model="hcm-small", start=False)
+        result, text = installed_boundary.terminal(command(owner, "helper-pair"), [("pairing code: ", code)])
+        assert result == 0, text[-600:]
+        binding(owner, source, 1234, token=token, model="hcm-small", start=False)
         return real_agent_test(owner, source, "hcm-small", token)
-    binding(owner, source, port, pairing=pairing)
+    roles = managed_guard.private_record(STATE / "boundary.json")["roles"]
     try:
-        confirm_generation(boundary["roles"]["local"], port, "installed WSL Windows model marker")
+        installed_boundary.windows_helper(owner, command, binding, confirm_generation, activate_role, role_status, roles)
     finally:
         subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
@@ -1014,8 +1018,8 @@ finally:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] in ("--disposable-windows", "--real-windows") and os.geteuid() == 0:
-        windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], int(sys.argv[4]), real=sys.argv[1] == "--real-windows")
+    if len(sys.argv) == 4 and sys.argv[1] in ("--disposable-windows", "--real-windows") and os.geteuid() == 0:
+        windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], real=sys.argv[1] == "--real-windows")
     elif len(sys.argv) == 5 and sys.argv[1] == "--disposable-linux-vendor" and os.geteuid() == 0:
         real_linux_route(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     else:

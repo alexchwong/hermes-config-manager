@@ -128,7 +128,9 @@ $helper = Join-Path $project 'hermes-config-manager-windows.ps1'
 foreach ($request in @(
     @{InstallLlmster=$true; Distro='Ubuntu'},
     @{Setup=$true; Distro='Ubuntu'; ModelSource='windows-llmster'},
-    @{ManagedModel=$true; ModelSource='windows-llmster'; ModelDigest=('0' * 64)}
+    @{ManagedModel=$true; ModelSource='windows-llmster'},
+    @{ManagedModel=$true; RelayPort=12431},
+    @{ManagedModel=$true; Distro='Ubuntu'}
 )) {
     $rejected = $false
     try { & $helper @request -WhatIf }

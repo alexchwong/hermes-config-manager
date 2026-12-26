@@ -15,7 +15,7 @@ runs:
           test "$(ps -p 1 -o comm=)" = systemd
           apt-get update
           systemctl mask ssh.service ssh.socket
-          apt-get install -y docker.io dbus-user-session python3-venv bubblewrap xterm libatomic1 curl xvfb xauth libwayland-client0 openssh-server
+          apt-get install -y docker.io nftables dbus-user-session python3-venv bubblewrap xterm libatomic1 curl xvfb xauth libwayland-client0 openssh-server
           systemctl start docker
           python3 -m venv /var/tmp/hcm-browser
           /var/tmp/hcm-browser/bin/pip install playwright==1.57.0

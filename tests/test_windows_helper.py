@@ -1,0 +1,216 @@
+"""How the service, terminal and app use the Windows helper connection. The wire itself is in windows_model_route.py."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from hcm import cloud_boundary, managed_guard, managed_inference, managed_runtime, managed_service as service, server
+from hcm.vendor_model import HelperClient, HelperClosed, HelperControl, ModelRefused, helper_server
+
+CODE = "a" * 64 + "." + "b" * 43
+SERVER = {"source": "windows-lmstudio", "path": r"C:\Apps\LM Studio.exe", "sha256": "c" * 64, "port": 1234, "pid": 9, "started": "638"}
+
+
+class ExposureEvidenceTest(unittest.TestCase):
+    """The order of evidence about a Windows server reserved for Local."""
+
+    def setUp(self):
+        self.state = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(service, "STATE", self.state))
+        self.route = self.enterContext(patch.object(service, "MODEL_ROUTE", self.state / "model-route.json"))
+        self.model = service.RunningModel(Mock(expected={"network": "a" * 64}))
+        self.model.mode = "nat"
+        self.helper = self.model.helper = Mock()
+        self.probe = self.enterContext(patch.object(self.model, "probe_exposure"))
+        self.reserve({"role": "local", "enabled": True, "source": "windows-lmstudio", "evidence": {"nativePort": 1235}})
+
+    def reserve(self, record):
+        managed_guard.durable_record(self.route, record)
+
+    def test_paired_report_decides_without_a_probe(self):
+        self.helper.state.return_value = "connected"
+        for rows, exposed in (([], False), (["127.0.0.1"], False), (["::1", "127.0.0.1"], False),
+                              (["0.0.0.0"], True), (["127.0.0.1", "192.168.1.9"], True), (["::"], True)):
+            self.helper.report.return_value = {"servers": [], "bindings": {"1235": rows}}
+            with self.subTest(rows=rows):
+                if exposed:
+                    with self.assertRaisesRegex(PermissionError, "127.0.0.1 only"):
+                        self.model.verify_exposure()
+                else:
+                    self.model.verify_exposure()
+        self.assertIsNone(self.model.exposure_notice)
+        self.probe.assert_not_called()
+
+    def test_failed_paired_inspection_is_never_a_closed_helper(self):
+        self.helper.state.return_value = "connected"
+        for error in (HelperClosed("late"), ModelRefused("odd"), ConnectionError(), ValueError()):
+            self.helper.report.side_effect = error
+            with self.assertRaises((RuntimeError, OSError, ValueError)):
+                self.model.verify_exposure()
+        self.probe.assert_not_called()
+
+    def test_closed_or_unpaired_helper_is_probed_with_a_notice(self):
+        for state in ("closed", "waiting"):
+            self.helper.state.return_value = state
+            self.model.verify_exposure()
+            self.assertIn("another Windows address is not tested", self.model.exposure_notice)
+        self.probe.assert_called_with([1235], None)
+        self.helper.state.side_effect = ["connected", "waiting"]
+        self.helper.report.side_effect = HelperClosed("closed just now")
+        self.model.verify_exposure("container")
+        self.probe.assert_called_with([1235], "container")
+
+    def test_only_servers_reserved_for_local_are_checked(self):
+        for record, ports in (({"role": "local", "enabled": False}, []),
+                              ({"role": "local", "enabled": True, "source": "lmstudio", "evidence": {}}, []),
+                              ({"role": "local", "enabled": False, "withdrawnWindows": [1240]}, [1240])):
+            self.reserve(record)
+            self.assertEqual(self.model.windows_targets(), ports)
+        self.model.mode = None
+        self.helper.state.return_value = "closed"
+        self.model.verify_exposure()
+        self.probe.assert_not_called()
+
+    def test_failure_while_running_stops_cloud(self):
+        self.model.role, self.model.approval = "cloud", ("id", 1, "now")
+        self.model.guard.lock = managed_guard.threading.RLock()
+        self.helper.state.return_value = "closed"
+        for error, text in ((PermissionError(service.EXPOSED), service.EXPOSED), (managed_runtime.RuntimeRefused("x"), service.UNTESTED)):
+            self.model.role, self.model.approval = "cloud", ("id", 1, "now")
+            self.probe.side_effect = error
+            self.model.recheck_exposure()
+            self.assertIsNone(self.model.approval)
+            self.assertEqual(self.model.failures["cloud"], text)
+
+    def test_older_windows_approval_needs_the_new_helper(self):
+        self.model.guard.runtime.profiles.return_value = {"default"}
+        policy = self.state / "policy.json"
+        policy.write_text(json.dumps(managed_inference.policy("local", "m", {"default"}, [])))
+        with patch.object(service, "policy_paths", return_value={"local": policy}), \
+                patch.object(managed_runtime, "verify_daemon"), self.assertRaisesRegex(managed_inference.ApprovalChanged, "current helper"):
+            self.model.verify_target({"role": "local", "enabled": True, "source": "windows-lmstudio", "secret": "s", "pairing": CODE,
+                                      "evidence": {"port": 12431, "model": "m"}})
+
+    def test_code_survives_only_a_restart_and_goes_on_withdrawal(self):
+        self.helper.code = tuple(CODE.split("."))
+        self.model.remember_helper()
+        path = self.state / service.HELPER_CODE
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        following = service.RunningModel(self.model.guard)
+        following.mode, following.helper = "nat", Mock()
+        following.resume_helper()
+        following.helper.hold.assert_called_once_with(CODE)
+        following.mode = "mirrored"
+        following.helper.hold.reset_mock()
+        with patch.object(cloud_boundary, "network_mode", return_value="mirrored"):
+            following.resume_helper()
+        following.helper.hold.assert_not_called()
+        self.model.forget_helper()
+        self.assertFalse(path.exists())
+
+
+class HelperControlTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "helper.sock"
+        self.helper = Mock()
+        self.helper.state.return_value = "connected"
+        self.saved, self.forgotten = Mock(), Mock()
+        control = HelperControl(self.path, self.helper, self.saved, self.forgotten)
+        self.addCleanup(control.close)
+        self.client = HelperClient(self.path)
+
+    def test_terminal_operations_and_plain_refusals(self):
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.client.pair(CODE), "connected")
+        self.saved.assert_called_once()
+        self.helper.report.return_value = {"servers": [], "bindings": {}}
+        self.assertEqual(self.client.report(), {"servers": [], "bindings": {}})
+        self.client.unpair()
+        self.forgotten.assert_called_once()
+        self.helper.report.side_effect = HelperClosed("Window closed.")
+        with self.assertRaisesRegex(HelperClosed, "Window closed"):
+            self.client.report()
+        self.helper.report.side_effect = OSError("private detail")
+        with self.assertRaises(ModelRefused) as refused:
+            self.client.report()
+        self.assertNotIn("private detail", str(refused.exception))
+
+    def test_request_and_reply_pass_through_once(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+
+        @contextmanager
+        def serve(name, length):
+            self.assertEqual((name, length), ("windows-lmstudio/1234", 5))
+            yield theirs, SERVER
+            theirs.close()
+        self.helper.serve = serve
+        with self.client.serve("windows-lmstudio/1234", 5) as (sock, identity):
+            self.assertEqual(identity, SERVER)
+            sock.sendall(b"hello")
+            self.assertEqual(ours.recv(16), b"hello")
+            ours.sendall(b"reply")
+            ours.shutdown(socket.SHUT_WR)
+            self.assertEqual(sock.recv(16), b"reply")
+            self.assertEqual(sock.recv(16), b"")
+
+    def test_another_user_is_ignored(self):
+        with patch("hcm.vendor_model.os.geteuid", return_value=os.geteuid() + 1), self.assertRaises((OSError, ValueError)):
+            self.client.state()
+        self.helper.state.assert_not_called()
+
+    def test_descriptions_are_checked(self):
+        helper_server(SERVER)
+        for change in ({"source": "other"}, {"port": "1234"}, {"sha256": "C" * 64}, {"pid": 0}, {"path": "a\nb"}, {"extra": 1}):
+            with self.subTest(change=change), self.assertRaises(ModelRefused):
+                helper_server({**SERVER, **change})
+
+
+class OpenHelperTest(unittest.TestCase):
+    SCRIPT = "\\\\wsl.localhost\\Ubuntu\\home\\o'neil\\hcm\\hermes-config-manager-windows.ps1"
+
+    def run_as(self, *, interop="enabled\n", policy=0, drives=True):
+        def run(argv, **options):
+            if argv[0] == "/usr/bin/wslpath":
+                if argv[1] == "-u" and not drives:
+                    raise subprocess.CalledProcessError(1, argv)
+                return SimpleNamespace(stdout=(self.SCRIPT if argv[1] == "-w" else "/bin/true") + "\n")
+            self.started.append(argv)
+            return SimpleNamespace(returncode=policy)
+        self.started = []
+        self.enterContext(patch.object(server.subprocess, "run", side_effect=run))
+        self.enterContext(patch.object(Path, "read_text", return_value=interop))
+
+    def test_one_fixed_command_opens_a_window(self):
+        self.run_as()
+        self.assertTrue(server.windows_helper()["opens"])
+        self.assertEqual(self.started, [])
+        self.assertEqual(server.windows_helper(start=True), {"status": "opened"})
+        (program, *options, command), = self.started
+        self.assertEqual((program, options), ("/bin/true", ["-NoProfile", "-NonInteractive", "-Command"]))
+        self.assertTrue(command.startswith("Start-Process -FilePath 'C:\\Windows\\System32\\"))
+        self.assertIn("o''neil", command)
+        self.assertIn('-ExecutionPolicy Bypass -File "\\\\wsl.localhost', command)
+
+    def test_command_is_shown_when_windows_programs_cannot_start(self):
+        for options in ({"interop": "disabled\n"}, {"drives": False}):
+            with self.subTest(options=options):
+                self.run_as(**options)
+                found = server.windows_helper()
+                self.assertFalse(found["opens"])
+                self.assertIn("-ManagedModel", found["command"])
+                with self.assertRaisesRegex(ValueError, "Copy the shown command"):
+                    server.windows_helper(start=True)
+        self.run_as(policy=1)
+        with self.assertRaisesRegex(ValueError, "policy"):
+            server.windows_helper(start=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

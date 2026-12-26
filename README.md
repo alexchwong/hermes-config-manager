@@ -251,13 +251,15 @@ WESTON_RDPRAIL_SHELL_APP_LIST_PATH=/home/YOUR_USER/.local/share/applications
 
 Save work in **all** WSL distributions before running `wsl --shutdown` in PowerShell. Restart HCM and reopen Desktop. This discovery setting is not required for the in-app sidebar.
 
-For a Windows-native model, start LM Studio on IPv4 loopback port 1234. Enable API authentication and load exactly one model. Review the SHA-256 of the running listener executable, then start the Windows relay in a private PowerShell terminal.
+**Model servers on Windows** stay on `127.0.0.1`. The HCM helper, a window on Windows, connects them to Ubuntu. HCM changes no Windows Firewall, PowerShell or WSL setting.
 
-```powershell
-.\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
-```
+1. In LM Studio start the server on `127.0.0.1`, enable API authentication and load exactly one model.
+2. In **Managed Hermes → Local Hermes → Providers** choose **Open Windows helper**. If Ubuntu cannot start Windows programs, for example after WSL hardening, HCM shows a command to paste into Windows PowerShell.
+3. In that window check each program's location, SHA-256 and address, then type `yes`.
+4. Choose **Pair Windows helper** and paste the window's code into the private terminal.
+5. Choose **Connect Windows LM Studio** and enter the model ID and API token in the private terminal.
 
-Use the helper bundled with the current ZIP and keep it open. In Ubuntu under WSL2, open **Managed Hermes → Local Hermes → Providers** and connect the Windows source. In the preserved UI select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+Keep the window open. A new window needs a new code, but an unchanged server needs no new approval. A changed program does. A server that starts later appears in the window with its own confirmation. If the window names `localhostForwarding=false`, remove that line from `.wslconfig` and restart WSL.
 
 The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop is independent and outside managed launch in 0.1.0. Windows model pairing remains available.
 

@@ -378,10 +378,10 @@ def proof(lab):
     record("Another program cannot remove the boundary", foreign != 0)
     following.check()
 
+    following.close()
     setup_containers(lab)
     identity()
     # Without any boundary the same traffic arrives, so the denials above are the boundary's.
-    following.close()
     lab.cloud.ask("tcp", host=lab.address, port=PORT, token="open")
     time.sleep(.2)
     record("Removing the boundary restores delivery", bool(lab.host.got("open")))
@@ -511,6 +511,40 @@ def identity():
             run("ip", "netns", "del", name, check=False)
 
 
+def exposure(lab, boundary, runtime):
+    """The service's own test, from a recorded container before launch and from the running one."""
+    from types import SimpleNamespace
+    guard = SimpleNamespace(lock=threading.RLock(), runtime=runtime, expected={"network": lab.network})
+    model = managed_service.RunningModel(guard)
+    model.boundary, model.mode = boundary, "nat"
+    managed_service.PYTHON, managed_runtime.IMAGE = lab.python, lab.image
+    cloud_boundary.windows_gateway = lambda: lab.address
+    before = len(lab.host.seen())
+
+    def test(ports, container=None):
+        try:
+            model.probe_exposure(ports, container)
+            return "closed"
+        except PermissionError:
+            return "open"
+        except RuntimeError as error:
+            return "failed: " + str(error)[:60]
+
+    running = run("docker", "inspect", "-f", "{{.Id}}", "hcm-boundary-cloud")
+    for name, container in (("before launch", None), ("while Cloud runs", running)):
+        run("iptables", "-I", "INPUT", "-p", "tcp", "--dport", "31674", "-j", "DROP")
+        try:
+            found = [test([CLOSED], container), test([PORT], container), test([CLOSED, 31674, PORT], container), test([31674], container)]
+        finally:
+            run("iptables", "-D", "INPUT", "-p", "tcp", "--dport", "31674", "-j", "DROP")
+        record(f"Exposure test {name}: closed, open, mixed and filtered", found == ["closed", "open", "open", "closed"], found)
+    record("The exposure test delivers nothing and leaves no container", len(lab.host.seen()) == before
+           and not (managed_service.STATE / managed_service.CLOUD_SETUP).exists()
+           and not run("docker", "ps", "-aq", "--filter", f"label={managed_service.SETUP_LABEL}"))
+    managed_service.PYTHON = "/missing"
+    record("A test that cannot run is a failure", test([CLOSED]).startswith("failed") and test([CLOSED], running).startswith("failed"))
+
+
 def setup_containers(lab):
     """A setup terminal that dies leaves a container behind a complete table, and the service removes it."""
     boundary = cloud_boundary.Boundary(lab.network)
@@ -537,6 +571,7 @@ def setup_containers(lab):
         leaked = lab.host.got("setup") + lab.remote.got("setup")
         record("A killed setup terminal leaves nothing uncovered or behind", survived and gone and not leaked,
                f"survived {survived}, removed {gone}, delivered {leaked or 'nothing'}")
+        exposure(lab, boundary, runtime)
         boundary.close()
         try:
             with managed_service.setup_container(runtime, lab.network, *arguments):

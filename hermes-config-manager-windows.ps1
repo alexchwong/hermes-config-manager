@@ -8,11 +8,7 @@ param(
     [Parameter(ParameterSetName='ManagedModel', Mandatory)][switch]$ManagedModel,
     [Parameter(ParameterSetName='Setup', Mandatory)][Parameter(ParameterSetName='Run', Mandatory)][Parameter(ParameterSetName='Open', Mandatory)]
     [Parameter(ParameterSetName='Uninstall', Mandatory)]
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro,
-    [Parameter(ParameterSetName='ManagedModel', Mandatory)]
-    [ValidateSet('windows-lmstudio')][string]$ModelSource,
-    [Parameter(ParameterSetName='ManagedModel', Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ModelDigest,
-    [Parameter(ParameterSetName='ManagedModel')][ValidateRange(1024,65535)][int]$RelayPort = 12431
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro
 )
 $ErrorActionPreference = 'Stop'
 function Warn-RetiredModel([string]$path) {
@@ -20,10 +16,6 @@ function Warn-RetiredModel([string]$path) {
         Write-Warning 'Saved model startup is retired. Start LM Studio separately and review Local access in HCM.'
     }
 }
-function Get-ModelBindings {
-    return @(Get-NetTCPConnection -State Listen -LocalPort 1234 -ErrorAction SilentlyContinue)
-}
-
 function Get-ManagedModelDigest([string]$path) {
     $hash = [Security.Cryptography.SHA256]::Create()
     $binary = [IO.File]::OpenRead($path)
@@ -35,40 +27,110 @@ function Get-ManagedModelDigest([string]$path) {
     }
 }
 
-function Get-ManagedModelIdentity([string]$source, [string]$digest) {
-    $listeners = @(Get-ModelBindings)
-    if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1') {
-        throw 'The Windows model must own the only listener on port 1234 and bind to IPv4 loopback. Check Get-NetTCPConnection -LocalPort 1234 -State Listen in PowerShell. Close competing servers and bind the selected server to 127.0.0.1:1234.'
-    }
-    $process = Get-Process -Id $listeners[0].OwningProcess
-    if ($source -cne 'windows-lmstudio') { throw 'Use the current LM Studio pairing command.' }
-    $name = 'LM Studio.exe'
-    if (-not $process.Path -or [IO.Path]::GetFileName($process.Path) -ine $name -or
-        (Get-ManagedModelDigest $process.Path) -ine $digest) {
-        throw 'The approved Windows model executable could not be verified. Verify the installed model application and the process owning port 1234 before pairing again.'
-    }
-    $native = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"
-    $owner = Invoke-CimMethod -InputObject $native -MethodName GetOwnerSid
-    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
-        throw 'The model must run under the current Windows login. Restart the server under your normal Windows account without elevation.'
-    }
-    return @{ source = $source; pid = $process.Id; started = [string]$process.StartTime.ToUniversalTime().Ticks; sha256 = $digest.ToLowerInvariant() }
+# Model servers this window can show. The owner confirms each program before HCM can use it.
+$modelProducts = @{ 'LM Studio.exe' = 'windows-lmstudio'; 'ollama.exe' = 'windows-ollama'; 'llama-server.exe' = 'windows-llama-cpp' }
+$modelNames = @{ 'windows-lmstudio' = 'LM Studio'; 'windows-ollama' = 'Ollama'; 'windows-llama-cpp' = 'llama.cpp' }
+
+function Get-ModelListeners {
+    # A failed lookup must never look like an empty one.
+    $found = @(Get-NetTCPConnection -State Listen -ErrorAction Stop)
+    return @($found | ForEach-Object { @{ address = [string]$_.LocalAddress; port = [int]$_.LocalPort; pid = [int]$_.OwningProcess } })
 }
 
-function Connect-ManagedModel($identity) {
+function Get-ModelProcess([int]$id) {
+    $process = Get-Process -Id $id -ErrorAction Stop
+    if (-not $process.Path -or -not $modelProducts.ContainsKey([IO.Path]::GetFileName($process.Path))) { return $null }
+    $native = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
+    $owner = Invoke-CimMethod -InputObject $native -MethodName GetOwnerSid
+    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { return $null }
+    return @{ path = $process.Path; started = [string]$process.StartTime.ToUniversalTime().Ticks }
+}
+
+function Get-ModelConnection([int]$port, [int]$remotePort) {
+    return @(Get-NetTCPConnection -LocalPort $port -RemotePort $remotePort -State Established -ErrorAction SilentlyContinue |
+        ForEach-Object { @{ address = [string]$_.LocalAddress; remote = [string]$_.RemoteAddress; pid = [int]$_.OwningProcess } })
+}
+
+function Test-ModelApi([int]$port) {
+    # A plain request for the model list, without a key. It tells the API apart from the program's other ports.
     $client = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
     try {
-        $client.Connect([Net.IPAddress]::Loopback, 1234)
-        $port = $client.Client.LocalEndPoint.Port
-        $binding = @(Get-NetTCPConnection -LocalPort 1234 -RemotePort $port -State Established -ErrorAction SilentlyContinue)
-        $listeners = @(Get-ModelBindings)
-        $process = Get-Process -Id $identity.pid
-        if ($binding.Count -ne 1 -or $binding[0].LocalAddress -ne '127.0.0.1' -or
-            $binding[0].RemoteAddress -ne '127.0.0.1' -or $binding[0].OwningProcess -ne $identity.pid -or
-            $listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or
-            $listeners[0].OwningProcess -ne $identity.pid -or
-            [string]$process.StartTime.ToUniversalTime().Ticks -cne $identity.started) {
-            throw 'The connected Windows socket is outside the approved model process. Verify the installed model application and the process owning port 1234 before pairing again.'
+        if (-not $client.ConnectAsync([Net.IPAddress]::Loopback, $port).Wait(800)) { return $false }
+        $client.ReceiveTimeout = 2000
+        $stream = $client.GetStream()
+        $request = [Text.Encoding]::ASCII.GetBytes("GET /v1/models HTTP/1.1`r`nHost: 127.0.0.1:$port`r`nConnection: close`r`n`r`n")
+        $stream.Write($request, 0, $request.Length)
+        $buffer = [byte[]]::new(12)
+        $read = 0
+        while ($read -lt 12 -and ($count = $stream.Read($buffer, $read, 12 - $read)) -gt 0) { $read += $count }
+        return [Text.Encoding]::ASCII.GetString($buffer, 0, $read) -cmatch '^HTTP/1\.[01] (200|401|403)$'
+    } catch { return $false } finally { $client.Dispose() }
+}
+
+function Test-LoopbackOnly($listeners, [int]$port) {
+    $bound = @($listeners | Where-Object { $_.port -eq $port })
+    return $bound.Count -eq 1 -and $bound[0].address -eq '127.0.0.1'
+}
+
+function Find-ModelServers($known) {
+    $listeners = @(Get-ModelListeners)
+    $servers = [Collections.Generic.List[object]]::new()
+    $processes = @{}
+    foreach ($listener in $listeners) {
+        if (-not $processes.ContainsKey($listener.pid)) {
+            $processes[$listener.pid] = try { Get-ModelProcess $listener.pid } catch { $null }
+        }
+        $process = $processes[$listener.pid]
+        if (-not $process) { continue }
+        $source = $modelProducts[[IO.Path]::GetFileName($process.path)]
+        if (-not $source -or @($servers | Where-Object { $_.port -eq $listener.port }).Count) { continue }
+        $old = @($known | Where-Object { $_.pid -eq $listener.pid -and $_.started -ceq $process.started -and $_.port -eq $listener.port })
+        if ($old.Count) { $servers.Add($old[0]); continue }
+        if (-not (Test-ModelApi $listener.port)) { continue }
+        # Windows keeps a running program's file locked, so its digest holds while this process runs.
+        $servers.Add(@{ id = "$source/$($listener.port)"; source = $source; path = $process.path; port = $listener.port
+                        pid = $listener.pid; started = $process.started; sha256 = Get-ManagedModelDigest $process.path })
+    }
+    return ,$servers
+}
+
+function Get-ModelMark($server) { return "$($server.source)|$($server.path)|$($server.sha256)|$($server.port)" }
+
+function Show-ModelServer($server) {
+    Write-Host ''
+    Write-Host "  $($modelNames[$server.source])"
+    Write-Host "  Program   $($server.path)"
+    Write-Host "  SHA-256   $($server.sha256)"
+    Write-Host "  Address   127.0.0.1:$($server.port)"
+}
+
+function Get-ModelReport($servers, $confirmed, $ports) {
+    # Every listener on each requested port, whichever program owns it now.
+    $listeners = @(Get-ModelListeners)
+    $bindings = @{}
+    foreach ($port in $ports) { $bindings["$port"] = @($listeners | Where-Object { $_.port -eq $port } | ForEach-Object { $_.address }) }
+    $listed = @($servers | Where-Object { $confirmed.Contains((Get-ModelMark $_)) } | ForEach-Object {
+        $server = $_
+        @{ id = $server.id; source = $server.source; path = $server.path; sha256 = $server.sha256; port = $server.port
+           pid = $server.pid; started = $server.started
+           listeners = @($listeners | Where-Object { $_.port -eq $server.port } | ForEach-Object { $_.address }) }
+    })
+    return @{ servers = $listed; bindings = $bindings }
+}
+
+function Connect-ManagedModel($server) {
+    $client = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
+    try {
+        # A large system buffer would hide a server that has stopped reading.
+        $client.SendBufferSize = 65536
+        $client.Connect([Net.IPAddress]::Loopback, $server.port)
+        $binding = @(Get-ModelConnection $server.port $client.Client.LocalEndPoint.Port)
+        $listeners = @(Get-ModelListeners)
+        $process = Get-ModelProcess $server.pid
+        if ($binding.Count -ne 1 -or $binding[0].address -ne '127.0.0.1' -or $binding[0].remote -ne '127.0.0.1' -or
+            $binding[0].pid -ne $server.pid -or -not (Test-LoopbackOnly $listeners $server.port) -or -not $process -or
+            $process.path -cne $server.path -or $process.started -cne $server.started) {
+            throw 'The connected socket is outside the confirmed model program.'
         }
         return $client
     } catch {
@@ -77,88 +139,210 @@ function Connect-ManagedModel($identity) {
     }
 }
 
-function Read-ModelPairing([IO.Stream]$stream) {
-    $buffer = [Collections.Generic.List[byte]]::new()
-    while ($buffer.Count -lt 80) {
-        $value = $stream.ReadByte()
-        if ($value -eq 10) { return [Text.Encoding]::ASCII.GetString($buffer.ToArray()) }
-        if ($value -lt 32 -or $value -gt 126) { break }
-        $buffer.Add([byte]$value)
+function Get-ForwardingProblem {
+    $file = Join-Path $env:USERPROFILE '.wslconfig'
+    if ((Test-Path -LiteralPath $file) -and
+        [IO.File]::ReadAllText($file) -match '(?im)^\s*localhostForwarding\s*=\s*false\s*(?:[;#].*)?$') {
+        return "WSL is set to block this connection. Remove the line localhostForwarding=false from $file, save your work, run wsl --shutdown and reopen Ubuntu."
     }
-    throw 'Invalid model pairing request. Restart pairing in HCM and the Windows companion using a fresh code.'
+    return $null
 }
 
-function Start-ManagedModelRelay([string]$source, [string]$digest, [int]$port) {
-    $identity = Get-ManagedModelIdentity $source $digest
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
-    $listener.Server.ExclusiveAddressUse = $true
-    $active = [Collections.Generic.List[object]]::new()
-    $cert = $null
+function Write-HelperLine($session, [string]$text, [string]$next) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($text + "`n")
+    $session.stage = $next
+    $session.task = $session.tls.WriteAsync($bytes, 0, $bytes.Length)
+}
+
+function Read-HelperLine($session, [string]$next) {
+    $session.stage = $next
+    $session.task = $session.tls.ReadAsync($session.buffer, 0, 4096)
+}
+
+function Get-HelperLine($session) {
+    # HCM waits for an answer after every line, so a line always arrives complete and alone.
+    $count = $session.task.Result
+    if ($count -lt 1 -or $session.buffer[$count - 1] -ne 10) { throw 'The connection ended.' }
+    return [Text.Encoding]::UTF8.GetString($session.buffer, 0, $count - 1)
+}
+
+function Step-Helper($session, $state) {
+    switch ($session.stage) {
+        'connect' {
+            $session.client.NoDelay = $true
+            $session.tls = [Net.Security.SslStream]::new($session.client.GetStream())
+            $session.stage = 'secure'
+            $session.deadline = [DateTime]::UtcNow.AddSeconds(10)
+            $session.task = $session.tls.AuthenticateAsServerAsync($state.cert, $false, [Security.Authentication.SslProtocols]::Tls12, $false)
+        }
+        'secure' { Read-HelperLine $session 'key' }
+        'key' {
+            if ((Get-HelperLine $session) -cne "HCM Windows Helper 3 $($state.key)") { throw 'Pairing refused.' }
+            Write-HelperLine $session 'ready' 'ready'
+        }
+        'ready' {
+            $session.deadline = [DateTime]::MaxValue
+            if (-not $state.connected) { $state.connected = $true; Write-Host 'Connected to HCM. Keep this window open.' }
+            Read-HelperLine $session 'idle'
+        }
+        'idle' {
+            $session.used = $true
+            $session.deadline = [DateTime]::UtcNow.AddSeconds(30)
+            $request = Get-HelperLine $session | ConvertFrom-Json
+            if ($request.operation -ceq 'list') {
+                $report = Get-ModelReport $state.servers $state.confirmed @($request.ports)
+                Write-HelperLine $session ($report | ConvertTo-Json -Compress -Depth 5) 'finish'
+                return
+            }
+            if ($request.operation -cne 'serve' -or $request.length -lt 1 -or $request.length -gt 2228224) { throw 'Unknown request.' }
+            $server = @($state.servers | Where-Object { $_.id -ceq $request.server -and $state.confirmed.Contains((Get-ModelMark $_)) })
+            try {
+                if ($server.Count -ne 1) { throw 'Not confirmed.' }
+                $session.model = Connect-ManagedModel $server[0]
+            } catch {
+                Write-HelperLine $session '{"error":"unavailable"}' 'finish'
+                return
+            }
+            $session.remote = $session.model.GetStream()
+            $session.remaining = [int]$request.length
+            $identity = @{ source = $server[0].source; path = $server[0].path; sha256 = $server[0].sha256; port = $server[0].port
+                           pid = $server[0].pid; started = $server[0].started }
+            Write-HelperLine $session ($identity | ConvertTo-Json -Compress) 'receive'
+        }
+        # Read nothing from the model until the whole request has been forwarded. WSL can stall when both directions are busy.
+        'receive' {
+            $session.deadline = [DateTime]::UtcNow.AddSeconds(30)
+            if ($session.remaining -gt 0) {
+                $session.stage = 'forward'
+                $session.task = $session.tls.ReadAsync($session.block, 0, [Math]::Min($session.block.Length, $session.remaining))
+            } else {
+                $session.stage = 'reply'
+                $session.deadline = [DateTime]::UtcNow.AddMinutes(8)
+                $session.watch = $session.tls.ReadAsync($session.buffer, 0, 1)
+                $session.task = $session.remote.CopyToAsync($session.tls)
+            }
+        }
+        'forward' {
+            $count = $session.task.Result
+            if ($count -lt 1) { throw 'The request ended early.' }
+            $session.remaining -= $count
+            $session.stage = 'receive'
+            $session.deadline = [DateTime]::UtcNow.AddSeconds(30)
+            $session.task = $session.remote.WriteAsync($session.block, 0, $count)
+        }
+        default { throw 'Complete.' }
+    }
+}
+
+function Close-HelperSession($session) {
+    foreach ($item in $session.model, $session.client, $session.tls) { if ($item) { $item.Dispose() } }
+}
+
+function Start-ManagedModelHelper([int]$port) {
+    $state = @{ connected = $false; confirmed = [Collections.Generic.HashSet[string]]::new() }
+    Write-Host 'Looking for LM Studio, Ollama and llama.cpp servers...'
+    $state.servers = Find-ModelServers @()
+    if ($state.servers.Count) {
+        foreach ($server in $state.servers) { Show-ModelServer $server }
+        Write-Host ''
+        Write-Host 'Continue only if you recognise every program above. HCM asks separately which environment may use each one.'
+        Write-Host 'Type yes and press Enter to confirm this list: ' -NoNewline
+        if ([Console]::In.ReadLine() -cne 'yes') { Write-Host 'Nothing was confirmed. Close the programs you do not recognise and open this window again.'; return }
+        foreach ($server in $state.servers) { [void]$state.confirmed.Add((Get-ModelMark $server)) }
+    } else {
+        Write-Host 'No model server is running. Start one on 127.0.0.1. It appears here for you to confirm.'
+    }
+    $sessions = [Collections.Generic.List[object]]::new()
     try {
-        $listener.Start(12)
-        $cert = New-SelfSignedCertificate -DnsName localhost -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddDays(1) -KeyExportPolicy NonExportable
+        $state.cert = New-SelfSignedCertificate -DnsName localhost -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddDays(7) -KeyExportPolicy NonExportable
         $sha256 = [Security.Cryptography.SHA256]::Create()
         $random = [Security.Cryptography.RandomNumberGenerator]::Create()
         try {
-            $fingerprint = [BitConverter]::ToString($sha256.ComputeHash($cert.RawData)).Replace('-', '').ToLowerInvariant()
+            $fingerprint = [BitConverter]::ToString($sha256.ComputeHash($state.cert.RawData)).Replace('-', '').ToLowerInvariant()
             $bytes = [byte[]]::new(32)
             $random.GetBytes($bytes)
-            $key = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+            $state.key = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
         } finally {
             $sha256.Dispose()
             $random.Dispose()
         }
-        Write-Output "Windows model relay bound to 127.0.0.1:$port for $source."
-        Write-Output "Pairing code: $fingerprint.$key"
-        $hello = [Text.Encoding]::ASCII.GetBytes(($identity | ConvertTo-Json -Compress) + [char]10)
+        Write-Host ''
+        Write-Host 'Copy this pairing code into the HCM terminal. It works only while this window is open.'
+        Write-Host "Pairing code: $fingerprint.$($state.key)"
+        Write-Host ''
+        $problem = Get-ForwardingProblem
+        if ($problem) { Write-Warning $problem }
+        $nextConnect = $nextScan = [DateTime]::UtcNow
+        $offered = $null
         while ($true) {
-            for ($i = $active.Count - 1; $i -ge 0; $i--) {
-                $session = $active[$i]
-                if ($session.upload.IsCompleted -or $session.download.IsCompleted -or $session.deadline -le [DateTime]::UtcNow) {
-                    $session.model.Dispose()
-                    $session.client.Dispose()
-                    $session.tls.Dispose()
-                    $active.RemoveAt($i)
+            $now = [DateTime]::UtcNow
+            for ($i = $sessions.Count - 1; $i -ge 0; $i--) {
+                $session = $sessions[$i]
+                $done = $false
+                if ($session.deadline -le $now) {
+                    if ($session.stage -in @('receive', 'forward')) { Write-Host 'A request to a model server made no progress for 30 seconds and was closed.' }
+                    $done = $true
+                } elseif ($session.watch -and $session.watch.IsCompleted) {
+                    $done = $true
+                } elseif ($session.task.IsCompleted) {
+                    try {
+                        if ($session.task.IsFaulted -or $session.task.IsCanceled) { throw 'Closed.' }
+                        Step-Helper $session $state
+                    } catch { $done = $true }
+                }
+                if ($done) {
+                    # HCM is not listening, or its service stopped. Try again shortly without flooding it.
+                    if (-not $session.used) { $nextConnect = $now.AddSeconds(1) }
+                    Close-HelperSession $session
+                    $sessions.RemoveAt($i)
                 }
             }
-            if (-not $listener.Pending()) { Start-Sleep -Milliseconds 30; continue }
-            $client = $listener.AcceptTcpClient()
-            if ($active.Count -ge 12) { $client.Dispose(); continue }
-            $model = $null
-            $tls = $null
-            try {
-                $client.ReceiveTimeout = 4000
-                $client.SendTimeout = 4000
-                $tls = [Net.Security.SslStream]::new($client.GetStream())
-                $tls.AuthenticateAsServer($cert, $false, [Security.Authentication.SslProtocols]::Tls12, $false)
-                if ((Read-ModelPairing $tls) -cne "HCM Windows Model 2 $key") { throw 'Model pairing refused. Restart pairing in HCM and the Windows companion using a fresh code.' }
-                $model = Connect-ManagedModel $identity
-                $tls.Write($hello, 0, $hello.Length)
-                $tls.Flush()
-                $remote = $model.GetStream()
-                $active.Add(@{client=$client; model=$model; tls=$tls; upload=$tls.CopyToAsync($remote)
-                        download=$remote.CopyToAsync($tls); deadline=[DateTime]::UtcNow.AddMinutes(8)})
-            } catch {
-                if ($model) { $model.Dispose() }
-                $client.Dispose()
-                if ($tls) { $tls.Dispose() }
+            if (@($sessions | Where-Object { -not $_.used }).Count -eq 0) { $state.connected = $false }
+            $waiting = @($sessions | Where-Object { -not $_.used }).Count
+            while ($waiting -lt 6 -and $sessions.Count -lt 18 -and $nextConnect -le $now) {
+                $client = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
+                $sessions.Add(@{ stage = 'connect'; used = $false; client = $client; tls = $null; model = $null; watch = $null
+                                 buffer = [byte[]]::new(4096); block = [byte[]]::new(65536); deadline = $now.AddSeconds(10)
+                                 task = $client.ConnectAsync([Net.IPAddress]::Loopback, $port) })
+                $waiting++
+                if (-not $state.connected) { break }
             }
+            if ($nextScan -le $now) {
+                $nextScan = $now.AddSeconds(5)
+                try { $state.servers = Find-ModelServers $state.servers } catch { }
+                $new = @($state.servers | Where-Object { -not $state.confirmed.Contains((Get-ModelMark $_)) })
+                if ($new.Count -and (-not $offered -or (Get-ModelMark $offered) -cne (Get-ModelMark $new[0]))) {
+                    $offered = $new[0]
+                    Show-ModelServer $offered
+                    Write-Host 'This server is new. Press Y to confirm it. Until then HCM cannot use it.'
+                } elseif (-not $new.Count) { $offered = $null }
+            }
+            if ($offered) {
+                try {
+                    if ([Console]::KeyAvailable -and [Console]::ReadKey($true).KeyChar -in @('y', 'Y')) {
+                        [void]$state.confirmed.Add((Get-ModelMark $offered))
+                        Write-Host 'Confirmed. Return to HCM and check again.'
+                        $offered = $null
+                    }
+                } catch [InvalidOperationException] { }
+            }
+            $tasks = @($sessions | ForEach-Object { $_.task; if ($_.watch) { $_.watch } })
+            if ($tasks.Count) { [void][Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$tasks, 250) } else { Start-Sleep -Milliseconds 250 }
         }
     } finally {
-        $listener.Stop()
-        foreach ($session in $active) {
-            $session.model.Dispose()
-            $session.client.Dispose()
-            $session.tls.Dispose()
+        foreach ($session in $sessions) { Close-HelperSession $session }
+        if ($state.cert -and $state.cert.Thumbprint -and (Test-Path "Cert:\CurrentUser\My\$($state.cert.Thumbprint)")) {
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($state.cert.Thumbprint)"
         }
-        if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
     }
 }
 
-
 if ($ManagedModel) {
-    if ($PSCmdlet.ShouldProcess("127.0.0.1:$RelayPort", "Start the paired $ModelSource relay")) {
-        Start-ManagedModelRelay $ModelSource $ModelDigest $RelayPort
+    if ($PSCmdlet.ShouldProcess('LM Studio, Ollama and llama.cpp on this PC', 'Connect confirmed model servers to HCM in Ubuntu')) {
+        try { $Host.UI.RawUI.WindowTitle = 'HCM Windows helper' } catch { }
+        Start-ManagedModelHelper 12431
+        Write-Host 'Press Enter to close this window.'
+        [void][Console]::In.ReadLine()
     }
     return
 }

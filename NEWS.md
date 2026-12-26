@@ -6,6 +6,7 @@
 - Cloud launches need Ubuntu's nftables package. Use Resume installation if it is missing.
 - An older Cloud container needs Replace containers once before launching. Your data stays.
 - WSL must use its default NAT networking. Other modes keep Cloud and Windows model servers closed.
+- Model servers on Windows connect through a helper window that HCM opens. Existing Windows pairings end.
 - Windows setup no longer changes `.wslconfig`. Uninstall restores an unchanged earlier edit and always finishes.
 
 - Local Hermes now accepts authenticated LM Studio only. Service updates disable old llmster connections and preserve private history.

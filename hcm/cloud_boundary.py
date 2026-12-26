@@ -379,6 +379,42 @@ print(json.dumps(found))
 """
 
 
+# Runs on Cloud's own network as the agent's user. It holds its source ports before the service admits
+# one empty packet from each. The rest of the handshake is denied, so no server accepts a connection.
+EXPOSURE_TEST = r"""
+import errno, json, select, socket, sys, time
+targets = json.loads(sys.argv[1]); held = []; poll = select.poll(); found = [None] * len(targets)
+route = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); route.connect(tuple(targets[0])); source = route.getsockname()[0]
+for index, target in enumerate(targets):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK); sock.bind((source, 0)); held.append(sock)
+print(json.dumps([source, [sock.getsockname()[1] for sock in held]]), flush=True)
+if sys.stdin.readline() != "go\n": raise SystemExit(1)
+deadline = time.monotonic() + 2.5
+for index, sock in enumerate(held):
+    code = sock.connect_ex(tuple(targets[index]))
+    if code == errno.ECONNREFUSED: found[index] = "refused"
+    elif code == errno.EINPROGRESS: poll.register(sock, select.POLLOUT)
+    else: found[index] = "failed"
+while None in found and (left := deadline - time.monotonic()) > 0:
+    for number, _ in poll.poll(left * 1000):
+        index = next(i for i, sock in enumerate(held) if sock.fileno() == number); poll.unregister(number)
+        code = held[index].getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        found[index] = {0: "answered", errno.ECONNREFUSED: "refused"}.get(code, "failed")
+print(json.dumps([item or "silent" for item in found]), flush=True)
+"""
+
+
+def windows_gateway():
+    """In NAT mode the default route always ends at Windows."""
+    try:
+        done = subprocess.run([IP, "-j", "-4", "route", "show", "default"], capture_output=True, timeout=5,
+                              check=True, env=ENVIRONMENT)
+        found, = json.loads(done.stdout)
+        return str(ipaddress.IPv4Address(found["gateway"]))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise BoundaryRefused("The WSL gateway could not be identified. " + REPAIR) from error
+
+
 def one_shot(code, value, timeout):
     """Run fixed code as a temporary unprivileged unit with its own deadline."""
     settings = ("DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "ProtectSystem=strict", "ProtectHome=yes",
@@ -426,11 +462,9 @@ def identify(servers):
     found.update((server, "unknown") for server in behind)
     if behind:
         try:
-            done = subprocess.run([IP, "-j", "-4", "route", "show", "default"], capture_output=True, timeout=5,
-                                  check=True, env=ENVIRONMENT)
-            for address, port, verdict in one_shot(HOP_TEST, [json.loads(done.stdout)[0]["gateway"], behind], 3):
+            for address, port, verdict in one_shot(HOP_TEST, [windows_gateway(), behind], 3):
                 if (address, port) in behind and verdict in {"remote", "own"}:
                     found[address, port] = verdict
-        except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+        except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
             pass
     return found

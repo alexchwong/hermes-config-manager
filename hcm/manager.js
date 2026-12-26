@@ -1526,6 +1526,8 @@
       )}</div>`;
     if (cloud && r.providerState === "absent") html += desc("You can open Desktop now. Chat needs a provider.");
     if (r.launchFailure) html += desc(guide(r.launchFailure));
+    if (cloud && r.exposureNotice) html += desc(r.exposureNotice) + helperControls();
+    if (!cloud && r.launchReason?.startsWith("Open the Windows helper")) html += helperControls();
     if (clients[role]?.status && clients[role].status !== "closed")
       html += small("Desktop · " + clients[role].status);
     if (ready(r) && !r.desktopConnected)
@@ -1543,6 +1545,38 @@
         available() && valid(r.actionReference) ? button("Restart " + name, () => session(r, "Restart"), "scan") : "",
       );
     return card(html);
+  }
+  function helperControls() {
+    const found = boundary?.windowsHelper;
+    if (!found) return "";
+    if (found.state === "connected")
+      return (
+        desc("Windows helper connected. Keep its window open.") +
+        `<details><summary>Windows helper</summary>${actions(managed("Disconnect Windows helper", "helper-unpair"))}</details>`
+      );
+    const command = data.windowsHelper?.command;
+    return (
+      desc(
+        found.problem === "port"
+          ? "Another program in Ubuntu uses port 12431, which the Windows helper needs. Find it with ss -ltnp, stop it, then pair again."
+          : found.state === "waiting"
+            ? "HCM is waiting for the paired Windows helper window. If you closed it, open it and pair it again."
+            : "Model servers on Windows connect through the HCM helper window.",
+      ) +
+      actions(
+        data.windowsHelper?.opens
+          ? button("Open Windows helper", async () => {
+              await api("windows-helper/open", {});
+              notice("The helper opened in Windows. Confirm the listed programs there, then choose Pair Windows helper.");
+            }, "monitor")
+          : "",
+        available() ? managed("Pair Windows helper", "helper-pair") : "",
+      ) +
+      (command && !data.windowsHelper.opens
+        ? desc("Ubuntu cannot start Windows programs here, for example because of HCM's WSL hardening. Paste this into Windows PowerShell instead:") +
+          `<pre><code>${esc(command)}</code></pre>`
+        : "")
+    );
   }
   function privateServers(r, fields, note, current) {
     const found = r.privateServers;
@@ -1630,7 +1664,7 @@
         "Load one model externally and choose it in Desktop. Changes to the model, helper, listener or credentials may require approval again. No Cloud fallback. Connecting does not launch Local.",
       ) +
       desc("Use an authenticated LM Studio server. Enter your dedicated token only in the private terminal.") +
-      (wsl ? windowsHelp() : "");
+      (wsl ? helperControls() + windowsHelp() : "");
     if (cloud?.running) return html + desc("Use Stop Cloud Hermes first.");
     if (!valid(ref) || !available()) return html + desc("Check the protected service before connecting.");
     const current = () => available() && !rowFor("cloud").running && boundary.modelReference === ref;
@@ -1668,7 +1702,7 @@
     return (
       line("Windows report", inventory?.windows || "Unknown") +
       desc(
-        "Missing or stale evidence means unknown. Configuration cannot prove restart, pairing or reachability. WSL must use its default NAT networking.",
+        "Missing or stale evidence means unknown. WSL must use its default NAT networking.",
       ) +
       '<a href="/hermes-config-manager-windows.ps1" download>Download Windows helper</a>' +
       desc(
@@ -1681,7 +1715,7 @@
         "If an earlier version set mirrored networking, run the helper with -Uninstall first. It restores your .wslconfig if nobody changed it since.",
       ) +
       desc(
-        "As the normal Windows owner start the authenticated loopback server on port 1234 and load one model. Verify the listening executable and SHA-256. Run .\\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest <SHA256>. Keep it open. Enter relay port, exact model ID, dedicated token and fresh pairing code only in the private terminal. If pairing is lost, restart the helper and reconnect.",
+        "In LM Studio on Windows, start the authenticated server on 127.0.0.1 and load one model. Open the Windows helper, confirm the listed programs and pair it. Then connect Windows LM Studio here. Enter the exact model ID and dedicated token only in the private terminal. A new helper window needs a new code. An unchanged server needs no new approval.",
       )
     );
   }

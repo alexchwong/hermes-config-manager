@@ -443,6 +443,15 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                 "settings": [f"{key}: {value}" for key, value in sorted(generation.items())] or ["Use model defaults."],
                 "warnings": ["Local sessions will stop. The service verifies the default and named profile routes before saving."]}
 
+    if operation in {"helper-pair", "helper-unpair"}:
+        pair = operation == "helper-pair"
+        action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation]
+        return {**with_sudo([action], "Pair the open Windows helper window with HCM." if pair else "Disconnect the Windows helper."),
+                "kind": "managed", "operation": operation, "nonce": nonce, "target": "Windows helper",
+                "settings": ["Paste the code from the helper window in the private terminal. It works only while that window is open.",
+                             "Pairing gives no environment access. Assign each server separately."] if pair else
+                            ["Windows model servers become unavailable. Your server approvals stay."]}
+
     if operation in PROVIDER_OPERATIONS:
         if environment != "cloud" or not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{64}", reference):
             raise ValueError("Rescan and review the Cloud provider configuration in Agents.")
@@ -507,13 +516,13 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     "settings": ["Keep the files and completed transfers.", next_step],
                     "warnings": ["Active sessions in the affected environment will end."]}
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
-        settings = ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else []
+        settings = ["Enter the model ID, vendor API token and process details in the private terminal."] if connect else []
         if model_vendor == "lmstudio":
             settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]
         elif model_vendor in WindowsVendorModel.SOURCES:
             vendor = "LM Studio"
-            settings = [f"{vendor} on Windows. Start the HCM model helper with its loopback listener.",
-                        "Enter the relay port, pairing code, model ID and dedicated API token in the private terminal. Cloud has no access."]
+            settings = [f"{vendor} on Windows, through the paired HCM helper.",
+                        "Enter the model ID and dedicated API token in the private terminal. Cloud has no access."]
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
                 "modelVendor": model_vendor,
@@ -1059,7 +1068,7 @@ def run(state, code):
             stream_install = action[:2] == [APT, "install"]
             stream_managed = plan["kind"] == "managed" and (plan.get("operation", "install") in {"install", "update", "recover-update"}
                                                                or reviewed_lifecycle)
-            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"model-bind", "model-reconnect", "resume-removal",
+            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"model-bind", "model-reconnect", "helper-pair", "helper-unpair", "resume-removal",
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
@@ -1219,6 +1228,8 @@ def run(state, code):
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
             if operation in {"model-bind", "model-reconnect"}:
                 message = "Local model access approved."
+            if operation in {"helper-pair", "helper-unpair"}:
+                message = "Windows helper connected." if operation == "helper-pair" else "Windows helper disconnected."
             if operation in PROVIDER_OPERATIONS:
                 message = ("Private server approvals updated. Launch Cloud separately." if operation.endswith("-servers") else
                            "Cloud provider settings updated. Authentication and inference remain unverified.")
