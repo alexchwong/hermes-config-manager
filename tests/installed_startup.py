@@ -14,8 +14,17 @@ from installed_model_route import command
 ROOT = Path("/var/tmp/hcm-installed-browser")
 
 
-def user_event(owner):
-    """Restart the disposable owner's actual manager. Only its default target can start the fixtures."""
+def login_event(run, manager, full_restart):
+    # The Ubuntu runner blocks on unrelated GPG and D-Bus sockets during a full
+    # manager restart. Re-enter its real login target with those sockets intact.
+    if full_restart:
+        systemctl("restart", manager)
+    else:
+        subprocess.run([*run, "systemctl", "--user", "restart", "default.target"], check=True, timeout=30)
+
+
+def user_event(owner, full_restart):
+    """Exercise the disposable owner's login target. Only its default target can start the fixtures."""
     home = Path(owner.pw_dir)
     run = ["runuser", "-u", owner.pw_name, "--", "env", "XDG_RUNTIME_DIR=/run/user/" + str(owner.pw_uid),
            "PYTHONPATH=" + str(ROOT / "candidate")]
@@ -27,7 +36,7 @@ def user_event(owner):
     systemctl("start", manager)
     for step in ("install", "verify", "off"):
         if step != "install":
-            systemctl("restart", manager)
+            login_event(run, manager, full_restart)
         proof_until(lambda: subprocess.run([*run, "systemctl", "--user", "is-active", "--quiet", "default.target"],
                                            timeout=3).returncode == 0, "No active user manager")
         subprocess.run([*run, "python3", "-c", """
@@ -60,13 +69,17 @@ for port, options in [(19315, ["-m", str(home / "one.gguf")]), (19316, ["--offli
         assert row["pid"] == target.observed()["pid"]
         off = target.apply(False, target.observed())
         assert off["pid"] == row["pid"] and not target.link.is_symlink()
+        if sys.argv[2] == "target":
+            # Simulate logout only after proving that Off did not stop this server.
+            ctl("stop", target.unit.name)
+            assert target.observed()["pid"] == 0
     else:
         assert target.observed()["pid"] == 0
         assert key not in service.server_candidates(os.getuid(), linux_only=True)
         target.unit.unlink()
         ctl("daemon-reload")
         print("PASS user manager", target.mode, "one listener at login, zero after reversal")
-""", step], check=True, timeout=90)
+""", step, "manager" if full_restart else "target"], check=True, timeout=90)
 
 
 def systemctl(*args):
@@ -196,7 +209,7 @@ if __name__ == "__main__":
     route = service.MODEL_ROUTE
     before = route.read_bytes() if route.exists() else None
     if sys.argv[2] != "reboot":
-        user_event(owner)
+        user_event(owner, full_restart=sys.argv[2] == "prepare")
         for name in service.SYSTEM_PROVIDERS:
             install(owner, name)
         assert (route.read_bytes() if route.exists() else None) == before

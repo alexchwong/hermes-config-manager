@@ -51,6 +51,10 @@ def ubuntu():
 
 def open_console(work):
     from winpty import PtyProcess
+    # PowerShell Core may pass an incompatible module path to Windows PowerShell.
+    # Require the same native certificate store used by the installed helper.
+    subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                    "if (-not (Test-Path Cert:\\CurrentUser\\My)) { exit 1 }"], check=True, timeout=20)
     console = PtyProcess.spawn(["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
                                 "-File", str(Path("hermes-config-manager-windows.ps1").resolve()),
                                 "-ManagedModel"], dimensions=(60, 240))

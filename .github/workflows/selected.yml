@@ -307,6 +307,7 @@ jobs:
           part: --install-only
       - run: "python -m pip install --only-binary=:all: pywinpty==3.1.2"
       - run: python tests/provider_exercise.py windows-ollama-wsl
+        shell: powershell
       - *diagnostics
       - *evidence
 
@@ -349,5 +350,6 @@ jobs:
           part: --install-only
       - run: "python -m pip install --only-binary=:all: pywinpty==3.1.2"
       - run: python tests/provider_exercise.py windows-llama-cpp-wsl
+        shell: powershell
       - *diagnostics
       - *evidence

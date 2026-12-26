@@ -141,3 +141,16 @@ class Selection(unittest.TestCase):
         for job in ci.PROVIDERS:
             self.assertEqual(graph[job]["steps"][2]["run"].split(),
                              ["python", "tests/provider_exercise.py", job, "--require-complete"])
+
+    def test_startup_console_inherits_the_native_helpers_windows_powershell_environment(self):
+        import yaml
+
+        root = Path(ci.__file__).parent
+        actions = yaml.safe_load((root / "actions/wsl-installed/action.yml").read_text())["runs"]["steps"]
+        startup, = [s for s in actions if s.get("id") == "startup"]
+        self.assertEqual(startup["if"], "inputs.part == 'files'")
+        self.assertEqual(startup["shell"], "powershell")
+        graph = yaml.safe_load((root / "workflows/selected.yml").read_text())["jobs"]
+        for job in ("windows-ollama-wsl", "windows-llama-cpp-wsl"):
+            exercise, = [s for s in graph[job]["steps"] if s.get("run") == "python tests/provider_exercise.py " + job]
+            self.assertEqual(exercise.get("shell"), "powershell")

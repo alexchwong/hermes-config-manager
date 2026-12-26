@@ -55,10 +55,8 @@ runs:
     - name: Exercise sign-in startup with the paired Windows console
       if: inputs.part == 'files'
       id: startup
-      shell: pwsh
-      run: |
-        $PSNativeCommandUseErrorActionPreference = $true
-        python tests/windows_startup.py --disposable
+      shell: powershell
+      run: python tests/windows_startup.py --disposable
     - name: Record inner step conclusions for failure diagnostics
       if: always()
       shell: bash

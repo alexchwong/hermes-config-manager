@@ -342,3 +342,16 @@ class SystemStartup(unittest.TestCase):
         with self.assertRaises(ValueError):
             privilege.managed_plan(self.root, "nonce", "system-startup", row["reference"],
                                    assignments={"other.service": True})
+
+
+class LoginEventTest(unittest.TestCase):
+    def test_disposable_login_uses_real_target_without_restarting_socket_dependencies(self):
+        import installed_startup
+        with patch.object(installed_startup, "systemctl") as system, patch("subprocess.run") as user:
+            installed_startup.login_event(["as-owner"], "user@1002.service", False)
+            system.assert_not_called()
+            user.assert_called_once_with(["as-owner", "systemctl", "--user", "restart", "default.target"],
+                                         check=True, timeout=30)
+            installed_startup.login_event(["as-owner"], "user@1002.service", True)
+            system.assert_called_once_with("restart", "user@1002.service")
+            user.assert_called_once()
