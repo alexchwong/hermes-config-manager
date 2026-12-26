@@ -5023,6 +5023,42 @@ EXPOSURE_NOTICE = ("The Windows helper is closed, so HCM tested Local's Windows 
                    "open server, and a server opened only to another Windows address is not tested. Open the helper for a full check.")
 
 
+def windows_startup(owner, key, helper):
+    """Only the paired helper can identify and inspect the native shortcut."""
+    if not isinstance(key, str) or not re.fullmatch("hcm-[0-9a-f]{16}", key):
+        raise ValueError("Select a Windows provider.")
+    row = windows_candidates(owner, helper).get(key)
+    if not row or row["source"] not in {"windows-ollama", "windows-llama-cpp"}:
+        raise PermissionError("Pair the helper and confirm a supported Windows server on loopback.")
+    server = row["server"]
+    status = helper.startup(server, key)
+    return server, dict(server=key, product=product_name(row["source"]), port=row["port"],
+                        enabled=status["enabled"], mode=status["mode"], reference=status["reference"])
+
+
+def change_windows_startup(reference, changes, deadline):
+    config, runtime = owner_runtime()
+    if (not sys.stdin.isatty() or Path(__file__).resolve() != CODE / "hcm/managed_service.py"
+            or type(deadline) is not int or not time.monotonic() < deadline <= time.monotonic() + 180
+            or not isinstance(changes, dict) or len(changes) != 1):
+        raise PermissionError("Use a fresh Windows startup review from the owner terminal.")
+    key, enable = next(iter(changes.items()))
+    helper = HelperClient(HELPER_SOCKET)
+    with state_lock(shared=True):
+        guard = managed_guard.Guard(runtime, STATE, installed_files())
+        if guard.blocked or pending_maintenance() or managed_guard.inventory(runtime, guard.files) != guard.expected:
+            raise PermissionError("Review the installed service before changing provider startup.")
+        server, observed = windows_startup(config["owner"], key, helper)
+        if type(enable) is not bool or enable == observed["enabled"] or observed["reference"] != reference:
+            raise PermissionError("Windows startup changed. Check the current shortcut and review again.")
+        print("Confirm the sign-in change in the paired Windows window. Close it to cancel.", flush=True)
+        updated = helper.startup(server, key, review=reference, enable=enable, deadline=deadline,
+                                 transaction=secrets.token_hex(16))
+        current, checked = windows_startup(config["owner"], key, helper)
+        if current != server or checked["enabled"] != enable or updated["reference"] != checked["reference"]:
+            raise PermissionError("Review provider startup in Windows. The final state could not be confirmed.")
+
+
 def pair_helper(operation):
     """Pass one code from the owner's terminal to the service, then wait for that window."""
     config = owner_configuration()
@@ -6276,6 +6312,7 @@ def serve():
         with managed_files.FileBroker(
             managed_files.CONTROL_SOCKET, configuration["owner"], configuration["key"], stores,
             ensure_store, quiesce_store, managed_runtime.AGENT, status=status, supervise=supervise,
+            provider_startup=lambda key: windows_startup(runtime.owner, key, model.helper)[1],
             mutation_lock=guard.lock, reserved=reserved_folders, gated=unverified, lifecycle=lifecycle, transfer_lock=file_access,
         ) as service:
             guard.revoke = service.revoke
@@ -6308,7 +6345,7 @@ def main():
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               *DELETE_PHRASES, "portable-handoff", "portable-inspect", "portable-restore", "portable-recover",
                                               "portable-create", "portable-export", "inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
-                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "helper-pair", "helper-unpair"))
+                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "windows-startup", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "helper-pair", "helper-unpair"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--state-fd", type=int)
     parser.add_argument("--input-fd", type=int)
@@ -6416,6 +6453,8 @@ def main():
                                              profile=args.profile or "default"))
         elif args.operation in {"cloud-provider", "cloud-provider-online"} and args.owner_state:
             raise SystemExit(configure_cloud(str(args.owner_state), online=args.operation == "cloud-provider-online"))
+        elif args.operation == "windows-startup" and args.owner_state and args.assignments:
+            change_windows_startup(str(args.owner_state), json.loads(args.assignments), args.review_until)
         elif args.operation == "assign-servers" and args.owner_state and args.assignments:
             review_assignments(str(args.owner_state), json.loads(args.assignments), args.review_until)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:

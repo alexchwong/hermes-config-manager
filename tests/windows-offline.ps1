@@ -272,6 +272,43 @@ Write-Output 'PASS: fixed vendor target, argument boundaries and rejected startu
 }
 Write-Output 'PASS: temporary shortcut enable, stale review, exact withdrawal and reversal'
 
+# Exercise confirmation and recheck against an isolated server and fixed paths on both shells.
+& {
+    $function = $ast.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Start-ProviderReview'
+    }, $true)
+    . ([scriptblock]::Create($function.Extent.Text))
+    function Connect-ManagedModel($server) { return [IO.MemoryStream]::new() }
+    function Get-ModelPrincipal { return 'fixture/S-1-5-21' }
+    function Get-ProviderStartup($server,$key,$pairing) {
+        return @{ reference=$pairing; enable=$true; mode='single'; target='fixture'; path='fixture.lnk' }
+    }
+    function Write-HelperLine($session,$text,$next) { $session.result = $text | ConvertFrom-Json }
+    $session = @{}
+    $state = @{ fingerprint=('c' * 64) }
+    $server = @{ pid=83; started='156'; sha256=('a' * 64) }
+    $request = $server.Clone()
+    $request.operation = 'startup-review'
+    $request.principal = Get-ModelPrincipal
+    $request.key = 'hcm-' + ('a' * 16)
+    Start-ProviderReview $session $state $server $request
+    if ($session.result.enabled -or $session.result.reference -cne $state.fingerprint) { throw 'Startup status missing.' }
+    $request.operation = 'startup-change'
+    $request.reference = $session.result.reference
+    $request.transaction = 'c' * 32
+    $request.seconds = 30
+    $request.enable = $true
+    foreach ($change in @{pid=42},@{started='158'},@{principal='another'},@{enable=$false},
+             @{transaction='../bad'},@{seconds=0},@{reference=('d' * 64)}) {
+        $bad = $request.Clone()
+        foreach ($k in $change.Keys) { $bad[$k] = $change[$k] }
+        $denied = $false
+        try { Start-ProviderReview $session $state $server $bad } catch { $denied = $true }
+        if (-not $denied -or $state.confirming) { throw 'Wrong startup review reached confirmation.' }
+    }
+}
+Write-Output 'PASS: paired startup review refuses changed server, login, window, direction or deadline'
+
 foreach ($name in 'Test-OwnedMenuShortcut', 'Test-SessionAddress') {
     $function = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name

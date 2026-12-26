@@ -84,7 +84,7 @@ def secret_header(headers, name):
 
 def file_request(method, target):
     route = urlsplit(target)
-    allowed = {"GET": {"/status", "/list", "/preview", "/download", "/folder-zip"}, "POST": {"/review", *BODY_LIMITS}}
+    allowed = {"GET": {"/status", "/provider-startup", "/list", "/preview", "/download", "/folder-zip"}, "POST": {"/review", *BODY_LIMITS}}
     if (not target.startswith("/") or route.scheme or route.netloc or route.fragment
             or route.path not in allowed.get(method, ())):
         raise ValueError("Unknown file operation. Reopen the File Browser and select the file again.")
@@ -205,7 +205,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
 
     def __init__(self, path, owner, token, stores, preflight, quiesce, file_owner,
                  status=None, supervise=None, mutation_lock=None, reserved=None, gated=None, lifecycle=None,
-                 transfer_lock=nullcontext):
+                 transfer_lock=nullcontext, provider_startup=None):
         if owner <= 0 or len(token) != 43 or not token.isascii() or set(stores) != STORES:
             raise ValueError("Invalid file service configuration. Open HCM as the original owner and verify protected service setup in Agents.")
         self.path = path
@@ -216,6 +216,7 @@ class FileBroker(ThreadingMixIn, UnixStreamServer):
         self.quiesce = quiesce
         self.file_owner = file_owner
         self.status = status
+        self.provider_startup = provider_startup
         self.supervise = supervise
         self.next_check = 0.0
         self.tickets = {}
@@ -339,6 +340,11 @@ class FileHandler(BaseHTTPRequestHandler):
                 raise PermissionError("The managed boundary requires review. Stop transfers and review the protected environment in Agents before continuing.")
             if service.gated():
                 raise FileRequestError("A service update is still being verified. Wait for it to finish, or check the recovery records in Agents.")
+            if operation == "/provider-startup":
+                if store != "safe" or not service.provider_startup:
+                    raise ValueError("Check the installed service before reviewing provider startup.")
+                self.reply(200, service.provider_startup(relative))
+                return
             if store == "library" and operation in ("/review", "/upload", "/move", "/delete"):
                 raise FileRequestError("Cloud Library is read-only. Upload files through Cloud Imports instead.")
             # Batch writes verify the store under the mutation lock after parsing the bounded body.

@@ -557,6 +557,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/workflow/result":
             current = self.server.workflow
             self.reply(200, json.loads(current.read_text()) if isinstance(current, Path) else current)
+        elif re.fullmatch(r"/api/models/windows-startup/hcm-[a-f0-9]{16}", self.path):
+            from hcm.privilege import windows_startup_status
+            try:
+                self.reply(200, windows_startup_status(self.server.workspace.state, self.path.rsplit("/", 1)[1]))
+            except (OSError, RuntimeError, ValueError, HTTPException):
+                self.reply(409, {"error": "Check the paired helper and Windows startup settings, then rescan."})
         elif self.path == "/api/models/rescan":
             protected = []
             selected = None
@@ -1195,7 +1201,7 @@ class Handler(BaseHTTPRequestHandler):
                     if request.get("operation") in {"inspect-storage", "inspect-cloud"} and set(request) != {"operation"}:
                         raise ValueError("Inspect without selecting a change.")
                     request = retention_request(request, self.server.popup)
-                    if request.get("operation") == "assign-servers" and set(request) != {"operation", "reference", "assignments"}:
+                    if request.get("operation") in ("assign-servers", "windows-startup") and set(request) != {"operation", "reference", "assignments"}:
                         raise ValueError("Review only changed server assignments.")
                     vendor = request.get("modelVendor")
                     if vendor == "windows-lmstudio" and "WSL2" not in self.server.platform:

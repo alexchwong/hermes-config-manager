@@ -432,6 +432,43 @@ class WindowsHelper:
                 raise ModelRefused("The Windows helper report was not recognized. Close its window and open it again.")
         return value
 
+    def startup(self, server, key, *, review=None, enable=None, transaction=None, deadline=None):
+        """One paired inspection or one native confirmation. Never send program arguments."""
+        if (server["source"] not in {"windows-ollama", "windows-llama-cpp"}
+                or server["listeners"] != ["127.0.0.1"] or not re.fullmatch("hcm-[0-9a-f]{16}", key)):
+            raise ModelRefused("Check the Windows server identity and loopback binding.")
+        request = {field: server[field] for field in ("principal", "pid", "started", "sha256")}
+        request.update(operation="startup-review", server=server["id"], key=key)
+        seconds = 12
+        changing = review is not None
+        if changing:
+            if (type(enable) is not bool or not re.fullmatch("[0-9a-f]{64}", review)
+                    or not re.fullmatch("[0-9a-f]{32}", transaction or "") or type(deadline) not in (float, int)):
+                raise ModelRefused("Review the Windows startup change again.")
+            seconds = min(90, int(deadline - time.monotonic()))
+            if seconds < 2:
+                raise ModelRefused("The startup change expired. Review again.")
+            request.update(operation="startup-change", reference=review, enable=enable,
+                           transaction=transaction, seconds=seconds)
+        with self.session() as sock:
+            with self.lock:
+                pairing = self.code
+                if not pairing or sock not in self.active:
+                    raise HelperClosed("Pair the current Windows window.")
+            send_all(sock, json.dumps(request).encode() + b"\n")
+            result = json.loads(read_line(sock, seconds))
+            with self.lock:
+                if pairing is not self.code:
+                    raise HelperClosed("The paired window changed. Check startup in Windows.")
+        expected = {"reference", "enabled", "mode", "transaction"}
+        modes = {"serve"} if server["source"] == "windows-ollama" else {"single", "router"}
+        if (not isinstance(result, dict) or set(result) != expected or result["transaction"] != transaction
+                or type(result["enabled"]) is not bool or result["mode"] not in modes
+                or not isinstance(result["reference"], str) or not re.fullmatch("[0-9a-f]{64}", result["reference"])
+                or changing and (result["enabled"] != enable or time.monotonic() >= deadline)):
+            raise ModelRefused("Check provider startup in Windows and rescan.")
+        return result
+
     def disable_cloud(self, server, deadline):
         if server["source"] != "windows-ollama":
             return False
@@ -635,6 +672,10 @@ class HelperControl:
                     self.helper.hold(request["code"], seconds=HELPER_WAIT)
                 elif operation == "unpair":
                     self.forget()
+                elif operation == "provider-startup":
+                    result = self.helper.startup(**request)
+                    client.sendall(json.dumps({"result": result}).encode() + b"\n")
+                    return
                 elif operation == "disable-cloud":
                     result = self.helper.disable_cloud(request["server"], request["deadline"])
                     client.sendall(json.dumps({"result": result}).encode() + b"\n")
@@ -710,6 +751,10 @@ class HelperClient:
 
     def unpair(self):
         return self.simple("unpair")
+
+    def startup(self, server, key, **change):
+        with self.ask("provider-startup", seconds=100, server=server, key=key, **change) as (_, result):
+            return result
 
     def disable_cloud(self, server, deadline):
         try:

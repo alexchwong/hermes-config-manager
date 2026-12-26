@@ -95,6 +95,31 @@ class ManagedFilesTest(unittest.TestCase):
         self.fixture = FilesFixture(Path(directory.name))
         self.addCleanup(self.fixture.close)
 
+    def test_windows_startup_is_bound_to_an_owner_observation(self):
+        from hcm import managed_service, managed_files, privilege
+        key = "hcm-" + "a"*16
+        state = self.fixture.server.workspace.state
+        observed = dict(server=key, product="llama.cpp", port=8082, enabled=False,
+                        mode="single", reference="a"*64)
+        self.fixture.broker.provider_startup = lambda selected: observed if selected == key else {}
+        def plan(changes, reference=observed["reference"]):
+            return privilege.managed_plan(state, "f"*64, "windows-startup", reference, assignments=changes)
+        with (patch.object(managed_files, "FileClient", return_value=self.fixture.server.file_client),
+              patch.object(managed_service, "service_version", return_value="current")):
+            initial = plan({key: True})
+            self.assertIn("occupies memory", " ".join(initial["warnings"]))
+            self.assertEqual(privilege.current_plan(state, initial), initial)
+            for changes in ({key: False}, {key: "on"}, {key: True, "other": False},
+                            {"../override": True}, {"hcm-" + "b"*16: True}):
+                with self.assertRaises(ValueError):
+                    plan(changes)
+            observed["reference"] = "b"*64
+            with self.assertRaises(ValueError):
+                privilege.current_plan(state, initial)
+            self.fixture.broker.gated = lambda: True
+            with self.assertRaises(ValueError):
+                plan({key: True}, observed["reference"])
+
     def test_transfer_excludes_maintenance_and_session_changes(self):
         from hcm import managed_service as service, protected_engine
 

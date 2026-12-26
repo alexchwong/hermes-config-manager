@@ -349,6 +349,47 @@ def current_plan(state, plan):
     raise ValueError("Unknown privileged operation. Refresh HCM and request a new preview.")
 
 
+def windows_startup_status(state, key):
+    import secrets
+    from hcm.managed_files import FileClient
+    from hcm.managed_service import service_version
+
+    if not isinstance(key, str) or not re.fullmatch("hcm-[0-9a-f]{16}", key) or service_version() != "current":
+        raise ValueError("Review the selected Windows server with the current installed service.")
+    with FileClient(state).request("GET", "/provider-startup?store=safe&path=" + key, secrets.token_urlsafe(32)) as response:
+        row = json.load(response) if response.status == 200 else {}
+    if (row.get("server") != key or type(row.get("enabled")) is not bool
+            or row.get("product") not in ("Ollama", "llama.cpp") or row.get("mode") not in ("serve", "single", "router")
+            or type(row.get("port")) is not int or not 0 < row["port"] < 65536
+            or not isinstance(row.get("reference"), str) or not re.fullmatch("[0-9a-f]{64}", row["reference"])):
+        raise ValueError("Check the paired window, installed program and Windows startup settings.")
+    return row
+
+
+def windows_startup_plan(state, nonce, reference, changes, deadline):
+    from hcm.managed_service import CODE
+
+    if not isinstance(changes, dict) or len(changes) != 1:
+        raise ValueError("Choose one Windows server for sign-in.")
+    key, enable = next(iter(changes.items()))
+    row = windows_startup_status(state, key)
+    if deadline is None:
+        deadline = int(time.monotonic()) + 180
+    if (type(enable) is not bool or enable == row["enabled"] or reference != row["reference"]
+            or type(deadline) is not int or not time.monotonic() < deadline <= time.monotonic()+180):
+        raise ValueError("Review the current sign-in setting in Windows.")
+    action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "windows-startup", reference,
+              "--assignments", json.dumps(changes, separators=(",", ":")), "--review-until", str(deadline)]
+    target = f"Windows {row['product']} on port {row['port']}"
+    effect = ("Enable " if enable else "Disable ") + target + " at sign-in. Confirm in the paired Windows window."
+    warnings = ["Running servers and assignments stay unchanged. Enabled servers can run while HCM is closed."]
+    if enable and row["mode"] == "single":
+        warnings.append("This model normally loads at sign-in and occupies memory until the server stops.")
+    return {**with_sudo([action], effect), "kind": "managed", "operation": "windows-startup",
+            "nonce": nonce, "reference": reference, "assignments": changes, "reviewUntil": deadline,
+            "target": target, "settings": [effect], "warnings": warnings}
+
+
 def server_assignment_plan(state, nonce, reference, changes, deadline):
     from hcm.managed_files import FileClient
     from hcm.managed_service import CODE, service_version
@@ -420,9 +461,11 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     if generation is not None or operation == "local-generation":
         raise ValueError("Choose generation settings in Hermes. HCM no longer writes Local overrides.")
 
-    if operation == "assign-servers":
+    if operation in {"assign-servers", "windows-startup"}:
         if any(x is not None for x in (environment, profiles, profile, keys, backup, model, generation, model_vendor, mode, choice)):
             raise ValueError("Review only server assignments in this operation.")
+        if operation == "windows-startup":
+            return windows_startup_plan(state, nonce, reference, assignments, review_until)
         return server_assignment_plan(state, nonce, reference, assignments, review_until)
     if assignments is not None or review_until is not None:
         raise ValueError("Use the server assignment review.")
@@ -1103,7 +1146,7 @@ def run(state, code):
             stream_install = action[:2] == [APT, "install"]
             stream_managed = plan["kind"] == "managed" and (plan.get("operation", "install") in {"install", "update", "recover-update"}
                                                                or reviewed_lifecycle)
-            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"assign-servers", "helper-pair", "helper-unpair", "resume-removal",
+            interactive = not reviewed_lifecycle and operation in PROVIDER_OPERATIONS or not reviewed_lifecycle and operation in {"windows-startup", "assign-servers", "helper-pair", "helper-unpair", "resume-removal",
                                         "reinstall", "recover-transaction", "repair-service"}
             if stream_install or stream_managed:
                 print("Installation output follows. Closing this window can interrupt the installation.", flush=True)
@@ -1261,6 +1304,8 @@ def run(state, code):
                            "Hermes reinstalled and both homes restored. The ZIP was kept. ") + "Dispatch is off. Review Desktop and model setup before launching."
             if operation == "repair-service":
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
+            if operation == "windows-startup":
+                message = "Windows sign-in setting verified. Running servers and assignments are unchanged."
             if operation == "assign-servers":
                 message = ("Access is closed. Restart the reviewed servers and workers, then rescan and finish the review."
                            if plan["awaitRestart"] else

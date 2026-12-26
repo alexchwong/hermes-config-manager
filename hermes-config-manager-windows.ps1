@@ -341,7 +341,7 @@ function Set-ProviderLink($review, $folder, $transaction) {
         $shortcut = $shell.CreateShortcut($staged)
         $shortcut.TargetPath = $target
         $shortcut.Arguments = $arguments
-        $shortcut.Description = $review.description
+        $shortcut.Description = "HCM provider $transaction"
         $shortcut.Save()
     }
     $expected = Get-ProviderLinkDigest $shell $staged $target $arguments
@@ -349,6 +349,205 @@ function Set-ProviderLink($review, $folder, $transaction) {
     [IO.File]::WriteAllText((Join-Path $journal 'expected.sha256'), $expected)
     [IO.File]::Move($staged, $path)
     if ((Get-ProviderLinkDigest $shell $path $target $arguments) -cne $expected) { throw 'Review startup in Windows.' }
+}
+
+function Assert-ProviderProgram([string]$path) {
+    if ($path -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($path) -cne $path -or
+        [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path)).DriveType -ne 'Fixed') {
+        throw 'Use a local provider installation.'
+    }
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trusted = @($sid,'S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    while ($item -and $item.FullName -ne $item.PSDrive.Root) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Review provider links.' }
+        $acl = Get-Acl -LiteralPath $item.FullName -ErrorAction Stop
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'Check provider ownership.' }
+        foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted -and
+                -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
+                ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write,Delete,ChangePermissions,TakeOwnership,DeleteSubdirectoriesAndFiles')) {
+                throw 'Other accounts can change the program.'
+            }
+        }
+        $item = if ($item.PSIsContainer) { $item.Parent } else { $item.Directory }
+    }
+}
+
+function Get-ProviderHistory($key, $create) {
+    $dir = [Environment]::GetFolderPath('LocalApplicationData')
+    foreach ($name in 'hermes-config-manager', "startup-$key") {
+        $dir = Join-Path $dir $name
+        if ($create -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir) }
+        Assert-OllamaPath $dir $true
+    }
+    return $dir
+}
+
+function Assert-ProviderOwnership($key, $digest, $description) {
+    $dir = Get-ProviderHistory $key $false
+    if ($description -cnotmatch '^HCM provider ([a-f0-9]{32})$') { throw 'Check the shortcut owner.' }
+    $journal = Join-Path $dir $Matches[1]
+    Assert-OllamaPath $journal $true
+    $expected = Join-Path $journal 'expected.sha256'
+    Assert-OllamaPath $expected $false
+    if ([IO.File]::ReadAllText($expected) -cne $digest) { throw 'The shortcut was edited outside HCM.' }
+}
+
+function Assert-ProviderPolicy($file, $product) {
+    # Query Explorer policy only. Disabled and unknown approval states require Windows Settings.
+    foreach ($hive in [Microsoft.Win32.Registry]::CurrentUser,[Microsoft.Win32.Registry]::LocalMachine) {
+        foreach ($key in 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder',
+                         'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer',
+                         'Software\Policies\Microsoft\Windows\Explorer',
+                         'Software\Microsoft\Windows\CurrentVersion\Run',
+                         'Software\Microsoft\Windows\CurrentVersion\RunOnce') {
+            $item = $hive.OpenSubKey($key)
+            if (-not $item) { continue }
+            try {
+                if ($key.EndsWith('StartupFolder')) {
+                    $bytes = $item.GetValue($file)
+                    if ($null -ne $bytes -and ($bytes -isnot [byte[]] -or $bytes.Length -ne 12 -or $bytes[0] -ne 2)) {
+                        throw 'Review disabled startup in Windows Settings.'
+                    }
+                } elseif ($key.EndsWith('Explorer')) {
+                    if ($item.GetValueNames() -match 'Startup|DisableLocalMachineRun|DisableCurrentUserRun') {
+                        throw 'Review Windows startup policy.'
+                    }
+                } else {
+                    foreach ($name in $item.GetValueNames()) {
+                        if ([string]$item.GetValue($name) -match [regex]::Escape($product)) {
+                            throw 'Another startup setting controls this provider.'
+                        }
+                    }
+                }
+            } finally { $item.Close() }
+        }
+    }
+}
+
+function Get-ProviderStartup($server, $key, $pairing) {
+    if ($key -cnotmatch '^hcm-[0-9a-f]{16}$' -or $server.source -cnotin 'windows-ollama','windows-llama-cpp') {
+        throw 'Check the selected startup provider.'
+    }
+    $profilePath = [Environment]::GetFolderPath('UserProfile')
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    $startupFolder = [Environment]::GetFolderPath('Startup')
+    if ($startupFolder -ine (Join-Path $profilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup') -or
+        $local -ine (Join-Path $profilePath 'AppData\Local') -or
+        [IO.DriveInfo]::new([IO.Path]::GetPathRoot($local)).DriveType -ne 'Fixed') { throw 'Check redirected Windows folders.' }
+    foreach ($folder in $startupFolder,$local) {
+        $current = $folder
+        while ($current -ine $profilePath) {
+            Assert-OllamaPath $current $true
+            $current = Split-Path -Parent $current
+        }
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $template = $null
+    $templateDigest = $null
+    $target = $server.path
+    Assert-ProviderProgram $server.path
+    $launch = Get-ServerLaunch $server
+    if ((Get-ManagedModelDigest $server.path) -cne $server.sha256) { throw 'Provider executable changed.' }
+    if ($server.source -ceq 'windows-ollama') {
+        $product = 'ollama'
+        $file = 'Ollama.lnk'
+        $base = Join-Path $local 'Programs\Ollama'
+        if ($server.path -ine (Join-Path $base 'ollama.exe') -or $server.port -ne 11434 -or
+            (Test-Path -LiteralPath (Join-Path $local 'Ollama\updates'))) { throw 'Check the installed Ollama version and pending updates.' }
+        Assert-OllamaPath $base $true
+        Assert-OllamaPath (Join-Path $base 'lib') $true
+        $template = Join-Path $base 'lib\Ollama.lnk'
+        $target = Join-Path $base 'ollama app.exe'
+        Assert-ProviderProgram $target
+        $arguments = ''
+        $templateDigest = Get-ProviderLinkDigest $shell $template $target $arguments
+        $mode = 'serve'
+    } else {
+        $product = 'llama-server'
+        $file = "$key.lnk"
+        $arguments = Get-ProviderShortcutArguments $launch.options $server.port
+        $mode = if ($launch.options -ccontains '--models-dir') { 'router' } else { 'single' }
+    }
+    foreach ($scope in 'User','Machine') {
+        if ([Environment]::GetEnvironmentVariables($scope).Keys -match '^(OLLAMA_|LLAMA_|GGML_|HF_)') {
+            throw 'Check persistent provider overrides in Windows.'
+        }
+    }
+    Assert-ProviderPolicy $file $product
+    $path = Join-Path $startupFolder $file
+    $description = "HCM provider $key"
+    $digest = $null
+    if (Test-Path -LiteralPath $path) {
+        $digest = Get-ProviderLinkDigest $shell $path $target $arguments
+        if ($template) {
+            if ($digest -cne $templateDigest) { throw 'The installed Ollama shortcut changed.' }
+        } else {
+            Assert-ProviderOwnership $key $digest ($shell.CreateShortcut($path).Description)
+        }
+    }
+    $review = [ordered]@{ pairing=$pairing; path=$path; target=$target; arguments=$arguments; description=$description
+        template=$template; templateDigest=$templateDigest; digest=$digest; enable=($null -eq $digest)
+        mode=$mode; principal=(Get-ModelPrincipal); program=(Get-ManagedModelDigest $target)
+        server=(Get-ModelMark $server); pid=$server.pid; started=$server.started }
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($review | ConvertTo-Json -Compress))
+        $review.reference = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    } finally { $hash.Dispose() }
+    return $review
+}
+
+function Start-ProviderReview($session, $state, $server, $request) {
+    if ($server.pid -ne $request.pid -or $server.started -cne $request.started -or
+        $server.sha256 -cne $request.sha256 -or $request.principal -cne (Get-ModelPrincipal)) {
+        throw 'Server changed. Review startup again.'
+    }
+    (Connect-ManagedModel $server).Dispose()
+    $review = Get-ProviderStartup $server $request.key $state.fingerprint
+    if ($request.operation -ceq 'startup-review') {
+        $result = @{ reference=$review.reference; enabled=(-not $review.enable); mode=$review.mode; transaction=$null }
+        Write-HelperLine $session ($result | ConvertTo-Json -Compress) 'finish'
+        return
+    }
+    if ($state.confirming -or $request.reference -cne $review.reference -or $request.enable -isnot [bool] -or
+        $request.enable -ne $review.enable -or $request.transaction -cnotmatch '^[0-9a-f]{32}$' -or
+        $request.seconds -lt 2 -or $request.seconds -gt 90) { throw 'Review startup in HCM again.' }
+    $session.deadline = [DateTime]::UtcNow.AddSeconds([int]$request.seconds - 1)
+    $session.server = $server
+    $session.startup = $request
+    $session.state = $state
+    $state.confirming = $true
+    $verb = if ($review.enable) { 'Enable' } else { 'Disable' }
+    Write-Host "$verb at sign-in for $env:USERNAME on port $($server.port)?"
+    Write-Host "Program: $($review.target)"
+    Write-Host "Shortcut: $($review.path)"
+    if ($review.enable -and $review.mode -ceq 'single') {
+        Write-Host 'This model normally loads at sign-in and occupies memory until the server stops.'
+    }
+    Write-Host 'Running servers and assignments stay unchanged. Press Y to confirm or N to cancel.'
+    $session.stage = 'startup'
+    $session.watch = $session.tls.ReadAsync($session.buffer,0,1)
+    $session.task = [Threading.Tasks.Task]::Delay(100)
+}
+
+function Confirm-ProviderStartup($session, $state) {
+    if (-not [Console]::KeyAvailable) { $session.task = [Threading.Tasks.Task]::Delay(100); return }
+    if ([Console]::ReadKey($true).KeyChar -notin @('Y','y')) { throw 'Cancelled.' }
+    $request = $session.startup
+    $server = $session.server
+    (Connect-ManagedModel $server).Dispose()
+    $review = Get-ProviderStartup $server $request.key $state.fingerprint
+    if ($request.reference -cne $review.reference -or $session.watch.IsCompleted -or
+        [DateTime]::UtcNow -ge $session.deadline) { throw 'Review expired.' }
+    $root = Get-ProviderHistory $request.key $true
+    Set-ProviderLink $review $root $request.transaction
+    $after = Get-ProviderStartup $server $request.key $state.fingerprint
+    if ($after.enable -eq $request.enable) { throw 'Check provider startup in Windows.' }
+    $result = @{ reference=$after.reference; enabled=(-not $after.enable); mode=$after.mode; transaction=$request.transaction }
+    Write-Host 'Verified the sign-in shortcut. The running process was left alone.'
+    Write-HelperLine $session ($result | ConvertTo-Json -Compress) 'finish'
 }
 
 function Start-OllamaChange($session, $state, $server, $request) {
@@ -615,10 +814,11 @@ function Step-Helper($session, $state) {
                 Write-HelperLine $session ($report | ConvertTo-Json -Compress -Depth 5) $next
                 return
             }
-            if ($request.operation -cin 'link','evidence','disable-cloud') {
+            if ($request.operation -cin 'link','evidence','disable-cloud','startup-review','startup-change') {
                 $server = @($state.servers | Where-Object { $_.id -ceq $request.server -and $state.confirmed.Contains((Get-ModelMark $_)) })
                 if ($server.Count -ne 1) { throw 'Not confirmed.' }
                 if ($request.operation -ceq 'disable-cloud') { Start-OllamaChange $session $state $server[0] $request }
+                elseif ($request.operation -cin 'startup-review','startup-change') { Start-ProviderReview $session $state $server[0] $request }
                 elseif ($request.operation -ceq 'evidence') { Get-ServerEvidence $session $server[0] $request }
                 else { Start-LinkObservation $session $server[0] $request }
                 return
@@ -638,6 +838,7 @@ function Step-Helper($session, $state) {
                            pid = $server[0].pid; started = $server[0].started; principal = Get-ModelPrincipal }
             Write-HelperLine $session ($identity | ConvertTo-Json -Compress) 'receive'
         }
+        'startup' { Confirm-ProviderStartup $session $state }
         'disable' {
             if (-not [Console]::KeyAvailable) { $session.task = [Threading.Tasks.Task]::Delay(100); return }
             if ([Console]::ReadKey($true).KeyChar -notin @('D','d')) { throw 'Cancelled.' }
@@ -729,6 +930,7 @@ function Start-ManagedModelHelper([int]$port) {
         $random = [Security.Cryptography.RandomNumberGenerator]::Create()
         try {
             $fingerprint = [BitConverter]::ToString($sha256.ComputeHash($state.cert.RawData)).Replace('-', '').ToLowerInvariant()
+            $state.fingerprint = $fingerprint
             $bytes = [byte[]]::new(32)
             $random.GetBytes($bytes)
             $state.key = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')

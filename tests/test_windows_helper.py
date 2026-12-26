@@ -250,3 +250,43 @@ class OpenHelperTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartupWireTest(unittest.TestCase):
+    def test_one_confirmed_server_no_program_arguments_and_matching_result(self):
+        from hcm.vendor_model import WindowsHelper
+        helper = WindowsHelper()
+        helper.code = ("a"*64, "b"*43)
+        server = dict(SERVER, source="windows-ollama", id="windows-ollama/11434", port=11434,
+                      path=r"C:\Programs\ollama.exe", listeners=["127.0.0.1"])
+        key, transaction = "hcm-" + "f"*16, "1"*32
+        reply = dict(reference="d"*64, enabled=False, mode="serve", transaction=None)
+
+        def ask(**kwargs):
+            ours, theirs = socket.socketpair()
+            from concurrent.futures import ThreadPoolExecutor
+            with theirs, ThreadPoolExecutor(max_workers=1) as pool:
+                helper.idle.append(ours)
+                task = pool.submit(helper.startup, server, key, **kwargs)
+                theirs.settimeout(3)
+                request = json.loads(theirs.recv(4096))
+                theirs.sendall(json.dumps(reply).encode() + b"\n")
+                result = task.result()
+                self.assertEqual(request["key"], key)
+                self.assertNotIn("path", request)
+                self.assertNotIn("arguments", request)
+                self.assertEqual(result, reply)
+                return request
+        self.assertEqual(ask()["operation"], "startup-review")
+        fields = dict(review=reply["reference"], enable=True, transaction=transaction, deadline=time.monotonic()+60)
+        reply.update(transaction=transaction, enabled=True, reference="e"*64)
+        self.assertEqual(ask(**fields)["operation"], "startup-change")
+        for change in (dict(enabled=False), dict(transaction="2"*32), dict(mode="single"), dict(extra="bad")):
+            with patch.dict(reply, change), self.assertRaises(ModelRefused):
+                ask(**fields)
+        with self.assertRaises(ModelRefused):
+            helper.startup(server, key, **dict(fields, deadline=0))
+        with self.assertRaises(ModelRefused):
+            helper.startup(dict(server, listeners=["0.0.0.0"]), key)
+        with self.assertRaises(ModelRefused):
+            helper.startup(dict(server, source="windows-lmstudio"), key)
