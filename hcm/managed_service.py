@@ -4467,6 +4467,23 @@ def assignment_policy(servers, profiles, dispatch):
         for key, item in sorted(servers.items()) if item["authority"]["role"] == "local"])
 
 
+def check_departed_workers(item, fresh, target):
+    """A child can outlive its parent or leave the visible process tree."""
+    before, after = item["live"], fresh["live"]
+    if "workers" not in before or before == after:
+        return
+    missing = [pair for pair in before["workers"] if pair not in after["workers"]]
+    if not missing:
+        return
+    if "boot" not in before:
+        gone = target.helper.evidence(target.server, missing)["survivor"] is False
+    else:
+        gone = before["boot"] != managed_inference.BOOT_ID or all(
+            managed_inference.process_start(pid) != start for pid, start in missing)
+    if not gone:
+        raise PermissionError("A previous worker is still running. Stop it before reopening the server.")
+
+
 def assigned_target(owner, item, helper=None):
     live = item["live"]
     auth = item["authority"]
@@ -5717,6 +5734,7 @@ class RunningModel:
             work.callback(target.close)
             fresh = target.server_record()
             if fresh != item:
+                check_departed_workers(item, fresh, target)
                 renewed[key] = fresh
             routes[key] = (target, item["authority"]["port"], managed_inference.SERVER_GRANT, target.link_digest)
         if role == "local" and not any(route[0] for route in routes.values()):
@@ -5781,7 +5799,30 @@ class RunningModel:
             if key == "model":
                 self.channel, self.target = channel, target
             else:
+                channel.assignment = record["servers"][key]
+                channel.revision = record["revision"]
                 self.channels[key] = channel
+
+    def remember_workers(self, key, channel):
+        """Under the service guard, keep worker evidence current without renewing a changed grant."""
+        expected = channel.assignment
+        if "workers" not in expected["live"]:
+            return
+        fresh = channel.target.server_record()
+        if fresh == expected:
+            return
+        if ({**expected, "live": fresh["live"]} != fresh or
+                {**expected["live"], "workers": fresh["live"]["workers"]} != fresh["live"]):
+            raise PermissionError("The server changed during use. Reopen Hermes to check it.")
+        check_departed_workers(expected, fresh, channel.target)
+        record = managed_guard.private_record(MODEL_ROUTE)
+        if record.get("revision") != channel.revision or record.get("servers", {}).get(key) != expected:
+            raise PermissionError("The assignment changed. Review the server in Models.")
+        record["servers"][key] = fresh
+        if len(json.dumps(record).encode()) > 512 * 1024:
+            raise PermissionError("The worker evidence is too large. Stop unused servers and rescan.")
+        managed_guard.durable_record(MODEL_ROUTE, record)
+        expected["live"] = fresh["live"]
 
     def grant_check(self, record, key, state, identity):
         role = self.role
@@ -6002,7 +6043,7 @@ class RunningModel:
                 self.close()
                 self.failures[role] = "The runtime changed. Review the affected environment in Checks."
                 return
-            for channel in self.channels.values():
+            for key, channel in self.channels.items():
                 if channel.target is None:
                     continue
                 if channel.lease:
@@ -6012,6 +6053,7 @@ class RunningModel:
                     continue
                 try:
                     channel.target.probe()
+                    self.remember_workers(key, channel)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                     channel.interrupt()
                     self.failures[role] = "A server stopped or changed. Check Local provider assignments."

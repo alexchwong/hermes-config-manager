@@ -1085,12 +1085,24 @@ def ollama_fixture(owner, name):
 
 
 def move_ollama(owner, roles):
-    _, port, root, serving = ollama_fixture(owner, "synthetic-ollama")
-    exercise_ollama(owner, roles, port, serving)
+    from installed_boundary import proof_until
+    key, port, root, serving = ollama_fixture(owner, "synthetic-ollama")
+    (root / "start-worker").touch()
+
+    def worker_seen():
+        pid = int((root / "worker-pid").read_text())
+        live = managed_guard.private_record(MODEL_ROUTE)["servers"][key]["live"]
+        return pid != live["pid"] and pid in {number for number, _ in live["workers"]}
+
+    def verify_worker():
+        proof_until(worker_seen, "The worker started during use was not recorded.", 45)
+        print("PASS supervised worker recorded before withdrawal", flush=True)
+
+    exercise_ollama(owner, roles, port, serving, verify_worker=verify_worker)
     assert (root / "delivery").read_text().splitlines() == ["small:7b", "small:7b", "remote"]
 
 
-def exercise_ollama(owner, roles, port, serving, timeout=8):
+def exercise_ollama(owner, roles, port, serving, timeout=8, verify_worker=None):
     with serving() as instances:
         key, = instances
         installed_assign(owner, {key: "local"})
@@ -1117,6 +1129,8 @@ assert "small:7b" in names and ("remote" in names) == (sys.argv[2] == "cloud")
 assert call("small:7b")[0] == 200
 assert (call("remote")[0] == 200) == (sys.argv[2] == "cloud")
 """, str(port), role, str(timeout), timeout=max(30, timeout * 3 + 6))
+            if verify_worker:
+                verify_worker()
             activate_role(owner, role, endpoint="stop")
             installed_assign(owner, {key: next_role})
             assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]

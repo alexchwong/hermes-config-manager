@@ -349,6 +349,48 @@ class AssignmentTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 service.ollama_settings(directory, self.owner)
 
+    def test_worker_started_after_grant_survives_withdrawal_in_history(self):
+        boot = service.managed_inference.BOOT_ID
+        item = {"authority": {"source": "ollama", "role": "cloud"},
+                "live": {"boot": boot, "pid": 22, "start": "10", "workers": [[22, "10"]]}}
+        record = {"version": 2, "revision": "a"*16, "servers": {"key": item}}
+        managed_guard.durable_record(self.route, record)
+        session = service.RunningModel(self.guard)
+        session.role = "cloud"
+        session.approval = ("agent", 123, "now")
+        self.guard.runtime.role.return_value = {"Id": "agent", "State": {"Running": True, "Pid": 123, "StartedAt": "now"}}
+        channel = Mock(assignment=item, revision=record["revision"], lease=None, fenced=False)
+        session.channels["key"] = channel
+        channel.target.server_record.return_value = {**item, "live": {**item["live"], "workers": [[22, "10"], [23, "11"]]}}
+        with patch.object(session, "check_boundary"):
+            session.check()
+        updated = managed_guard.private_record(self.route)
+        self.assertEqual(updated["servers"]["key"], item)
+        with patch.object(service.managed_inference, "process_start", side_effect=lambda pid: {23: "11"}.get(pid)):
+            self.assertEqual(service.used_ports(updated)["priorWorkers"], [["cloud", boot, [[23, "11"]]]])
+        managed_guard.durable_record(self.route, {**updated, "revision": "b"*16, "servers": {}})
+        channel.target.server_record.return_value = {
+            **item, "live": {**item["live"], "workers": [*item["live"]["workers"], [24, "12"]]}}
+        with self.assertRaises(PermissionError):
+            session.remember_workers("key", channel)
+        self.assertEqual(managed_guard.private_record(self.route)["servers"], {})
+
+    def test_detached_worker_needs_proven_exit_on_both_hosts(self):
+        target = Mock()
+        for host in ({}, {"boot": service.managed_inference.BOOT_ID}):
+            live = {**host, "pid": 22, "start": "10"}
+            before = {"live": {**live, "workers": [[22, "10"], [23, "11"]]}}
+            after = {"live": {**live, "workers": [[22, "10"]]}}
+            with self.subTest(host=host), patch.object(service.managed_inference, "process_start") as start:
+                start.return_value = "11"
+                target.helper.evidence.return_value = {"survivor": True}
+                with self.assertRaises(PermissionError):
+                    service.check_departed_workers(before, after, target)
+                start.return_value = "13"
+                target.helper.evidence.return_value = {"survivor": False}
+                service.check_departed_workers(before, after, target)
+        target.helper.evidence.assert_called_with(target.server, [[23, "11"]])
+
     def test_withdrawal_and_changed_port_do_not_clear_a_surviving_worker(self):
         boot = service.managed_inference.BOOT_ID
         item = {"authority": {"source": "ollama", "role": "cloud"},

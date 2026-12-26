@@ -104,7 +104,7 @@ with ThreadingHTTPServer((sys.argv[1], 0), SimulatedVendor) as server:
 """.replace("__FIXTURE_TOKEN__", TOKEN)
 
 OLLAMA = """
-import json, os
+import json, os, subprocess
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -124,6 +124,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if Path("start-worker").exists() and not hasattr(self.server, "worker"):
+            # The pipe closes when this fixture exits, including after SIGTERM.
+            self.server.worker = subprocess.Popen(["/usr/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            Path("worker-pid").write_text(str(self.server.worker.pid))
         with open("delivery", "a") as log:
             print(data["model"], file=log)
         if self.path == "/v1/chat/completions":
