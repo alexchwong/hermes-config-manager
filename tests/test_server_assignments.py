@@ -3,6 +3,7 @@ from contextlib import ExitStack, redirect_stdout
 import io
 import json
 import os
+import secrets
 from pathlib import Path
 import tempfile
 import time
@@ -137,7 +138,11 @@ class AssignmentTest(unittest.TestCase):
                   "generation": {"temperature": 0, "seed": 0, "top_p": 0.75, "top_k": 21, "repeat_penalty": 1.2},
                   "evidence": {"nativePort": 1234, "model": "approved"}}
         managed_guard.durable_record(self.route, legacy)
-        record = {"transaction": "a" * 16, "boundary": self.guard.expected, "profiles": {"local": ["default"]}}
+        record = {"transaction": secrets.token_hex(16), "boundary": self.guard.expected, "profiles": {"local": ["default"]}}
+        with self.assertRaisesRegex(PermissionError, "update transaction"):
+            service.migrate_model_access(self.guard, dict(record, transaction=record["transaction"][:16]))
+        self.assertFalse(list(self.route.parent.glob("legacy-model-*.json")))
+        self.assertEqual(managed_guard.private_record(self.route), legacy)
         original = managed_guard.durable_record
 
         def interrupt(path, *args):

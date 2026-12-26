@@ -35,6 +35,31 @@ class RecoveryParts(unittest.TestCase):
                   patch.object(driver.subprocess, "check_output", side_effect=query)):
                 self.assertEqual(driver.role_status(owner, "server-review"), ["a"*64, stop])
 
+    def test_disconnected_reboot_is_hosted_only_and_restores_configuration_on_failure(self):
+        import wsl_windows_foundation as relay
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)),
+              patch.object(relay, "installed") as setup, patch.object(relay.subprocess, "run") as shutdown,
+              patch.dict(relay.os.environ, {"RUNNER_ENVIRONMENT": "self-hosted", "RUNNER_OS": "Windows",
+                                            "GITHUB_ACTIONS": "true"})):
+            with self.assertRaises(RuntimeError):
+                relay.installed_and_reboot(Path(tmp))
+            setup.assert_not_called()
+            shutdown.assert_not_called()
+            relay.os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
+            config = Path(tmp) / ".wslconfig"
+            for original in (None, b"[wsl2]\r\nmemory=4GB\r\n"):
+                if original:
+                    config.write_bytes(original)
+                def offline(*args, **kwargs):
+                    if args[0] == "cat":
+                        return SimpleNamespace(stdout="after" if b"networkingMode=none" in
+                                               (config.read_bytes() if config.exists() else b"") else "before")
+                    self.assertIn("--disconnected-wsl", args)
+                    raise TimeoutError()
+                with patch.object(relay, "wsl", side_effect=offline), self.assertRaises(TimeoutError):
+                    relay.installed_and_reboot(Path(tmp))
+                self.assertEqual(config.read_bytes() if config.exists() else None, original)
+
     def test_combined_and_parallel_coverage_match(self):
         writer = ["exercise", "inspect_as_owner", "check_detection_only", "stop_during_transfer"]
         cloud = ["review_paused_cloud_writer", "verify_cloud_provider_terminal", "boundary", "interrupt_paused_writer"]

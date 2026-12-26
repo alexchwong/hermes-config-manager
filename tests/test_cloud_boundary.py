@@ -123,6 +123,24 @@ class RunningBoundaryTest(BoundaryCase):
             with self.assertRaises(boundary.BoundaryRefused):
                 self.model.require_boundary()
 
+    def test_disconnected_wsl_keeps_only_local_ubuntu_launch_available(self):
+        self.model.protect()
+        self.model.mode = "unknown"
+        auth = {"source": "windows-lmstudio", "role": "local"}
+        route = self.state / "model-route.json"
+        managed_guard.durable_record(route, {"version": 2, "servers": {"one": {"authority": auth}}})
+        with (patch.object(service, "MODEL_ROUTE", route),
+              patch.object(boundary, "network_mode", return_value="none"),
+              patch.object(service, "checked_assignments", return_value={"one": {"authority": auth}})):
+            for role in ("cloud", "local"):
+                plan = self.model.plan(role, self.roles)[0]
+                self.assertIsNone(plan["actionReference"])
+                self.assertEqual(plan["launchReason"], boundary.mode_refusal("none"))
+            auth["source"] = "lmstudio"
+            managed_guard.durable_record(route, {"version": 2, "servers": {"one": {"authority": auth}}})
+            self.assertTrue(self.model.plan("local", self.roles)[0]["actionReference"])
+            self.assertIsNone(self.model.plan("cloud", self.roles)[0]["actionReference"])
+
     def test_older_cloud_container_needs_its_reviewed_replacement(self):
         self.model.protect()
         self.roles["cloud"]["HostConfig"]["Dns"] = []

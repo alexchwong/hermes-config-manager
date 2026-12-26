@@ -6,4 +6,4 @@ runs:
     - name: Use the paired native helper through the installed service
       id: relay
       shell: powershell
-      run: python tests/wsl_windows_foundation.py installed
+      run: python tests/wsl_windows_foundation.py installed-and-reboot

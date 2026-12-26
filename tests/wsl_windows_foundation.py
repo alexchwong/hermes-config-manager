@@ -134,7 +134,7 @@ class Status {
     subprocess.run([compiler, "/nologo", "/out:" + str(binary), source], check=True, timeout=30)
 
 
-def installed(directory):
+def installed(directory, reboot=False):
     folder = directory / "windows-lmstudio"
     folder.mkdir()
     vendor, helper = Vendor("windows-lmstudio", folder), None
@@ -142,7 +142,9 @@ def installed(directory):
         link_fixture(directory, vendor.port)
         helper = Helper("powershell.exe", 12431, profile=directory)
         with subprocess.Popen(["wsl.exe", "--distribution", DISTRO, "--user", "root", "--cd", SOURCE, "--exec", "python3",
-                               "tests/installed_model_route.py", "--disposable-windows", "hcm-browser-owner", "windows-lmstudio"],
+                               "tests/installed_model_route.py",
+                               "--prepare-disconnected-wsl" if reboot else "--disposable-windows",
+                               "hcm-browser-owner", "windows-lmstudio"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, errors="replace") as inside:
             inside.stdin.write(f"{helper.code} {vendor.port}\n")
             inside.stdin.flush()
@@ -168,15 +170,39 @@ def installed(directory):
         vendor.stop()
 
 
+def installed_and_reboot(directory):
+    if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("RUNNER_OS") != "Windows"
+            or os.environ.get("GITHUB_ACTIONS") != "true"):
+        raise RuntimeError("Changing WSL mode requires a disposable hosted Windows runner.")
+    installed(directory, reboot=True)
+    config = Path.home() / ".wslconfig"
+    previous = config.read_bytes() if config.exists() else None
+    boot = ("cat", "/proc/sys/kernel/random/boot_id")
+    before = wsl(*boot, capture_output=True, timeout=30, check=True).stdout.strip()
+    subprocess.run(["wsl.exe", "--shutdown"], timeout=90, check=True)
+    try:
+        config.write_bytes(b"[wsl2]\r\nnetworkingMode=none\r\n")
+        after = wsl(*boot, capture_output=True, timeout=90, check=True).stdout.strip()
+        assert before and after and before != after, "WSL did not reboot."
+        wsl("python3", "tests/installed_model_route.py", "--disconnected-wsl", "hcm-browser-owner",
+            timeout=420, check=True)
+    finally:
+        if previous is None:
+            config.unlink(missing_ok=True)
+        else:
+            config.write_bytes(previous)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("first", "installed"))
+    parser.add_argument("stage", choices=("first", "installed", "installed-and-reboot"))
     stage = parser.parse_args().stage
     failures = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         directory = Path(tmp).resolve()
         # Each check answers a separate question, so one failure does not hide the others.
-        for check in ((identity, window, lambda: transfers(directory)) if stage == "first" else (lambda: installed(directory),)):
+        last = installed_and_reboot if stage == "installed-and-reboot" else installed
+        for check in ((identity, window, lambda: transfers(directory)) if stage == "first" else (lambda: last(directory),)):
             try:
                 check()
             except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:

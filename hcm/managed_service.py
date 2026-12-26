@@ -2343,7 +2343,7 @@ def migrate_model_access(guard, record):
     binding = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
     if marker is None and (not binding or binding.get("version") == 2 or not binding.get("enabled")):
         return
-    if not re.fullmatch("[a-f0-9]{16}", record["transaction"]):
+    if not managed_backup.ARCHIVE_ID.fullmatch(record["transaction"]):
         raise PermissionError("Check the update transaction before retiring access.")
     archive = STATE / ("legacy-model-" + record["transaction"] + ".json")
     if marker is None:

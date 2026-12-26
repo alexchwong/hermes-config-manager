@@ -1531,7 +1531,28 @@ assert response.status == 200 and json.load(response)["choices"][0]["message"]["
     print("PASS Windows server approval, Link observation and installed delivery", flush=True)
 
 
-def windows_route(owner, source, *, real):
+def disconnected_wsl(owner):
+    from hcm import cloud_boundary
+    from installed_boundary import proof_until
+    assert cloud_boundary.network_mode() == "none", "WSL did not start in disconnected mode."
+    proof_until(lambda: subprocess.run(["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0,
+                "The installed service did not recover after WSL shutdown.", 90)
+    wait_for_profiles(owner)
+    saved, = managed_guard.private_record(MODEL_ROUTE)["servers"].values()
+    assert saved["authority"]["source"] == "windows-lmstudio" and saved["authority"]["role"] == "local"
+    for role in ("local", "cloud"):
+        row = role_status(owner, role)
+        assert not row["running"] and not row["actionReference"]
+        assert row["launchReason"] == cloud_boundary.mode_refusal("none"), role
+    roles = managed_guard.private_record(STATE / "boundary.json")["roles"]
+    # Withdraw the unavailable Windows server and use a fresh Ubuntu approval.
+    exercise(owner, roles["local"], "lmstudio", "--after-reboot", reboot="--after-reboot")
+    assert not role_status(owner, "cloud")["actionReference"]
+    assert not managed_guard.private_record(MODEL_ROUTE)["servers"]
+    print("PASS WSL none blocked Cloud and Windows while Ubuntu Local generated offline", flush=True)
+
+
+def windows_route(owner, source, *, real, keep_for_reboot=False):
     import installed_boundary
     assert source == "windows-lmstudio"
     if real:
@@ -1548,7 +1569,7 @@ def windows_route(owner, source, *, real):
                                           installed_windows_review)
     finally:
         record = managed_guard.private_record(MODEL_ROUTE)
-        if record.get("servers"):
+        if record.get("servers") and not keep_for_reboot:
             installed_assign(owner, dict.fromkeys(record["servers"], "neither"))
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
 
@@ -1695,8 +1716,11 @@ if __name__ == "__main__":
         qualify_native(pwd.getpwnam(sys.argv[2]), sys.argv[3])
     elif len(sys.argv) == 3 and sys.argv[1] == "--windows-servers" and os.geteuid() == 0:
         windows_servers(pwd.getpwnam(sys.argv[2]))
-    elif len(sys.argv) == 4 and sys.argv[1] in ("--disposable-windows", "--real-windows") and os.geteuid() == 0:
-        windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], real=sys.argv[1] == "--real-windows")
+    elif len(sys.argv) == 3 and sys.argv[1] == "--disconnected-wsl" and os.geteuid() == 0:
+        disconnected_wsl(pwd.getpwnam(sys.argv[2]))
+    elif len(sys.argv) == 4 and sys.argv[1] in ("--disposable-windows", "--prepare-disconnected-wsl", "--real-windows") and os.geteuid() == 0:
+        windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], real=sys.argv[1] == "--real-windows",
+                      keep_for_reboot=sys.argv[1] == "--prepare-disconnected-wsl")
     elif len(sys.argv) == 5 and sys.argv[1] == "--disposable-linux-vendor" and os.geteuid() == 0:
         real_linux_route(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     else:
