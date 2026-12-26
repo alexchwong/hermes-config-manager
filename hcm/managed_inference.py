@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from hcm.managed_files import UnixConnection
 from hcm.model_channel import SERVER_GRANT, ModelHandler, VerifiedLoopback, tcp_entry
-from hcm.vendor_model import MODEL, ApprovalChanged, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
+from hcm.vendor_model import llama_mode, local_ollama_models, MODEL, ApprovalChanged, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
 from hcm.publication import descriptor
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -439,6 +439,263 @@ class LinuxVendorModel(VendorModel):
 
 
 
+PRODUCTS = {"lmstudio": ("lm-studio", "LM Studio"), "ollama": ("ollama", "Ollama"),
+            "llama.cpp": ("llama-server", "llama.cpp")}
+
+
+def process_arguments(process):
+    def fields(name):
+        with (process / name).open("rb") as file:
+            data = file.read(131073)
+        if len(data) > 131072 or not data.endswith(b"\0"):
+            raise ModelRefused("The serving process has unreadable launch options. Restart it and rescan.")
+        return data[:-1].decode().split("\0")
+
+    command = fields("cmdline")
+    environment = {}
+    for field in fields("environ"):
+        key, separator, value = field.partition("=")
+        if not separator or key in environment:
+            raise ModelRefused("The server environment is ambiguous. Start the server without duplicate settings.")
+        environment[key] = value
+    return command, environment
+
+
+def ollama_account():
+    import pwd
+    try:
+        account = pwd.getpwnam("ollama")
+    except KeyError:
+        return None
+    if account.pw_dir == "/usr/share/ollama" and account.pw_shell == "/bin/false" and 0 < account.pw_uid < 1000:
+        return account.pw_uid
+    return None
+
+
+def stock_ollama(process, executable):
+    """Identify the vendor's system service independently of its listening port."""
+    unit = Path("/etc/systemd/system/ollama.service")
+    if (executable not in (Path("/usr/local/bin/ollama"), Path("/usr/bin/ollama"))
+            or unit.resolve(strict=True) != unit or executable.resolve(strict=True) != executable):
+        raise ModelRefused("Check the installed Ollama service and executable.")
+    for path in (unit, executable):
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o6022:
+            raise ModelRefused("The Ollama service files need protected ownership and permissions.")
+    fields = "MainPID,User,Group,FragmentPath,LoadState,ActiveState,SubState,DropInPaths,NeedDaemonReload,Transient"
+    result = subprocess.run(["/usr/bin/systemctl", "show", "--all", "--property=" + fields, "ollama.service"],
+                            capture_output=True, timeout=4, env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
+    expected = {"MainPID": process.name, "User": "ollama", "Group": "ollama", "FragmentPath": str(unit),
+                "LoadState": "loaded", "ActiveState": "active", "SubState": "running", "DropInPaths": "",
+                "NeedDaemonReload": "no", "Transient": "no"}
+    if (result.returncode or dict(line.split("=", 1) for line in result.stdout.decode().splitlines()) != expected
+            or not os.path.samefile(process / "exe", executable)):
+        raise ModelRefused("The stock Ollama unit and running server do not match. Review the system service.")
+    with unit.open("rb") as stream:
+        raw = stream.read(16385)
+    lines = [line.strip() for line in raw.decode().splitlines() if line.strip()]
+    if (len(raw) > 16384 or len(lines) != 12
+            or lines[:9] != ["[Unit]", "Description=Ollama Service", "After=network-online.target", "[Service]",
+                             f"ExecStart={executable} serve", "User=ollama", "Group=ollama", "Restart=always", "RestartSec=3"]
+            or not re.fullmatch(r'Environment="PATH=[a-zA-Z0-9/._:-]+"', lines[9])
+            or lines[10:] != ["[Install]", "WantedBy=default.target"]):
+        raise ModelRefused("The Ollama system unit differs from the reviewed vendor unit.")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def serving_processes(pid):
+    """Capture every current descendant, including children of non-leader threads."""
+    # /proc/PID/task/TID/children needs CONFIG_CHECKPOINT_RESTORE, absent on some kernels.
+    children = {}
+    for process in Path("/proc").iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            fields = (process / "stat").read_bytes().rsplit(b")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if fields[0] != b"Z":
+            children.setdefault(int(fields[1]), []).append(int(process.name))
+    seen = {}
+    pending = [pid]
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        start = process_start(current)
+        if not start or len(seen) >= 1024:
+            raise PermissionError("Cannot verify the server worker set. Stop outstanding tasks and rescan.")
+        pending.extend(children.get(current, ()))
+        if process_start(current) != start:
+            raise PermissionError("The worker set changed. Rescan before reviewing access.")
+        seen[current] = start
+    return [[pid, start] for pid, start in sorted(seen.items())]
+
+
+def llama_workers(peer, expected):
+    """Match the router's loaded models to the actual child executables and launch options."""
+    parent = int(peer.process.name)
+    before = serving_processes(parent)
+    remaining = expected.copy()
+    for pid, start in before:
+        if pid == parent:
+            continue
+        worker = Path("/proc") / str(pid)
+        if (worker.stat().st_uid != peer.process.stat().st_uid
+                or not os.path.samefile(worker / "exe", peer.process / "exe")):
+            raise ModelRefused("An unexpected worker is running. Stop the workers and restart llama.cpp.")
+        command, environment = process_arguments(worker)
+        if (not command or Path(command[0]).name != "llama-server" or command[1:] not in remaining
+                or process_start(pid) != start):
+            raise ModelRefused("The llama.cpp worker options changed. Review the router.")
+        llama_child(command, environment)
+        remaining.remove(command[1:])
+    if remaining or serving_processes(parent) != before:
+        raise ModelRefused("The llama.cpp workers changed. Wait for loading to finish and rescan.")
+
+
+def llama_child(args, environment):
+    if not isinstance(args, list) or not args or not all(isinstance(v, str) for v in args):
+        raise ModelRefused("The router options are unreadable.")
+    port = args[args.index("--port") + 1] if "--port" in args[:-1] else "8080"
+    if not re.fullmatch("[0-9]{1,5}", port) or llama_mode(args[1:], environment, int(port)) != "single":
+        raise ModelRefused("Check the local router child process.")
+    option = "-m" if "-m" in args else "--model"
+    return args[args.index(option) + 1]
+
+
+def native_mode(source, command, environment, port):
+    if not command or Path(command[0]).name != PRODUCTS[source][0]:
+        raise ModelRefused("Check the original server command and rescan.")
+    if source == "llama.cpp":
+        return llama_mode(command[1:], environment, port)
+    endpoint = environment.get("OLLAMA_HOST", "127.0.0.1:11434").removeprefix("http://")
+    if (command[1:] != ["serve"] or endpoint not in (f"127.0.0.1:{port}", f"localhost:{port}")
+            or any(key.startswith("LD_") for key in environment)
+            or environment.get("OLLAMA_KV_CACHE_DISK_SIZE", "0") != "0"):
+        raise ModelRefused("Use ollama serve on loopback with OLLAMA_KV_CACHE_DISK_SIZE=0. Restart and rescan.")
+    return "serve"
+
+
+class NativeServer(LinuxVendorModel):
+    """An Ubuntu Ollama or llama.cpp listener. Model IDs never select a different endpoint."""
+
+    @classmethod
+    def review(cls, owner, source, port, digest, role, *, approved=None, ask_token=None, inspect_cloud=False):
+        if source not in ("ollama", "llama.cpp") or role not in ("cloud", "local") or not owner:
+            raise ModelRefused("Choose a supported server and one environment.")
+        pid = listener_process(owner, port)
+        process = Path("/proc") / str(pid)
+        exe = process / "exe"
+        path = Path(os.readlink(exe))
+        if (path.name != PRODUCTS[source][0] or not re.fullmatch("[a-f0-9]{64}", digest)
+                or approved is None and path.resolve(strict=True) != path):
+            raise ModelRefused("The running program differs from the selected server. Rescan before reviewing it.")
+        binary = reviewed_binary(exe, owner, digest, 0)
+        route = cls.__new__(cls)
+        route.loopback = VerifiedLoopback(pid, path, port, exclusive=True, binary=binary)
+        try:
+            route.model, route.secret, route.link_digest = SERVER_GRANT, None, None
+            route.authority = {"source": source, "owner": owner, "port": port, "executable": str(path),
+                               "sha256": digest, "linkDigest": None, "role": role}
+            route.authority["launch"] = route.launch_identity()
+            if approved is not None and route.authority != approved["authority"]:
+                raise ApprovalChanged("The server launch or identity changed. Review the assignment again.")
+            if source == "llama.cpp":
+                needs_token = route.listing("/v1/models", False, inspect_mode=True) is None
+                if approved is not None:
+                    if needs_token != approved["authenticated"]:
+                        raise ApprovalChanged("The server authentication changed. Review access again.")
+                    route.secret = approved["secret"]
+                elif needs_token and ask_token:
+                    route.secret = ask_token()
+                if needs_token and not valid_vendor_token(route.secret):
+                    raise ModelRefused("Review the dedicated server token in the private terminal.")
+            if inspect_cloud and source == "ollama":
+                route.cloud_disabled = route.ollama_disabled()
+            else:
+                route.probe()
+            return route
+        except BaseException:
+            route.close()
+            raise
+
+    def launch_identity(self):
+        peer, auth = self.loopback, self.authority
+        peer.verify_binding()
+        if peer.process.stat().st_uid != auth["owner"]:
+            raise ApprovalChanged("The server account changed. Review its access.")
+        command, env = process_arguments(peer.process)
+        self.mode = native_mode(auth["source"], command, env, peer.port)
+        unit = None
+        if auth["source"] == "ollama" and auth["owner"] == ollama_account():
+            unit = stock_ollama(peer.process, peer.executable)
+            if env.get("HOME") != "/usr/share/ollama":
+                raise ModelRefused("Check the Ollama service account home.")
+        settings = {k: v for k, v in env.items() if k.startswith(("LLAMA_", "OLLAMA_", "GGML_", "HF_"))
+                    or k in ("HOME", "XDG_CACHE_HOME")}
+        return hashlib.sha256(json.dumps([command, settings, unit], sort_keys=True).encode()).hexdigest()
+
+    def ollama_disabled(self):
+        version = self.listing("/api/version", False, inspect_mode=True)
+        if not version or version.get("version") != "0.40.26":
+            raise ModelRefused("Check the Ollama version. This build has reviewed the 0.40.26 API.")
+        status = self.listing("/api/status", False, inspect_mode=True)
+        cloud = status.get("cloud") if status else None
+        if not isinstance(cloud, dict) or type(cloud.get("disabled")) is not bool:
+            raise ModelRefused("The serving Ollama instance did not report a cloud setting. Check the server.")
+        return cloud["disabled"]
+
+    def permitted_models(self):
+        auth = self.authority
+        if self.launch_identity() != auth["launch"]:
+            raise ApprovalChanged("The running server options changed. Recheck its launch.")
+        if auth["source"] == "ollama":
+            if auth["role"] == "cloud":
+                self.ollama_disabled()
+                return None
+            tags = self.listing("/api/tags", False, inspect_mode=True)
+            if not tags:
+                raise ModelRefused("Check the native Ollama inventory.")
+            return local_ollama_models({"cloud": {"disabled": self.ollama_disabled()}}, tags)
+        if self.secret and self.listing("/v1/models", False, inspect_mode=True) is not None:
+            raise ApprovalChanged("The server no longer requires authentication. Review access.")
+        path = "/models" if self.mode == "router" else "/v1/models"
+        listing = self.listing(path, bool(self.secret), inspect_mode=True)
+        if not listing or not isinstance(listing.get("data"), list):
+            raise ModelRefused("Check llama.cpp model access.")
+        expected = []
+        names = set()
+        for row in listing["data"]:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in names:
+                raise ModelRefused("Check the llama.cpp model names.")
+            if self.mode == "router":
+                model_path, state = row.get("path"), row.get("status")
+                if (not isinstance(model_path, str) or not model_path.startswith("/") or model_path.startswith("//")
+                        or not model_path.lower().endswith(".gguf") or not isinstance(state, dict)
+                        or state.get("value") not in {"loaded", "unloaded", "sleeping", "loading"}):
+                    raise ModelRefused("Use only local GGUF models in the offline router.")
+                args = state.get("args", [])
+                if args and llama_child(args, {}) != model_path:
+                    raise ModelRefused("The router worker uses a different model file.")
+                if state["value"] != "unloaded":
+                    if not args:
+                        raise ModelRefused("Check the active router model options.")
+                    expected.append(args[1:])
+            names.add(row["id"])
+        llama_workers(self.loopback, expected)
+        return names
+
+    def probe(self):
+        self.permitted_models()
+        return self.loopback.start
+
+    @contextmanager
+    def connection(self):
+        with self.transport() as client:
+            yield client
+
+
 LINK_REFUSAL = "LM Link could not be verified. Disable Link in LM Studio, check the CLI and review Local access again."
 
 
@@ -606,6 +863,7 @@ class Channel(ThreadingMixIn, UnixStreamServer):
         self.path = path
         self.active = set()
         self.fenced = False
+        self.verify_grant = None
         self.condition = threading.Condition()
         self.lease = LinkLease(link_status, self.interrupt) if link_status else None
         if self.lease:
@@ -681,6 +939,11 @@ class Channel(ThreadingMixIn, UnixStreamServer):
     @contextmanager
     def model_channel(self):
         self.check_access()
+        if self.target is None:
+            self.delivered.set()
+            raise ModelRefused("The selected server is offline. Restart it and reopen Hermes.")
+        if self.verify_grant:
+            self.verify_grant()
         if not self.slots.acquire(False):
             raise ModelRefused("The model is busy. Wait for the active request to finish or cancel it in the model application.")
         upstream = None
@@ -789,6 +1052,8 @@ import sys
 with_connection = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=5)
 with_connection.request("GET", "/v1/models")
 response = with_connection.getresponse()
+if sys.argv[2:] == ["--offline"]:
+    raise SystemExit(0 if response.status == 503 else 1)
 if response.status != 200:
     raise SystemExit(1)
 rows = json.loads(response.read(524289))["data"]

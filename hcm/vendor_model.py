@@ -37,6 +37,70 @@ def valid_vendor_token(secret):
     return isinstance(secret, str) and re.fullmatch(r"[\x21-\x7e]{16,512}", secret) is not None
 
 
+def local_ollama_models(status, tags):
+    """Use native metadata. A copied cloud model need not have a cloud-looking alias."""
+    cloud = status.get("cloud")
+    if not isinstance(cloud, dict) or cloud.get("disabled") is not True:
+        raise ApprovalChanged("Disable Ollama cloud and restart Ollama before using Local Hermes.")
+    if not isinstance(tags.get("models"), list):
+        raise ModelRefused("The Ollama model list is unreadable. Check the server version.")
+    local = set()
+    seen = set()
+    for entry in tags["models"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            raise ModelRefused("The Ollama inventory is incomplete. Check the server version.")
+        name = entry["name"]
+        if name.casefold() in seen or entry.get("model") != name:
+            raise ModelRefused("Ollama returned conflicting names. Review the model inventory.")
+        seen.add(name.casefold())
+        if ("remote_host" in entry or "remote_model" in entry or not isinstance(entry.get("details"), dict)
+                or entry["details"].get("format") != "gguf"
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9._-]+)?", name)
+                or re.search(r"(^|[:/-])cloud($|[:/-])", name, re.I)):
+            continue
+        local.add(name)
+    return local
+
+
+def llama_mode(arguments, environment, port):
+    """Accept only local weights or a local directory. Reject all indirect option sources."""
+    if any(key.startswith(("LLAMA_", "GGML_", "HF_", "LD_")) for key in environment):
+        raise ModelRefused("Start llama.cpp without environment overrides and review its local model arguments.")
+    values = {}
+    args = iter(arguments)
+    for option in args:
+        option = {"-m": "--model", "-c": "--ctx-size", "-ngl": "--gpu-layers", "-a": "--alias"}.get(option, option)
+        if option in values:
+            raise ModelRefused("Use each llama.cpp option once and rescan.")
+        if option in ("--offline", "--no-webui", "--no-cache-prompt", "--no-agent", "--models-autoload", "--embeddings"):
+            values[option] = True
+            continue
+        value = next(args, None)
+        if not value or value.startswith("-"):
+            raise ModelRefused("Review the llama.cpp command and specify each value separately.")
+        if option in ("--model", "--models-dir"):
+            if not value.startswith("/") or "//" in value or ".." in value.split("/") or "://" in value:
+                raise ModelRefused("Use an absolute local model path.")
+        elif option in ("--ctx-size", "--gpu-layers", "--port", "--models-max", "--cache-ram", "--threads"):
+            if not re.fullmatch("[0-9]{1,9}", value):
+                raise ModelRefused("Review the numeric llama.cpp arguments.")
+        elif option == "--api-key" and valid_vendor_token(value) and "," not in value:
+            pass
+        elif option == "--alias" and re.fullmatch("[a-zA-Z0-9._:-]+", value):
+            pass
+        elif option != "--host" or value != "127.0.0.1":
+            raise ModelRefused("Remove unsupported llama.cpp options. Use a local GGUF file or a models directory.")
+        values[option] = value
+    if (("--model" in values) == ("--models-dir" in values) or int(values.get("--port", "8080")) != port
+            or ("--model" in values and not values["--model"].lower().endswith(".gguf"))):
+        raise ModelRefused("Check the llama.cpp model path, server mode and listening port.")
+    if "--models-dir" in values:
+        if "--offline" not in values or "--alias" in values:
+            raise ModelRefused("Start the router with --offline, without aliases or presets.")
+        return "router"
+    return "single"
+
+
 class VendorModel:
     """A fixed vendor API with one approved authentication mode and loaded instance."""
 

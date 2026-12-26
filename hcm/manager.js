@@ -1622,7 +1622,7 @@
     const current = () => available() && data.serviceVersion === "current" &&
       boundary.serverReview === ref && roles.every((role) => rowFor(role).running === false);
     let html = desc(
-      "Local Hermes works offline. Cloud Hermes has internet access and cannot use LM Studio. Approval covers every eligible model on a server, including later additions. Choose the server and model in Hermes.",
+      "Local Hermes works offline. Cloud Hermes has internet access. Only Local can use LM Studio. Approval covers every eligible model on a server, including later additions. Choose the server and model in Hermes.",
     ) + desc(
       "Disable LM Link first. If you turn it on later, prompts could reach other devices for up to two minutes. Servers may log requests. Without authentication, other users on this computer may have access.",
     );
@@ -1631,23 +1631,38 @@
       html += desc("No eligible Ubuntu listener found. Start LM Studio on loopback and rescan.");
     for (const row of boundary.localServers) {
       const base = `http://127.0.0.1:${row.port}/v1`;
-      const saved = row.role === "local";
+      const product = row.product || "LM Studio";
+      const saved = !row.pending && row.role !== "neither";
       const changed = draftRoles[row.id];
-      const next = saved ? "neither" : "local";
-      const label = changed ? "Undo change" : saved ? "Choose Neither" : "Choose Local";
-      const access = row.active ? "Active" : "Closed";
-      html += line("LM Studio · " + (data.wslDistro || "Ubuntu"), row.listening ? "Listening" : "Unavailable") +
+      const label = (role) => role[0].toUpperCase() + role.slice(1);
+      const select = (role, title) => button(title, () => {
+        if (role) draftRoles[row.id] = role;
+        else delete draftRoles[row.id];
+        paint();
+      }, "", "", title + " " + row.id);
+      html += line(product + " · " + (data.wslDistro || "Ubuntu"), row.listening ? "Listening" : "Unavailable") +
         `<code>${esc(base)}</code>` +
         (saved ? button("Copy address", (el) => copy(el, base), "copy", "", "copy " + row.id) : "") +
-        line("Assignment", (saved ? "Local" : "Neither") + (changed ? (saved ? " → Neither" : " → Local") : "")) +
-        line("Access", access + " · Model activity unknown");
-      if (!row.listening) html += desc("Start the saved server and rescan, or withdraw it while offline.");
-      if (current() && (saved || row.listening))
-        html += button(label, () => {
-          if (changed) delete draftRoles[row.id];
-          else draftRoles[row.id] = next;
-          paint();
-        }, "", "", label + " " + row.id);
+        line("Assignment", (row.pending ? "Pending restart · " : "") + label(row.role) + (changed ? " → " + label(changed) : "")) +
+        line("Access", (row.active ? "Active" : "Closed") + " · Model activity unknown");
+      if (row.pending)
+        html += desc(row.restarted ? "The previous processes exited. Review access again." :
+          "Restart the server and its workers outside HCM, then rescan. Withdrawing leaves any Ollama cloud change in place.");
+      else if (!row.listening) html += desc("Start the saved server and rescan, or withdraw it while offline.");
+      if (product === "Ollama")
+        html += desc("Set OLLAMA_KV_CACHE_DISK_SIZE=0 before starting Ollama. Local also requires Ollama cloud disabled.");
+      if (product === "llama.cpp")
+        html += desc("Use a local GGUF file or start an offline router with --offline and --models-dir.");
+      if (!current()) continue;
+      if (changed) html += select(null, "Undo change");
+      else {
+        if (row.listening && !row.pending) {
+          if (row.role !== "local") html += select("local", "Choose Local");
+          if (product !== "LM Studio" && row.role !== "cloud") html += select("cloud", "Choose Cloud");
+        }
+        if (row.pending && row.restarted) html += select(row.role, "Finish review");
+        if (saved || row.pending) html += select("neither", "Choose Neither");
+      }
     }
     if (current() && Object.keys(draftRoles).length)
       html += actions(managed("Review assignments", "assign-servers",

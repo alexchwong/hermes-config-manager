@@ -123,6 +123,68 @@ class VendorRouteTest(unittest.TestCase):
                     LinuxVendorModel.studio(*args, approved=record)
             self.assertFalse(f.received.exists())
 
+    def test_ollama_requires_disabled_status_and_local_inventory(self):
+        from hcm.vendor_model import local_ollama_models
+        status = {"cloud": {"disabled": True}}
+        def entry(name, **fields):
+            return dict(name=name, model=name, details={"format": "gguf"}, **fields)
+        tags = {"models": [entry("small:7b"), entry("alias", remote_host="remote"), entry("plain", remote_model="large"),
+                           entry("unknown:cloud"), entry("another:7b-cloud"), entry("family/model:latest")]}
+        self.assertEqual(local_ollama_models(status, tags), {"small:7b", "family/model:latest"})
+        for bad in ({}, {"cloud": None}, {"cloud": {"disabled": 1}}, {"cloud": {"disabled": False}}):
+            with self.assertRaises(ModelRefused):
+                local_ollama_models(bad, tags)
+        for bad in (None, [{}], [entry("one"), entry("ONE")]):
+            with self.assertRaises(ModelRefused):
+                local_ollama_models(status, {"models": bad})
+
+    def test_router_checks_each_child_and_rechecks_its_launch(self):
+        from hcm import managed_inference as inference
+        target = inference.NativeServer.__new__(inference.NativeServer)
+        target.authority = {"source": "llama.cpp", "launch": "reviewed"}
+        target.secret = None
+        target.mode = "router"
+        target.loopback = SimpleNamespace(process=Path("/proc") / str(os.getpid()))
+        target.launch_identity = lambda: "reviewed"
+        args = ["llama-server", "--model", "/data/cold.gguf", "--port", "8123"]
+        row = {"id": "cold", "path": args[2], "status": {"value": "unloaded"}}
+        target.listing = lambda *a, **kw: {"data": [row]}
+        with patch.object(inference, "serving_processes", return_value=[]) as workers:
+            self.assertEqual(target.permitted_models(), {"cold"})
+            row["status"].update(value="loaded", args=args)
+            with self.assertRaises(ModelRefused):
+                target.permitted_models()
+            pid = os.getppid()
+            workers.return_value = [[pid, inference.process_start(pid)]]
+            with (patch.object(os.path, "samefile", return_value=True),
+                  patch.object(inference, "process_arguments", return_value=(args, {})) as command):
+                self.assertEqual(target.permitted_models(), {"cold"})
+                for observed in ((args, {"LLAMA_ARG_CACHE_DISK": "/data"}),
+                                 (args + ["--agent"], {}), (args[:-1] + ["9123"], {})):
+                    command.return_value = observed
+                    with self.assertRaises(ModelRefused):
+                        target.permitted_models()
+                row["status"]["args"] = args + ["--cache-disk", "/tmp"]
+                with self.assertRaises(ModelRefused):
+                    target.permitted_models()
+
+    def test_llama_local_arguments_exclude_override_tools_and_cache(self):
+        from hcm.vendor_model import llama_mode
+        single = ["-m", "/data/model.gguf"]
+        router = ["--offline", "--models-dir", "/data", "--port", "8123"]
+        self.assertEqual(llama_mode(single, {}, 8080), "single")
+        self.assertEqual(llama_mode(router, {}, 8123), "router")
+        for extra in (["--models-preset", "/data/config"], ["--cache-disk", "/data"], ["--tools", "all"],
+                      ["--agent"], ["-hf", "model"], ["--host", "0.0.0.0"], ["--slot-save-path", "/data"],
+                      ["-m", "/data/other.gguf"], ["--model-url", "https://example.com"]):
+            with self.subTest(extra=extra), self.assertRaises(ModelRefused):
+                llama_mode(single + extra, {}, 8080)
+        for key in ("LLAMA_ARG_MODEL_URL", "LLAMA_ARG_CACHE_DISK", "LD_PRELOAD"):
+            with self.assertRaises(ModelRefused):
+                llama_mode(router, {key: "value"}, 8123)
+        with self.assertRaises(ModelRefused):
+            llama_mode(router[1:], {}, 8123)
+
     def test_retired_approvals_never_probe(self):
         with patch.object(LinuxVendorModel, "probe") as probe:
             for source, evidence in (("llmster", {}), ("lmstudio", {"localOnly": True})):

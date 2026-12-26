@@ -121,6 +121,10 @@ Profiles in one runtime share its files and credentials. Treat Cloud publication
 
 On Ubuntu, bind each LM Studio server to a different port on 127.0.0.1. In **Managed Hermes → Local Hermes → Configure Local Providers**, choose **Local** for each server you trust, then **Review assignments**. Check each port and executable digest in the private terminal. Use a dedicated token if authentication is enabled. Without authentication, other users on the same computer could use the server. Servers can log requests.
 
+For Ubuntu Ollama or llama.cpp, choose **Local**, **Cloud** or **Neither**. Cloud keeps internet access. Moving a server between environments takes two reviews. After access closes, stop the server and its workers, restart it yourself and review again. HCM checks that the previous processes have exited.
+
+Use Ollama 0.40.26 on loopback with local GGUF models. For a manual launch set `OLLAMA_KV_CACHE_DISK_SIZE=0` before `ollama serve`. If you approve disabling Ollama cloud access for Local, the change to `~/.ollama/server.json` affects the whole serving account. HCM saves the previous settings privately. Withdrawal or an interrupted review leaves the change in place. Restart Ollama and review again. For llama.cpp, give `llama-server` an absolute local model path or use `--offline --models-dir` with a local directory.
+
 Each approval covers all eligible models on that server, including future additions. A server can be idle. Use **Copy address** to check its base URL and choose a server and model in Hermes. To withdraw access, stop both gateways and choose **Neither**, even if the server is offline. A saved choice can outlive access. Choose another approved server in Hermes. If a review is interrupted, use recovery before granting access again.
 
 Existing single-model approvals remain restricted. Use **Withdraw single-model access** before changing to server assignments. This development build still uses the single-model connection for Windows LM Studio. Mixing it with Ubuntu assignments is pending.

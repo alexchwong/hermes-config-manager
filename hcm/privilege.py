@@ -357,7 +357,7 @@ def server_assignment_plan(state, nonce, reference, changes, deadline):
     if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
             or not isinstance(changes, dict) or not changes
             or any(not isinstance(key, str) or not re.fullmatch("hcm-[0-9a-f]{16}", key)
-                   or role not in ("local", "neither") for key, role in changes.items())
+                   or role not in ("local", "cloud", "neither") for key, role in changes.items())
             or service_version() != "current"):
         raise ValueError("Rescan with the current service and choose Local or Neither for LM Studio.")
     if deadline is None:
@@ -370,20 +370,33 @@ def server_assignment_plan(state, nonce, reference, changes, deadline):
             or {row["environment"] for row in status["environments"] if row["running"] is False} != {"local", "cloud"}):
         raise ValueError("Stop both environments and refresh the server list before reviewing changes.")
     rows = {row["id"]: row for row in status["localServers"]}
-    settings = []
+    settings, waiting = [], []
     for key, role in sorted(changes.items()):
         row = rows.get(key)
-        if not row or row["role"] == role or (role == "local" and not row["listening"]):
+        if (not row or (row["role"] == role and not row.get("restarted"))
+                or role != "neither" and not row["listening"]):
             raise ValueError("A server is unavailable or already assigned. Rescan and review changed rows only.")
-        settings.append(f"LM Studio on Ubuntu · http://127.0.0.1:{row['port']}/v1 · {row['role'].title()} → {role.title()}")
-    ports = [row["port"] for key, row in rows.items() if changes.get(key, row["role"]) == "local"]
+        product = row.get("product", "LM Studio")
+        if product not in ("LM Studio", "Ollama", "llama.cpp") or product == "LM Studio" and role == "cloud":
+            raise ValueError("LM Studio is available only to Local Hermes.")
+        previous = "Pending restart" if row.get("pending") else row["role"].title()
+        settings.append(f"{product} on Ubuntu · http://127.0.0.1:{row['port']}/v1 · {previous} → {role.title()}")
+        if product != "LM Studio" and role != "neither" and not (row.get("restarted") and row["role"] == role):
+            waiting.append(key)
+            if product == "Ollama" and role == "local":
+                settings.append("If cloud is enabled, review disabling it for all clients of this account. It stays disabled after withdrawal.")
+    ports = [row["port"] for key, row in rows.items() if changes.get(key, row["role"]) != "neither"]
     if len(ports) != len(set(ports)):
-        raise ValueError("Two Local servers would share a port. Select a different port in the server and rescan.")
+        raise ValueError("Two servers would share a port. Choose different ports in the servers and rescan.")
+    if waiting:
+        if any(key not in waiting and role != "neither" for key, role in changes.items()):
+            raise ValueError("Review restarts separately from new access.")
+        settings.append("Access stays closed. Restart the listed servers and workers, then rescan to finish the review.")
     action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), "assign-servers", reference,
               "--assignments", json.dumps(changes, sort_keys=True, separators=(",", ":")), "--review-until", str(deadline)]
     return {**with_sudo([action], "Change access to the selected servers. Both gateways stay stopped."),
             "kind": "managed", "operation": "assign-servers", "nonce": nonce, "reference": reference,
-            "assignments": changes, "reviewUntil": deadline, "target": "Local Hermes", "settings": settings,
+            "assignments": changes, "reviewUntil": deadline, "awaitRestart": bool(waiting), "target": "Local Hermes", "settings": settings,
             "warnings": ["File access pauses while the protected service restarts. Review affected choices in Hermes.",
                          "Approval covers all eligible models, including later additions. Enter credentials only in the terminal."]}
 
@@ -1274,7 +1287,9 @@ def run(state, code):
             if operation == "repair-service":
                 message = "The protected service and stored data are verified. Launch each gateway from Agents when needed."
             if operation == "assign-servers":
-                message = "Server assignments verified. Choose a server and model in Hermes. Both gateways remain stopped."
+                message = ("Access is closed. Restart the reviewed servers and workers, then rescan and finish the review."
+                           if plan["awaitRestart"] else
+                           "Server assignments verified. Choose a server and model in Hermes. Both gateways remain stopped.")
             if operation in {"model-bind", "model-reconnect"}:
                 message = "Local model access approved."
             if operation in {"helper-pair", "helper-unpair"}:

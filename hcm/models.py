@@ -83,12 +83,18 @@ def rescan_engines(home):
     from hcm.managed_inference import listener_process
     from hcm.model_channel import VerifiedLoopback
 
+    from hcm.managed_service import server_candidates
+    from hcm.managed_inference import PRODUCTS
     engines = []
-    for port, names in ((1234, {"lm-studio": "lmstudio"}),
-                        (11434, {"ollama": "ollama"}), (8080, {"llama-server": "llama.cpp"})):
+    ports = {1234: "lmstudio", 11434: "ollama", 8080: "llama.cpp"}
+    if Path("/proc").is_dir():
+        for candidate in server_candidates(os.getuid()).values():
+            ports[candidate["port"]] = candidate["source"]
+    for port, source in ports.items():
+        names = {PRODUCTS[source][0]: source}
         row = {"engine": next(iter(names.values())),
                "platform": "linux", "serving": "unknown", "version": None, "models": None,
-               "detectionOnly": port != 1234}
+               "port": port, "detectionOnly": source != "lmstudio"}
         engines.append(row)
         try:
             try:
@@ -104,10 +110,10 @@ def rescan_engines(home):
             route = VerifiedLoopback(pid, executable, port, exclusive=True)
             try:
                 version = None
-                if port == 11434:
+                if source == "ollama":
                     version = engine_listing(route, "/api/version").get("version")
                     path, collection, field = "/api/tags", "models", "name"
-                elif port == 8080:
+                elif source == "llama.cpp":
                     path, collection, field = "/v1/models", "data", "id"
                 else:
                     path, collection, field = "/api/v1/models", "models", "key"
@@ -121,7 +127,7 @@ def rescan_engines(home):
                 if isinstance(entries, list):
                     keys = {entry[field] for entry in entries if isinstance(entry, dict)
                             and isinstance(entry.get(field), str) and NATIVE_MODEL_KEY.fullmatch(entry[field])
-                            and ".." not in entry[field] and (port != 1234 or entry.get("type") == "llm")}
+                            and ".." not in entry[field] and (source != "lmstudio" or entry.get("type") == "llm")}
                     row.update(serving="responding", models=sorted(keys)[:256], truncated=len(keys) > 256)
             finally:
                 route.close()

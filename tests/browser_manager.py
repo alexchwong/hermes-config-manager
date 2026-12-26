@@ -643,6 +643,7 @@ def A6(t):
     assert not any(p == "managed/plan" for p, b in t.calls)
     t.values.pop("safe")
     t.click("Review service update")
+    expect(t.button("Apply").first).to_be_visible()
     assert t.calls[-1] == ("managed/plan", dict(operation="update", reference=REF))
     t.click("Apply")
     t.feeds["hcm"] = dict(status="Update available", latest="2")
@@ -1243,6 +1244,28 @@ def desktop(t):
 
 def phase3b(t):
     local_servers(t)
+    key = "hcm-" + "e" * 16
+    row = dict(id=key, port=11434, role="neither", product="Ollama", listening=True)
+    t.status.update(serverReview=REF, localServers=[row])
+    t.focus()
+    t.see("OLLAMA_KV_CACHE_DISK_SIZE=0")
+    t.click("Choose Cloud")
+    t.click("Review assignments")
+    assert t.calls[-1][1]["assignments"] == {key: "cloud"}
+    t.click("Cancel")
+    row.update(role="cloud", pending=True, restarted=False)
+    t.status.update(serverReview=OTHER)
+    t.focus()
+    t.see("Pending restart")
+    expect(t.button("Finish review")).to_have_count(0)
+    expect(t.button("Copy address")).to_have_count(0)
+    row["restarted"] = True
+    t.status.update(serverReview=REF)
+    t.focus()
+    t.click("Finish review")
+    t.click("Review assignments")
+    assert t.calls[-1][1]["assignments"] == {key: "cloud"}
+    t.click("Cancel")
 
 
 def local_servers(t):

@@ -82,9 +82,10 @@ REVISION_4 = "# HCM service revision 4\n" + UNIT_WITH_LOOPBACK
 # systemd keeps the Cloud boundary while the service is stopped, crashes or restarts.
 REVISION_5 = "# HCM service revision 5\n" + UNIT_WITH_LOOPBACK.replace(
     "Restart=on-failure\n", "FileDescriptorStoreMax=4\nFileDescriptorStorePreserve=yes\nRestart=on-failure\n")
-UNIT = REVISION_5.replace("service revision 5", "service revision 6")
+REVISION_6 = REVISION_5.replace("service revision 5", "service revision 6")
+UNIT = REVISION_6.replace("service revision 6", "service revision 7")
 REVISION_3 = "# HCM service revision 3\n" + UNIT_WITH_LOOPBACK
-SUPPORTED_UNITS = (UNIT.encode(), REVISION_5.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
+SUPPORTED_UNITS = (UNIT.encode(), REVISION_6.encode(), REVISION_5.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
 MODEL_ROUTE = STATE / "model-route.json"
 CLOUD_TABLE = "cloud-boundary.json"
 CLOUD_SETUP = "cloud-setup.json"
@@ -395,7 +396,9 @@ def reserved_ports(record=None):
     ports.update(port for port, boot, pid, start in record.get("withdrawnUbuntu", [])
                  if boot == managed_inference.BOOT_ID and managed_inference.process_start(pid) == start)
     if record.get("version") == 2:
-        ports.update(item["authority"]["port"] for item in record["servers"].values())
+        ports.update(item["authority"]["port"] for item in record["servers"].values()
+                     if item["authority"]["role"] == "local")
+        ports.update(row["port"] for row in record.get("pendingServers", {}).values() if row["role"] == "local")
     elif record.get("enabled") and record["role"] == "local":
         evidence = record["evidence"]
         ports.add(evidence.get("nativePort", 1234) if record["source"] in managed_inference.WindowsVendorModel.SOURCES
@@ -419,6 +422,8 @@ def used_ports(record):
     ubuntu = [item for item in record.get("withdrawnUbuntu", []) if reserved_ports({"withdrawnUbuntu": [item]})]
     if record.get("version") == 2:
         for item in record["servers"].values():
+            if item["authority"]["role"] != "local":
+                continue
             live = item["live"]
             ubuntu.append([item["authority"]["port"], live["boot"], live["pid"], live["start"]])
     elif record.get("enabled") and record["role"] == "local":
@@ -509,7 +514,7 @@ def verified_table(runtime):
 def release_cloud_boundary(runtime):
     """Let systemd drop the kept table once no managed container can run."""
     remove_setup(runtime)
-    if UNIT_PATH.exists() and UNIT_PATH.read_bytes() == UNIT.encode():
+    if UNIT_PATH.exists() and UNIT_PATH.read_bytes() in (REVISION_5.encode(), REVISION_6.encode(), UNIT.encode()):
         # Cleaning needs a stopped unit without a recorded failure.
         subprocess.run([SYSTEMD, "reset-failed", SERVICE], check=False, timeout=30)
         subprocess.run([SYSTEMD, "clean", "--what=fdstore", SERVICE], check=True, timeout=30)
@@ -3498,6 +3503,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
             if binding and binding["enabled"] and guard.blocked and managed_guard.incident_reference(guard) == reviewed:
                 disable_route(binding["role"])
             managed_guard.review_incident(guard, reviewed)
+            retire_session()
             start_after_review(restart=True)
             return
         if role is not None:
@@ -4165,13 +4171,15 @@ def confirm_local_model():
         raise PermissionError("Model approval cancelled. Review model access in Agents to try again.")
 
 
-def studio_key(owner, port, digest):
-    return "hcm-" + managed_guard.reference(["lmstudio", owner, port, digest])[:16]
+def server_key(owner, port, digest, source="lmstudio"):
+    return "hcm-" + managed_guard.reference([source, owner, port, digest])[:16]
 
 
-def studio_candidates(owner):
+def server_candidates(owner):
     """Enumerate this account's actual Linux listeners without contacting them."""
     found = {}
+    sources = {name: key for key, (name, _) in managed_inference.PRODUCTS.items()}
+    stock = managed_inference.ollama_account()
     with Path("/proc/net/tcp").open() as table:
         sockets = {f"socket:[{row[9]}]": int(row[1].split(":")[1], 16) for line in table
                    if (row := line.split())[3] == "0A" and row[1].startswith("0100007F:")}
@@ -4179,8 +4187,14 @@ def studio_candidates(owner):
         if not process.name.isdecimal():
             continue
         try:
-            if process.stat().st_uid != owner or Path(os.readlink(process / "exe")).name != "lm-studio":
+            principal = process.stat().st_uid
+            if principal not in (owner, stock):
                 continue
+            product = sources.get(Path(os.readlink(process / "exe")).name)
+            if not product or principal != owner and product != "ollama":
+                continue
+            if principal != owner:
+                managed_inference.stock_ollama(process, Path(os.readlink(process / "exe")))
             ports = set()
             for handle in (process / "fd").iterdir():
                 try:
@@ -4192,37 +4206,40 @@ def studio_candidates(owner):
             if len(ports) != 1:
                 continue
             port, = ports
-            pid = managed_inference.listener_process(owner, port)
+            pid = managed_inference.listener_process(principal, port)
             if pid != int(process.name):
                 continue
             with (process / "exe").open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
             start = managed_inference.process_start(pid)
             if start:
-                key = studio_key(owner, port, digest)
-                found[key] = {"port": port, "digest": digest, "pid": pid, "start": start}
-        except (OSError, ValueError):
+                key = server_key(principal, port, digest, product)
+                found[key] = {"owner": principal, "source": product, "port": port, "digest": digest, "pid": pid, "start": start}
+        except (OSError, ValueError, subprocess.SubprocessError):
             continue
     return found
 
 
-def studio_review(boundary, record, owner, candidates):
+def assignment_reference(boundary, record, owner, candidates):
     return managed_guard.reference([model_reference(boundary, record), owner, candidates])
 
 
-def studio_rows(record, candidates, owner):
-    saved = checked_studios(record, owner) if record and record.get("version") == 2 else {}
+def assignment_rows(record, candidates, owner):
+    saved = checked_assignments(record, owner) if record and record.get("version") == 2 else {}
+    pending = (record or {}).get("pendingServers", {})
     rows = []
-    for key in sorted(saved.keys() | candidates.keys()):
-        port = saved[key]["authority"]["port"] if key in saved else candidates[key]["port"]
-        rows.append({"id": key, "port": port, "listening": key in candidates,
-                     "role": "local" if key in saved else "neither"})
+    for key in sorted(saved.keys() | candidates.keys() | pending.keys()):
+        auth = saved[key]["authority"] if key in saved else pending[key] if key in pending else candidates[key]
+        rows.append({"id": key, "port": auth["port"], "listening": key in candidates,
+                     "product": managed_inference.PRODUCTS[auth["source"]][1], "pending": key in pending,
+                     "restarted": bool(key in pending and key in candidates and restart_proven(pending[key], candidates[key])),
+                     "role": auth.get("role", "neither")})
     return rows
 
 
-def checked_studios(record, owner):
+def checked_assignments(record, owner):
     required = {"version", "role", "enabled", "servers", "revision"}
-    optional = {"cloudServers", "cloudPorts", "withdrawnWindows", "withdrawnUbuntu"}
+    optional = {"pendingServers", "cloudServers", "cloudPorts", "withdrawnWindows", "withdrawnUbuntu"}
     if (not required <= record.keys() <= required | optional or type(record["version"]) is not int
             or record["version"] != 2 or record["role"] != "local"):
         raise PermissionError("Review the current server assignments before launching.")
@@ -4239,46 +4256,224 @@ def checked_studios(record, owner):
         live = item["live"]
         authority = item["authority"]
         executable = Path(authority["executable"])
-        if (not executable.is_absolute() or executable.name != "lm-studio" or ".." in executable.parts
+        source = authority["source"]
+        if (source not in managed_inference.PRODUCTS or not executable.is_absolute() or ".." in executable.parts
+                or executable.name != managed_inference.PRODUCTS[source][0]
                 or not re.fullmatch("[0-9a-f]{64}", authority["launch"])
                 or type(live["pid"]) is not int or live["pid"] < 2 or not re.fullmatch("[0-9]+", live["start"])
                 or not re.fullmatch("[a-f0-9-]{36}", live["boot"])):
             raise PermissionError("The saved process evidence is invalid. Review recovery.")
         port, digest = authority["port"], authority["sha256"]
-        if (authority["owner"] != owner or authority["source"] != "lmstudio" or authority["role"] != "local"
+        principal = authority["owner"]
+        if (type(principal) is not int or principal <= 0
+                or principal != owner and (source != "ollama" or principal != managed_inference.ollama_account())
+                or authority["role"] not in ("local", "cloud")
+                or (source == "lmstudio" and (authority["role"] != "local" or not re.fullmatch("[0-9a-f]{64}", authority["linkDigest"])))
+                or (source != "lmstudio" and authority["linkDigest"] is not None)
+                or (source == "ollama" and item["authenticated"])
                 or type(port) is not int or not 0 < port <= 65535 or port in ports
-                or not re.fullmatch("[0-9a-f]{64}", digest) or not re.fullmatch("[0-9a-f]{64}", authority["linkDigest"])
-                or key != studio_key(owner, port, digest) or item["authenticated"] is not (item["secret"] is not None)
+                or not re.fullmatch("[0-9a-f]{64}", digest)
+                or key != server_key(principal, port, digest, source) or item["authenticated"] is not (item["secret"] is not None)
                 or (item["authenticated"] and not managed_inference.valid_vendor_token(item["secret"]))):
             raise PermissionError("The saved server identity is inconsistent. Keep Local stopped and review recovery.")
         ports.add(port)
+    for key, row in record.get("pendingServers", {}).items():
+        if (set(row) != {"source", "port", "role", "boot", "after", "digest", "processes", "owner"}
+                or row["role"] not in ("cloud", "local") or row["source"] not in ("ollama", "llama.cpp")
+                or type(row["port"]) is not int or not 0 < row["port"] < 65536 or row["port"] in ports
+                or type(row["owner"]) is not int or row["owner"] <= 0
+                or row["owner"] != owner and (row["source"] != "ollama" or row["owner"] != managed_inference.ollama_account())
+                or not re.fullmatch("[0-9a-f]{64}", row["digest"]) or not re.fullmatch("[a-f0-9-]{36}", row["boot"])
+                or type(row["after"]) is not int or row["after"] < 0
+                or not isinstance(row["processes"], list) or not 1 <= len(row["processes"]) <= 1024
+                or any(type(pid) is not int or pid < 2 or not re.fullmatch("[0-9]+", start)
+                       for pid, start in row["processes"])
+                or key != server_key(row["owner"], row["port"], row["digest"], row["source"])):
+            raise PermissionError("The pending restart record is inconsistent. Review recovery.")
+        ports.add(row["port"])
     return servers
 
 
-def studio_policy(servers, profiles, dispatch):
+def assignment_policy(servers, profiles, dispatch):
     return managed_inference.server_policy(profiles, dispatch, [
-        (key, "LM Studio", item["authority"]["port"]) for key, item in sorted(servers.items())])
+        (key, managed_inference.PRODUCTS[item["authority"]["source"]][1], item["authority"]["port"])
+        for key, item in sorted(servers.items()) if item["authority"]["role"] == "local"])
 
 
-def reviewed_studio(owner, item):
+def assigned_target(owner, item):
     live = item["live"]
     auth = item["authority"]
+    if auth["owner"] != owner and (auth["source"] != "ollama"
+                                    or auth["owner"] != managed_inference.ollama_account()):
+        raise PermissionError("The server account changed. Review the assignment.")
+    owner = auth["owner"]
     if (live["boot"] == managed_inference.BOOT_ID
             and managed_inference.process_start(live["pid"]) == live["start"]
             and managed_inference.listener_process(owner, auth["port"]) != live["pid"]):
         raise PermissionError("The previous server is still running. Review the listener before reconnecting.")
+    if auth["source"] != "lmstudio":
+        return managed_inference.NativeServer.review(owner, auth["source"], auth["port"], auth["sha256"],
+                                                      auth["role"], approved=item)
     return managed_inference.LinuxVendorModel.studio(owner, auth["port"], auth["sha256"], auth["linkDigest"],
                                                     approved=item)
 
 
-def review_studios(reference, changes, deadline):
+@contextmanager
+def ollama_directory(owner):
+    home = Path(pwd.getpwuid(owner).pw_dir)
+    if not owner or not home.is_absolute() or home.resolve(strict=True) != home:
+        raise PermissionError("Check the verified Ollama account home before changing cloud access.")
+    with descriptor(home, DIRECTORY) as parent, descriptor(".ollama", DIRECTORY, parent) as directory:
+        for fd in (parent, directory):
+            info = os.fstat(fd)
+            if info.st_uid != owner or info.st_mode & 0o022:
+                raise PermissionError("The Ollama home is shared or unsafe. Review its ownership and permissions.")
+        yield directory
+
+
+def ollama_settings(directory, owner, name="server.json"):
+    try:
+        with descriptor(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, directory) as fd:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
+                    or info.st_mode & 0o7022 or info.st_size > 65536):
+                raise PermissionError("Review ownership, links and permissions on Ollama's server.json.")
+            data = os.read(fd, 65537)
+            if len(data) != info.st_size or os.fstat(fd).st_mtime_ns != info.st_mtime_ns:
+                raise PermissionError("Ollama settings changed during review. Rescan before continuing.")
+            settings = json.loads(data.decode(), object_pairs_hook=managed_backup.unique_fields)
+            if not isinstance(settings, dict) or type(settings.get("disable_ollama_cloud", False)) is not bool:
+                raise PermissionError("Review the format of server.json with Ollama.")
+            return settings, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_mode, data)
+    except FileNotFoundError:
+        return {}, None
+
+
+def write_disabled(owner, original):
+    """Called without elevated credentials. Preserve unrelated settings and refuse concurrent replacement."""
+    if not owner or os.geteuid() != owner:
+        raise PermissionError("Only the verified Ollama account may change its settings.")
+    with ollama_directory(owner) as directory:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        previous, before = ollama_settings(directory, owner)
+        if before != original or previous.get("disable_ollama_cloud"):
+            raise PermissionError("Ollama settings changed. Restart Ollama and check its status again.")
+        expected = {**previous, "disable_ollama_cloud": True}
+        data = json.dumps(expected, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        if len(data) > 65536:
+            raise PermissionError("The Ollama settings are too large to verify.")
+        name = ".hcm-" + secrets.token_hex(16)
+        with os.fdopen(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory), "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if ollama_settings(directory, owner)[1] != before:
+            raise PermissionError("The account settings changed. Review server.json before continuing.")
+        managed_backup.atomic_rename(name, "server.json", directory, directory, 2 if before else 1)
+        os.fsync(directory)
+        if before:
+            if ollama_settings(directory, owner, name)[1] != before:
+                managed_backup.atomic_rename(name, "server.json", directory, directory, 2)
+                os.fsync(directory)
+                raise PermissionError("Concurrent edit detected. Check the restored Ollama settings.")
+            os.unlink(name, dir_fd=directory)
+        os.fsync(directory)
+        if ollama_settings(directory, owner)[0] != expected:
+            raise PermissionError("Could not verify the Ollama change. Review server.json and restart Ollama.")
+
+
+def ollama_change(owner, row):
+    """A serving status check is separate from a saved preference."""
+    target = managed_inference.NativeServer.review(owner, "ollama", row["port"], row["digest"], "local",
+                                                    inspect_cloud=True)
+    try:
+        if target.cloud_disabled:
+            return None
+        user = pwd.getpwuid(owner)
+        command, environment = managed_inference.process_arguments(target.loopback.process)
+        if (environment.get("HOME") != user.pw_dir or "OLLAMA_NO_CLOUD" in environment
+                or int(target.loopback.process.name) != row["pid"] or target.loopback.start != row["start"]):
+            raise PermissionError("Check the Ollama account, launch and cloud override before changing server.json.")
+        with ollama_directory(owner) as directory:
+            settings, original = ollama_settings(directory, owner)
+            if settings.get("disable_ollama_cloud"):
+                return None
+        print(f"Ollama cloud is enabled for {user.pw_name}. Disabling it affects every client of this account.")
+        print("Only disable_ollama_cloud in ~/.ollama/server.json changes. Restart Ollama yourself.")
+        print("The setting stays after withdrawal or cancellation. You can change it in Ollama after withdrawing Local.")
+        if input("Type disable to approve the account change: ").strip() != "disable":
+            raise PermissionError("Cancelled before changing Ollama. No access granted.")
+        return user, original
+    finally:
+        target.close()
+
+
+def disable_ollama(user, original, revision):
+    saved = {"owner": user.pw_uid, "before": base64.b64encode(original[-1]).decode() if original else None}
+    managed_guard.durable_record(STATE / f"ollama-before-{revision}.json", saved)
+    pid = os.fork()
+    if not pid:
+        try:
+            os.setgroups([])
+            os.setgid(user.pw_gid)
+            os.setuid(user.pw_uid)
+            write_disabled(user.pw_uid, original)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    if os.waitpid(pid, 0)[1] != 0:
+        raise PermissionError("Access is closed. Check whether Ollama cloud was disabled and review recovery.")
+    print("Ollama cloud disablement saved. The change stays in place. Restart Ollama and review Local again.")
+
+
+serving_processes = managed_inference.serving_processes
+
+
+def boot_ticks():
+    return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+
+
+def restart_proven(previous, candidate):
+    if previous["boot"] != managed_inference.BOOT_ID:
+        return True
+    return (int(candidate["start"]) > previous["after"]
+            and all(managed_inference.process_start(pid) != start for pid, start in previous["processes"]))
+
+
+def assignment_steps(changes, candidates, servers, pending):
+    """A move closes before restart. A later, independent review can grant the new role."""
+    waiting = {}
+    for key, role in changes.items():
+        if role == "neither":
+            if key not in servers and key not in pending:
+                raise PermissionError("The assignment was already withdrawn. Rescan before continuing.")
+            continue
+        candidate = candidates.get(key)
+        if (not candidate or key in servers and servers[key]["authority"]["role"] == role
+                or candidate["source"] == "lmstudio" and role != "local"):
+            raise PermissionError("The selection changed or is not eligible. Rescan the changed servers.")
+        if candidate["source"] == "lmstudio":
+            continue
+        if key in pending and pending[key]["role"] == role:
+            if not restart_proven(pending[key], candidate):
+                raise PermissionError("Stop the old server and its workers. Restart it externally and rescan.")
+            continue
+        waiting[key] = {"owner": candidate["owner"], "source": candidate["source"], "role": role, "port": candidate["port"],
+                        "digest": candidate["digest"], "boot": managed_inference.BOOT_ID,
+                        "processes": serving_processes(candidate["pid"]), "after": 0}
+    if waiting and any(key not in waiting and role != "neither" for key, role in changes.items()):
+        raise PermissionError("Review the required server restarts separately before granting access.")
+    return waiting
+
+
+def review_assignments(reference, changes, deadline):
     """Apply one reviewed batch with all managed work stopped. No route is restored on interruption."""
     if not sys.stdin.isatty() or Path(__file__).resolve() != CODE / "hcm/managed_service.py":
         raise PermissionError("Use the installed private terminal to review model servers.")
     config, runtime = owner_runtime()
     owner = config["owner"]
     if (not time.monotonic() < deadline <= time.monotonic() + 600 or not isinstance(changes, dict) or not changes
-            or any(not re.fullmatch("hcm-[0-9a-f]{16}", key) or role not in ("local", "neither")
+            or any(not re.fullmatch("hcm-[0-9a-f]{16}", key) or role not in ("local", "cloud", "neither")
                    for key, role in changes.items())):
         raise ValueError("Choose Local or Neither for each LM Studio server.")
     with state_lock(), warnings.catch_warnings():
@@ -4286,37 +4481,56 @@ def review_studios(reference, changes, deadline):
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
         old = prior or {}
-        candidates = studio_candidates(owner)
+        candidates = server_candidates(owner)
         if (pending_maintenance() or retired_binding(old) or old.get("enabled") and old.get("version") != 2
-                or reference != studio_review(guard.expected, prior, owner, candidates)):
+                or reference != assignment_reference(guard.expected, prior, owner, candidates)):
             raise PermissionError("Finish recovery or withdraw the old model connection first. Rescan before applying.")
         if any(runtime.role(role, guard.expected["image"])["State"]["Running"] for role in managed_runtime.ROLES):
             raise PermissionError("Stop managed sessions before changing server assignments.")
         root = guard.check()
-        servers = checked_studios(old, owner).copy() if old.get("version") == 2 else {}
-        if any((role == "local" and (key not in candidates or key in servers))
-               or (role == "neither" and key not in servers) for key, role in changes.items()):
-            raise PermissionError("The selection changed or has no effect. Rescan and review the changed servers.")
-        print("Managed sessions must stay stopped. No gateway will start. The protected service will pause.")
-        print("All eligible models on each approved server will be available to Local, including later additions.")
+        servers = checked_assignments(old, owner).copy() if old.get("version") == 2 else {}
+        pending = old.get("pendingServers", {}).copy()
+        waiting = assignment_steps(changes, candidates, servers, pending)
+        print("Both gateways stay stopped. The protected service pauses. Choose a server and model in Hermes.")
+        print("Approval covers all eligible models, including future additions. Cloud has internet access.")
         print("Other host users may access servers without authentication. Servers may log requests.")
-        print("Disable LM Link. Enabling it between checks can send prompts to other devices for up to two minutes.")
         for key, role in changes.items():
-            if role == "neither":
-                print(f"Withdraw LM Studio on port {servers[key]['authority']['port']} from Local.")
-            else:
-                candidate = candidates[key]
-                print(f"Approve LM Studio on port {candidate['port']} for Local. SHA-256 {candidate['digest']}")
+            previous = servers[key]["authority"] if key in servers else pending.get(key)
+            row = previous or candidates[key]
+            product = managed_inference.PRODUCTS[row["source"]][1]
+            print(f"{product} on Ubuntu, port {row['port']}. From {previous['role'] if previous else 'neither'} to {role}.")
+            if role != "neither":
+                print(f"Executable SHA-256 {candidates[key]['digest']}")
+                if row["source"] == "lmstudio":
+                    print("Disable LM Link. Enabling it between checks can send prompts to other devices for up to two minutes.")
+                if key in waiting:
+                    print("Access will stay closed. Restart the server and its workers externally, then review again.")
         if input("Type approve to continue: ").strip() != "approve":
             raise PermissionError("Cancelled. No server assignments changed.")
+        write = None
         for key, role in changes.items():
+            servers.pop(key, None)
+            pending.pop(key, None)
             if role == "neither":
-                del servers[key]
                 continue
             row = candidates[key]
-            digest = input("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ").strip()
-            target = managed_inference.LinuxVendorModel.studio(
-                owner, row["port"], row["digest"], digest, ask_token=lambda: getpass("Dedicated vendor API token: "))
+            if key in waiting:
+                if row["source"] == "ollama" and role == "local":
+                    write = ollama_change(row["owner"], row)
+                    if write and (sum(item["source"] == "ollama" for item in candidates.values()) != 1
+                                  or any(item["authority"]["source"] == "ollama" for item in servers.values())):
+                        raise PermissionError("Another server shares this account. Review its cloud setting first.")
+                pending[key] = waiting[key]
+                continue
+            def ask_token():
+                return getpass("Dedicated vendor API token: ")
+            if row["source"] == "lmstudio":
+                digest = input("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ").strip()
+                target = managed_inference.LinuxVendorModel.studio(
+                    owner, row["port"], row["digest"], digest, ask_token=ask_token)
+            else:
+                target = managed_inference.NativeServer.review(
+                    row["owner"], row["source"], row["port"], row["digest"], role, ask_token=ask_token)
             try:
                 item = target.server_record()
                 if item["live"]["pid"] != row["pid"] or item["live"]["start"] != row["start"]:
@@ -4326,39 +4540,50 @@ def review_studios(reference, changes, deadline):
                 target.close()
         record = {"version": 2, "revision": secrets.token_hex(8), "servers": servers, "role": "local",
                   "enabled": bool(servers), **used_ports(old)}
+        if pending:
+            record["pendingServers"] = pending
         if old.get("cloudServers"):
             record["cloudServers"] = old["cloudServers"]
-        checked_studios(record, owner)
+        checked_assignments(record, owner)
         yield_to_local(record)
         path = policy_paths()["local"]
         profiles = runtime.profiles(root, "local")
         dispatch = json.loads(path.read_bytes())["kanban"]["dispatch_profiles"]
-        policy = studio_policy(servers, profiles, dispatch)
+        policy = assignment_policy(servers, profiles, dispatch)
         closed = {**record, "enabled": False, "servers": {}, **used_ports(record)}
+        closed.pop("pendingServers", None)
         journal = STATE / "pending-policy.json"
         intent = {"operation": "assign-servers", "before": guard.expected, "closed": closed, "dispatch": dispatch}
         if any(len(json.dumps(value).encode()) > 512 * 1024 for value in (record, intent, policy)):
             raise ValueError("The protected record would exceed its limit. Review fewer servers.")
         guard.check()
         if (prior != (managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None)
-                or candidates != studio_candidates(owner) or time.monotonic() >= deadline):
+                or candidates != server_candidates(owner) or time.monotonic() >= deadline):
             raise PermissionError("Server access changed. Review again.")
         managed_guard.durable_record(journal, intent)
         quiesce(guard)
         guard.check()
         managed_guard.durable_record(MODEL_ROUTE, closed)
+        if write:
+            disable_ollama(*write, record["revision"])
+        for key, step in waiting.items():
+            if serving_processes(candidates[key]["pid"]) != step["processes"]:
+                raise PermissionError("Server workers changed. Access is closed. Review recovery before continuing.")
+            step["after"] = boot_ticks()
         managed_guard.durable_record(path, policy, 0o644)
         for profile, verdict in managed_inference.local_choices(runtime, profiles, policy["providers"]).items():
             if verdict != "verified":
                 print(f"{profile} ({verdict}) — choose a listed server and model in Hermes before use.")
         for key in changes:
             if key in servers:
-                reviewed_studio(owner, servers[key]).close()
+                assigned_target(owner, servers[key]).close()
         managed_guard.durable_record(MODEL_ROUTE, record)
         if managed_guard.private_record(MODEL_ROUTE) != record:
             raise PermissionError("Could not verify server access. Keep Hermes stopped and review recovery.")
         publish_server_boundary(guard, journal, guard.expected)
         start_after_review()
+        if waiting:
+            print("Access stays closed until you restart the listed servers and review the assignments again.")
 
 
 def publish_server_boundary(guard, journal, before):
@@ -4374,12 +4599,12 @@ def recover_servers(guard, record):
     observed["files"][str(path)] = before["files"][str(path)]
     if guard.blocked or observed != before:
         raise PermissionError("Protection changed. Keep both environments stopped and review the incident.")
-    checked_studios(record["closed"], guard.runtime.owner)
+    checked_assignments(record["closed"], guard.runtime.owner)
     if record["closed"]["enabled"]:
         raise PermissionError("An interrupted change cannot restore access. Review recovery.")
     managed_guard.durable_record(MODEL_ROUTE, record["closed"])
     profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), "local")
-    managed_guard.durable_record(path, studio_policy({}, profiles, record["dispatch"]), 0o644)
+    managed_guard.durable_record(path, assignment_policy({}, profiles, record["dispatch"]), 0o644)
     publish_server_boundary(guard, STATE / "pending-policy.json", before)
 
 
@@ -4387,7 +4612,7 @@ def server_mode(record, owner):
     """An empty withdrawal receipt preserves port history without reserving the editor."""
     if not record or record.get("version") != 2:
         return False
-    return bool(checked_studios(record, owner) or record.get("pendingServers"))
+    return bool(checked_assignments(record, owner) or record.get("pendingServers"))
 
 
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
@@ -4630,6 +4855,79 @@ for path in Path("/proc").glob("[0-9]*/environ"):
         continue
 print(len(tasks), hashlib.sha256(b"\0".join(sorted(tasks))).hexdigest())
 """
+
+
+SESSION_RECORD = "running-session.json"
+
+
+def session_evidence(guard, role, approval):
+    """This receipt can only justify a verified stop. It never permits a launch."""
+    identity, pid, started = approval
+    if (identity != guard.expected["roles"][role] or type(pid) is not int or pid <= 1 or not started):
+        raise PermissionError("Cannot verify the running gateway. Keep both roles stopped and review recovery.")
+    process = managed_inference.process_start(pid)
+    if not process:
+        raise PermissionError("The gateway stopped during verification. Refresh Managed Hermes.")
+    binding = managed_guard.private_record(MODEL_ROUTE) if os.path.lexists(MODEL_ROUTE) else None
+    table = managed_guard.private_record(STATE / CLOUD_TABLE) if role == "cloud" else None
+    return {"role": role, "id": identity, "pid": pid, "started": started, "process": process,
+            "boot": managed_inference.BOOT_ID, "copier": guard.worker,
+            "boundary": managed_guard.reference(guard.expected), "grants": managed_guard.reference(binding),
+            "protection": managed_guard.reference(table)}
+
+
+def retire_session():
+    (STATE / SESSION_RECORD).unlink(missing_ok=True)
+    sync_state()
+
+
+def recover_session(guard, stored):
+    """Before opening the broker, stop each survivor and compare evidence on both sides of the stop."""
+    path = STATE / SESSION_RECORD
+    if guard.blocked or not os.path.lexists(path):
+        return
+    try:
+        receipt = managed_guard.private_record(path)
+        if pending_maintenance() or any(os.path.lexists(STATE / name) for name in ("pending-folder.json", CLOUD_SETUP)):
+            raise PermissionError("A pending operation requires review.")
+        if managed_guard.inventory(guard.runtime, guard.files) != guard.expected:
+            raise PermissionError("The deployment changed.")
+        running = []
+        for role, identity in guard.expected["roles"].items():
+            item = managed_runtime.inspect("container", identity)
+            state = item["State"]
+            if item["Id"] != identity or state["Paused"] or state["Restarting"]:
+                raise PermissionError("A gateway changed or is paused.")
+            if state["Running"]:
+                running.append(role)
+                approval = (identity, state["Pid"], state["StartedAt"])
+                if session_evidence(guard, role, approval) != receipt:
+                    raise PermissionError("The surviving gateway is unverified.")
+        if running != [receipt["role"]]:
+            raise PermissionError("The recorded session no longer matches the running gateway.")
+        if guard.worker:
+            copier = managed_runtime.inspect("container", guard.worker)
+            if copier["Id"] != guard.worker or copier["State"]["Paused"] or copier["State"]["Restarting"]:
+                raise PermissionError("The copier changed.")
+        ids = list(guard.expected["roles"].values()) + ([guard.worker] if guard.worker else [])
+        if not managed_guard.halt(ids):
+            raise PermissionError("Could not verify the stopped session.")
+        no_volume_writers()
+        if running == ["cloud"]:
+            table = managed_guard.private_record(STATE / CLOUD_TABLE)
+            if (len(stored.get(table["table"], ())) != 1 or managed_guard.reference(table) != receipt["protection"]):
+                raise PermissionError("Ubuntu did not preserve Cloud protection.")
+            cloud_boundary.verify_stored(table, guard.expected["network"])
+        if managed_guard.private_record(path) != receipt:
+            raise PermissionError("The session receipt changed.")
+        binding = managed_guard.private_record(MODEL_ROUTE) if os.path.lexists(MODEL_ROUTE) else None
+        if managed_guard.reference(binding) != receipt["grants"]:
+            raise PermissionError("Server grants changed.")
+        guard.check()
+        retire_session()
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        if not guard.blocked:
+            guard.trip()
 
 
 class RunningModel:
@@ -4885,6 +5183,7 @@ class RunningModel:
                 pass
         if not managed_guard.halt([identity]):
             raise managed_runtime.RuntimeRefused("The approved environment could not be stopped. Close Desktop and active Hermes sessions before stopping the environment in Agents.")
+        retire_session()
 
     def approved(self, current):
         state = current["State"]
@@ -4912,7 +5211,7 @@ class RunningModel:
         elif role == "cloud" and (self.network_problem() or self.boundary is None):
             notes = self.network_problem() or self.boundary_problem
         elif role == "local" and record and record.get("version") == 2:
-            if not checked_studios(record, self.guard.runtime.owner):
+            if not any(item["authority"]["role"] == "local" for item in checked_assignments(record, self.guard.runtime.owner).values()):
                 notes = "Approve a Local server in Configure Local Providers before launching."
         elif role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES and self.network_problem():
             notes = self.network_problem()
@@ -4977,6 +5276,10 @@ class RunningModel:
             else:
                 self.open_cloud(cloud_fingerprint)
                 self.failures.pop(role, None)
+            receipt = session_evidence(self.guard, role, self.approval)
+            managed_guard.durable_record(STATE / SESSION_RECORD, receipt)
+            if managed_guard.private_record(STATE / SESSION_RECORD) != receipt:
+                raise PermissionError("Could not confirm the gateway record. Check protected storage before starting.")
         except (OSError, RuntimeError, ValueError, KeyError):
             self.close()
             self.failures.setdefault(role, "The protected runtime could not start. Review the environment in Checks.")
@@ -4987,6 +5290,11 @@ class RunningModel:
         runtime = self.guard.runtime
         if fingerprint is None or managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != fingerprint:
             raise PermissionError("Cloud provider settings changed after review.")
+        record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
+        directory = self.socket_directory("cloud")
+        routes = {}
+        if record.get("version") == 2:
+            routes = self.server_routes("cloud", record, checked_assignments(record, runtime.owner), self.work, True)
         self.prepare_guidance("cloud")
         self.gateway_token = provision_gateway_token("cloud")
         identity = self.guard.expected["roles"]["cloud"]
@@ -5009,6 +5317,8 @@ class RunningModel:
         if item["Id"] != identity or not state["Running"] or not state["Pid"]:
             raise managed_runtime.RuntimeRefused("The reviewed Cloud process did not start.")
         self.verify_no_interop(identity)
+        if routes:
+            self.attach_routes(record, identity, state, routes, directory)
         self.cloud_fingerprint = fingerprint
         self.verify_cloud_provider()
         self.approval = (identity, state["Pid"], state["StartedAt"])
@@ -5095,35 +5405,44 @@ class RunningModel:
             work.callback(target.close)
             return {"model": (target, managed_inference.PORT, record["evidence"]["model"], record.get("linkDigest"))}
         runtime = self.guard.runtime
-        servers = checked_studios(record, runtime.owner)
+        servers = checked_assignments(record, runtime.owner)
         profiles = runtime.profiles(managed_runtime.verify_daemon(runtime.owner), "local")
         current = json.loads(policy_paths()["local"].read_bytes())
-        if current != studio_policy(servers, profiles, current["kanban"]["dispatch_profiles"]):
+        if current != assignment_policy(servers, profiles, current["kanban"]["dispatch_profiles"]):
             raise PermissionError("The locked Local list changed. Review the installation in Checks.")
         choices = managed_inference.local_choices(runtime, profiles, current["providers"])
         if any(choice not in {"verified", "missing", "selection"} for choice in choices.values()):
             raise PermissionError("Local settings conflict with the approved list. Check providers and auxiliary choices in Hermes.")
+        return self.server_routes("local", record, servers, work, launching)
+
+    def server_routes(self, role, record, servers, work, launching):
+        runtime = self.guard.runtime
         routes, renewed = {}, {}
         for key, item in servers.items():
+            if item["authority"]["role"] != role:
+                continue
             try:
-                target = reviewed_studio(runtime.owner, item)
-            except (OSError, ValueError, RuntimeError):
+                target = assigned_target(runtime.owner, item)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                # Reserve this address even if its assigned server cannot be verified.
+                routes[key] = (None, item["authority"]["port"], managed_inference.SERVER_GRANT, None)
                 continue
             work.callback(target.close)
             fresh = target.server_record()
             if fresh != item:
                 renewed[key] = fresh
             routes[key] = (target, item["authority"]["port"], managed_inference.SERVER_GRANT, target.link_digest)
-        if not routes:
+        if role == "local" and not any(route[0] for route in routes.values()):
             raise managed_inference.ApprovalChanged("No approved server is available. Check LM Link and review Local access.")
         if launching and renewed:
             if managed_guard.private_record(MODEL_ROUTE) != record:
                 raise PermissionError("The server review changed. Rescan before launching.")
             updated = {**record, "servers": {**servers, **renewed}}
-            checked_studios(updated, runtime.owner)
+            checked_assignments(updated, runtime.owner)
             if len(json.dumps(updated).encode()) > 512 * 1024:
                 raise PermissionError("The server evidence exceeds the protected record limit.")
             managed_guard.durable_record(MODEL_ROUTE, updated)
+            record.update(updated)
         return routes
 
     def check_local_routes(self, record):
@@ -5133,17 +5452,21 @@ class RunningModel:
             else:
                 self.local_target(record).close()
 
-    def open(self, record):
-        role, guard = self.role, self.guard
-        routes = self.local_routes(record, self.work, launching=True)
-        identity = guard.expected["roles"][role]
-        self.prepare_guidance(role)
+    def socket_directory(self, role):
         directory = policy_paths()[role].parent
         for path in directory.iterdir():
             if re.fullmatch(r"(?:model|hcm-[a-f0-9]{16}-[a-f0-9]{16})[.]sock", path.name):
                 if not stat.S_ISSOCK(path.lstat().st_mode):
                     raise PermissionError("Review the unexpected file in the protected policy directory.")
                 path.unlink()
+        return directory
+
+    def open(self, record):
+        role, guard = self.role, self.guard
+        routes = self.local_routes(record, self.work, launching=True)
+        identity = guard.expected["roles"][role]
+        self.prepare_guidance(role)
+        directory = self.socket_directory(role)
         if guard.runtime.role(role, guard.expected["image"])["Config"]["Cmd"] == managed_runtime.GATEWAY_ARGS:
             self.gateway_token = provision_gateway_token(role)
         self.work.callback(self.halt, identity)
@@ -5153,6 +5476,10 @@ class RunningModel:
         if current["Id"] != identity or not state["Running"] or not state["Pid"]:
             raise managed_runtime.RuntimeRefused("The reviewed Hermes environment did not start. Check Docker, the approved image in Agents and server status in Models.")
         self.verify_no_interop(identity)
+        self.attach_routes(record, identity, state, routes, directory)
+        self.approval = (identity, state["Pid"], state["StartedAt"])
+
+    def attach_routes(self, record, identity, state, routes, directory):
         namespace = self.work.enter_context(descriptor(f"/proc/{state['Pid']}/ns/pid", os.O_RDONLY))
         owner_namespace = os.fstat(namespace).st_ino
         if owner_namespace == Path("/proc/self/ns/pid").stat().st_ino:
@@ -5160,26 +5487,52 @@ class RunningModel:
         slots = threading.BoundedSemaphore(4)
         for key, (target, port, model, digest) in routes.items():
             name = "model.sock" if key == "model" else f"{key}-{record['revision']}.sock"
-            channel = self.bind_channel(identity, owner_namespace, target, port, directory / name, model, digest, slots)
+            verify = None
+            if model is managed_inference.SERVER_GRANT and target is not None:
+                verify = self.grant_check(record, key, state, identity)
+            channel = self.bind_channel(identity, owner_namespace, target, port, directory / name, model, digest, slots, verify)
             if key == "model":
                 self.channel, self.target = channel, target
             else:
                 self.channels[key] = channel
-        self.approval = (identity, state["Pid"], state["StartedAt"])
 
-    def bind_channel(self, identity, namespace, target, port, path, model, digest, slots):
+    def grant_check(self, record, key, state, identity):
+        role = self.role
+        expected = record["servers"][key]
+        revision = record["revision"]
+        path = policy_paths()[role]
+        digest = self.guard.expected["files"][str(path)]
+        pid, started = state["Pid"], state["StartedAt"]
+
+        def verify():
+            current = managed_guard.private_record(MODEL_ROUTE)
+            if (self.guard.blocked or self.role != role or current.get("revision") != revision
+                    or current.get("enabled") is not True or current.get("servers", {}).get(key) != expected
+                    or expected["authority"]["role"] != role or self.guard.expected["roles"][role] != identity
+                    or managed_guard.fingerprint([path])[str(path)] != digest):
+                raise PermissionError("The approved server or policy changed. Stop Hermes and rescan.")
+            item = managed_runtime.inspect("container", identity)
+            live = item["State"]
+            if (item["Id"] != identity or not live["Running"] or live["Paused"] or live["Restarting"]
+                    or (live["Pid"], live["StartedAt"]) != (pid, started)):
+                raise PermissionError("The authorised runtime changed. Review the session before sending requests.")
+
+        return verify
+
+    def bind_channel(self, identity, namespace, target, port, path, model, digest, slots, verify):
         def link(deadline):
             return managed_inference.linux_link_disabled(target, digest, deadline)
 
         channel = self.work.enter_context(managed_inference.Channel(
-            path, target, model, target.secret, namespace, link_status=link if digest else None, slots=slots))
+            path, target, model, target.secret if target else None, namespace, link_status=link if digest else None, slots=slots))
+        channel.verify_grant = verify
         worker = threading.Thread(target=channel.serve_forever, daemon=True)
         worker.start()
         self.work.callback(worker.join)
         self.work.callback(channel.shutdown)
         managed_runtime.run_engine("exec", "--detach", identity, PYTHON, "-I", "-c", managed_inference.BRIDGE,
                                    str(port), path.name)
-        expected = [] if model is managed_inference.SERVER_GRANT else [model]
+        expected = ["--offline"] if target is None else [] if model is managed_inference.SERVER_GRANT else [model]
         for attempt in range(12):
             try:
                 managed_runtime.run_engine("exec", identity, PYTHON, "-I", "-c", managed_inference.PROBE,
@@ -5350,22 +5703,25 @@ class RunningModel:
                 self.close()
                 self.failures["cloud"] = "Cloud settings could not be verified. Review the provider in Agents."
         if self.channels:
+            role = self.role
             current = self.guard.runtime.role(self.role, self.guard.expected["image"])
             if not current["State"]["Running"] or not self.approved(current):
                 self.close()
-                self.failures["local"] = "The runtime changed. Review Local in Checks."
+                self.failures[role] = "The runtime changed. Review the affected environment in Checks."
                 return
             for channel in self.channels.values():
+                if channel.target is None:
+                    continue
                 if channel.lease:
                     channel.lease.tick()
                 if channel.fenced:
-                    self.failures["local"] = managed_inference.LINK_REFUSAL
+                    self.failures[role] = managed_inference.LINK_REFUSAL
                     continue
                 try:
                     channel.target.probe()
-                except (OSError, ValueError, RuntimeError):
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                     channel.interrupt()
-                    self.failures["local"] = "A server stopped or changed. Check Local provider assignments."
+                    self.failures[role] = "A server stopped or changed. Check Local provider assignments."
         if self.target is not None:
             try:
                 role = self.guard.runtime.role(self.role, self.guard.expected["image"])
@@ -5493,12 +5849,12 @@ def serve():
         evidence["modelReference"] = model_reference(guard.expected, binding)
         if not binding or not binding.get("enabled") or binding.get("version") == 2:
             evidence["serverMode"] = server_mode(binding, runtime.owner)
-            candidates = studio_candidates(runtime.owner)
-            evidence["serverReview"] = studio_review(guard.expected, binding, runtime.owner, candidates)
-            evidence["localServers"] = studio_rows(binding, candidates, runtime.owner)
+            candidates = server_candidates(runtime.owner)
+            evidence["serverReview"] = assignment_reference(guard.expected, binding, runtime.owner, candidates)
+            evidence["localServers"] = assignment_rows(binding, candidates, runtime.owner)
             for server in evidence["localServers"]:
                 channel = model.channels.get(server["id"])
-                server["active"] = channel is not None and not channel.fenced
+                server["active"] = channel is not None and channel.target is not None and not channel.fenced
         if binding and binding["enabled"]:
             evidence["modelEnvironment"] = binding["role"]
         evidence["backups"] = restore_choices(guard.expected)
@@ -5541,13 +5897,14 @@ def serve():
             row["unverifiedHints"] = [name for name in hints if hints[name] is None]
             if sorted(profiles) != row["profiles"]:
                 raise PermissionError("Profiles changed during the scan. Refresh Agents, check the current selection and approve a new plan.")
-            if role == "local" and binding and binding["enabled"] and binding["role"] == role:
+            if (role == "local" and binding and binding["enabled"] and binding["role"] == role
+                    and (binding.get("version") != 2 or any(item["authority"]["role"] == role for item in binding["servers"].values()))):
                 row["reason"] = model.failures.get(role, "")
                 row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
                 row["reconnectRequired"] = model.reconnect_required
                 row["modelConfigured"] = True
                 if binding.get("version") == 2:
-                    row["modelReady"] = row["modelReady"] and any(not c.fenced for c in model.channels.values())
+                    row["modelReady"] = row["modelReady"] and any(c.target is not None and not c.fenced for c in model.channels.values())
                     row["modelSource"] = "servers"
                     row["model"] = ""
                 else:
@@ -5590,7 +5947,8 @@ def serve():
             ]
         return evidence
 
-    # The table comes first, so nothing on the Cloud network is ever uncovered while the service recovers.
+    # Verify the inherited table before replacing it. A new table cannot prove earlier protection.
+    recover_session(guard, model.stored)
     if os.path.lexists(cloud_boundary.NFT):
         model.protect()
     else:
@@ -5816,7 +6174,7 @@ def main():
         elif args.operation in {"cloud-provider", "cloud-provider-online"} and args.owner_state:
             raise SystemExit(configure_cloud(str(args.owner_state), online=args.operation == "cloud-provider-online"))
         elif args.operation == "assign-servers" and args.owner_state and args.assignments:
-            review_studios(str(args.owner_state), json.loads(args.assignments), args.review_until)
+            review_assignments(str(args.owner_state), json.loads(args.assignments), args.review_until)
         elif args.operation == "local-generation" and args.owner_state and args.generation:
             configure_local_generation(str(args.owner_state), json.loads(args.generation))
         elif args.operation in {"model-bind", "model-reconnect"} and args.owner_state and args.environment:

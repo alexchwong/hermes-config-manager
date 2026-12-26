@@ -607,10 +607,33 @@ def review_paused_cloud_writer(owner, cloud):
     print("PASS reviewed Cloud writer recovery refused stale review and stopped the exact paused process", flush=True)
 
 
+def clean_crash(owner, role, identity):
+    from hcm.managed_service import SESSION_RECORD
+    receipt = STATE / SESSION_RECORD
+    session = managed_guard.private_record(receipt)
+    assert session["id"] == identity and session["role"] == role
+    subprocess.run(["systemctl", "kill", "--signal=SIGKILL", SERVICE], check=True, timeout=30)
+    deadline = time.monotonic() + 100
+    while time.monotonic() < deadline:
+        assert not (STATE / "incident.json").exists(), "An unchanged gateway triggered an incident."
+        if not receipt.exists() and not subprocess.run(["systemctl", "is-active", "--quiet", SERVICE]).returncode:
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("The service did not recover the stopped gateway.")
+    for item in managed_guard.private_record(STATE / "boundary.json")["roles"].values():
+        state = managed_runtime.inspect("container", item)["State"]
+        assert not state["Running"] and not state["Paused"]
+    activate_role(owner, role)
+    assert managed_guard.private_record(receipt)["started"] != session["started"]
+    print(f"PASS clean {role} crash verified stop and permitted manual relaunch", flush=True)
+
+
 def interrupt_paused_writer(owner, cloud):
     # Only the disposable installed runner calls this. Neither restart may
     # adopt a pause just because the container ID still matches.
     activate_role(owner, "cloud")
+    clean_crash(owner, "cloud", cloud)
     managed_runtime.run_engine("pause", cloud)
     subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=190)
     state = managed_runtime.inspect("container", cloud)["State"]
@@ -937,11 +960,86 @@ for cfg in (read_raw_config(), load_config()):
     return desktop_error
 
 
+def installed_assign(owner, requested, answers=()):
+    from installed_boundary import terminal
+    from hcm.managed_service import assignment_reference, server_candidates
+    ref = assignment_reference(managed_guard.private_record(STATE / "boundary.json"),
+                               managed_guard.private_record(MODEL_ROUTE), owner.pw_uid, server_candidates(owner.pw_uid))
+    args = command(owner, "assign-servers", ref, "--assignments", json.dumps(requested),
+                   "--review-until", str(int(time.monotonic()) + 600))
+    status, output = terminal(args, [("Type approve to continue: ", "approve"), *answers])
+    assert TOKEN not in output and status == 0, f"Server review failed ({status})."
+    for identity in managed_guard.private_record(STATE / "boundary.json")["roles"].values():
+        assert not managed_runtime.inspect("container", identity)["State"]["Running"]
+
+
+def move_ollama(owner, roles):
+    from contextlib import contextmanager
+    import socket
+    from hcm.managed_service import server_key
+    from vendor_api_fixture import OLLAMA
+
+    root = Path(owner.pw_dir) / "synthetic-ollama"
+    root.mkdir(mode=0o700)
+    os.chown(root, owner.pw_uid, owner.pw_gid)
+    binary, script = root / "ollama", root / "serve"
+    shutil.copyfile("/usr/bin/python3", binary)
+    script.write_text(OLLAMA)
+    for path in (binary, script):
+        os.chown(path, owner.pw_uid, owner.pw_gid)
+        path.chmod(0o700)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    key = server_key(owner.pw_uid, port, hashlib.sha256(binary.read_bytes()).hexdigest(), "ollama")
+
+    @contextmanager
+    def serving():
+        args = ["runuser", "-u", owner.pw_name, "--", "env", "OLLAMA_KV_CACHE_DISK_SIZE=0",
+                f"OLLAMA_HOST=127.0.0.1:{port}", str(binary), "serve"]
+        with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, text=True) as process:
+            try:
+                assert select.select([process.stdout], [], [], 12)[0]
+                assert process.stdout.readline().strip() == "ready"
+                yield
+            finally:
+                process.terminate()
+
+    with serving():
+        installed_assign(owner, {key: "local"})
+        assert key in managed_guard.private_record(MODEL_ROUTE)["pendingServers"]
+    for role, next_role in (("local", "cloud"), ("cloud", "neither")):
+        with serving():
+            installed_assign(owner, {key: role})
+            activate_role(owner, role)
+            managed_runtime.run_engine("exec", roles[role], "/opt/hermes/.venv/bin/python", "-I", "-c", """
+from http.client import HTTPConnection
+import json, sys
+def call(model=None):
+    client = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=8)
+    if model:
+        client.request("POST", "/v1/embeddings", json.dumps({"model": model, "input": "test"}),
+                       {"Content-Type": "application/json"})
+    else:
+        client.request("GET", "/v1/models")
+    response = client.getresponse()
+    return response.status, json.load(response)
+names = [item["id"] for item in call()[1]["data"]]
+assert "small:7b" in names and ("remote" in names) == (sys.argv[2] == "cloud")
+assert call("small:7b")[0] == 200
+assert (call("remote")[0] == 200) == (sys.argv[2] == "cloud")
+""", str(port), role)
+            activate_role(owner, role, endpoint="stop")
+            installed_assign(owner, {key: next_role})
+            assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
+    assert (root / "delivery").read_text().splitlines() == ["small:7b", "small:7b", "remote"]
+    print("PASS installed Ollama restart, Local alias refusal, Cloud delivery and withdrawal", flush=True)
+
+
 def same_name_servers(owner, identity):
     """Exercise the installed private terminal, both bridges and the pinned picker."""
     from contextlib import ExitStack
-    from installed_boundary import terminal
-    from hcm.managed_service import studio_key, studio_review, studio_candidates
+    from hcm.managed_service import server_key
 
     home = Path(owner.pw_dir)
     binary = home / "lm-studio"
@@ -949,15 +1047,6 @@ def same_name_servers(owner, identity):
     cli = hashlib.sha256((home / ".lmstudio/bin/lms").read_bytes()).hexdigest()
     servers = {}
     interpreter = "/opt/hermes/.venv/bin/python"
-
-    def change(requested, answers=()):
-        ref = studio_review(managed_guard.private_record(STATE / "boundary.json"), managed_guard.private_record(MODEL_ROUTE),
-                            owner.pw_uid, studio_candidates(owner.pw_uid))
-        args = command(owner, "assign-servers", ref, "--assignments", json.dumps(requested),
-                       "--review-until", str(int(time.monotonic()) + 600))
-        status, output = terminal(args, [("Type approve to continue: ", "approve"), *answers])
-        assert TOKEN not in output and status == 0, f"Server review failed ({status})."
-        assert not managed_runtime.inspect("container", identity)["State"]["Running"]
 
     def client(code, *args):
         return managed_runtime.run_engine("exec", identity, interpreter, "-I", "-c", code, *map(str, args), timeout=110)
@@ -978,13 +1067,14 @@ def same_name_servers(owner, identity):
             work.callback(process.terminate)
             assert select.select([process.stdout], [], [], 12)[0]
             port, pid = map(int, process.stdout.readline().split())
-            servers[studio_key(owner.pw_uid, port, digest)] = (port, receiver)
+            servers[server_key(owner.pw_uid, port, digest)] = (port, receiver)
         assert len(servers) == 2
         prompt = ("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ", cli)
-        change(dict.fromkeys(servers, "local"), [prompt, prompt, ("Dedicated vendor API token: ", TOKEN)])
+        installed_assign(owner, dict.fromkeys(servers, "local"), [prompt, prompt, ("Dedicated vendor API token: ", TOKEN)])
         approved = managed_guard.private_record(MODEL_ROUTE)
         assert set(approved["servers"]) == set(servers)
         activate_role(owner, "local")
+        clean_crash(owner, "local", identity)
         for key, (port, receiver) in servers.items():
             client(MULTI_REQUESTS, port)
             client(picker + """
@@ -998,7 +1088,7 @@ assert b"PINE" in result.stdout
         assert managed_guard.private_record(MODEL_ROUTE) == approved
         activate_role(owner, "local", endpoint="stop")
         first, second = servers
-        change({first: "neither"})
+        installed_assign(owner, {first: "neither"})
         removed, receiver = servers[first]
         requests = Path(f"{receiver}-requests")
         before = requests.read_bytes()
@@ -1010,7 +1100,7 @@ with socket.socket() as sock:
         client(MULTI_REQUESTS, servers[second][0])
         assert requests.read_bytes() == before
         activate_role(owner, "local", endpoint="stop")
-        change({second: "neither"})
+        installed_assign(owner, {second: "neither"})
         assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
         print("PASS installed Local picker, equal names, idle server, both auth modes and withdrawal", flush=True)
 
@@ -1060,6 +1150,7 @@ def main():
         installed_boundary.exercise(owner, roles["cloud"], command, activate_role, role_status, managed_runtime.IMAGE)
         interrupt_paused_writer(owner, roles["cloud"])
         same_name_servers(owner, roles["local"])
+        move_ollama(owner, roles)
     if part == "--check":
         # Later tests compare whole homes. HCM drops these stale sockets before its own home operations.
         runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])

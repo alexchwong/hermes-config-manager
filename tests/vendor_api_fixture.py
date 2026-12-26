@@ -102,3 +102,42 @@ with ThreadingHTTPServer((sys.argv[1], 0), SimulatedVendor) as server:
     print(server.server_port, os.getpid(), flush=True)
     server.serve_forever()
 """.replace("__FIXTURE_TOKEN__", TOKEN)
+
+OLLAMA = """
+import json, os
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        local = dict(model="small:7b", name="small:7b", details={"format": "gguf"})
+        remote = dict(local, model="remote", name="remote", remote_host="synthetic")
+        self.reply({
+            "/api/version": {"version": "0.40.26"},
+            "/api/status": {"cloud": {"disabled": not Path("enabled").exists()}},
+            "/api/tags": {"models": [local, remote]},
+            "/v1/models": {"data": [{"id": "small:7b"}, {"id": "remote"}]},
+        }[self.path])
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with open("delivery", "a") as log:
+            print(data["model"], file=log)
+        self.reply({"data": [{"embedding": [0.25]}]})
+
+    def reply(self, value):
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+host, port = os.environ["OLLAMA_HOST"].split(":")
+with ThreadingHTTPServer((host, int(port)), Handler) as server:
+    print("ready", flush=True)
+    server.serve_forever()
+"""

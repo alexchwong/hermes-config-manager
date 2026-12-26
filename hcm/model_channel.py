@@ -203,6 +203,10 @@ class ModelHandler(BaseHTTPRequestHandler):
             return self.refuse(400, "Invalid model request. Send valid JSON with one Content-Length of at most 2 MiB.", error)
         try:
             with self.server.model_channel() as channel:
+                inspect = getattr(getattr(self.server, "target", None), "permitted_models", None)
+                self.allowed_models = inspect() if inspect else None
+                if self.allowed_models is not None and payload and json.loads(payload)["model"] not in self.allowed_models:
+                    raise ModelRefused("Choose a local model listed by this approved server.")
                 channel.request(self.command, self.path, payload, self.server.model_headers)
                 with channel.getresponse() as response:
                     self.deliver(model, response)
@@ -226,6 +230,8 @@ class ModelHandler(BaseHTTPRequestHandler):
                 raise ModelRefused("The model service did not identify the verified model. Check the selected model and local API in Models before repeating the request.")
             names = dict.fromkeys(row["id"] for row in data["data"]
                                   if isinstance(row, dict) and eligible_id(row.get("id")))
+            if self.allowed_models is not None:
+                names = [name for name in names if name in self.allowed_models]
             if model is not SERVER_GRANT:
                 if model not in names:
                     raise ModelRefused("The verified model is unavailable. Check the selected model and local API in Models before repeating the request.")

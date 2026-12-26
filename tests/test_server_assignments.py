@@ -46,18 +46,18 @@ class AssignmentTest(unittest.TestCase):
         self.one = stack.enter_context(self.vendor("lmstudio"))
         self.two = stack.enter_context(self.vendor("lmstudio"))
         Path(str(self.two.received) + "-anonymous").touch()
-        self.candidates = service.studio_candidates(self.owner)
+        self.candidates = service.server_candidates(self.owner)
         self.keys = [key for key, row in self.candidates.items() if row["pid"] in (self.one.server.pid, self.two.server.pid)]
         self.assertEqual(len(self.keys), 2)
         self.changes = dict.fromkeys(self.keys, "local")
 
     def reference(self):
         old = managed_guard.private_record(self.route) if self.route.exists() else None
-        return service.studio_review(self.guard.expected, old, self.owner, service.studio_candidates(self.owner))
+        return service.assignment_reference(self.guard.expected, old, self.owner, service.server_candidates(self.owner))
 
     def apply(self, changes, ref=None, answer="approve"):
         with patch("builtins.input", side_effect=[answer, "b" * 64, "b" * 64]):
-            service.review_studios(ref or self.reference(), changes, int(time.monotonic()) + 600)
+            service.review_assignments(ref or self.reference(), changes, int(time.monotonic()) + 600)
 
     def test_cancel_stale_and_ambiguous_grants_have_no_effect(self):
         for changes, ref, answer in [(self.changes, None, "cancel"), (self.changes, "0" * 64, "approve"),
@@ -100,7 +100,7 @@ class AssignmentTest(unittest.TestCase):
         self.apply(self.changes, ref)
         service.getpass.assert_called_once()
         record = managed_guard.private_record(self.route)
-        self.assertEqual(set(service.checked_studios(record, self.owner)), set(self.keys))
+        self.assertEqual(set(service.checked_assignments(record, self.owner)), set(self.keys))
         self.assertNotIn(TOKEN, self.policy.read_text() + self.output.getvalue())
         self.assertEqual(json.loads(self.policy.read_text())["kanban"]["dispatch_profiles"], ["default"])
         self.assertFalse(self.journal.exists())
@@ -112,6 +112,146 @@ class AssignmentTest(unittest.TestCase):
         self.assertFalse(managed_guard.private_record(self.route)["enabled"])
         self.assertEqual(json.loads(self.policy.read_text())["providers"], {})
         self.assertIn(self.two.authority[4], service.reserved_ports())
+
+    def test_launch_keeps_unavailable_address_and_rechecks_live_grant(self):
+        self.apply(self.changes)
+        self.one.server.terminate()
+        self.one.server.wait(timeout=5)
+        record = managed_guard.private_record(self.route)
+        self.guard.expected["roles"] = {"local": "a" * 64}
+        self.guard.expected["files"] = managed_guard.fingerprint([self.policy])
+        session = service.RunningModel(self.guard)
+        session.role = "local"
+        with ExitStack() as work:
+            routes = session.local_routes(record, work)
+            self.assertEqual({row[1] for row in routes.values()}, {self.one.authority[4], self.two.authority[4]})
+            key, = [key for key, row in routes.items() if row[0] is not None]
+            current = {"Id": "a" * 64, "State": dict(Running=True, Paused=False, Restarting=False, Pid=20, StartedAt="now")}
+            verify = session.grant_check(record, key, current["State"], current["Id"])
+            with patch.object(service.managed_runtime, "inspect", return_value=current):
+                verify()
+                current["State"]["Pid"] = 21
+                with self.assertRaises(PermissionError):
+                    verify()
+                current["State"]["Pid"] = 20
+                managed_guard.durable_record(self.route, {**record, "revision": "5" * 16})
+                with self.assertRaises(PermissionError):
+                    verify()
+                managed_guard.durable_record(self.route, record)
+                self.policy.write_text("{}")
+                with self.assertRaises(PermissionError):
+                    verify()
+
+    def test_ollama_change_preserves_other_fields_and_refuses_races(self):
+        home = self.two.home
+        folder = home / ".ollama"
+        folder.mkdir(mode=0o700)
+        path = folder / "server.json"
+        for initial in (None, {"other": ["retained"], "disable_ollama_cloud": False}):
+            if initial:
+                path.write_text(json.dumps(initial))
+                path.chmod(0o600)
+            with service.ollama_directory(self.owner) as directory:
+                original = service.ollama_settings(directory, self.owner)[1]
+            service.write_disabled(self.owner, original)
+            self.assertEqual(json.loads(path.read_text()), {**(initial or {}), "disable_ollama_cloud": True})
+            with self.assertRaises(PermissionError):
+                service.write_disabled(self.owner, original)
+        path.write_text('{"before":1}')
+        with service.ollama_directory(self.owner) as directory:
+            original = service.ollama_settings(directory, self.owner)[1]
+            path.write_text('{"other":2}')
+            with self.assertRaises(PermissionError):
+                service.write_disabled(self.owner, original)
+            self.assertEqual(path.read_text(), '{"other":2}')
+            path.chmod(0o666)
+            with self.assertRaises(PermissionError):
+                service.ollama_settings(directory, self.owner)
+            path.unlink()
+            path.symlink_to(self.two.settings)
+            with self.assertRaises(OSError):
+                service.ollama_settings(directory, self.owner)
+
+    def test_restart_requires_all_recorded_workers_to_exit(self):
+        previous = {"boot": service.managed_inference.BOOT_ID, "after": 120, "processes": [[22, "10"], [23, "11"]]}
+        with patch.object(service.managed_inference, "process_start", side_effect=lambda pid: {23: "11"}.get(pid)):
+            self.assertFalse(service.restart_proven(previous, {"start": "121"}))
+        with patch.object(service.managed_inference, "process_start", return_value=None):
+            self.assertFalse(service.restart_proven(previous, {"start": "120"}))
+            self.assertTrue(service.restart_proven(previous, {"start": "121"}))
+
+    def test_ollama_access_stays_closed_until_restart_and_fresh_review(self):
+        from contextlib import closing
+        import shutil
+        import socket
+        import subprocess
+        import sys
+        import threading
+        from hcm.managed_files import UnixConnection
+        from vendor_api_fixture import OLLAMA
+
+        home = self.two.home
+        binary = home / "ollama"
+        shutil.copyfile(sys.executable, binary)
+        binary.chmod(0o700)
+        (home / "serve").write_text(OLLAMA)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        def start():
+            process = self.enterContext(subprocess.Popen(
+                [binary, "serve"], cwd=home, stdout=subprocess.PIPE, text=True,
+                env={"HOME": str(home), "PYTHONHOME": sys.base_prefix, "OLLAMA_KV_CACHE_DISK_SIZE": "0",
+                     "OLLAMA_HOST": f"127.0.0.1:{port}"}))
+            self.addCleanup(process.terminate)
+            self.assertEqual(process.stdout.readline().strip(), "ready")
+            return process
+
+        process = start()
+        key, = [key for key, item in service.server_candidates(self.owner).items() if item["pid"] == process.pid]
+        self.apply({key: "local"})
+        record = managed_guard.private_record(self.route)
+        self.assertFalse(record["enabled"])
+        self.assertIn(key, record["pendingServers"])
+        self.assertTrue(service.server_mode(record, self.owner))
+        with self.assertRaises(PermissionError):
+            self.apply({key: "local"})
+        process.terminate()
+        process.wait(timeout=5)
+        time.sleep(.05)
+        start()
+        self.apply({key: "local"})
+        record = managed_guard.private_record(self.route)
+        self.assertNotIn("pendingServers", record)
+        target = self.enterContext(closing(service.assigned_target(self.owner, record["servers"][key])))
+        path = home / "test.sock"
+        channel = self.enterContext(service.managed_inference.Channel(
+            path, target, target.model, None, Path("/proc/self/ns/pid").stat().st_ino, uid=self.owner))
+        thread = threading.Thread(target=channel.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(channel.shutdown)
+
+        def ask(model=None):
+            with closing(UnixConnection(path, self.owner)) as client:
+                if model is None:
+                    client.request("GET", "/v1/models")
+                else:
+                    client.request("POST", "/v1/embeddings", json.dumps({"model": model, "input": "private"}),
+                                   {"Content-Type": "application/json"})
+                with client.getresponse() as result:
+                    return result.status, json.load(result)
+        self.assertEqual(ask()[1]["data"], [{"id": "small:7b", "object": "model"}])
+        self.assertEqual(ask("small:7b")[0], 200)
+        for name in ("remote", "new:cloud", "unlisted"):
+            self.assertNotEqual(ask(name)[0], 200)
+        (home / "enabled").touch()
+        self.assertNotEqual(ask("small:7b")[0], 200)
+        self.assertNotEqual(ask()[0], 200)
+        self.assertEqual((home / "delivery").read_text(), "small:7b\n")
+        self.apply({key: "cloud"})
+        self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+        self.assertEqual(json.loads(self.policy.read_text())["providers"], {})
 
     def test_interrupted_publication_recovers_closed(self):
         with patch.object(service, "publish_server_boundary", side_effect=OSError):

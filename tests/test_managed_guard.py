@@ -35,6 +35,64 @@ class MaintenanceTest(unittest.TestCase):
                 self.assertTrue(guard.private_record(active.incident)["stopVerified"])
                 active.incident.unlink()
 
+    def test_session_receipt_proves_only_a_clean_stop(self):
+        from hcm import managed_service as service
+        self.boundary.update(network="network", image="image")
+        guard.durable_record(self.state / "boundary.json", self.boundary)
+        guard.durable_record(self.state / "copier.json", {"id": "c" * 64})
+        guard.durable_record(self.state / service.CLOUD_TABLE, {"table": "saved"})
+        self.enterContext(patch.object(service, "STATE", self.state))
+        route = self.state / "model-route.json"
+        self.enterContext(patch.object(service, "MODEL_ROUTE", route))
+        self.enterContext(patch.object(service.managed_inference, "process_start", return_value="555"))
+        self.enterContext(patch.object(guard, "inventory", return_value=self.boundary))
+        self.enterContext(patch.object(guard.engine, "verify_daemon"))
+        self.enterContext(patch.object(service, "no_volume_writers"))
+        self.enterContext(patch.object(service.cloud_boundary, "verify_stored"))
+        receipt = self.state / service.SESSION_RECORD
+        for case in ("cloud", "local", "paused", "wrong-process", "changed-grant", "changed-boot",
+                     "failed-stop", "missing-table", "pending", "other-running"):
+            with self.subTest(case=case):
+                role = "local" if case == "local" else "cloud"
+                active = guard.Guard(Mock(owner=1000), self.state, [])
+                identity = self.boundary["roles"][role]
+                original = service.session_evidence(active, role, (identity, 22, "start"))
+                if case == "changed-boot":
+                    original["boot"] = "old"
+                guard.durable_record(receipt, original)
+                if case == "changed-grant":
+                    guard.durable_record(route, {"enabled": False})
+                pending = self.state / "pending-folder.json"
+                if case == "pending":
+                    pending.touch()
+                live = {identity, active.worker}
+                if case == "other-running":
+                    live.add(self.boundary["roles"]["local"])
+
+                def inspect(kind, name):
+                    if name == guard.engine.COPIER:
+                        name = active.worker
+                    return {"Id": name, "State": {"Running": name in live, "Paused": case == "paused",
+                            "Restarting": False, "Pid": 23 if case == "wrong-process" else 22, "StartedAt": "start"}}
+
+                def stop(ids):
+                    self.assertEqual(set(ids), set(self.boundary["roles"].values()) | {active.worker})
+                    if case == "failed-stop":
+                        return False
+                    live.clear()
+                    return True
+
+                with patch.object(guard.engine, "inspect", side_effect=inspect), patch.object(guard, "halt", side_effect=stop):
+                    service.recover_session(active, {} if case == "missing-table" else {"saved": [3]})
+                failed = case not in ("cloud", "local")
+                self.assertEqual(failed, active.blocked)
+                self.assertEqual(failed, receipt.exists())
+                self.assertEqual(failed, active.incident.exists())
+                if failed:
+                    self.assertEqual(guard.private_record(active.incident)["stopVerified"], case != "failed-stop")
+                for path in (active.incident, pending, route, receipt):
+                    path.unlink(missing_ok=True)
+
     def test_unavailable_engine_stays_blocked_without_claiming_stop(self):
         with patch.object(guard.engine, "verify_daemon", side_effect=RuntimeRefused()), \
                 patch.object(guard.engine, "inspect", side_effect=RuntimeRefused()):
