@@ -151,6 +151,16 @@ def ask(hub, vendor, body, mode="", read=None):
         client.finish()
 
 
+def interrupted(hub, vendor, ended):
+    """Read one long reply that must be cut short. Some systems report the cut as an error, others as an early end."""
+    try:
+        data = ask(hub, vendor, b"{}", "stream400", lambda response: response.read())
+    except (OSError, ValueError):
+        data = b""
+    if b"[DONE]" not in data:
+        ended.set()
+
+
 def load(hub, vendor, streams=4, chunks=120):
     """Four full-size requests at once, each followed by a long reply. This is the pattern that can stall WSL."""
     body, results = os.urandom(1024 * 1024).hex().encode(), []
@@ -251,10 +261,7 @@ def check(powershell, port, directory):
         # HCM's service restarts while a reply is running. The same window reconnects by itself.
         for number in range(10):
             ended = threading.Event()
-            thread = threading.Thread(target=lambda: (refused((OSError, ValueError), lambda: ask(
-                hub, ollama, b"{}", "stream400", lambda response: [response.read(1)] and response.read() and (_ for _ in ()).throw(
-                    AssertionError("A finished reply survived a restart.")))), ended.set()))
-            thread.start()
+            threading.Thread(target=interrupted, args=(hub, ollama, ended)).start()
             until(lambda: hub.active)
             time.sleep(.2)
             hub.release()
@@ -286,8 +293,7 @@ def check(powershell, port, directory):
         print("PASS restart keeps approval, while a changed program or open listener gets nothing", flush=True)
 
         ended = threading.Event()
-        threading.Thread(target=lambda: (refused((OSError, ValueError), lambda: ask(
-            hub, llama, b"{}", "stream400", lambda response: response.read() and None or (_ for _ in ()).throw(OSError("ended")))), ended.set())).start()
+        threading.Thread(target=interrupted, args=(hub, llama, ended)).start()
         until(lambda: hub.active)
         time.sleep(.3)
         helper.stop()
@@ -340,13 +346,7 @@ def hold(server, port):
         code = ".".join(hub.code)
         for _ in range(10):
             ended = threading.Event()
-
-            def interrupted():
-                try:
-                    ask(hub, vendor, b"{}", "stream400", lambda response: response.read())
-                except (OSError, ValueError):
-                    ended.set()
-            threading.Thread(target=interrupted).start()
+            threading.Thread(target=interrupted, args=(hub, vendor, ended)).start()
             until(lambda: hub.active)
             time.sleep(.3)
             hub.release()
