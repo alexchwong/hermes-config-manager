@@ -7,6 +7,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Install the compiler for the native loopback fixture
+      if: inputs.part == 'server-moves'
+      shell: pwsh
+      run: wsl.exe --distribution Ubuntu-24.04 --user root --exec apt-get install -y gcc libc6-dev
     - name: Stage the official Linux package under WSL2
       id: package
       if: inputs.part == 'desktop'

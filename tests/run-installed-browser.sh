@@ -8,7 +8,7 @@
 #   failure-recovery     manual compatibility selector for both parts
 #   desktop    models, Desktop clients, switching and Local settings
 #   windows-relay   prepare real withdrawn Ubuntu grants before the Windows helper exercise
-#   recovery   manual combined run of writer-recovery, cloud-recovery and model-routing
+#   recovery   manual combined run of writer-recovery, cloud-recovery, model-routing and server-moves
 set -eu
 
 if [ "$(id -u)" != 0 ] || [ "${1:-}" != --disposable ]; then
@@ -19,11 +19,11 @@ part=${2:-}
 after_reboot=false
 baseline_source=
 case $part in
-    files|recovery|writer-recovery|cloud-recovery|model-routing|windows-relay|restore-reinstall|deletion-recovery|failure-recovery|--install-only) ;;
+    files|recovery|writer-recovery|cloud-recovery|model-routing|server-moves|windows-relay|restore-reinstall|deletion-recovery|failure-recovery|--install-only) ;;
     upgrade-maintenance) baseline_source=${HCM_TEST_COMPAT_SOURCE:?Upgrade testing needs the older source} ;;
     desktop) : "${HCM_TEST_OFFICIAL_DESKTOP:?The desktop part needs the official package}" ;;
     --after-reboot) after_reboot=true ;;
-    *) echo "Choose files, upgrade-maintenance, restore-reinstall, deletion-recovery, failure-recovery, desktop, recovery, writer-recovery, cloud-recovery, model-routing, windows-relay, --install-only or --after-reboot." >&2; exit 2 ;;
+    *) echo "Choose files, upgrade-maintenance, restore-reinstall, deletion-recovery, failure-recovery, desktop, recovery, writer-recovery, cloud-recovery, model-routing, server-moves, windows-relay, --install-only or --after-reboot." >&2; exit 2 ;;
 esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
@@ -186,7 +186,7 @@ model_route() {
 }
 
 case $part in
-    desktop|recovery|writer-recovery|cloud-recovery|model-routing|windows-relay)
+    desktop|recovery|writer-recovery|cloud-recovery|model-routing|server-moves|windows-relay)
         model_route "--$part"
         exit 0 ;;
 esac

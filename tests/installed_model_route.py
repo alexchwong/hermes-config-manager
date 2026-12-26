@@ -979,6 +979,70 @@ def installed_assign(owner, requested, answers=()):
         assert not managed_runtime.inspect("container", identity)["State"]["Running"]
 
 
+def llama_servers(owner, identity):
+    """Native single and router command lines, real accepted sockets and synthetic replies only."""
+    from contextlib import ExitStack, contextmanager
+    import socket
+    from hcm.managed_service import server_key
+
+    root = Path(owner.pw_dir) / "synthetic-llama"
+    root.mkdir(mode=0o700)
+    os.chown(root, owner.pw_uid, owner.pw_gid)
+    binary = root / "llama-server"
+    run = ["runuser", "-u", owner.pw_name, "--"]
+    subprocess.run([*run, "cc", "-pthread", "-Wall", "-Werror", "-x", "c", "-", "-o", binary],
+                   input=Path(__file__).with_name("llama_fixture.c").read_bytes(), cwd=root, check=True, timeout=30)
+    binary.chmod(0o700)
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    instances = {}
+    with ExitStack() as sockets:
+        for options in (["--model", "/models/cold.gguf"], ["--offline", "--models-dir", "/models", "--api-key", TOKEN]):
+            sock = sockets.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            instances[server_key(owner.pw_uid, port, digest, "llama.cpp")] = (port, options)
+
+    @contextmanager
+    def serving():
+        with ExitStack() as sessions:
+            processes = []
+            for port, options in instances.values():
+                process = sessions.enter_context(subprocess.Popen(
+                    [*run, binary, "--port", str(port), *options], cwd=root, stdout=subprocess.PIPE, text=True))
+                sessions.callback(process.terminate)
+                assert select.select([process.stdout], [], [], 10)[0] and process.stdout.readline().strip() == "ready"
+                processes.append(process)
+            yield processes
+
+    with serving():
+        installed_assign(owner, dict.fromkeys(instances, "local"))
+        assert set(managed_guard.private_record(MODEL_ROUTE)["pendingServers"]) == set(instances)
+    with serving() as processes:
+        installed_assign(owner, dict.fromkeys(instances, "local"), [("Dedicated vendor API token: ", TOKEN)])
+        activate_role(owner, "local")
+        for port, _ in instances.values():
+            managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", """
+import json, sys
+from http.client import HTTPConnection
+port = int(sys.argv[1])
+for model, expected in (("unlisted", 503), ("same:7b", 200)):
+    client = HTTPConnection("127.0.0.1", port, timeout=10)
+    client.request("POST", "/v1/embeddings", json.dumps({"model": model, "input": "fixture"}),
+                   {"Content-Type": "application/json"})
+    response = client.getresponse()
+    assert response.status == expected, response.status
+    if expected == 200:
+        assert json.load(response)["data"][0]["embedding"] == [0.5]
+    client.close()
+""", str(port))
+        for process in processes:
+            assert select.select([process.stdout], [], [], 5)[0] and process.stdout.readline().strip() == "delivered"
+        activate_role(owner, "local", endpoint="stop")
+    installed_assign(owner, dict.fromkeys(instances, "neither"))
+    assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
+    print("PASS installed llama.cpp single and idle router, authentication, embeddings and offline withdrawal", flush=True)
+
+
 def move_ollama(owner, roles):
     from contextlib import contextmanager
     import socket
@@ -1177,7 +1241,7 @@ assert request("chat/completions", chat)["choices"][0]["message"]["content"] == 
 
 def main():
     parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot",
-             "--writer-recovery", "--cloud-recovery", "--model-routing", "--windows-relay")
+             "--writer-recovery", "--cloud-recovery", "--model-routing", "--server-moves", "--windows-relay")
     if os.geteuid() != 0 or len(sys.argv) != 4 or sys.argv[1] != "--disposable" or sys.argv[3] not in parts:
         raise SystemExit("Use --disposable OWNER with one of " + ", ".join(parts) + " on the disposable installed-service test host.")
     owner, part = pwd.getpwnam(sys.argv[2]), sys.argv[3]
@@ -1209,7 +1273,9 @@ def main():
         same_name_servers(owner, roles["local"], prepare_relay=True)
     if part in ("--model-routing", "--recovery"):
         same_name_servers(owner, roles["local"])
+    if part in ("--server-moves", "--recovery"):
         move_ollama(owner, roles)
+        llama_servers(owner, roles["local"])
     if part == "--check":
         # Later tests compare whole homes. HCM drops these stale sockets before its own home operations.
         runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])

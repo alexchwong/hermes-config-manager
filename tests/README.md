@@ -83,9 +83,9 @@ For manual compatibility, `tests/run-installed-browser.sh --disposable failure-r
 
 Linux Desktop staging and installation on Ubuntu and WSL2 use the same Nous Research stable feed, not GitHub release metadata or credentials. The installer fetches the feed again before installing and rejects a changed release. Offline tests cover both architectures, request destinations, invalid metadata and changes after review. Windows Desktop uses its separate release receipt.
 
-Selecting `installed-ubuntu:recovery` or `installed-wsl:recovery` schedules **writer-recovery**, **cloud-recovery** and **model-routing** in parallel on that platform. WSL also schedules **windows-relay**. All selected parts must pass for full recovery. For a focused fix use the exact part, for example `HCM-Long: installed-wsl:model-routing`. A partial run cannot satisfy a phase gate. Do not combine an aggregate and one of its parts on the same platform. Manual `tests/run-installed-browser.sh --disposable recovery` still runs the Linux cases in sequence.
+Selecting `installed-ubuntu:recovery` or `installed-wsl:recovery` schedules **writer-recovery**, **cloud-recovery**, **model-routing** and **server-moves** in parallel on that platform. WSL also schedules **windows-relay**. All selected parts must pass for full recovery. For a focused fix use the exact part, for example `HCM-Long: installed-wsl:model-routing`. A partial run cannot satisfy a phase gate. Do not combine an aggregate and one of its parts on the same platform. Manual `tests/run-installed-browser.sh --disposable recovery` still runs the Linux cases in sequence.
 
-Ubuntu has eight independent parts and WSL has nine. Each part gets a fresh host. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
+Ubuntu has nine independent parts and WSL has ten. Each part gets a fresh host. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
 
 | Part | Coverage |
 | --- | --- |
@@ -96,7 +96,8 @@ Ubuntu has eight independent parts and WSL has nine. Each part gets a fresh host
 | `desktop` | `.github/actions/ubuntu-desktop` checks pinned Hermes entry points and Cloud routing, verifies the official Linux package against the stable feed and exercises Desktop against the pinned gateway HTTP listener | Ubuntu 24.04, Docker and Xvfb |
 | `writer-recovery` | Ubuntu LM Studio approval and drift, Local writer pauses, owner inspection, detection and interrupted file transfer |
 | `cloud-recovery` | Paused Cloud writer, provider terminal, network isolation and approved servers, verified crash cleanup and incident recovery |
-| `model-routing` | Native server grants, default and named profiles, equal model names, session cleanup, withdrawal and staged Ollama moves |
+| `model-routing` | Native server grants, default and named profiles, equal model names, session cleanup and withdrawal |
+| `server-moves` | Staged Ollama restart, Local and Cloud delivery, alias refusal, single-server and idle-router llama.cpp assignments, authentication and offline withdrawal. Compiles a loopback-only C responder as the disposable owner so HCM can check the actual Linux executable, command and sockets. No inference software or weights are used. |
 | `windows-relay` (WSL only) | Windows foundation before installation, two real Ubuntu fixture approvals and withdrawal, then paired helper delivery, restart, Windows approval and Cloud with the helper connected and closed |
 
 ## Models and vendor software
