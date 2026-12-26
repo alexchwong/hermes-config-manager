@@ -276,6 +276,10 @@ Save work in **all** WSL distributions before running `wsl --shutdown` in PowerS
 
 HCM uses that CLI through the paired window to check LM Link. Keep Link off. Enabling it between checks can expose prompts to other devices for up to two minutes. A missing CLI or uncertain result blocks access. Disable Link, check the CLI and rescan.
 
+For Windows Ollama or llama.cpp, use the same helper and choose **Local** or **Cloud** in **Configure Local Providers**. Use the native 64-bit programs on a fixed local drive. HCM verifies the serving process, checks for conflicting launch options and checks worker exit before a move. The helper reads option names from the serving process environment to detect overrides. An unreadable check blocks approval. For llama.cpp, use an absolute GGUF path or a local models directory in offline mode.
+
+For a Windows Ollama Local assignment that needs cloud access disabled, review the account-wide change in the private terminal. Press **D** in the paired window to confirm or **N** to cancel. HCM saves the previous file privately beside `server.json` in `.ollama`. Restart the server, rescan and finish the review. The change remains after withdrawal. You can re-enable cloud in Ollama after removing the Local assignment.
+
 Keep the window open. A new window needs a new code, but an unchanged server needs no new approval. A changed program does. A server that starts later appears in the window with its own confirmation. If the window names `localhostForwarding=false`, remove that line from `.wslconfig` and restart WSL.
 
 The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop is independent and outside managed launch in 0.1.0. Windows model pairing remains available.

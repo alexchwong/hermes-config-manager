@@ -174,6 +174,292 @@ function Get-HelperLine($session) {
     return [Text.Encoding]::UTF8.GetString($session.buffer, 0, $count - 1)
 }
 
+function Get-OllamaDelta([string]$text) {
+    # Change only the one JSON value. Refuse duplicates, escaped names and
+    # composite values instead of reserializing an unrecognized configuration.
+    $value = $text | ConvertFrom-Json -ErrorAction Stop
+    if ($value -isnot [PSCustomObject] -or $text -notmatch '(?s)^\s*\{.*\}\s*$') { throw 'Check server.json.' }
+    $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $members = [regex]::Matches($text, '(?s)\G(?:\s*\{\s*|\s*,\s*)"([a-zA-Z0-9_-]+)"\s*:\s*(true|false|null|-?\d+(?:\.\d+)?|"(?:[^"\\]|\\.)*")')
+    $end = 0
+    $target = $null
+    foreach ($member in $members) {
+        $key = $member.Groups[1].Value
+        if (-not $keys.Add($key)) { throw 'Duplicate setting.' }
+        if ($key -eq 'disable_ollama_cloud') {
+            if ($key -cne 'disable_ollama_cloud' -or $member.Groups[2].Value -cnotin 'true','false') { throw 'Unexpected setting.' }
+            $target = $member.Groups[2]
+        }
+        $end = $member.Index + $member.Length
+    }
+    if (($end -eq 0 -and $text -notmatch '^\s*\{\s*\}\s*$') -or
+        ($end -gt 0 -and $text.Substring($end) -notmatch '^\s*\}\s*$')) { throw 'Unsupported server.json.' }
+    if ($target) { return $text.Remove($target.Index,$target.Length).Insert($target.Index,'true') }
+    $separator = if ($end) { ',' } else { '' }
+    return $text.Insert($text.LastIndexOf('}'), $separator + '"disable_ollama_cloud":true')
+}
+
+function Assert-OllamaPath([string]$path, [bool]$directory) {
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    if ($item.PSIsContainer -ne $directory -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $item.LinkType -or (-not $directory -and $item.Length -gt 65536)) { throw 'Unsafe Ollama path.' }
+    $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid) { throw 'Check ownership.' }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $sid,'S-1-5-18','S-1-5-32-544') {
+            throw 'The Ollama account folder is shared.'
+        }
+    }
+}
+
+function Get-OllamaSettings {
+    $homePath = [Environment]::GetFolderPath('UserProfile')
+    if ($homePath -cne $env:USERPROFILE -or $homePath -notmatch '^[a-z]:\\' -or
+        [IO.DriveInfo]::new([IO.Path]::GetPathRoot($homePath)).DriveType -ne 'Fixed') { throw 'Check the Windows profile.' }
+    $folder = Join-Path $homePath '.ollama'
+    Assert-OllamaPath $homePath $true
+    Assert-OllamaPath $folder $true
+    $path = Join-Path $folder 'server.json'
+    $utf8 = [Text.UTF8Encoding]::new($false,$true)
+    $text = '{}'
+    $before = $null
+    if (@([IO.Directory]::EnumerateFileSystemEntries($folder,'server.json')).Count) {
+        Assert-OllamaPath $path $false
+        $before = [IO.File]::ReadAllBytes($path)
+        $text = $utf8.GetString($before)
+    }
+    return @{ path = $path; before = $before; after = $utf8.GetBytes((Get-OllamaDelta $text)) }
+}
+
+function Save-OllamaSettings($review) {
+    $now = Get-OllamaSettings
+    if ($now.path -cne $review.path -or -not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($now.before,$review.before) -or
+        -not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($now.after,$review.after)) { throw 'The setting changed.' }
+    if ([Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($now.before,$now.after)) { return }
+    $temp = $now.path + '.hcm-' + [guid]::NewGuid().ToString('N')
+    $backup = $temp + '.before'
+    $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+    try {
+        Assert-OllamaPath $temp $false
+        $stream.Write($now.after,0,$now.after.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+    if ($null -eq $now.before) {
+        [IO.File]::Move($temp,$now.path)
+    } else {
+        [IO.File]::Replace($temp,$now.path,$backup)
+        Assert-OllamaPath $backup $false
+        if (-not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals([IO.File]::ReadAllBytes($backup),$now.before)) {
+            if ([Collections.StructuralComparisons]::StructuralEqualityComparer.Equals([IO.File]::ReadAllBytes($now.path),$now.after)) {
+                [IO.File]::Replace($backup,$now.path,$temp)
+            }
+            throw 'Concurrent Ollama edit.'
+        }
+    }
+    $actual = Get-OllamaSettings
+    if (-not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($actual.before,$now.after)) { throw 'Check the retained setting.' }
+}
+
+function Start-OllamaChange($session, $state, $server, $request) {
+    if ($server.source -cne 'windows-ollama' -or $request.pid -ne $server.pid -or $request.started -cne $server.started -or
+        $request.sha256 -cne $server.sha256 -or $request.principal -cne (Get-ModelPrincipal) -or
+        $state.confirming -or $request.seconds -lt 2 -or $request.seconds -gt 90) { throw 'Check the assignment.' }
+    $session.deadline = [DateTime]::UtcNow.AddSeconds([int]$request.seconds - 1)
+    $session.model = Connect-ManagedModel $server
+    $null = Get-ServerLaunch $server
+    if (-not [HcmServerOptions]::NoOverrides($server.pid,[long]$server.started,$server.path)) { throw 'Check the cloud override.' }
+    $session.settings = Get-OllamaSettings
+    $session.server = $server
+    $session.state = $state
+    $state.confirming = $true
+    Write-Host "Disable Ollama cloud for $env:USERNAME, all clients, server 127.0.0.1:$($server.port)?"
+    Write-Host 'Only disable_ollama_cloud in .ollama\server.json changes. Restart Ollama yourself. Withdrawal leaves this setting in place.'
+    Write-Host 'Press D to disable cloud or N to cancel.'
+    $session.stage = 'disable'
+    $session.watch = $session.tls.ReadAsync($session.buffer, 0, 1)
+    $session.task = [Threading.Tasks.Task]::Delay(100)
+}
+
+function Initialize-ServerOptions {
+    if ('HcmServerOptions' -as [type]) { return }
+    # Only native 64-bit servers of the confirmed user. Win32_Process gives the
+    # command line but not the running process's inherited provider overrides.
+    # Return a yes/no decision only. No option values or environment leave here.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class HcmServerOptions {
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+    private static extern IntPtr CommandLineToArgvW(string text, out int count);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+    public static string[] Split(string line) {
+        int n;
+        IntPtr a = CommandLineToArgvW(line, out n);
+        if (a == IntPtr.Zero) throw new InvalidOperationException();
+        try {
+            if (n < 1 || n > 100) throw new InvalidOperationException();
+            string[] args = new string[n];
+            for (int i=0;i<n;i++) args[i]=Marshal.PtrToStringUni(Marshal.ReadIntPtr(a,i*IntPtr.Size));
+            return args;
+        } finally { LocalFree(a); }
+    }
+    [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] private static extern bool IsWow64Process(IntPtr h, out bool value);
+    [DllImport("ntdll.dll")] private static extern int NtQueryInformationProcess(IntPtr h, int kind, [Out] long[] info, int size, out int returned);
+    [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(IntPtr h, IntPtr address, [Out] byte[] data, IntPtr count, out IntPtr read);
+    private static long Pointer(IntPtr h, long address) {
+        byte[] b = new byte[8];
+        IntPtr n;
+        if (!ReadProcessMemory(h,new IntPtr(address),b,new IntPtr(8),out n) || n.ToInt64()!=8) throw new InvalidOperationException();
+        return BitConverter.ToInt64(b,0);
+    }
+    public static bool NoOverrides(int pid, long started, string executable) {
+        if (IntPtr.Size!=8 || !Environment.Is64BitOperatingSystem) return false;
+        string name = System.IO.Path.GetFileName(executable).ToLowerInvariant();
+        if (name!="llama-server.exe" && name!="ollama.exe") return false;
+        IntPtr h=OpenProcess(0x410,false,pid);
+        if (h==IntPtr.Zero) return false;
+        byte[] block = new byte[4096];
+        try {
+            using (Process p=Process.GetProcessById(pid)) {
+                bool wow;
+                if (p.StartTime.ToUniversalTime().Ticks!=started || p.MainModule.FileName!=executable ||
+                    !IsWow64Process(h,out wow) || wow) return false;
+                long[] info=new long[6];
+                int length;
+                if (NtQueryInformationProcess(h,0,info,48,out length)!=0 || length!=48 || info[4]!=pid) return false;
+                long parameters=Pointer(h,checked(info[1]+0x20));
+                long env=Pointer(h,checked(parameters+0x80));
+                long envStart=env;
+                if (env<=0 || (env&1)!=0) return false;
+                bool inName=true,empty=true;
+                StringBuilder key = new StringBuilder();
+                for (int i=0;i<256;i++) {
+                    int size=(int)(4096-(env&4095));
+                    IntPtr read;
+                    if (!ReadProcessMemory(h,new IntPtr(env),block,new IntPtr(size),out read) || read.ToInt64()!=size) return false;
+                    for (int offset=0;offset<size;offset+=2) {
+                        char c=(char)BitConverter.ToUInt16(block,offset);
+                        if (c==0) {
+                            if (empty) return !p.HasExited && Pointer(h,parameters+0x80)==envStart;
+                            if (inName) return false;
+                            inName=true; empty=true; key.Length=0;
+                        } else {
+                            empty=false;
+                            if (inName && c=='=') {
+                                string k=key.ToString().ToUpperInvariant();
+                                if (name=="llama-server.exe" && (k.StartsWith("LLAMA_") || k.StartsWith("GGML_") || k.StartsWith("HF_"))) return false;
+                                if (name=="ollama.exe" && k=="OLLAMA_NO_CLOUD") return false;
+                                inName=false;
+                            } else if (inName && key.Length<64) key.Append(c);
+                        }
+                    }
+                    env=checked(env+size);
+                }
+                return false;
+            }
+        } finally { Array.Clear(block,0,block.Length); CloseHandle(h); }
+    }
+}
+'@
+}
+
+function Get-LlamaArguments($number, $worker) {
+    if (-not [HcmServerOptions]::NoOverrides($number,[long]$worker.started,$worker.path)) { throw 'Check llama.cpp overrides.' }
+    $info = Get-CimInstance Win32_Process -Filter "ProcessId = $number" -ErrorAction Stop
+    $options = [HcmServerOptions]::Split($info.CommandLine)
+    $safe = [Collections.Generic.List[string]]::new()
+    for ($index=1; $index -lt $options.Length; $index++) {
+        $flag = $options[$index]
+        if ($flag -cin '--offline','--no-webui','--no-cache-prompt','--no-agent','--models-autoload','--embeddings') {
+            $safe.Add($flag)
+            continue
+        }
+        if ($flag -cnotin '-m','--model','--models-dir','--host','--port','--ctx-size','-c','--gpu-layers','-ngl',
+            '--alias','-a','--models-max','--cache-ram','--threads','--api-key') { throw 'Unsupported llama.cpp option.' }
+        $index++
+        if ($index -ge $options.Length) { throw 'Missing value.' }
+        $value = $options[$index]
+        if ($flag -cin '-m','--model','--models-dir') {
+            if ($value -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($value) -cne $value -or
+                [IO.DriveInfo]::new([IO.Path]::GetPathRoot($value)).DriveType -ne 'Fixed') { throw 'Check local model path.' }
+            $item = Get-Item -LiteralPath $value -ErrorAction Stop
+            while ($item) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Check local model links.' }
+                $item = if ($item.PSIsContainer) { $item.Parent } else { $item.Directory }
+            }
+        }
+        $safe.Add($flag)
+        if ($flag -ceq '--api-key') { $safe.Add('private-key-omitted') } else { $safe.Add($value) }
+    }
+    return ,$safe.ToArray()
+}
+
+function Get-ServerLaunch($server) {
+    # Never include a command line, user setting or unrelated process in a helper report.
+    $process = Get-ModelProcess $server.pid
+    if (-not $process -or $process.path -cne $server.path -or $process.started -cne $server.started) {
+        throw 'Server changed.'
+    }
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate -ErrorAction Stop)
+    Initialize-ServerOptions
+    $launches = @{}
+    $members = @{}
+    $pending = [Collections.Generic.Queue[int]]::new()
+    $pending.Enqueue($server.pid)
+    while ($pending.Count) {
+        $number = $pending.Dequeue()
+        if ($members.ContainsKey($number) -or $members.Count -ge 1024) { throw 'Unexpected worker tree.' }
+        $worker = Get-ModelProcess $number
+        if (-not $worker -or $worker.path -cne $server.path) { throw 'Unknown worker.' }
+        if ($server.source -eq 'windows-llama-cpp') { $launches[$number] = Get-LlamaArguments $number $worker }
+        $members[$number] = $worker.started
+        foreach ($child in $all) {
+            if ($child.ParentProcessId -eq $number -and $child.CreationDate.ToUniversalTime().Ticks -ge [long]$worker.started) {
+                $pending.Enqueue([int]$child.ProcessId)
+            }
+        }
+    }
+    $rows = @($members.Keys | Sort-Object | ForEach-Object { @{ pid = $_; started = $members[$_] } })
+    $native = Get-CimInstance Win32_Process -Filter "ProcessId = $($server.pid)" -ErrorAction Stop
+    if (-not $native.CommandLine) { throw 'Missing server command.' }
+    if ($server.source -eq 'windows-ollama') {
+        $name = [regex]::Escape($server.path)
+        if ($native.CommandLine -notmatch "^\s*(?:`"$name`"|$name|ollama(?:\.exe)?)\s+serve\s*$") { throw 'Check ollama serve.' }
+        return @{ mode = 'serve'; members = $rows }
+    }
+    if ($server.source -eq 'windows-llama-cpp') {
+        $children = @($launches.Keys | Where-Object { $_ -ne $server.pid } | ForEach-Object { @{ options = $launches[$_] } })
+        return @{ options = $launches[$server.pid]; children = $children; members = $rows }
+    }
+    throw 'Unsupported server launch.'
+}
+
+function Get-ServerEvidence($session, $server, $request) {
+    if ($server.source -notin 'windows-ollama','windows-llama-cpp' -or
+        $server.pid -ne $request.pid -or $server.started -cne $request.started) { throw 'Wrong instance.' }
+    $session.model = Connect-ManagedModel $server
+    $launch = Get-ServerLaunch $server
+    $survivor = $false
+    $snapshot = @(Get-Process -ErrorAction Stop)
+    foreach ($worker in $request.previous) {
+        # Compare only the reviewed worker identities. Failed enumeration is not proof of exit.
+        $list = @($snapshot | Where-Object { $_.Id -eq $worker.pid })
+        foreach ($found in $list) {
+            if ([string]$found.StartTime.ToUniversalTime().Ticks -ceq $worker.started) { $survivor = $true }
+        }
+    }
+    (Connect-ManagedModel $server).Dispose()
+    $answer = @{ principal = Get-ModelPrincipal; pid = $server.pid; started = $server.started; sha256 = $server.sha256
+                 launch = $launch; survivor = $survivor; observed = [string][DateTime]::UtcNow.Ticks }
+    Write-HelperLine $session ($answer | ConvertTo-Json -Depth 7 -Compress) 'finish'
+}
+
 function Get-LinkProgram {
     return [IO.Path]::Combine($env:USERPROFILE, '.lmstudio', 'bin', 'lms.exe')
 }
@@ -234,10 +520,12 @@ function Step-Helper($session, $state) {
                 Write-HelperLine $session ($report | ConvertTo-Json -Compress -Depth 5) 'finish'
                 return
             }
-            if ($request.operation -ceq 'link') {
+            if ($request.operation -cin 'link','evidence','disable-cloud') {
                 $server = @($state.servers | Where-Object { $_.id -ceq $request.server -and $state.confirmed.Contains((Get-ModelMark $_)) })
                 if ($server.Count -ne 1) { throw 'Not confirmed.' }
-                Start-LinkObservation $session $server[0] $request
+                if ($request.operation -ceq 'disable-cloud') { Start-OllamaChange $session $state $server[0] $request }
+                elseif ($request.operation -ceq 'evidence') { Get-ServerEvidence $session $server[0] $request }
+                else { Start-LinkObservation $session $server[0] $request }
                 return
             }
             if ($request.operation -cne 'serve' -or $request.length -lt 1 -or $request.length -gt 2228224) { throw 'Unknown request.' }
@@ -254,6 +542,17 @@ function Step-Helper($session, $state) {
             $identity = @{ source = $server[0].source; path = $server[0].path; sha256 = $server[0].sha256; port = $server[0].port
                            pid = $server[0].pid; started = $server[0].started; principal = Get-ModelPrincipal }
             Write-HelperLine $session ($identity | ConvertTo-Json -Compress) 'receive'
+        }
+        'disable' {
+            if (-not [Console]::KeyAvailable) { $session.task = [Threading.Tasks.Task]::Delay(100); return }
+            if ([Console]::ReadKey($true).KeyChar -notin @('D','d')) { throw 'Cancelled.' }
+            (Connect-ManagedModel $session.server).Dispose()
+            $null = Get-ServerLaunch $session.server
+            if (@($state.servers | Where-Object { $_.source -eq 'windows-ollama' }).Count -ne 1) { throw 'Check the other servers.' }
+            if ($session.watch.IsCompleted -or [DateTime]::UtcNow -ge $session.deadline) { throw 'Review ended.' }
+            Save-OllamaSettings $session.settings
+            Write-Host 'Ollama cloud disabled. Restart Ollama and review access again in HCM.'
+            Write-HelperLine $session '{"disabled":true}' 'finish'
         }
         'link-output' {
             $count = $session.task.Result
@@ -303,6 +602,10 @@ function Step-Helper($session, $state) {
 }
 
 function Close-HelperSession($session) {
+    if ($session.state) {
+        $session.state.confirming = $false
+        if ($session.stage -eq 'disable') { Write-Host 'Confirmation ended. Check the saved cloud setting and review the assignment again.' }
+    }
     if ($session.cli) {
         try { if (-not $session.cli.HasExited) { $session.cli.Kill() } } catch { }
         $session.cli.Dispose()
@@ -389,7 +692,7 @@ function Start-ManagedModelHelper([int]$port) {
                     Write-Host 'This server is new. Press Y to confirm it. Until then HCM cannot use it.'
                 } elseif (-not $new.Count) { $offered = $null }
             }
-            if ($offered) {
+            if ($offered -and -not $state.confirming) {
                 try {
                     if ([Console]::KeyAvailable -and [Console]::ReadKey($true).KeyChar -in @('y', 'Y')) {
                         [void]$state.confirmed.Add((Get-ModelMark $offered))

@@ -1650,7 +1650,7 @@
           "Restart the server and its workers outside HCM, then rescan. Withdrawing leaves any Ollama cloud change in place.");
       else if (!row.listening) html += desc("Start the saved server and rescan, or withdraw it while offline.");
       if (product === "Ollama")
-        html += desc("Set OLLAMA_KV_CACHE_DISK_SIZE=0 before starting Ollama. Local also requires Ollama cloud disabled.");
+        html += desc(row.windows ? "Use ollama serve. Local requires Ollama cloud disabled. Confirm any account change in the paired window." : "Set OLLAMA_KV_CACHE_DISK_SIZE=0 before starting Ollama. Local also requires Ollama cloud disabled.");
       if (product === "llama.cpp")
         html += desc("Use a local GGUF file or start an offline router with --offline and --models-dir.");
       if (!current()) continue;

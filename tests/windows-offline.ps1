@@ -88,6 +88,93 @@ try {
 }
 Write-Output 'PASS: Uninstall finishes for unchanged, edited, NAT, absent, repeated and unreachable cases'
 
+foreach ($item in $ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Get-OllamaDelta','Save-OllamaSettings'
+}, $true)) { . ([scriptblock]::Create($item.Extent.Text)) }
+if ((Get-OllamaDelta '{}') -cne '{"disable_ollama_cloud":true}' -or
+    (Get-OllamaDelta '{"x":"retained", "disable_ollama_cloud": false}') -cne '{"x":"retained", "disable_ollama_cloud": true}') {
+    throw 'The Ollama account change must preserve unrelated settings.'
+}
+foreach ($bad in '{"x":1,"x":2}', '{"disable_ollama_cloud":null}', '{"Disable_Ollama_cloud":false}', '[]', '{"x":{}}') {
+    $refused = $false
+    try { $null = Get-OllamaDelta $bad } catch { $refused = $true }
+    if (-not $refused) { throw 'Unsafe settings accepted.' }
+}
+& {
+    $folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))))
+    $file = Join-Path $folder.FullName 'server.json'
+    function Assert-OllamaPath($path, $directory) {
+        if ($directory -or [IO.Path]::GetDirectoryName($path) -cne $folder.FullName) { throw 'Outside fixture.' }
+    }
+    function Get-OllamaSettings {
+        $before = $null
+        $text = '{}'
+        if ([IO.File]::Exists($file)) {
+            $before = [IO.File]::ReadAllBytes($file)
+            $text = [Text.Encoding]::UTF8.GetString($before)
+        }
+        return @{ path = $file; before = $before; after = [Text.Encoding]::UTF8.GetBytes((Get-OllamaDelta $text)) }
+    }
+    try {
+        Save-OllamaSettings (Get-OllamaSettings)
+        if ([IO.File]::ReadAllText($file) -cne '{"disable_ollama_cloud":true}') { throw 'New setting missing.' }
+        [IO.File]::WriteAllText($file, '{"x":1}')
+        $reviewed = Get-OllamaSettings
+        [IO.File]::WriteAllText($file, '{"x":2}')
+        $refused = $false
+        try { Save-OllamaSettings $reviewed } catch { $refused = $true }
+        if (-not $refused -or [IO.File]::ReadAllText($file) -cne '{"x":2}') { throw 'Concurrent edit lost.' }
+        Save-OllamaSettings (Get-OllamaSettings)
+        $saved = [IO.Directory]::GetFiles($folder.FullName,'*.before')
+        if ($saved.Length -ne 1 -or [IO.File]::ReadAllText($saved[0]) -cne '{"x":2}' -or
+            [IO.File]::ReadAllText($file) -cne '{"x":2,"disable_ollama_cloud":true}') { throw 'Ollama backup mismatch.' }
+    } finally { $folder.Delete($true) }
+}
+Write-Output 'PASS: Ollama settings preserve unrelated values and reject concurrent edits'
+
+# Check a disposable process under this login. The helper must use the
+# server's own effective options even when they differ from this shell.
+foreach ($item in $ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -in 'Initialize-ServerOptions','Get-LlamaArguments','Get-ModelProcess','Get-ServerLaunch'
+}, $true)) { . ([scriptblock]::Create($item.Extent.Text)) }
+Initialize-ServerOptions
+if ($env:OS -eq 'Windows_NT') {
+    & {
+        $modelProducts = @{ 'llama-server.exe' = 'windows-llama-cpp'; 'ollama.exe' = 'windows-ollama' }
+        $folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))))
+        $binary = Join-Path $folder.FullName 'llama-server.exe'
+        $weights = Join-Path $folder.FullName 'example.gguf'
+        [IO.File]::WriteAllText($weights,'fixture')
+        try {
+            Add-Type -OutputAssembly $binary -OutputType ConsoleApplication -TypeDefinition @'
+public class IdleServerFixture {
+    public static void Main(string[] args) { System.Threading.Thread.Sleep(60000); }
+}
+'@
+            foreach ($override in $false, $true) {
+                $info = [Diagnostics.ProcessStartInfo]::new()
+                $info.UseShellExecute = $false
+                $info.FileName = $binary
+                $info.Arguments = "-m `"$weights`" --port 1234"
+                if ($override) { $info.EnvironmentVariables['LLAMA_ARG_CACHE_DISK'] = $folder.FullName }
+                $child = [Diagnostics.Process]::Start($info)
+                try {
+                    $identity = Get-ModelProcess $child.Id
+                    $identity.pid = $child.Id
+                    $refused = $false
+                    try { $launch = Get-ServerLaunch ($identity + @{ source = 'windows-llama-cpp' }) }
+                    catch { if (-not $override) { throw }; $refused = $true }
+                    if ($override -ne $refused -or $launch.options[1] -cne $weights -or $launch.members.Count -ne 1) {
+                        throw 'Windows launch or override mismatch.'
+                    }
+                } finally { if (-not $child.HasExited) { $child.Kill() }; $child.WaitForExit(); $child.Dispose() }
+            }
+            Write-Output 'PASS: fresh Windows process options and environment overrides'
+        } finally { $folder.Delete($true) }
+    }
+}
+
 $digestAst = $ast.Find({ param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-ManagedModelDigest'
 }, $true)

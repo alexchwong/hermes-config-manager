@@ -92,7 +92,7 @@ Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenan
 | `restore-reinstall` | Restore from an independent portable ZIP before installing, recover interruptions, reinstall, exercise schedule controls and verify both stopped roles and assignments after deleting the second ZIP |
 | `deletion-recovery` | Fresh install with empty backup inventory, backups-only reinstall and bulk deletion, then current install with synthetic profiles, documents in both stores and a prior backup; incomplete removal, failed backup, interrupted uninstall, reinstall, archive restoration and update recovery |
 | `desktop` | `.github/actions/ubuntu-desktop` checks pinned Hermes entry points and Cloud routing, verifies the official Linux package against the stable feed and exercises Desktop against the pinned gateway HTTP listener | Ubuntu 24.04, Docker and Xvfb |
-| `recovery` | Verified session cleanup after a service crash, staged Ollama moves, writer pause timing, LM Studio routing with synthetic Link status commands under the Ubuntu and paired Windows accounts, paused Local and Cloud writers, Cloud provider terminal, Cloud's network block and approved servers, and service loss |
+| `recovery` | Verified session cleanup after a service crash, staged Ubuntu Ollama moves, writer pause timing, LM Studio routing with synthetic Link status commands under the Ubuntu and paired Windows accounts, paused Local and Cloud writers, Cloud provider terminal, Cloud's network block and approved servers, and service loss |
 
 ## Models and vendor software
 

@@ -431,6 +431,41 @@ class WindowsHelper:
                 raise ModelRefused("The Windows helper report was not recognized. Close its window and open it again.")
         return value
 
+    def disable_cloud(self, server, deadline):
+        if server["source"] != "windows-ollama":
+            return False
+        with self.session() as sock:
+            seconds = min(90, int(deadline - time.monotonic()))
+            if seconds < 2:
+                return False
+            request = {key: server[key] for key in ("principal", "pid", "started", "sha256")}
+            request.update(operation="disable-cloud", server=server["id"], seconds=seconds)
+            send_all(sock, json.dumps(request).encode() + b"\n")
+            return json.loads(read_line(sock, seconds)) == {"disabled": True} and time.monotonic() < deadline
+
+    def evidence(self, server, previous=()):
+        if server["source"] not in {"windows-ollama", "windows-llama-cpp"} or len(previous) > 64:
+            raise ModelRefused("Check the Windows server and worker set.")
+        request = {"operation": "evidence", "server": server["id"], "pid": server["pid"], "started": server["started"],
+                   "previous": [{"pid": pid, "started": start} for pid, start in previous]}
+        data = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+        if len(data) > 4096:
+            raise ModelRefused("Check the number of Windows workers.")
+        with self.session() as sock:
+            send_all(sock, data)
+            answer = json.loads(read_line(sock, 10))
+        if (not isinstance(answer, dict) or any(server[k] != answer.get(k) for k in ("principal", "pid", "started", "sha256"))
+                or type(answer.get("survivor")) is not bool or not re.fullmatch("[0-9]{1,20}", answer["observed"])
+                or not isinstance(answer.get("launch"), dict)):
+            raise ModelRefused("The Windows server changed during review.")
+        workers = answer["launch"].get("members")
+        if (not isinstance(workers, list) or not 1 <= len(workers) <= 64
+                or {"pid": server["pid"], "started": server["started"]} not in workers
+                or any(set(row) != {"pid", "started"} or type(row["pid"]) is not int or row["pid"] <= 0
+                       or not re.fullmatch("[0-9]{1,20}", row["started"]) for row in workers)):
+            raise ModelRefused("The worker inventory is incomplete. Check the Windows server.")
+        return answer
+
     def link(self, server, digest, deadline):
         """A fresh observation from this pairing. Never accept output from a previous process."""
         if (server["source"] != "windows-lmstudio" or not re.fullmatch("[0-9a-f]{64}", digest)
@@ -599,6 +634,14 @@ class HelperControl:
                     self.helper.hold(request["code"], seconds=HELPER_WAIT)
                 elif operation == "unpair":
                     self.forget()
+                elif operation == "disable-cloud":
+                    result = self.helper.disable_cloud(request["server"], request["deadline"])
+                    client.sendall(json.dumps({"result": result}).encode() + b"\n")
+                    return
+                elif operation == "evidence":
+                    result = self.helper.evidence(request["server"], request["previous"])
+                    client.sendall(json.dumps({"result": result}).encode() + b"\n")
+                    return
                 elif operation == "link":
                     result = self.helper.link(request["server"], request["digest"], min(time.monotonic() + 10, request["deadline"]))
                     client.sendall(json.dumps({"result": result}).encode() + b"\n")
@@ -666,6 +709,16 @@ class HelperClient:
 
     def unpair(self):
         return self.simple("unpair")
+
+    def disable_cloud(self, server, deadline):
+        try:
+            with self.ask("disable-cloud", seconds=96, server=server, deadline=deadline) as (_, result):
+                return result is True
+        except (OSError, ValueError):
+            return False
+
+    def evidence(self, server, previous=()):
+        return self.simple("evidence", server=server, previous=previous)
 
     def link(self, server, digest, deadline):
         remaining = deadline - time.monotonic()

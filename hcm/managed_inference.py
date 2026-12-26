@@ -650,7 +650,7 @@ class NativeServer(LinuxVendorModel):
         auth = self.authority
         if self.launch_identity() != auth["launch"]:
             raise ApprovalChanged("The running server options changed. Recheck its launch.")
-        if auth["source"] == "ollama":
+        if auth["source"] in ("ollama", "windows-ollama"):
             if auth["role"] == "cloud":
                 self.ollama_disabled()
                 return None
@@ -671,11 +671,15 @@ class NativeServer(LinuxVendorModel):
                 raise ModelRefused("Check the llama.cpp model names.")
             if self.mode == "router":
                 model_path, state = row.get("path"), row.get("status")
+                if auth["source"] == "windows-llama-cpp":
+                    model_path = windows_weights(model_path)
                 if (not isinstance(model_path, str) or not model_path.startswith("/") or model_path.startswith("//")
                         or not model_path.lower().endswith(".gguf") or not isinstance(state, dict)
                         or state.get("value") not in {"loaded", "unloaded", "sleeping", "loading"}):
                     raise ModelRefused("Use only local GGUF models in the offline router.")
                 args = state.get("args", [])
+                if args and auth["source"] == "windows-llama-cpp":
+                    args = ["llama-server", *windows_options(args[1:])]
                 if args and llama_child(args, {}) != model_path:
                     raise ModelRefused("The router worker uses a different model file.")
                 if state["value"] != "unloaded":
@@ -683,7 +687,11 @@ class NativeServer(LinuxVendorModel):
                         raise ModelRefused("Check the active router model options.")
                     expected.append(args[1:])
             names.add(row["id"])
-        llama_workers(self.loopback, expected)
+        if auth["source"] == "windows-llama-cpp":
+            if sorted(expected) != sorted(self.children):
+                raise ModelRefused("The active Windows router workers changed. Rescan after model loading.")
+        else:
+            llama_workers(self.loopback, expected)
         return names
 
     def probe(self):
@@ -757,6 +765,82 @@ class WindowsStudio(WindowsVendorModel):
         self.probe()
         with self.transport() as client:
             yield client
+
+
+def windows_weights(path):
+    if not isinstance(path, str) or not re.fullmatch(r"[a-zA-Z]:[\\/][^:]+", path):
+        raise ModelRefused("Use an absolute model path on a local Windows drive.")
+    return "/" + path.replace(chr(92), "/")
+
+
+def windows_options(options):
+    if not isinstance(options, list) or not all(isinstance(value, str) for value in options):
+        raise ModelRefused("The Windows launch is unreadable.")
+    result = options.copy()
+    for index in range(1, len(result)):
+        if options[index - 1] in {"--model", "-m", "--models-dir"}:
+            result[index] = windows_weights(options[index])
+        elif options[index - 1] == "--api-key":
+            result[index] = "private-key-omitted"
+    return result
+
+
+class WindowsNative(WindowsVendorModel):
+    """API checks stay identical on both hosts. Only the paired helper can inspect Windows processes."""
+    ollama_disabled = NativeServer.ollama_disabled
+    permitted_models = NativeServer.permitted_models
+
+    def __init__(self, helper, owner, server, role, *, approved=None, inspect_cloud=False, ask_token=None):
+        self.helper, self.server = helper, server
+        self.source, self.port = server["source"], server["port"]
+        self.model, self.secret, self.link_digest = SERVER_GRANT, None, None
+        if (self.source not in ("windows-ollama", "windows-llama-cpp") or role not in ("local", "cloud") or server["listeners"] != ["127.0.0.1"]):
+            raise ModelRefused("Check the Windows server assignment.")
+        self.authority = {"owner": owner, "role": role, "port": self.port, "source": self.source,
+                          "executable": server["path"], "sha256": server["sha256"], "linkDigest": None,
+                          "principal": server["principal"], "launch": self.launch_identity()}
+        if approved and self.authority != approved["authority"]:
+            raise ApprovalChanged("The Windows program, account or settings changed. Review the assignment again.")
+        if self.source == "windows-llama-cpp":
+            requires_token = self.listing("/v1/models", False, inspect_mode=True) is None
+            if approved:
+                if requires_token != approved["authenticated"]:
+                    raise ApprovalChanged("Check the server authentication setting.")
+                self.secret = approved["secret"]
+            elif requires_token and ask_token:
+                self.secret = ask_token()
+            if requires_token and not valid_vendor_token(self.secret):
+                raise ModelRefused("Review the dedicated server token in the private terminal.")
+        if inspect_cloud:
+            self.cloud_disabled = self.ollama_disabled()
+        else:
+            self.probe()
+
+    def launch_identity(self):
+        launch = self.helper.evidence(self.server)["launch"]
+        if self.source == "windows-llama-cpp":
+            options = windows_options(launch.get("options"))
+            self.mode = llama_mode(options, {}, self.port)
+            children = launch.get("children")
+            if not isinstance(children, list) or len(children) + 1 != len(launch["members"]):
+                raise ModelRefused("Check the Windows router worker set.")
+            self.children = []
+            for child in children:
+                args = windows_options(child["options"])
+                llama_child(["llama-server", *args], {})
+                self.children.append(args)
+            return hashlib.sha256(json.dumps(options).encode()).hexdigest()
+        if launch.get("mode") != "serve":
+            raise ModelRefused("Review the native Ollama command.")
+        return hashlib.sha256(b"ollama serve").hexdigest()
+
+    def probe(self):
+        self.permitted_models()
+        return self.server["started"]
+
+    check = WindowsStudio.check
+    server_record = WindowsStudio.server_record
+    connection = NativeServer.connection
 
 
 class LinkLease:

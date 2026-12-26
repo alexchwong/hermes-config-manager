@@ -4179,10 +4179,14 @@ def server_key(owner, port, digest, source="lmstudio"):
 
 
 STUDIOS = {"lmstudio", "windows-lmstudio"}
+WINDOWS_PROGRAMS = {"windows-lmstudio": "lm studio.exe", "windows-ollama": "ollama.exe",
+                    "windows-llama-cpp": "llama-server.exe"}
 
 
 def product_name(source):
-    return "LM Studio" if source in STUDIOS else managed_inference.PRODUCTS[source][1]
+    if source in STUDIOS:
+        return "LM Studio"
+    return "Ollama" if source.endswith("ollama") else "llama.cpp"
 
 
 def windows_candidates(owner, helper):
@@ -4198,7 +4202,7 @@ def windows_candidates(owner, helper):
     found = {}
     for server in report["servers"]:
         source, port, digest = server["source"], server["port"], server["sha256"]
-        if source != "windows-lmstudio" or server["listeners"] != ["127.0.0.1"]:
+        if source not in WINDOWS_PROGRAMS or server["listeners"] != ["127.0.0.1"]:
             continue
         key = server_key(owner, port, digest, source)
         found[key] = {"owner": owner, "source": source, "port": port, "digest": digest,
@@ -4256,7 +4260,7 @@ def assignment_reference(boundary, record, owner, candidates):
     return managed_guard.reference([model_reference(boundary, record), owner, candidates])
 
 
-def assignment_rows(record, candidates, owner):
+def assignment_rows(record, candidates, owner, helper=None):
     saved = checked_assignments(record, owner) if record and record.get("version") == 2 else {}
     pending = (record or {}).get("pendingServers", {})
     rows = []
@@ -4264,7 +4268,7 @@ def assignment_rows(record, candidates, owner):
         auth = saved[key]["authority"] if key in saved else pending[key] if key in pending else candidates[key]
         rows.append({"id": key, "port": auth["port"], "listening": key in candidates,
                      "product": product_name(auth["source"]), "windows": auth["source"].startswith("windows-"), "pending": key in pending,
-                     "restarted": bool(key in pending and key in candidates and restart_proven(pending[key], candidates[key])),
+                     "restarted": bool(key in pending and key in candidates and restart_proven(pending[key], candidates[key], helper)),
                      "role": auth.get("role", "neither")})
     return rows
 
@@ -4283,9 +4287,13 @@ def checked_assignments(record, owner):
     for key, item in servers.items():
         authority, live = item["authority"], item["live"]
         source = authority["source"]
-        windows = source == "windows-lmstudio"
+        windows = source in WINDOWS_PROGRAMS
         fields = {"owner", "source", "role", "port", "executable", "sha256", "linkDigest",
                   "principal" if windows else "launch"}
+        if windows and source not in STUDIOS:
+            fields.add("launch")
+            if not re.fullmatch("[0-9a-f]{64}", authority["launch"]):
+                raise PermissionError("Review the Windows launch settings.")
         if (set(item) != {"authority", "authenticated", "secret", "live"} or set(authority) != fields
                 or set(live) != ({"pid", "start"} if windows else {"boot", "pid", "start"})
                 or type(live["pid"]) is not int or live["pid"] < 2 or not re.fullmatch("[0-9]+", live["start"])):
@@ -4293,7 +4301,7 @@ def checked_assignments(record, owner):
         if windows:
             executable = PureWindowsPath(authority["executable"])
             if (not executable.is_absolute() or not re.fullmatch("[A-Za-z]:", executable.drive)
-                    or ".." in executable.parts or executable.name.lower() != "lm studio.exe"
+                    or ".." in executable.parts or executable.name.lower() != WINDOWS_PROGRAMS[source]
                     or not authority["principal"] or not authority["principal"].isprintable()):
                 raise PermissionError("Check the saved Windows program and account.")
         else:
@@ -4310,7 +4318,7 @@ def checked_assignments(record, owner):
                 or authority["role"] not in ("local", "cloud")
                 or (source in STUDIOS and (authority["role"] != "local" or not re.fullmatch("[0-9a-f]{64}", authority["linkDigest"])))
                 or (source not in STUDIOS and authority["linkDigest"] is not None)
-                or (source == "ollama" and item["authenticated"])
+                or (source.endswith("ollama") and item["authenticated"])
                 or type(port) is not int or not 0 < port <= 65535 or port in ports
                 or not re.fullmatch("[0-9a-f]{64}", digest)
                 or key != server_key(principal, port, digest, source) or item["authenticated"] is not (item["secret"] is not None)
@@ -4318,8 +4326,13 @@ def checked_assignments(record, owner):
             raise PermissionError("The saved server identity is inconsistent. Keep Local stopped and review recovery.")
         ports.add(port)
     for key, row in record.get("pendingServers", {}).items():
-        if (set(row) != {"source", "port", "role", "boot", "after", "digest", "processes", "owner"}
-                or row["role"] not in ("cloud", "local") or row["source"] not in ("ollama", "llama.cpp")
+        expected = {"source", "port", "role", "boot", "after", "digest", "processes", "owner"}
+        if row["source"].startswith("windows-"):
+            expected.add("principal")
+            if not row["principal"] or not row["principal"].isprintable():
+                raise PermissionError("Review the Windows account.")
+        if (set(row) != expected
+                or row["role"] not in ("cloud", "local") or row["source"] not in ("ollama", "llama.cpp", "windows-ollama", "windows-llama-cpp")
                 or type(row["port"]) is not int or not 0 < row["port"] < 65536 or row["port"] in ports
                 or type(row["owner"]) is not int or row["owner"] <= 0
                 or row["owner"] != owner and (row["source"] != "ollama" or row["owner"] != managed_inference.ollama_account())
@@ -4346,12 +4359,14 @@ def assigned_target(owner, item, helper=None):
     if auth["owner"] != owner and (auth["source"] != "ollama"
                                     or auth["owner"] != managed_inference.ollama_account()):
         raise PermissionError("The server account changed. Review the assignment.")
-    if auth["source"] == "windows-lmstudio":
+    if auth["source"].startswith("windows-"):
         key = server_key(owner, auth["port"], auth["sha256"], auth["source"])
         row = windows_candidates(owner, helper).get(key)
         if not row:
             raise PermissionError("Pair the helper and check the Windows server.")
-        return managed_inference.WindowsStudio(helper, owner, row["server"], approved=item)
+        if auth["source"] in STUDIOS:
+            return managed_inference.WindowsStudio(helper, owner, row["server"], approved=item)
+        return managed_inference.WindowsNative(helper, owner, row["server"], auth["role"], approved=item)
     owner = auth["owner"]
     if (live["boot"] == managed_inference.BOOT_ID
             and managed_inference.process_start(live["pid"]) == live["start"]
@@ -4479,7 +4494,16 @@ def boot_ticks():
     return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
 
 
-def restart_proven(previous, candidate):
+def restart_proven(previous, candidate, helper=None):
+    if previous.get("source", "").startswith("windows-"):
+        if (int(candidate["start"]) <= previous["after"]
+                or candidate["server"]["principal"] != previous["principal"]):
+            return False
+        try:
+            observation = (helper or HelperClient(HELPER_SOCKET)).evidence(candidate["server"], previous["processes"])
+        except (OSError, ValueError):
+            return False
+        return observation["survivor"] is False
     if previous["boot"] != managed_inference.BOOT_ID:
         return True
     return (int(candidate["start"]) > previous["after"]
@@ -4504,9 +4528,18 @@ def assignment_steps(changes, candidates, servers, pending):
             if not restart_proven(pending[key], candidate):
                 raise PermissionError("Stop the old server and its workers. Restart it externally and rescan.")
             continue
-        waiting[key] = {"owner": candidate["owner"], "source": candidate["source"], "role": role, "port": candidate["port"],
+        native = {}
+        after = 0
+        if "server" in candidate:
+            snapshot = HelperClient(HELPER_SOCKET).evidence(candidate["server"])
+            workers = [[row["pid"], row["started"]] for row in snapshot["launch"]["members"]]
+            native["principal"] = candidate["server"]["principal"]
+            after = int(snapshot["observed"])
+        else:
+            workers = serving_processes(candidate["pid"])
+        waiting[key] = {**native, "owner": candidate["owner"], "source": candidate["source"], "role": role, "port": candidate["port"],
                         "digest": candidate["digest"], "boot": managed_inference.BOOT_ID,
-                        "processes": serving_processes(candidate["pid"]), "after": 0}
+                        "processes": workers, "after": after}
     if waiting and any(key not in waiting and role != "neither" for key, role in changes.items()):
         raise PermissionError("Review the required server restarts separately before granting access.")
     return waiting
@@ -4550,17 +4583,18 @@ def review_assignments(reference, changes, deadline):
                 print(f"Executable SHA-256 {candidates[key]['digest']}")
                 if host == "Windows":
                     server = candidates[key]["server"]
-                    if not server.get("linkDigest"):
+                    if row["source"] in STUDIOS and not server.get("linkDigest"):
                         raise PermissionError("Check the Windows LM Studio CLI under .lmstudio/bin and rescan.")
                     print(f"Windows program {server['path']} · account {server['principal']}")
-                    print(f"Review .lmstudio/bin/lms.exe SHA-256 {server['linkDigest']}")
+                    if row["source"] in STUDIOS:
+                        print(f"Review .lmstudio/bin/lms.exe SHA-256 {server['linkDigest']}")
                 if row["source"] in STUDIOS:
                     print("Disable LM Link. Enabling it between checks can send prompts to other devices for up to two minutes.")
                 if key in waiting:
                     print("Access will stay closed. Restart the server and its workers externally, then review again.")
         if input("Type approve to continue: ").strip() != "approve":
             raise PermissionError("Cancelled. No server assignments changed.")
-        write = None
+        write = windows_write = None
         for key, role in changes.items():
             servers.pop(key, None)
             pending.pop(key, None)
@@ -4573,12 +4607,26 @@ def review_assignments(reference, changes, deadline):
                     if write and (sum(item["source"] == "ollama" for item in candidates.values()) != 1
                                   or any(item["authority"]["source"] == "ollama" for item in servers.values())):
                         raise PermissionError("Another server shares this account. Review its cloud setting first.")
+                if row["source"] == "windows-ollama" and role == "local":
+                    client = HelperClient(HELPER_SOCKET)
+                    checked = managed_inference.WindowsNative(client, owner, row["server"], role, inspect_cloud=True)
+                    if not checked.cloud_disabled:
+                        if (sum(c["source"] == row["source"] for c in candidates.values()) != 1
+                                or any(item["authority"]["source"] == row["source"] for item in servers.values())):
+                            raise PermissionError("Check other Windows Ollama servers before changing account settings.")
+                        print("Disable Ollama cloud for all clients of this Windows account in .ollama/server.json.")
+                        print("This setting remains after withdrawal or cancellation. Restart Ollama and review again.")
+                        if input("Type disable to request confirmation in the Windows helper: ").strip() != "disable":
+                            raise PermissionError("Cancelled before changing Ollama.")
+                        windows_write = row["server"]
                 pending[key] = waiting[key]
                 continue
             def ask_token():
                 return getpass("Dedicated vendor API token: ")
             if row["source"] == "windows-lmstudio":
                 target = managed_inference.WindowsStudio(HelperClient(HELPER_SOCKET), owner, row["server"], ask_token=ask_token)
+            elif row["source"].startswith("windows-"):
+                target = managed_inference.WindowsNative(HelperClient(HELPER_SOCKET), owner, row["server"], role, ask_token=ask_token)
             elif row["source"] == "lmstudio":
                 digest = input("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ").strip()
                 target = managed_inference.LinuxVendorModel.studio(
@@ -4615,6 +4663,12 @@ def review_assignments(reference, changes, deadline):
         if (prior != (managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None)
                 or candidates != server_candidates(owner) or time.monotonic() >= deadline):
             raise PermissionError("Server access changed. Review again.")
+        for key, step in waiting.items():
+            if "principal" in step:
+                snapshot = HelperClient(HELPER_SOCKET).evidence(candidates[key]["server"])
+                if step["processes"] != [[row["pid"], row["started"]] for row in snapshot["launch"]["members"]]:
+                    raise PermissionError("Windows workers changed. Rescan before reviewing assignments.")
+                step["after"] = int(snapshot["observed"])
         managed_guard.durable_record(journal, intent)
         quiesce(guard)
         guard.check()
@@ -4622,6 +4676,8 @@ def review_assignments(reference, changes, deadline):
         if write:
             disable_ollama(*write, record["revision"])
         for key, step in waiting.items():
+            if "principal" in step:
+                continue
             if serving_processes(candidates[key]["pid"]) != step["processes"]:
                 raise PermissionError("Server workers changed. Access is closed. Review recovery before continuing.")
             step["after"] = boot_ticks()
@@ -4639,6 +4695,21 @@ def review_assignments(reference, changes, deadline):
             raise PermissionError("Could not verify server access. Keep Hermes stopped and review recovery.")
         publish_server_boundary(guard, journal, guard.expected)
         start_after_review()
+        if windows_write:
+            print("Access is closed. Confirm the account change in the same Windows helper window.")
+            client = HelperClient(HELPER_SOCKET)
+            while time.monotonic() < deadline:
+                try:
+                    if client.state() == "connected":
+                        break
+                except HelperClosed:
+                    pass
+                time.sleep(.25)
+            else:
+                raise PermissionError("The Windows helper did not reconnect. Check the pending assignment.")
+            if not client.disable_cloud(windows_write, deadline):
+                raise PermissionError("Access is closed. Check whether Windows Ollama cloud was disabled before reviewing again.")
+            print("Windows Ollama cloud disabled. The change remains in place after withdrawal or cancellation.")
         if waiting:
             print("Access stays closed until you restart the listed servers and review the assignments again.")
 
@@ -5916,7 +5987,7 @@ def serve():
             evidence["serverMode"] = server_mode(binding, runtime.owner)
             candidates = server_candidates(runtime.owner, model.helper)
             evidence["serverReview"] = assignment_reference(guard.expected, binding, runtime.owner, candidates)
-            evidence["localServers"] = assignment_rows(binding, candidates, runtime.owner)
+            evidence["localServers"] = assignment_rows(binding, candidates, runtime.owner, model.helper)
             for server in evidence["localServers"]:
                 channel = model.channels.get(server["id"])
                 server["active"] = channel is not None and channel.target is not None and not channel.fenced

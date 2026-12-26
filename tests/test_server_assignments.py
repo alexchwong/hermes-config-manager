@@ -121,6 +121,42 @@ class AssignmentTest(unittest.TestCase):
             self.assertEqual(service.RunningModel(self.guard).windows_targets(), [1234])
             self.assertNotIn(key, managed_guard.private_record(self.route)["servers"])
 
+    def test_windows_move_requires_worker_exit_even_if_wsl_rebooted(self):
+        helper = Mock()
+        helper.state.return_value = "connected"
+        server = dict(source="windows-ollama", path=r"C:\Apps\ollama.exe", sha256="a"*64,
+                      started="123", pid=555, port=11434, principal="host/S-1-5-21-1001",
+                      listeners=["127.0.0.1"], linkDigest=None)
+        helper.report.return_value = {"servers": [server]}
+        snapshot = dict(observed="234", survivor=False, launch={"mode": "serve", "members": [
+            {"pid": 555, "started": "123"}, {"pid": 556, "started": "124"}]})
+        helper.evidence.return_value = snapshot
+        key = service.server_key(self.owner, server["port"], server["sha256"], server["source"])
+        with (patch.object(service.cloud_boundary, "network_mode", return_value="nat"),
+              patch.object(service, "HelperClient", return_value=helper),
+              patch.object(service.managed_inference.WindowsNative, "ollama_disabled", return_value=True),
+              patch.object(service.managed_inference.WindowsNative, "listing", return_value={"models": []})):
+            self.apply({key: "local"})
+            self.assertIn(key, managed_guard.private_record(self.route)["pendingServers"])
+            helper.disable_cloud.assert_not_called()
+            server.update(started="345", pid=557)
+            snapshot["survivor"] = True
+            with patch.object(service.managed_inference, "BOOT_ID", "c"*36), self.assertRaises(PermissionError):
+                self.apply({key: "local"})
+            snapshot["survivor"] = False
+            snapshot["launch"]["members"] = [{"pid": 557, "started": "345"}]
+            self.apply({key: "local"})
+            self.assertIn(key, managed_guard.private_record(self.route)["servers"])
+            snapshot["observed"] = "456"
+            self.apply({key: "cloud"})
+            self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+            self.assertIn(11434, service.reserved_ports())
+            with self.assertRaises(PermissionError):
+                self.apply({key: "cloud"})
+            server.update(started="567", pid=558)
+            self.apply({key: "cloud"})
+            self.assertEqual(managed_guard.private_record(self.route)["servers"][key]["authority"]["role"], "cloud")
+
     def test_batch_preserves_dispatch_and_withdraws_offline(self):
         ref = self.reference()
         self.apply(self.changes, ref)

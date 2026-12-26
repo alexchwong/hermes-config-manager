@@ -34,7 +34,12 @@ class Server(BaseHTTPRequestHandler):
     def reply(self, data):
         self.send_response(200); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-    def do_GET(self): self.reply(b'{"data": []}')
+    def do_GET(self):
+        self.reply({
+            "/api/version": b'{"version":"0.40.26"}',
+            "/api/status": b'{"cloud":{"disabled":true}}',
+            "/api/tags": b'{"models":[{"name":"small:7b","model":"small:7b","details":{"format":"gguf"}},{"name":"remote","model":"remote","remote_host":"other"}]}',
+        }.get(self.path, b'{"data": []}'))
     def do_POST(self):
         mode = self.headers.get("X-Mode", "")
         with open(sys.argv[2], "a") as log: log.write(mode + "\n")
@@ -229,6 +234,15 @@ def check(powershell, port, directory):
             digest = hashlib.file_digest(binary, "sha256").hexdigest()
         assert next(s for s in report["servers"] if s["id"] == studio.id)["sha256"] == digest
         if os.name != "nt":
+            from hcm.managed_inference import WindowsNative
+            single = next(s for s in report["servers"] if s["id"] == llama.id)
+            assert WindowsNative(hub, os.getuid(), single, "local").permitted_models() == set()
+            native = next(s for s in report["servers"] if s["id"] == ollama.id)
+            local = WindowsNative(hub, os.getuid(), native, "local")
+            assert local.permitted_models() == {"small:7b"}
+            assert WindowsNative(hub, os.getuid(), native, "cloud").permitted_models() is None
+            assert hub.evidence(native)["launch"]["members"] == [{"pid": native["pid"], "started": native["started"]}]
+            print("PASS paired Ollama native worker, serving mode and Local alias exclusion", flush=True)
             cli = directory / ".lmstudio/bin/lms.exe"
             cli.parent.mkdir(parents=True)
             cli.write_text(f"""#!/bin/sh
