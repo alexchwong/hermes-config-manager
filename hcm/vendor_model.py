@@ -1,5 +1,6 @@
 """Authenticated vendor model inventory and the paired Windows transport."""
 from contextlib import contextmanager, ExitStack
+import base64
 import hashlib
 import hmac
 from http.client import HTTPConnection, HTTPException
@@ -207,13 +208,14 @@ HELPER_LINE = 256 * 1024
 STALL_SECONDS = 30
 REQUEST_LIMIT = 2 * 1024 * 1024 + 128 * 1024  # The body limit and bounded headers.
 PAIRING = re.compile(r"([0-9a-f]{64})[.]([A-Za-z0-9_-]{43})")
-SERVER_FIELDS = {"source", "path", "sha256", "port", "pid", "started"}
+SERVER_FIELDS = {"principal", "source", "path", "sha256", "port", "pid", "started"}
 WINDOWS_SOURCES = {"windows-lmstudio", "windows-ollama", "windows-llama-cpp"}
 
 
 def helper_server(value, fields=SERVER_FIELDS):
     """Check one server description from the paired helper."""
     if (not isinstance(value, dict) or set(value) != fields or value["source"] not in WINDOWS_SOURCES
+            or not isinstance(value["principal"], str) or not re.fullmatch(r"[^/\\\x00-\x1f]{1,64}/S-[0-9-]{3,180}", value["principal"])
             or not isinstance(value["path"], str) or not 0 < len(value["path"]) < 1024 or not value["path"].isprintable()
             or not isinstance(value["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"])
             or type(value["port"]) is not int or not 0 < value["port"] < 65536
@@ -250,6 +252,16 @@ def send_all(sock, data):
 class UploadStalled(ModelRefused):
     """Nothing is known about delivery, so nothing may retry it."""
 
+
+def link_disabled(data):
+    def distinct(pairs):
+        if len(pairs) != len(dict(pairs)):
+            raise ValueError("Conflicting Link status fields.")
+        return dict(pairs)
+    status = json.loads(data, object_pairs_hook=distinct)
+    return (isinstance(status, dict) and status.get("issues") == ["deviceDisabled"]
+            and status.get("peers") == [] and status.get("status") in ("offline", "disabled")
+            and status.get("enabled", False) is False)
 
 class WindowsHelper:
     """Ubuntu's side of the connection that the Windows helper opens. Held by the protected service."""
@@ -414,10 +426,40 @@ class WindowsHelper:
                 or any(not isinstance(rows, list) or any(not isinstance(row, str) for row in rows) for rows in value["bindings"].values())):
             raise ModelRefused("The Windows helper report was not recognized. Close its window and open it again.")
         for server in value["servers"]:
-            helper_server({key: item for key, item in server.items() if key not in {"id", "listeners"}})
+            helper_server({key: item for key, item in server.items() if key not in {"id", "listeners", "linkDigest"}})
             if server["id"] != f"{server['source']}/{server['port']}" or not isinstance(server["listeners"], list):
                 raise ModelRefused("The Windows helper report was not recognized. Close its window and open it again.")
         return value
+
+    def link(self, server, digest, deadline):
+        """A fresh observation from this pairing. Never accept output from a previous process."""
+        if (server["source"] != "windows-lmstudio" or not re.fullmatch("[0-9a-f]{64}", digest)
+                or deadline <= time.monotonic()):
+            return False
+        request = {"operation": "link", "server": f"windows-lmstudio/{server['port']}",
+                   "pid": server["pid"], "started": server["started"], "digest": digest}
+        try:
+            with self.session() as sock:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                sock.settimeout(remaining)
+                sock.sendall(json.dumps(request).encode() + b"\n")
+                data = bytearray()
+                while len(data) < 90000 and time.monotonic() < deadline:
+                    sock.settimeout(max(.001, deadline - time.monotonic()))
+                    block = sock.recv(8192)
+                    if not block:
+                        return False
+                    data.extend(block)
+                    if data.endswith(b"\n"):
+                        result = json.loads(data)
+                        raw = base64.b64decode(result.pop("status"), validate=True)
+                        return (result == {k: server[k] for k in ("pid", "started", "sha256", "principal")}
+                                and len(raw) <= 65536 and link_disabled(raw) and time.monotonic() < deadline)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+        return False
 
     @contextmanager
     def serve(self, server, length):
@@ -557,6 +599,10 @@ class HelperControl:
                     self.helper.hold(request["code"], seconds=HELPER_WAIT)
                 elif operation == "unpair":
                     self.forget()
+                elif operation == "link":
+                    result = self.helper.link(request["server"], request["digest"], min(time.monotonic() + 10, request["deadline"]))
+                    client.sendall(json.dumps({"result": result}).encode() + b"\n")
+                    return
                 elif operation == "report":
                     client.sendall(json.dumps({"result": self.helper.report(request["ports"])}).encode() + b"\n")
                     return
@@ -620,6 +666,13 @@ class HelperClient:
 
     def unpair(self):
         return self.simple("unpair")
+
+    def link(self, server, digest, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        with self.ask("link", seconds=remaining, server=server, digest=digest, deadline=deadline) as (_, result):
+            return result is True and time.monotonic() < deadline
 
     def report(self, ports=()):
         return self.simple("report", ports=sorted(ports))

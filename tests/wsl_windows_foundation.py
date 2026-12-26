@@ -6,6 +6,7 @@ installed  the paired helper with the installed service
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -114,12 +115,32 @@ def window():
           "Whether a person can see the window is for the Windows 11 check", flush=True)
 
 
+def link_fixture(directory, port):
+    """The disposable Windows login uses only a temporary synthetic status program."""
+    binary = directory / ".lmstudio/bin/lms.exe"
+    binary.parent.mkdir(parents=True)
+    source = directory / "Status.cs"
+    source.write_text(r"""
+using System;
+class Status {
+    static int Main(string[] args) {
+        if (String.Join(" ", args) != "link status --json --port PORT") return 1;
+        Console.WriteLine(@"{""issues"":[""deviceDisabled""],""peers"":[],""status"":""offline""}");
+        return 0;
+    }
+}
+""".replace("PORT", str(port)))
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/out:" + str(binary), source], check=True, timeout=30)
+
+
 def installed(directory):
     folder = directory / "windows-lmstudio"
     folder.mkdir()
     vendor, helper = Vendor("windows-lmstudio", folder), None
     try:
-        helper = Helper("powershell.exe", 12431)
+        link_fixture(directory, vendor.port)
+        helper = Helper("powershell.exe", 12431, profile=directory)
         with subprocess.Popen(["wsl.exe", "--distribution", DISTRO, "--user", "root", "--cd", SOURCE, "--exec", "python3",
                                "tests/installed_model_route.py", "--disposable-windows", "hcm-browser-owner", "windows-lmstudio"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, errors="replace") as inside:
@@ -132,9 +153,9 @@ def installed(directory):
                     inside.stdin.write("closed\n")
                     inside.stdin.flush()
             assert inside.wait(60) == 0, "The installed helper exercise failed."
-        assert vendor.seen() == ["installed WSL Windows model marker", "after service restart"], vendor.seen()
+        assert vendor.seen() == ["installed WSL Windows model marker", "after service restart", "Windows server approval"], vendor.seen()
     except BaseException:
-        print("Helper window:\n" + "".join(helper.lines[-20:] if helper else []), flush=True)
+        print("Helper window:\n" + "".join(line for line in (helper.lines[-20:] if helper else []) if "Pairing code:" not in line), flush=True)
         raise
     finally:
         if helper:

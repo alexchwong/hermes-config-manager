@@ -127,7 +127,7 @@ Use Ollama 0.40.26 on loopback with local GGUF models. For a manual launch set `
 
 Each approval covers all eligible models on that server, including future additions. A server can be idle. Use **Copy address** to check its base URL and choose a server and model in Hermes. To withdraw access, stop both gateways and choose **Neither**, even if the server is offline. A saved choice can outlive access. Choose another approved server in Hermes. If a review is interrupted, use recovery before granting access again.
 
-Existing single-model approvals remain restricted. Use **Withdraw single-model access** before changing to server assignments. This development build still uses the single-model connection for Windows LM Studio. Mixing it with Ubuntu assignments is pending.
+Existing single-model approvals remain restricted. Use **Withdraw single-model access** before changing to server assignments. Windows and Ubuntu servers can share the list. Give each a distinct port.
 
 On Ubuntu, disable LM Link in LM Studio first. Run `sha256sum ~/.lmstudio/bin/lms` and verify that this is the CLI from your trusted installation. Paste its digest in the private terminal when prompted. HCM checks Link as your regular account on approval and launch and renews the result while Local runs. If you turn Link on, prompts could reach another device for up to two minutes. If the check fails, disable Link, verify the CLI and reconnect. Existing Linux approvals without a CLI digest need a fresh review.
 
@@ -268,11 +268,13 @@ Save work in **all** WSL distributions before running `wsl --shutdown` in PowerS
 
 **Model servers on Windows** stay on `127.0.0.1`. The HCM helper, a window on Windows, connects them to Ubuntu. HCM changes no Windows Firewall, PowerShell or WSL setting.
 
-1. In LM Studio start the server on `127.0.0.1`, enable API authentication and load exactly one model.
+1. Turn off LM Link. Start LM Studio on `127.0.0.1`. Leave it idle or load your models. Enable authentication to restrict other local users.
 2. In **Managed Hermes → Local Hermes → Providers** choose **Open Windows helper**. If Ubuntu cannot start Windows programs, for example after WSL hardening, HCM shows a command to paste into Windows PowerShell.
 3. In that window check each program's location, SHA-256 and address, then type `yes`.
 4. Choose **Pair Windows helper** and paste the window's code into the private terminal.
-5. Choose **Connect Windows LM Studio** and enter the model ID and API token in the private terminal.
+5. In **Configure Local Providers** choose **Local** for each Windows LM Studio server, then **Review assignments**. Verify the account, server and CLI digest in the private terminal. Compare the CLI digest with `Get-FileHash "$env:USERPROFILE\.lmstudio\bin\lms.exe"` in PowerShell. Enter a dedicated API token if prompted.
+
+HCM uses that CLI through the paired window to check LM Link. Keep Link off. Enabling it between checks can expose prompts to other devices for up to two minutes. A missing CLI or uncertain result blocks access. Disable Link, check the CLI and rescan.
 
 Keep the window open. A new window needs a new code, but an unchanged server needs no new approval. A changed program does. A server that starts later appears in the window with its own confirmation. If the window names `localhostForwarding=false`, remove that line from `.wslconfig` and restart WSL.
 

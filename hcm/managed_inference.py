@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from hcm.managed_files import UnixConnection
 from hcm.model_channel import SERVER_GRANT, ModelHandler, VerifiedLoopback, tcp_entry
-from hcm.vendor_model import llama_mode, local_ollama_models, MODEL, ApprovalChanged, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
+from hcm.vendor_model import link_disabled, llama_mode, local_ollama_models, MODEL, ApprovalChanged, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
 from hcm.publication import descriptor
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -709,6 +709,56 @@ def check_link(target, digest):
     raise ApprovalChanged(LINK_REFUSAL)
 
 
+class WindowsStudio(WindowsVendorModel):
+    """A server-wide Local assignment, bound to one verified Windows process per session."""
+    def __init__(self, helper, owner, server, *, approved=None, ask_token=None):
+        self.helper = helper
+        self.source = "windows-lmstudio"
+        self.port = server["port"]
+        self.model, self.secret = SERVER_GRANT, None
+        self.link_digest = server.get("linkDigest")
+        self.server = server
+        if (server["source"] != self.source or server["listeners"] != ["127.0.0.1"]
+                or not isinstance(self.link_digest, str) or not re.fullmatch("[0-9a-f]{64}", self.link_digest)):
+            raise ModelRefused(LINK_REFUSAL)
+        self.authority = {"owner": owner, "role": "local", "port": self.port, "source": self.source,
+                          "executable": server["path"], "sha256": server["sha256"], "linkDigest": self.link_digest,
+                          "principal": server["principal"]}
+        if approved and self.authority != approved["authority"]:
+            raise ApprovalChanged("The Windows program, account or CLI changed. Review the assignment again.")
+        if not self.observe(time.monotonic() + 10):
+            raise ApprovalChanged(LINK_REFUSAL)
+        required = self.studio_inventory(review=True)
+        if approved:
+            if required != approved["authenticated"]:
+                raise ApprovalChanged("Windows LM Studio authentication changed. Review access again.")
+            self.secret = approved["secret"]
+        elif required and ask_token:
+            self.secret = ask_token()
+        self.probe()
+
+    def observe(self, deadline):
+        return self.helper.link(self.server, self.link_digest, deadline)
+
+    def check(self, found):
+        if any(self.server.get(key) != value for key, value in found.items()):
+            raise ApprovalChanged("The Windows server changed. Reopen Local to check its identity and Link status.")
+
+    def probe(self):
+        self.studio_inventory()
+        return self.server["started"]
+
+    def server_record(self):
+        return {"authority": self.authority, "authenticated": self.secret is not None, "secret": self.secret,
+                "live": {"pid": self.server["pid"], "start": self.server["started"]}}
+
+    @contextmanager
+    def connection(self):
+        self.probe()
+        with self.transport() as client:
+            yield client
+
+
 class LinkLease:
     """One LM Studio instance and grant. Never shared across reconnects."""
     def __init__(self, observe, interrupt, clock=time.monotonic):
@@ -828,14 +878,7 @@ def linux_link_disabled(target, digest, deadline):
             if process.poll() is None:
                 process.kill()
     peer.verify_binding()
-    def distinct(pairs):
-        if len(pairs) != len(dict(pairs)):
-            raise ValueError("Conflicting Link status fields.")
-        return dict(pairs)
-    status = json.loads(data, object_pairs_hook=distinct)
-    return (isinstance(status, dict) and status.get("issues") == ["deviceDisabled"]
-            and status.get("peers") == [] and status.get("status") in ("offline", "disabled")
-            and status.get("enabled", False) is False)
+    return link_disabled(data)
 
 
 class Channel(ThreadingMixIn, UnixStreamServer):

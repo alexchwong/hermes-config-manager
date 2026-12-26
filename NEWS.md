@@ -3,9 +3,9 @@
 - Assign Ubuntu Ollama and llama.cpp servers to Cloud or Local. Moving between environments requires a verified restart.
 - After a service crash, HCM checks the running session before stopping matching gateways. Uncertain sessions require recovery.
 
-- Configure Local Providers can assign several Ubuntu LM Studio servers to Local Hermes. Models on an approved server can change without another approval. Windows still uses the single-model connection.
+- Configure Local Providers can assign several Ubuntu and Windows LM Studio servers to Local Hermes. Models on an approved server can change without another approval.
 
-- Ubuntu checks that LM Link is disabled before Local Hermes uses LM Studio and while it runs.
+- HCM checks that LM Link is disabled before Local Hermes uses LM Studio and while it runs.
 
 - Cloud Hermes can no longer reach private network addresses, such as a NAS, printer or router page.
 - Ollama and llama.cpp servers at private addresses need your approval once before Cloud can use them.

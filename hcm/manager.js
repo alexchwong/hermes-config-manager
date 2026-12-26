@@ -1628,7 +1628,7 @@
     );
     if (!current()) html += desc("Stop both gateways and check the current service before changing access.");
     if (!boundary.localServers.length)
-      html += desc("No eligible Ubuntu listener found. Start LM Studio on loopback and rescan.");
+      html += desc("No eligible server found. Start a server on loopback and rescan.");
     for (const row of boundary.localServers) {
       const base = `http://127.0.0.1:${row.port}/v1`;
       const product = row.product || "LM Studio";
@@ -1640,7 +1640,7 @@
         else delete draftRoles[row.id];
         paint();
       }, "", "", title + " " + row.id);
-      html += line(product + " · " + (data.wslDistro || "Ubuntu"), row.listening ? "Listening" : "Unavailable") +
+      html += line(product + " · " + (row.windows ? "Windows" : data.wslDistro || "Ubuntu"), row.listening ? "Listening" : "Unavailable") +
         `<code>${esc(base)}</code>` +
         (saved ? button("Copy address", (el) => copy(el, base), "copy", "", "copy " + row.id) : "") +
         line("Assignment", (row.pending ? "Pending restart · " : "") + label(row.role) + (changed ? " → " + label(changed) : "")) +

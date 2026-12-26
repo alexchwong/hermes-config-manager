@@ -95,13 +95,14 @@ class Vendor:
 class Helper:
     """The helper window, answered as its owner would."""
 
-    def __init__(self, powershell, port, answer="yes"):
+    def __init__(self, powershell, port, answer="yes", profile=None):
         if os.name == "nt":
             command = ["-ExecutionPolicy", "Bypass", "-File", str(ROOT / "hermes-config-manager-windows.ps1"), "-ManagedModel"]
         else:
             command = ["-File", str(ROOT / "tests/windows-model-relay-fixture.ps1"), str(port)]
         self.child = subprocess.Popen([powershell, "-NoLogo", "-NoProfile", *command], stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                      env={**os.environ, "USERPROFILE": str(profile)} if profile else None)
         self.lines, self.code, self.ready = [], None, threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
         if answer:
@@ -213,7 +214,7 @@ def check(powershell, port, directory):
         until(lambda: any("Nothing was confirmed" in line for line in declined.lines), 90)
         assert declined.code is None
         declined.stop()
-        helper = Helper(powershell, port)
+        helper = Helper(powershell, port, profile=directory if os.name != "nt" else None)
         shown = "".join(helper.lines)
         for vendor in vendors.values():
             assert str(vendor.program) in shown and f"127.0.0.1:{vendor.port}" in shown, shown
@@ -227,6 +228,33 @@ def check(powershell, port, directory):
         with studio.program.open("rb") as binary:
             digest = hashlib.file_digest(binary, "sha256").hexdigest()
         assert next(s for s in report["servers"] if s["id"] == studio.id)["sha256"] == digest
+        if os.name != "nt":
+            cli = directory / ".lmstudio/bin/lms.exe"
+            cli.parent.mkdir(parents=True)
+            cli.write_text(f"""#!/bin/sh
+test "$*" = "link status --json --port {studio.port}" || exit 3
+cat "$0.status"
+""")
+            cli.chmod(0o700)
+            identity = next(s for s in report["servers"] if s["id"] == studio.id)
+            sha = hashlib.sha256(cli.read_bytes()).hexdigest()
+            status = Path(str(cli) + ".status")
+            status.write_text('{"status":"offline","issues":["deviceDisabled"],"peers":[]}')
+            assert hub.link(identity, sha, time.monotonic() + 10)
+            from hcm.managed_inference import WindowsStudio
+            current = next(s for s in hub.report()["servers"] if s["id"] == studio.id)
+            route = WindowsStudio(hub, os.getuid(), current, ask_token=lambda: TOKEN)
+            record = route.server_record()
+            assert record["authenticated"] and record["authority"]["linkDigest"] == sha
+            WindowsStudio(hub, os.getuid(), current, approved=record)
+            refused(ApprovalChanged, lambda: WindowsStudio(hub, os.getuid(), {**current, "principal": "other/S-1-5-21-1001"}, approved=record))
+            assert not hub.link(identity, "0" * 64, time.monotonic() + 10)
+            assert not hub.link({**identity, "started": "0"}, sha, time.monotonic() + 10)
+            for value in ('{"status":"offline","peers":[]}', '{"enabled":true}', "x" * 65537):
+                status.write_text(value)
+                assert not hub.link(identity, sha, time.monotonic() + 10)
+            assert "deviceDisabled" not in "".join(helper.lines)
+            print("PASS paired Link command, digest, instance and bounded disabled status", flush=True)
         target = WindowsVendorModel("windows-lmstudio", studio.port, MODEL, TOKEN, hub)
         approval = target.approval()
         assert approval["identity"]["sha256"] == digest and "pid" not in approval["identity"]

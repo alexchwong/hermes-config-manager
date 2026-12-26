@@ -1348,6 +1348,17 @@ def windows_helper(t):
     t.focus()
     t.see("another Windows address is not tested")
     t.see("Windows helper connected")
+    key = "hcm-" + "f" * 16
+    t.status.update(serverReview=REF, localServers=[
+        dict(id=key, port=1234, product="LM Studio", windows=True, role="neither", listening=True)])
+    t.focus()
+    t.click("Configure Local Providers")
+    t.see("LM Studio · Windows")
+    expect(t.button("Choose Cloud")).to_have_count(0)
+    t.click("Choose Local")
+    t.click("Review assignments")
+    assert t.calls[-1][1]["assignments"] == {key: "local"}
+    t.click("Cancel")
 
 
 def loss(t):

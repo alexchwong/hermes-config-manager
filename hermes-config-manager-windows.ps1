@@ -46,6 +46,11 @@ function Get-ModelProcess([int]$id) {
     return @{ path = $process.Path; started = [string]$process.StartTime.ToUniversalTime().Ticks }
 }
 
+function Get-ModelPrincipal {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    return "$([Environment]::MachineName)/$sid"
+}
+
 function Get-ModelConnection([int]$port, [int]$remotePort) {
     return @(Get-NetTCPConnection -LocalPort $port -RemotePort $remotePort -State Established -ErrorAction SilentlyContinue |
         ForEach-Object { @{ address = [string]$_.LocalAddress; remote = [string]$_.RemoteAddress; pid = [int]$_.OwningProcess } })
@@ -109,10 +114,13 @@ function Get-ModelReport($servers, $confirmed, $ports) {
     $listeners = @(Get-ModelListeners)
     $bindings = @{}
     foreach ($port in $ports) { $bindings["$port"] = @($listeners | Where-Object { $_.port -eq $port } | ForEach-Object { $_.address }) }
+    $linkDigest = try { Get-ManagedModelDigest (Get-LinkProgram) } catch { $null }
+    $principal = Get-ModelPrincipal
     $listed = @($servers | Where-Object { $confirmed.Contains((Get-ModelMark $_)) } | ForEach-Object {
         $server = $_
         @{ id = $server.id; source = $server.source; path = $server.path; sha256 = $server.sha256; port = $server.port
-           pid = $server.pid; started = $server.started
+           pid = $server.pid; started = $server.started; principal = $principal
+           linkDigest = $(if ($server.source -ceq 'windows-lmstudio') { $linkDigest })
            listeners = @($listeners | Where-Object { $_.port -eq $server.port } | ForEach-Object { $_.address }) }
     })
     return @{ servers = $listed; bindings = $bindings }
@@ -166,6 +174,38 @@ function Get-HelperLine($session) {
     return [Text.Encoding]::UTF8.GetString($session.buffer, 0, $count - 1)
 }
 
+function Get-LinkProgram {
+    return [IO.Path]::Combine($env:USERPROFILE, '.lmstudio', 'bin', 'lms.exe')
+}
+
+function Start-LinkObservation($session, $server, $request) {
+    if ($server.source -cne 'windows-lmstudio' -or $request.digest -cnotmatch '^[0-9a-f]{64}$' -or
+        $server.pid -ne $request.pid -or $server.started -cne $request.started) { throw 'Wrong instance.' }
+    $session.deadline = [DateTime]::UtcNow.AddSeconds(8)
+    $path = Get-LinkProgram
+    # Hold the reviewed binary read-only until the one-shot check finishes.
+    $session.binary = [IO.File]::OpenRead($path)
+    if ((Get-ManagedModelDigest $path) -cne $request.digest) { throw 'Review the LM Studio CLI.' }
+    $session.model = Connect-ManagedModel $server
+    $session.server = $server
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $path
+    $start.Arguments = "link status --json --port $($server.port)"
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    if ([DateTime]::UtcNow -ge $session.deadline) { throw 'Status deadline.' }
+    $session.cli = [Diagnostics.Process]::Start($start)
+    $session.cli.StandardInput.Close()
+    $session.stage = 'link-output'
+    $session.output = [byte[]]::new(65537)
+    $session.size = 0
+    # Never copy stderr to the console. An overflowing pipe expires with the check.
+    $session.task = $session.cli.StandardOutput.BaseStream.ReadAsync($session.output, 0, $session.output.Length)
+}
+
 function Step-Helper($session, $state) {
     switch ($session.stage) {
         'connect' {
@@ -194,6 +234,12 @@ function Step-Helper($session, $state) {
                 Write-HelperLine $session ($report | ConvertTo-Json -Compress -Depth 5) 'finish'
                 return
             }
+            if ($request.operation -ceq 'link') {
+                $server = @($state.servers | Where-Object { $_.id -ceq $request.server -and $state.confirmed.Contains((Get-ModelMark $_)) })
+                if ($server.Count -ne 1) { throw 'Not confirmed.' }
+                Start-LinkObservation $session $server[0] $request
+                return
+            }
             if ($request.operation -cne 'serve' -or $request.length -lt 1 -or $request.length -gt 2228224) { throw 'Unknown request.' }
             $server = @($state.servers | Where-Object { $_.id -ceq $request.server -and $state.confirmed.Contains((Get-ModelMark $_)) })
             try {
@@ -206,8 +252,30 @@ function Step-Helper($session, $state) {
             $session.remote = $session.model.GetStream()
             $session.remaining = [int]$request.length
             $identity = @{ source = $server[0].source; path = $server[0].path; sha256 = $server[0].sha256; port = $server[0].port
-                           pid = $server[0].pid; started = $server[0].started }
+                           pid = $server[0].pid; started = $server[0].started; principal = Get-ModelPrincipal }
             Write-HelperLine $session ($identity | ConvertTo-Json -Compress) 'receive'
+        }
+        'link-output' {
+            $count = $session.task.Result
+            $session.size += $count
+            if ($session.size -ge $session.output.Length) { throw 'Oversize status.' }
+            if ($count) {
+                $session.task = $session.cli.StandardOutput.BaseStream.ReadAsync($session.output, $session.size, $session.output.Length - $session.size)
+            } else {
+                $session.stage = 'link-exit'
+                $session.task = [Threading.Tasks.Task]::Delay(10)
+            }
+        }
+        'link-exit' {
+            if (-not $session.cli.HasExited) {
+                $session.task = [Threading.Tasks.Task]::Delay(25)
+                return
+            }
+            if ($session.cli.ExitCode -ne 0) { throw 'Status failed.' }
+            (Connect-ManagedModel $session.server).Dispose()
+            $answer = @{ principal = Get-ModelPrincipal; pid = $session.server.pid; started = $session.server.started; sha256 = $session.server.sha256
+                         status = [Convert]::ToBase64String($session.output, 0, $session.size) }
+            Write-HelperLine $session ($answer | ConvertTo-Json -Compress) 'finish'
         }
         # Read nothing from the model until the whole request has been forwarded. WSL can stall when both directions are busy.
         'receive' {
@@ -235,7 +303,11 @@ function Step-Helper($session, $state) {
 }
 
 function Close-HelperSession($session) {
-    foreach ($item in $session.model, $session.client, $session.tls) { if ($item) { $item.Dispose() } }
+    if ($session.cli) {
+        try { if (-not $session.cli.HasExited) { $session.cli.Kill() } } catch { }
+        $session.cli.Dispose()
+    }
+    foreach ($item in $session.binary, $session.model, $session.client, $session.tls) { if ($item) { $item.Dispose() } }
 }
 
 function Start-ManagedModelHelper([int]$port) {

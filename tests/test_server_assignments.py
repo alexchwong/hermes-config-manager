@@ -95,6 +95,32 @@ class AssignmentTest(unittest.TestCase):
             prompt.assert_called_once()
             self.assertIn(self.two.authority[4], service.reserved_ports())
 
+    def test_mixed_review_reserves_native_ports_and_withdraws_unpaired(self):
+        helper = Mock()
+        helper.state.return_value = "connected"
+        server = dict(source="windows-lmstudio", path=r"C:\Apps\LM Studio.exe", sha256="a"*64,
+                      started="123", pid=555, port=1234, principal="host/S-1-5-21-1001",
+                      listeners=["127.0.0.1"], linkDigest="b"*64)
+        helper.report.return_value = {"servers": [server]}
+        helper.link.return_value = True
+        key = service.server_key(self.owner, 1234, server["sha256"], server["source"])
+        with (patch.object(service.cloud_boundary, "network_mode", return_value="nat"),
+              patch.object(service, "HelperClient", return_value=helper),
+              patch.object(service.managed_inference.WindowsStudio, "listing", return_value={"data": [], "models": []})):
+            self.apply({self.keys[0]: "local", key: "local"})
+            record = managed_guard.private_record(self.route)
+            self.assertEqual(set(service.checked_assignments(record, self.owner)), {key, self.keys[0]})
+            self.assertEqual(service.RunningModel(self.guard).windows_targets(), [1234])
+            self.assertIn(1234, service.reserved_ports())
+            helper.link.assert_called_once()
+            server["principal"] = "different/S-1-5-21-1001"
+            with self.assertRaises(ValueError):
+                service.assigned_target(self.owner, record["servers"][key], helper)
+            helper.state.return_value = "closed"
+            self.apply({key: "neither"})
+            self.assertEqual(service.RunningModel(self.guard).windows_targets(), [1234])
+            self.assertNotIn(key, managed_guard.private_record(self.route)["servers"])
+
     def test_batch_preserves_dispatch_and_withdraws_offline(self):
         ref = self.reference()
         self.apply(self.changes, ref)

@@ -7,6 +7,7 @@ import socket
 import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -14,7 +15,7 @@ from hcm import cloud_boundary, managed_guard, managed_inference, managed_runtim
 from hcm.vendor_model import HelperClient, HelperClosed, HelperControl, ModelRefused, helper_server
 
 CODE = "a" * 64 + "." + "b" * 43
-SERVER = {"source": "windows-lmstudio", "path": r"C:\Apps\LM Studio.exe", "sha256": "c" * 64, "port": 1234, "pid": 9, "started": "638"}
+SERVER = {"principal": "pc/S-1-5-21-1001", "source": "windows-lmstudio", "path": r"C:\Apps\LM Studio.exe", "sha256": "c" * 64, "port": 1234, "pid": 9, "started": "638"}
 
 
 class ExposureEvidenceTest(unittest.TestCase):
@@ -131,6 +132,10 @@ class HelperControlTest(unittest.TestCase):
         self.saved.assert_called_once()
         self.helper.report.return_value = {"servers": [], "bindings": {}}
         self.assertEqual(self.client.report(), {"servers": [], "bindings": {}})
+        self.helper.link.return_value = True
+        self.assertTrue(self.client.link(SERVER, "a" * 64, time.monotonic() + 5))
+        self.assertFalse(self.client.link(SERVER, "a" * 64, time.monotonic() - 1))
+        self.helper.link.assert_called_once()
         self.client.unpair()
         self.forgotten.assert_called_once()
         self.helper.report.side_effect = HelperClosed("Window closed.")

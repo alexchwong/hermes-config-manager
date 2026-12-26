@@ -166,7 +166,7 @@ def proof_until(condition, message, seconds=40):
     raise AssertionError(message)
 
 
-def windows_helper(owner, command, bind, confirm, activate, status, roles):
+def windows_helper(owner, command, bind, confirm, activate, status, roles, server_review):
     """Pair the real helper across WSL's own NAT connection. The Windows side answers on stdin and stdout."""
     import sys
     code, port = sys.stdin.readline().split()
@@ -182,6 +182,7 @@ def windows_helper(owner, command, bind, confirm, activate, status, roles):
     confirm(roles["local"], int(port), "after service restart")
     activate(owner, "local", endpoint="stop")
     print("PASS the installed service reached LM Studio on Windows 127.0.0.1 through WSL NAT, also after a restart", flush=True)
+    server_review(owner, int(port), roles["local"])
     activate(owner, "cloud")
     assert not status(owner)["exposureNotice"], "A paired helper should leave no exposure notice."
     print("CLOSE-HELPER", flush=True)

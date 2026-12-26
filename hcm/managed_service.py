@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
 from getpass import getpass, GetPassWarning
 import hashlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import json
 import os
 import pwd
@@ -423,6 +423,9 @@ def used_ports(record):
     if record.get("version") == 2:
         for item in record["servers"].values():
             if item["authority"]["role"] != "local":
+                continue
+            if item["authority"]["source"].startswith("windows-"):
+                windows.add(item["authority"]["port"])
                 continue
             live = item["live"]
             ubuntu.append([item["authority"]["port"], live["boot"], live["pid"], live["start"]])
@@ -4175,8 +4178,36 @@ def server_key(owner, port, digest, source="lmstudio"):
     return "hcm-" + managed_guard.reference([source, owner, port, digest])[:16]
 
 
-def server_candidates(owner):
-    """Enumerate this account's actual Linux listeners without contacting them."""
+STUDIOS = {"lmstudio", "windows-lmstudio"}
+
+
+def product_name(source):
+    return "LM Studio" if source in STUDIOS else managed_inference.PRODUCTS[source][1]
+
+
+def windows_candidates(owner, helper):
+    if cloud_boundary.network_mode() != "nat":
+        return {}
+    helper = helper or HelperClient(HELPER_SOCKET)
+    try:
+        if helper.state() != "connected":
+            return {}
+        report = helper.report()
+    except (OSError, ValueError):
+        return {}
+    found = {}
+    for server in report["servers"]:
+        source, port, digest = server["source"], server["port"], server["sha256"]
+        if source != "windows-lmstudio" or server["listeners"] != ["127.0.0.1"]:
+            continue
+        key = server_key(owner, port, digest, source)
+        found[key] = {"owner": owner, "source": source, "port": port, "digest": digest,
+                      "pid": server["pid"], "start": server["started"], "server": server}
+    return found
+
+
+def server_candidates(owner, helper=None):
+    """Enumerate actual Linux listeners and confirmed native Windows servers."""
     found = {}
     sources = {name: key for key, (name, _) in managed_inference.PRODUCTS.items()}
     stock = managed_inference.ollama_account()
@@ -4217,6 +4248,7 @@ def server_candidates(owner):
                 found[key] = {"owner": principal, "source": product, "port": port, "digest": digest, "pid": pid, "start": start}
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
+    found.update(windows_candidates(owner, helper))
     return found
 
 
@@ -4231,7 +4263,7 @@ def assignment_rows(record, candidates, owner):
     for key in sorted(saved.keys() | candidates.keys() | pending.keys()):
         auth = saved[key]["authority"] if key in saved else pending[key] if key in pending else candidates[key]
         rows.append({"id": key, "port": auth["port"], "listening": key in candidates,
-                     "product": managed_inference.PRODUCTS[auth["source"]][1], "pending": key in pending,
+                     "product": product_name(auth["source"]), "windows": auth["source"].startswith("windows-"), "pending": key in pending,
                      "restarted": bool(key in pending and key in candidates and restart_proven(pending[key], candidates[key])),
                      "role": auth.get("role", "neither")})
     return rows
@@ -4249,27 +4281,35 @@ def checked_assignments(record, owner):
         raise PermissionError("Review the saved server assignments in recovery.")
     ports = set()
     for key, item in servers.items():
-        if (set(item) != {"authority", "authenticated", "secret", "live"}
-                or set(item["authority"]) != {"owner", "source", "role", "port", "executable", "sha256", "launch", "linkDigest"}
-                or set(item["live"]) != {"boot", "pid", "start"}):
-            raise PermissionError("The saved assignment is incomplete. Review recovery.")
-        live = item["live"]
-        authority = item["authority"]
-        executable = Path(authority["executable"])
+        authority, live = item["authority"], item["live"]
         source = authority["source"]
-        if (source not in managed_inference.PRODUCTS or not executable.is_absolute() or ".." in executable.parts
-                or executable.name != managed_inference.PRODUCTS[source][0]
-                or not re.fullmatch("[0-9a-f]{64}", authority["launch"])
-                or type(live["pid"]) is not int or live["pid"] < 2 or not re.fullmatch("[0-9]+", live["start"])
-                or not re.fullmatch("[a-f0-9-]{36}", live["boot"])):
-            raise PermissionError("The saved process evidence is invalid. Review recovery.")
+        windows = source == "windows-lmstudio"
+        fields = {"owner", "source", "role", "port", "executable", "sha256", "linkDigest",
+                  "principal" if windows else "launch"}
+        if (set(item) != {"authority", "authenticated", "secret", "live"} or set(authority) != fields
+                or set(live) != ({"pid", "start"} if windows else {"boot", "pid", "start"})
+                or type(live["pid"]) is not int or live["pid"] < 2 or not re.fullmatch("[0-9]+", live["start"])):
+            raise PermissionError("The saved assignment is incomplete. Review recovery.")
+        if windows:
+            executable = PureWindowsPath(authority["executable"])
+            if (not executable.is_absolute() or not re.fullmatch("[A-Za-z]:", executable.drive)
+                    or ".." in executable.parts or executable.name.lower() != "lm studio.exe"
+                    or not authority["principal"] or not authority["principal"].isprintable()):
+                raise PermissionError("Check the saved Windows program and account.")
+        else:
+            executable = Path(authority["executable"])
+            if (source not in managed_inference.PRODUCTS or not executable.is_absolute() or ".." in executable.parts
+                    or executable.name != managed_inference.PRODUCTS[source][0]
+                    or not re.fullmatch("[0-9a-f]{64}", authority["launch"])
+                    or not re.fullmatch("[a-f0-9-]{36}", live["boot"])):
+                raise PermissionError("The saved process evidence is invalid. Review recovery.")
         port, digest = authority["port"], authority["sha256"]
         principal = authority["owner"]
         if (type(principal) is not int or principal <= 0
                 or principal != owner and (source != "ollama" or principal != managed_inference.ollama_account())
                 or authority["role"] not in ("local", "cloud")
-                or (source == "lmstudio" and (authority["role"] != "local" or not re.fullmatch("[0-9a-f]{64}", authority["linkDigest"])))
-                or (source != "lmstudio" and authority["linkDigest"] is not None)
+                or (source in STUDIOS and (authority["role"] != "local" or not re.fullmatch("[0-9a-f]{64}", authority["linkDigest"])))
+                or (source not in STUDIOS and authority["linkDigest"] is not None)
                 or (source == "ollama" and item["authenticated"])
                 or type(port) is not int or not 0 < port <= 65535 or port in ports
                 or not re.fullmatch("[0-9a-f]{64}", digest)
@@ -4296,16 +4336,22 @@ def checked_assignments(record, owner):
 
 def assignment_policy(servers, profiles, dispatch):
     return managed_inference.server_policy(profiles, dispatch, [
-        (key, managed_inference.PRODUCTS[item["authority"]["source"]][1], item["authority"]["port"])
+        (key, product_name(item["authority"]["source"]), item["authority"]["port"])
         for key, item in sorted(servers.items()) if item["authority"]["role"] == "local"])
 
 
-def assigned_target(owner, item):
+def assigned_target(owner, item, helper=None):
     live = item["live"]
     auth = item["authority"]
     if auth["owner"] != owner and (auth["source"] != "ollama"
                                     or auth["owner"] != managed_inference.ollama_account()):
         raise PermissionError("The server account changed. Review the assignment.")
+    if auth["source"] == "windows-lmstudio":
+        key = server_key(owner, auth["port"], auth["sha256"], auth["source"])
+        row = windows_candidates(owner, helper).get(key)
+        if not row:
+            raise PermissionError("Pair the helper and check the Windows server.")
+        return managed_inference.WindowsStudio(helper, owner, row["server"], approved=item)
     owner = auth["owner"]
     if (live["boot"] == managed_inference.BOOT_ID
             and managed_inference.process_start(live["pid"]) == live["start"]
@@ -4450,9 +4496,9 @@ def assignment_steps(changes, candidates, servers, pending):
             continue
         candidate = candidates.get(key)
         if (not candidate or key in servers and servers[key]["authority"]["role"] == role
-                or candidate["source"] == "lmstudio" and role != "local"):
+                or candidate["source"] in STUDIOS and role != "local"):
             raise PermissionError("The selection changed or is not eligible. Rescan the changed servers.")
-        if candidate["source"] == "lmstudio":
+        if candidate["source"] in STUDIOS:
             continue
         if key in pending and pending[key]["role"] == role:
             if not restart_proven(pending[key], candidate):
@@ -4497,11 +4543,18 @@ def review_assignments(reference, changes, deadline):
         for key, role in changes.items():
             previous = servers[key]["authority"] if key in servers else pending.get(key)
             row = previous or candidates[key]
-            product = managed_inference.PRODUCTS[row["source"]][1]
-            print(f"{product} on Ubuntu, port {row['port']}. From {previous['role'] if previous else 'neither'} to {role}.")
+            product = product_name(row["source"])
+            host = "Windows" if row["source"].startswith("windows-") else "Ubuntu"
+            print(f"{product} on {host}, port {row['port']}. From {previous['role'] if previous else 'neither'} to {role}.")
             if role != "neither":
                 print(f"Executable SHA-256 {candidates[key]['digest']}")
-                if row["source"] == "lmstudio":
+                if host == "Windows":
+                    server = candidates[key]["server"]
+                    if not server.get("linkDigest"):
+                        raise PermissionError("Check the Windows LM Studio CLI under .lmstudio/bin and rescan.")
+                    print(f"Windows program {server['path']} · account {server['principal']}")
+                    print(f"Review .lmstudio/bin/lms.exe SHA-256 {server['linkDigest']}")
+                if row["source"] in STUDIOS:
                     print("Disable LM Link. Enabling it between checks can send prompts to other devices for up to two minutes.")
                 if key in waiting:
                     print("Access will stay closed. Restart the server and its workers externally, then review again.")
@@ -4524,7 +4577,9 @@ def review_assignments(reference, changes, deadline):
                 continue
             def ask_token():
                 return getpass("Dedicated vendor API token: ")
-            if row["source"] == "lmstudio":
+            if row["source"] == "windows-lmstudio":
+                target = managed_inference.WindowsStudio(HelperClient(HELPER_SOCKET), owner, row["server"], ask_token=ask_token)
+            elif row["source"] == "lmstudio":
                 digest = input("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ").strip()
                 target = managed_inference.LinuxVendorModel.studio(
                     owner, row["port"], row["digest"], digest, ask_token=ask_token)
@@ -4575,7 +4630,9 @@ def review_assignments(reference, changes, deadline):
             if verdict != "verified":
                 print(f"{profile} ({verdict}) — choose a listed server and model in Hermes before use.")
         for key in changes:
-            if key in servers:
+            # The paired helper lives in the stopped service. Its fresh report was
+            # checked just before quiescing and is required again at every launch.
+            if key in servers and not servers[key]["authority"]["source"].startswith("windows-"):
                 assigned_target(owner, servers[key]).close()
         managed_guard.durable_record(MODEL_ROUTE, record)
         if managed_guard.private_record(MODEL_ROUTE) != record:
@@ -5017,6 +5074,8 @@ class RunningModel:
         """Native ports of Windows servers reserved for Local, or withdrawn from it without proof of separation."""
         record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
         ports = set(record.get("withdrawnWindows", []))
+        ports.update(item["authority"]["port"] for item in record.get("servers", {}).values()
+                     if item["authority"]["role"] == "local" and item["authority"]["source"].startswith("windows-"))
         if record.get("enabled") and record["role"] == "local" and record.get("source") in managed_inference.WindowsVendorModel.SOURCES:
             ports.add(record["evidence"].get("nativePort", 1234))
         return sorted(ports)
@@ -5211,8 +5270,12 @@ class RunningModel:
         elif role == "cloud" and (self.network_problem() or self.boundary is None):
             notes = self.network_problem() or self.boundary_problem
         elif role == "local" and record and record.get("version") == 2:
-            if not any(item["authority"]["role"] == "local" for item in checked_assignments(record, self.guard.runtime.owner).values()):
+            local = [item["authority"] for item in checked_assignments(record, self.guard.runtime.owner).values()
+                     if item["authority"]["role"] == "local"]
+            if not local:
                 notes = "Approve a Local server in Configure Local Providers before launching."
+            elif all(auth["source"].startswith("windows-") for auth in local):
+                notes = self.network_problem() or (HELPER_NEEDED if self.helper.state() != "connected" else None)
         elif role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES and self.network_problem():
             notes = self.network_problem()
         elif (role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES
@@ -5422,7 +5485,7 @@ class RunningModel:
             if item["authority"]["role"] != role:
                 continue
             try:
-                target = assigned_target(runtime.owner, item)
+                target = assigned_target(runtime.owner, item, self.helper)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 # Reserve this address even if its assigned server cannot be verified.
                 routes[key] = (None, item["authority"]["port"], managed_inference.SERVER_GRANT, None)
@@ -5521,6 +5584,8 @@ class RunningModel:
 
     def bind_channel(self, identity, namespace, target, port, path, model, digest, slots, verify):
         def link(deadline):
+            if isinstance(target, managed_inference.WindowsStudio):
+                return target.observe(deadline)
             return managed_inference.linux_link_disabled(target, digest, deadline)
 
         channel = self.work.enter_context(managed_inference.Channel(
@@ -5849,7 +5914,7 @@ def serve():
         evidence["modelReference"] = model_reference(guard.expected, binding)
         if not binding or not binding.get("enabled") or binding.get("version") == 2:
             evidence["serverMode"] = server_mode(binding, runtime.owner)
-            candidates = server_candidates(runtime.owner)
+            candidates = server_candidates(runtime.owner, model.helper)
             evidence["serverReview"] = assignment_reference(guard.expected, binding, runtime.owner, candidates)
             evidence["localServers"] = assignment_rows(binding, candidates, runtime.owner)
             for server in evidence["localServers"]:

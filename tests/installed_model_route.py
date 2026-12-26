@@ -1160,6 +1160,31 @@ def main():
         raise desktop_error
 
 
+def installed_windows_review(owner, port, identity):
+    from hcm.managed_service import windows_candidates
+    from installed_boundary import proof_until
+    subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
+    def candidate():
+        return next((key for key, row in windows_candidates(owner, None).items()
+                     if row["port"] == port and row["source"] == "windows-lmstudio"), None)
+    proof_until(candidate, "Windows server did not reappear after withdrawal.", 60)
+    key = candidate()
+    installed_assign(owner, {key: "local"}, [("Dedicated vendor API token: ", TOKEN)])
+    proof_until(lambda: role_status(owner, "local")["actionReference"], "Windows server did not pass Link review.", 90)
+    activate_role(owner, "local")
+    managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", """
+import json, sys
+from http.client import HTTPConnection
+client = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=30)
+client.request("POST", "/v1/chat/completions", json.dumps({"model": sys.argv[2],
+    "messages": [{"role": "user", "content": "Windows server approval"}]}), {"Content-Type": "application/json"})
+response = client.getresponse()
+assert response.status == 200 and json.load(response)["choices"][0]["message"]["content"] == "PINE"
+""", str(port), MODEL)
+    activate_role(owner, "local", endpoint="stop")
+    print("PASS Windows server approval, Link observation and installed delivery", flush=True)
+
+
 def windows_route(owner, source, *, real):
     import installed_boundary
     assert source == "windows-lmstudio"
@@ -1174,9 +1199,14 @@ def windows_route(owner, source, *, real):
         return real_agent_test(owner, source, "hcm-small", token)
     roles = managed_guard.private_record(STATE / "boundary.json")["roles"]
     try:
-        installed_boundary.windows_helper(owner, command, binding, confirm_generation, activate_role, role_status, roles)
+        installed_boundary.windows_helper(owner, command, binding, confirm_generation, activate_role, role_status, roles,
+                                          installed_windows_review)
     finally:
-        subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
+        record = managed_guard.private_record(MODEL_ROUTE)
+        if record.get("servers"):
+            installed_assign(owner, dict.fromkeys(record["servers"], "neither"))
+        elif record.get("enabled"):
+            subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
 
 

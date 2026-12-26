@@ -21,6 +21,7 @@ function New-SelfSignedCertificate($DnsName, $CertStoreLocation, $NotAfter, $Key
 }
 if (-not $env:USERPROFILE) { $env:USERPROFILE = $env:HOME }
 function Test-Path($Path, $LiteralPath) { return $LiteralPath -and [IO.File]::Exists($LiteralPath) }
+function Get-ModelPrincipal { return 'fixture/S-1-5-21-1001' }
 function Read-Sockets([string]$state) {
     # Inode owners, for the processes this test can read.
     $owners = @{}
