@@ -127,7 +127,7 @@ Both checks use synthetic traffic and `hcm/cloud_boundary.py`, which the install
 | Check | Class | Command and host |
 | --- | --- | --- |
 | `cloud_boundary_proof.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_proof.py` on a disposable Linux host with Docker. It flushes the firewall, so restart Docker afterwards. Set `HCM_PROOF_IMAGE` to use the pinned Hermes image |
-| `wsl-cloud-boundary.sh` | Manual | `bash tests/wsl-cloud-boundary.sh` as an ordinary user in Ubuntu on Windows 11 with mirrored WSL2 and an inference server running in Windows. It stops before testing if WSL is not mirrored or nothing in Windows listens on port 1234. It removes its temporary Docker objects and firewall table, and saves `report/wsl-cloud-boundary.txt` with network addresses relabelled |
+| `wsl-cloud-boundary.sh` | Manual | `bash tests/wsl-cloud-boundary.sh` as an ordinary user in Ubuntu on Windows 11 with WSL2, in NAT or mirrored mode, and LM Studio's server running in Windows. It stops before testing if its receiver cannot start or nothing in Windows listens on port 1234. It removes its temporary Docker objects and firewall table, and saves `report/wsl-cloud-boundary.txt` with network addresses relabelled |
 
 ## Cloud network trial
 

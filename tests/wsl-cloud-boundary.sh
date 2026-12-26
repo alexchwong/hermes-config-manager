@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks HCM's proposed Cloud network protection on Windows 11 with mirrored WSL2.
+# Checks HCM's proposed Cloud network protection on Windows 11 with WSL2, in NAT or mirrored mode.
 #
 # Safe on a computer you use. It adds two temporary Docker networks, two temporary containers and
 # one firewall table that affects only those containers, then removes them. It never flushes the
@@ -21,23 +21,13 @@ for tool in docker ip nft python3 iconv base64; do
   command -v "$tool" >/dev/null || [ -x "/usr/sbin/$tool" ] || stop "$tool is missing. Install it with: sudo apt install docker.io iproute2 nftables python3"
 done
 
-mode=$(/usr/bin/wslinfo --networking-mode 2>/dev/null)
-if [ "$mode" != mirrored ] && [ "${HCM_ALLOW_NAT:-}" != 1 ]; then
-  stop "WSL is using '${mode:-unknown}' networking and HCM needs mirrored, so nothing was tested.
-In Windows, open %USERPROFILE%\\.wslconfig and add these two lines:
-  [wsl2]
-  networkingMode=mirrored
-Save your work in every WSL window, run 'wsl --shutdown' in PowerShell, reopen Ubuntu and try again.
-To undo it, remove the networkingMode line and run 'wsl --shutdown' again."
-fi
-
 work=$(mktemp -d) || exit 1
 receiver=
 finish() {
-  # The receiver also stops by itself after five minutes.
+  # Killing the Linux side does not stop the Windows process. It also ends by itself after five minutes.
   if [ -n "$receiver" ]; then
-    (echo hcm-stop > "/dev/tcp/127.0.0.1/$port") 2>/dev/null
-    pkill -P "$receiver" 2>/dev/null
+    id=$(sed -n 's/^pid:\([0-9]*\).*/\1/p' "$work/receiver.log" | head -1)
+    [ -z "$id" ] || echo "Stop-Process -Id $id -Force -ErrorAction SilentlyContinue" | windows >/dev/null
     kill "$receiver" 2>/dev/null
     wait "$receiver" 2>/dev/null
   fi
@@ -82,10 +72,14 @@ fi
 
 echo "Starting a temporary Windows test receiver. If Windows Firewall asks about PowerShell, choose Cancel."
 windows > "$work/receiver.log" <<PS &
-\$tcp = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), $port
-\$udp = New-Object Net.Sockets.UdpClient $port
-\$tcp.Start()
-[Console]::Out.WriteLine('ready'); [Console]::Out.Flush()
+\$ErrorActionPreference = 'Stop'
+try {
+  \$tcp = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), $port
+  \$tcp.ExclusiveAddressUse = \$true
+  \$tcp.Start()
+  \$udp = New-Object Net.Sockets.UdpClient $port
+} catch { [Console]::Out.WriteLine('failed ' + \$_.Exception.Message); exit 1 }
+[Console]::Out.WriteLine("pid:\$PID"); [Console]::Out.WriteLine('ready'); [Console]::Out.Flush()
 \$end = (Get-Date).AddMinutes(5)
 while ((Get-Date) -lt \$end) {
   while (\$udp.Available -gt 0) {
@@ -99,7 +93,6 @@ while ((Get-Date) -lt \$end) {
       \$bytes = New-Object byte[] 128
       \$count = \$client.GetStream().Read(\$bytes, 0, 128)
       \$text = [Text.Encoding]::ASCII.GetString(\$bytes, 0, \$count).Trim()
-      if (\$text -eq 'hcm-stop') { \$client.Close(); exit }
       [Console]::Out.WriteLine('tcp:' + \$text)
     } catch { [Console]::Out.WriteLine('tcp:') }
     \$client.Close()
@@ -109,7 +102,9 @@ while ((Get-Date) -lt \$end) {
 }
 PS
 receiver=$!
-for _ in $(seq 60); do grep -q ready "$work/receiver.log" && break; sleep .25; done
+for _ in $(seq 80); do grep -qE '^(ready|failed)' "$work/receiver.log" && break; sleep .25; done
+grep -q '^ready' "$work/receiver.log" || stop "The Windows test receiver could not start, so nothing was tested. If an earlier run just ended, wait five minutes.
+$(head -c 400 "$work/receiver.log")"
 
 echo "Starting the checks. sudo is needed for Docker and the temporary firewall table."
 mkdir -p report

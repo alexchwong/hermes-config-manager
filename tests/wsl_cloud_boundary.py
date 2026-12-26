@@ -80,7 +80,8 @@ class Trial(proof.Lab):
         self.number = 0
 
     def windows(self):
-        return self.log.read_text(errors="replace").split()
+        # Only lines the receiver writes for real traffic. PowerShell errors are not deliveries.
+        return re.findall(r"^(?:tcp|udp):\S*", self.log.read_text(errors="replace"), re.MULTILINE)
 
     def path(self, name, host, seen, port):
         """Send a marker from Ubuntu, an unprotected container and the protected one."""
@@ -119,7 +120,7 @@ def checks(trial, facts):
     for name, address in addresses:
         if address not in KEEP:
             names[address] = f"<windows:{name}>"
-    ready = "ready" in trial.windows()
+    ready = re.search(r"^ready", trial.log.read_text(errors="replace"), re.MULTILINE) is not None
     result("PASS" if ready else "FAIL", "Windows test receiver started", "" if ready else trial.log.read_text(errors="replace")[:600])
 
     show("\n-- LM Studio, connection only")
@@ -194,7 +195,7 @@ def main():
         command("ip", "-br", "addr")
         command("ip", "rule")
         command("ip", "route", "show", "table", "all", "type", "unicast")
-        result("PASS" if mode == "mirrored" else "FAIL", "WSL uses mirrored networking", mode)
+        result("INFO", "WSL networking mode", mode)
         trial = Trial(folder, port)
         command("nft", "-s", "list", "table", "inet", trial.boundary.table)
         show("")
