@@ -1,9 +1,14 @@
 """Windows side. A real Windows receiver and every address Windows owns. Synthetic markers only."""
-import json, socket, subprocess, sys, threading, time
+import json, os, socket, subprocess, sys, threading, time
 
 PORT, CLOSED = 31690, 31691
 DISTRO = "Ubuntu-24.04"
 label = sys.argv[1]
+def expire():
+    print("INVALID watchdog expired", flush=True)
+    subprocess.run(["wsl.exe", "--shutdown"], timeout=60)
+    os._exit(3)
+watch = threading.Timer(270, expire); watch.daemon = True; watch.start()
 seen, lock = [], threading.Lock()
 
 def accept(server):
@@ -44,7 +49,7 @@ def addresses():
     return [(a["IPAddress"], a["InterfaceAlias"]) for a in json.loads(powershell(
         "ConvertTo-Json @(Get-NetIPAddress -AddressFamily IPv4 | Select-Object IPAddress,InterfaceAlias)"))]
 
-child = subprocess.Popen(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "/usr/bin/python3", "-u",
+child = subprocess.Popen(["wsl.exe", "-d", DISTRO, "-u", "root", "--exec", "/usr/bin/timeout", "260", "/usr/bin/python3", "-u",
                           "/var/tmp/x1/tests/diagnostic/wsl_paths.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 def ask(**q):
     child.stdin.write(json.dumps(q) + "\n"); child.stdin.flush()
@@ -95,3 +100,4 @@ same = all(first[key] == again[key] for key in ("probe open", "probe closed")) a
 leaked = [item for item in seen if "cloud" in item[1]]
 print(label, "SUMMARY repeat", "stable" if same else "UNRELIABLE", "| Cloud deliveries", leaked, flush=True)
 child.stdin.write('{"op": "exit"}\n'); child.stdin.flush(); child.wait(60)
+os._exit(0)

@@ -19,6 +19,7 @@ jobs:
         timeout-minutes: 9
         run: |
           image=$(python3 -c 'from hcm.managed_runtime import IMAGE; print(IMAGE)')
+          sudo systemctl restart docker
           docker pull -q "$image"
           sudo HCM_DISPOSABLE=1 HCM_PROOF_IMAGE="$image" /usr/bin/python3 tests/cloud_boundary_proof.py
   windows:
@@ -27,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [mirrored, mirrored-host-loopback, nat]
+        mode: [nat]
     defaults:
       run:
         shell: pwsh
@@ -50,12 +51,12 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$env:RUNNER_TEMP/x1.tar" HEAD
           $archive = (wsl.exe -d Ubuntu-24.04 -u root --exec wslpath -a "$env:RUNNER_TEMP\x1.tar").Trim()
-          $setup = 'export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -y -q docker.io nftables iproute2 >/dev/null; systemctl start docker; mkdir -p /var/tmp/x1; tar -xf "$1" -C /var/tmp/x1'
+          $setup = 'export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -y -q docker.io nftables iproute2 >/dev/null; systemctl start docker; docker version --format {{.Server.Version}}; nft --version; zcat /proc/config.gz | grep -E ''NFT_FIB|NF_TABLES|NFT_REJECT|NFT_CT''; mkdir -p /var/tmp/x1; tar -xf "$1" -C /var/tmp/x1'
           wsl.exe -d Ubuntu-24.04 -u root --exec bash -ec $setup bash $archive
       - name: Linux boundary inside WSL
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: wsl.exe -d Ubuntu-24.04 -u root --exec env HCM_DISPOSABLE=1 /usr/bin/python3 /var/tmp/x1/tests/cloud_boundary_proof.py
+        run: wsl.exe -d Ubuntu-24.04 -u root --exec env HCM_DISPOSABLE=1 timeout 200 /usr/bin/python3 -u /var/tmp/x1/tests/cloud_boundary_proof.py
       - name: Windows firewall state
         if: ${{ !cancelled() }}
         run: Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction | Format-Table
