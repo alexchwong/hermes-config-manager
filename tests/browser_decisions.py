@@ -272,13 +272,9 @@ def check_decisions():
                 assert paths and all(path in text for path in paths)
                 click("Cancel")
                 click("Back")
-                select("LM Studio & llmster")
+                select("LM Studio")
                 click("Model services")
-                click("Uninstall")
-                text, alltext = review()
-                paths = server.plans["maintenance"][1]["files"]
-                assert paths and all(path in text for path in paths)
-                click("Cancel")
+                expect(p.get_by_role("button", name="Start service", exact=True)).to_have_count(0)
 
             def docker(
                 *, api=None, package="absent", snap="absent", socket=None, cli=False, restricted=False, ce="absent"
@@ -973,36 +969,27 @@ def check_session_controls():
                 access = page.locator("[data-local-access]")
                 cloud["running"] = False
                 calls.clear()
-                for source, name in (("windows-lmstudio", "LM Studio"), ("windows-llmster", "llmster")):
-                    for saved_source, model, expected in (
-                        (source, "saved", "saved · 4,096 tokens"),
-                        ("wsl", "saved", "Saved for another source"),
-                        (source, "", "None saved"),
-                    ):
-                        settings.update(source=saved_source, model=model)
-                        page.reload()
-                        for panel in (card, access):
-                            if panel == access:
-                                button("Inference").click()
-                                page.locator(".hc-list button").filter(has_text=name).filter(has_text="Windows").click()
-                            expect(panel).to_contain_text(expected)
-                            expect(panel.get_by_role("button", name="Load saved model")).to_have_count(0)
-                            steps = panel.locator('[aria-label="Expected inputs"]')
-                            for prompt in ("Ubuntu password", "Windows helper relay port", "exact loaded model ID",
-                                           "in lowercase", "model API token", "Windows pairing code"):
-                                expect(steps).to_contain_text(prompt)
-                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.reload()
+                for panel in (card, access):
+                    if panel == access:
+                        button("Inference").click()
+                        page.locator(".hc-list button").filter(has_text="LM Studio").click()
+                    expect(panel.get_by_role("button", name="Load saved model")).to_have_count(0)
+                    steps = panel.locator('[aria-label="Expected inputs"]')
+                    for prompt in ("Ubuntu password", "Windows helper relay port", "exact loaded model ID",
+                                   "in lowercase", "model API token", "Windows pairing code"):
+                        expect(steps).to_contain_text(prompt)
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 platform, source = "Ubuntu", "native"
                 settings.update(source=source, model="saved")
-                local.update(modelConfigured=True, modelSource="llmster", model="fixture", modelLocalOnly=False,
+                local.update(modelConfigured=True, modelSource="lmstudio", model="fixture", reconnectRequired=True,
                              actionReference="e"*64)
                 page.reload()
-                expected = "Model access approved · llmster (Ubuntu) · fixture · token"
+                expected = "Reconnect needed · LM Studio (Ubuntu) · fixture"
                 expect(card).to_contain_text(expected)
                 button("Inference").click()
                 page.locator(".hc-list button").filter(has_text="LM Studio").click()
                 expect(access).to_contain_text(expected)
-                expect(access).not_to_contain_text("Reconnect needed")
                 expect(button("Launch Local Hermes")).to_have_count(0)
                 assert all(c == "status" for c in calls)
                 button("Reconnect Local Hermes").press("Enter")
@@ -1011,19 +998,10 @@ def check_session_controls():
                     operation="model-reconnect", environment="local", reference=status["modelReference"],
                     modelVendor="lmstudio"))]
                 button("Cancel").click()
-                if width == 420:
-                    page.locator(".hc-detail .hc-mobile .hc-back").first.click()
-                page.locator(".hc-list button").filter(has_text="llmster").first.click()
-                expect(access).to_contain_text(expected)
+                local["reconnectRequired"] = False
+                page.reload()
+                expect(card).to_contain_text("Model access approved · LM Studio (Ubuntu) · fixture")
                 expect(button("Launch Local Hermes")).to_be_visible()
-                for field, value in (("model", "other"), ("authentication", "disabled"), ("service", True)):
-                    local["reconnectRequired"] = field == "service"
-                    listener.update(model=value if field == "model" else "fixture",
-                                    authentication=value if field == "authentication" else "required")
-                    page.reload()
-                    expect(card).to_contain_text("Reconnect needed")
-                    expect(button("Launch Local Hermes")).to_have_count(0)
-                    expect(button("Retry launch")).to_have_count(int(field == "service"))
                 local.clear()
                 local.update(environment="local", profiles=[], running=False)
                 platform, source = "Ubuntu WSL2", "wsl"
@@ -1088,15 +1066,15 @@ def check_session_controls():
                         assert calls == [("managed/desktop/" + action.lower(),
                                           {"environment": "local", "reference": "9" * 64}),
                                          *(["result"] if action == "Restart" else []), "status"], calls
-                    local.update(running=False, modelConfigured=True, modelSource="llmster", model="fixture",
-                                 modelLocalOnly=True, actionReference="e"*64)
+                    local.update(running=False, modelConfigured=True, modelSource="windows-lmstudio", model="fixture",
+                                 reconnectRequired=True, actionReference="e"*64)
                     page.reload()
-                    expect(button("Reconnect model")).to_be_visible()
+                    expect(button("Reconnect Local Hermes")).to_be_visible()
                     expect(button("Launch Local Hermes")).to_have_count(0)
                     button("Inference").click()
                     if width == 420:
                         page.locator(".hc-list button").first.click()
-                    expect(button("Reconnect model")).to_be_visible()
+                    expect(button("Reconnect Local Hermes")).to_be_visible()
                     expect(page.locator("body")).not_to_contain_text("never-render-session")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     local.clear()

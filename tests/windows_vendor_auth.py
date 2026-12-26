@@ -49,7 +49,6 @@ def exercise(directory):
     if os.getenv("HCM_REAL_WINDOWS_WSL") == "1":
         from wsl_relay_ssh import WslRelayForward
         forward = WslRelayForward("Ubuntu-24.04", "hcm-browser-owner", directory)
-    studio_failure = None
     with sync_playwright() as playwright:
         browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:19337")
         page = browser.contexts[0].pages[0]
@@ -66,26 +65,11 @@ def exercise(directory):
             page.wait_for_timeout(800)
         token = create_token(page)
         subprocess.run(["pwsh", "-NoProfile", "-Command", "Set-Clipboard -Value ''"], check=True)
-        try:
-            verify("windows-lmstudio", token, forward)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-            studio_failure = error
-            print("Studio route failed. Continuing with standalone llmster.", flush=True)
+        verify("windows-lmstudio", token, forward)
         browser.close()
     cli = Path.home() / ".lmstudio/bin/lms.exe"
     subprocess.run([cli, "server", "stop"], check=True)
     subprocess.run(["taskkill", "/IM", "LM Studio.exe", "/T", "/F"], check=True)
-    time.sleep(2)
-    subprocess.run(["pwsh", "-NoProfile", "-Command",
-                    "Invoke-WebRequest https://lmstudio.ai/install.ps1 -OutFile $env:RUNNER_TEMP\\install-llmster.ps1; "
-                    "& $env:RUNNER_TEMP\\install-llmster.ps1"], check=True, timeout=300)
-    for args in (["daemon", "up"], ["load", "qwen2.5-0.5b-instruct", "--identifier", "hcm-small",
-                  "--context-length", "16384" if forward else "2048", "--gpu", "off", "--yes"],
-                 ["server", "start", "--bind", "127.0.0.1", "--port", "1234"]):
-        subprocess.run([cli, *args], check=True, timeout=180)
-    verify("windows-llmster", token, forward)
-    if studio_failure:
-        raise studio_failure
 
 if __name__ == "__main__":
     assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"

@@ -319,27 +319,20 @@ class InventoryTest(unittest.TestCase):
 
     def test_inference_processes_use_identity_and_keep_apps_independent(self):
         desktop = self.file("LM-Studio-0.4.30-2-x64.AppImage")
-        llm = self.file(".lmstudio/llmster/1.0.0-2/llmster")
         other = self.file("port-listener")
         studio = inventory.installation_details([desktop])
-        runtime = inventory.installation_details([llm], self.home / ".lmstudio/llmster")
         def observe():
-            return inventory.inference_runtime(os.getuid(), studio, runtime, self.home / "proc")
+            return inventory.inference_runtime(os.getuid(), studio, self.home / "proc")
         self.process(1, other)
         self.process(2, desktop, uid=os.getuid() + 1)
-        self.assertEqual([p["runtime"] for p in observe().values()], ["stopped", "stopped"])
+        self.assertEqual([p["runtime"] for p in observe().values()], ["stopped"])
         self.process(3, desktop)
         self.assertEqual(observe()["studio"], {"runtime": "running", "runningVersion": "0.4.30-2"})
-        self.assertEqual(observe()["llm"]["runtime"], "stopped")
-        self.process(4, llm)
-        self.process(5, desktop, parent=4)
-        self.assertEqual(observe()["llm"], {"runtime": "running", "runningVersion": "1.0.0-2"})
         self.assertEqual(observe()["studio"]["runtime"], "running")
         (self.home / "proc/3/status").write_text(f"State: Z\nUid: {os.getuid()}\n")
         self.assertEqual(observe()["studio"]["runtime"], "stopped")
         self.process(6, None)
         self.assertEqual(observe()["studio"]["runtime"], "unknown")
-        self.assertEqual(observe()["llm"]["runtime"], "running")
         self.assertNotIn("private", json.dumps(observe()))
 
     def test_mounted_appimage_requires_corroboration_and_can_have_unknown_version(self):
@@ -351,14 +344,14 @@ class InventoryTest(unittest.TestCase):
         mounts = self.file("proc/1/mountinfo", f"30 1 0:2 / {executable.parent} rw - fuse.AppImage {image} rw\n")
         studio = inventory.installation_details([image])
         def observe():
-            return inventory.inference_runtime(os.getuid(), studio, {}, proc_root)["studio"]
+            return inventory.inference_runtime(os.getuid(), studio, proc_root)["studio"]
         self.assertEqual(observe(), {"runtime": "running", "runningVersion": "0.4.21-2"})
         mounts.write_text(f"30 1 0:2 / {executable.parent} rw - fuse.AppImage generic rw\n")
         self.file("proc/1/environ", f"PRIVATE=ignore\0APPIMAGE={image}\0")
         self.assertEqual(observe(), {"runtime": "running", "runningVersion": None})
         self.file("proc/1/environ", "PRIVATE=ignore\0")
         self.assertEqual(observe()["runtime"], "unknown")
-        self.assertEqual(inventory.inference_runtime(os.getuid(), studio, {}, self.home / "missing")["studio"]["runtime"], "unknown")
+        self.assertEqual(inventory.inference_runtime(os.getuid(), studio, self.home / "missing")["studio"]["runtime"], "unknown")
 
     def test_model_unit_scopes_do_not_imply_application_runtime(self):
         system_result = "Id=lmstudio.service\nLoadState=loaded\nActiveState=active\nSubState=running\n\n" \
@@ -369,7 +362,6 @@ class InventoryTest(unittest.TestCase):
             return (user_result if "--user" in argv else system_result) if argv[0] == "/usr/bin/systemctl" else None
         with patch.object(discovery, "query", side_effect=query), patch.object(inventory, "inference_runtime", return_value={
             "studio": {"runtime": "unknown", "runningVersion": None},
-            "llm": {"runtime": "stopped", "runningVersion": None},
         }):
             parts = inventory.scan(self.home, self.state, "Native Ubuntu")["parts"]
         scopes = parts["units"]["scopes"]
@@ -389,7 +381,7 @@ class InventoryTest(unittest.TestCase):
         self.file(".lmstudio/bin/lms")
         self.file(".config/systemd/user/hermes-gateway.service")
         apps = inventory.scan(self.home, self.state, "Ubuntu")["parts"]
-        self.assertEqual(apps["llm"]["status"], "Unknown")
+        self.assertNotIn("llm", apps)
         self.assertEqual(apps["studio"]["status"], "Not detected")
         self.assertEqual(apps["gateway"]["status"], "Installed")
         self.assertIsNone(apps["gateway"]["runtime"])
@@ -397,8 +389,7 @@ class InventoryTest(unittest.TestCase):
         desktop = self.file(".hermes/hermes-agent/apps/desktop/release/linux-unpacked/hermes")
         copies = [self.file(f"{root}/LM-Studio-1.AppImage") for root in ("Applications", "Downloads")]
         apps = inventory.scan(self.home, self.state, "Ubuntu")["parts"]
-        self.assertEqual(apps["llm"]["status"], "Installed")
-        self.assertIn(str(runtime), apps["llm"]["paths"])
+        self.assertNotIn("llm", apps)
         self.assertEqual(apps["desktop"]["paths"], [str(desktop)])
         self.assertEqual(set(apps["studio"]["paths"]), set(map(str, copies)))
 
@@ -409,12 +400,12 @@ class InventoryTest(unittest.TestCase):
             "schema": 1,
             "distro": "Ubuntu",
             "configuredMode": "mirrored",
-            "apps": {"studio": [r"C:\Apps\LM Studio.exe"], "winllm": []},
+            "apps": {"studio": [r"C:\Apps\LM Studio.exe"]},
         }
         self.file("state/windows-status.json", json.dumps(payload))
         apps = inventory.windows(self.state)
         self.assertEqual(apps["studio"]["paths"], payload["apps"]["studio"])
-        self.assertEqual(apps["winllm"]["status"], "Not detected")
+        self.assertNotIn("winllm", apps)
         self.assertEqual(apps["windesktop"]["status"], "Unknown")
         for changes in ({"recordedAt": time.time() - 7200}, {"distro": "Debian"}):
             self.file("state/windows-status.json", json.dumps({**payload, **changes}))

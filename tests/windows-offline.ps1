@@ -61,3 +61,16 @@ foreach ($unsafe in '', "$address & calc", 'http://127.0.0.1.example:1/#' + ('a'
     if (Test-SessionAddress $unsafe) { throw 'An unsafe session address was accepted.' }
 }
 Write-Output 'PASS: owned Start menu shortcut and private session address checks'
+
+$helper = Join-Path $project 'hermes-config-manager-windows.ps1'
+foreach ($request in @(
+    @{InstallLlmster=$true; Distro='Ubuntu'},
+    @{Setup=$true; Distro='Ubuntu'; ModelSource='windows-llmster'},
+    @{ManagedModel=$true; ModelSource='windows-llmster'; ModelDigest=('0' * 64)}
+)) {
+    $rejected = $false
+    try { & $helper @request -WhatIf }
+    catch [System.Management.Automation.ParameterBindingException] { $rejected = $true }
+    if (!$rejected) { throw 'Retired Windows action was accepted.' }
+}
+Write-Output 'PASS: retired Windows model commands refused'

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from hcm.managed_files import UnixConnection
 from hcm.model_channel import ModelHandler, VerifiedLoopback, tcp_entry
-from hcm.vendor_model import MODEL, ApprovalChanged, ModelRefused, VendorModel, WindowsVendorModel, llmster_identity, valid_vendor_token
+from hcm.vendor_model import MODEL, ApprovalChanged, ModelRefused, VendorModel, WindowsVendorModel, valid_vendor_token
 from hcm.publication import descriptor
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -138,13 +138,7 @@ def review_linux_vendor(source, owner, executable, *, desktop_digest=None):
     executable = Path(executable)
     if not executable.is_absolute() or executable.resolve(strict=True) != executable:
         raise ModelRefused("The reviewed model executable is no longer at its canonical location. Verify the vendor installation and executable ownership before approving the server again.")
-    if source == "llmster":
-        base = home / ".lmstudio"
-        native = executable == base / "bin/llmster"
-        versioned = executable.is_relative_to(base / "llmster") and executable.name == "llmster"
-        if not (native or versioned):
-            raise ModelRefused("The listener is outside the supported Linux llmster installation. Verify the vendor installation and executable ownership before approving the server again.")
-    elif source == "lmstudio":
+    if source == "lmstudio":
         if executable.name != "lm-studio" or not isinstance(desktop_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", desktop_digest):
             raise ModelRefused("Review the exact Linux LM Studio binary before use.")
     else:
@@ -153,36 +147,11 @@ def review_linux_vendor(source, owner, executable, *, desktop_digest=None):
         status = os.fstat(binary)
         if not stat.S_ISREG(status.st_mode) or status.st_mode & 0o022 or status.st_uid not in {0, owner}:
             raise ModelRefused("The model executable is outside the approved ownership boundary. Verify the vendor installation and executable ownership before approving the server again.")
-        if source == "llmster" and status.st_uid != owner:
-            raise ModelRefused("The llmster executable is outside the owner installation. Verify the vendor installation and executable ownership before approving the server again.")
         if desktop_digest:
             with os.fdopen(binary, "rb", closefd=False) as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != desktop_digest:
                     raise ModelRefused("The reviewed Desktop model binary changed. Verify the vendor installation and executable ownership before approving the server again.")
         return status.st_dev, status.st_ino
-
-
-def live_llmster(owner, pid, executable, binary):
-    """Inspect the running image even inside ProtectHome's mount namespace."""
-    import pwd
-
-    base = Path(pwd.getpwuid(owner).pw_dir) / ".lmstudio"
-    path = Path(executable)
-    if (owner <= 0 or type(pid) is not int or pid < 2 or ".." in path.parts
-            or not path.is_absolute() or str(path) != executable
-            or not (path == base / "bin/llmster" or
-                    (path.is_relative_to(base / "llmster") and path.name == "llmster"))):
-        raise ModelRefused("Invalid llmster record. Review model access.")
-    process = Path("/proc") / str(pid)
-    link = process / "exe"
-    if process.stat().st_uid != owner or os.readlink(link) != executable:
-        raise ApprovalChanged("The running llmster path or owner changed. Review the source.")
-    with link.open("rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022
-                or [info.st_dev, info.st_ino] != binary):
-            raise ApprovalChanged("The llmster executable or permissions changed. Review the source.")
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def process_start(pid):
@@ -200,7 +169,7 @@ def listener_process(owner, port):
         sockets = [f"socket:[{fields[9]}]" for row in table
                    if (fields := row.split())[1] == address and fields[3] == "0A"]
     if len(sockets) != 1:
-        raise ModelRefused("Check the llmster listener and retry.")
+        raise ModelRefused("Check the model listener and retry.")
     matches = []
     for process in Path("/proc").iterdir():
         if not process.name.isdecimal():
@@ -218,19 +187,15 @@ def listener_process(owner, port):
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
     if len(matches) != 1:
-        raise ModelRefused("Cannot verify a single llmster listener. Review source.")
+        raise ModelRefused("Cannot verify a single model listener. Review source.")
     return matches[0]
 
 
 class LinuxVendorModel(VendorModel):
-    """Attest Linux LM Studio or llmster before sending private model requests."""
+    """Attest Linux LM Studio before sending private model requests."""
 
-    def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None, expected_start=None, local_only=False):
-        self.linux_llmster = source == "llmster"
-        self.local_only = local_only
-        if local_only and (source != "llmster" or secret is not None or not expected_start):
-            raise ModelRefused("Review the running Linux llmster process for local-only access.")
-        if not MODEL.fullmatch(model) or (not local_only and not valid_vendor_token(secret)):
+    def __init__(self, source, owner, pid, executable, port, model, secret, *, desktop_digest=None, expected_start=None):
+        if not MODEL.fullmatch(model) or not valid_vendor_token(secret):
             raise ModelRefused("An approved model and a dedicated API token are required. Create a dedicated token in the model server and approve the selected model in HCM.")
         approved = review_linux_vendor(source, owner, executable, desktop_digest=desktop_digest)
         self.bind(owner, pid, executable, port, model, secret, approved, expected_start=expected_start)
@@ -251,60 +216,30 @@ class LinuxVendorModel(VendorModel):
 
     def approval(self):
         loopback = self.loopback
-        return {**({"localOnly": True} if self.local_only else {}),
+        return {
                 "boot": BOOT_ID, "pid": int(loopback.process.name), "executable": str(loopback.executable),
                 "port": loopback.port, "binary": list(loopback.binary), "start": loopback.start,
                 "model": self.model, "instance": self.instance}
 
     @classmethod
-    def resume(cls, owner, evidence, secret, *, source=None, digest=None):
-        local = evidence.get("localOnly") is True
-        if digest is not None:
-            if (not local or source != "llmster" or secret is not None or evidence.get("port") != 1234
-                    or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
-                    or type(evidence.get("pid")) is not int or evidence["pid"] < 2
-                    or not isinstance(evidence.get("boot"), str)
-                    or not re.fullmatch("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", evidence["boot"])
-                    or not isinstance(evidence.get("start"), str) or not evidence["start"].isdecimal()):
-                raise ApprovalChanged("Invalid restart approval. Reconnect the model.")
-            pid = listener_process(owner, 1234)
-            if evidence["boot"] == BOOT_ID and pid != evidence["pid"] and process_start(evidence["pid"]) == evidence["start"]:
-                raise ModelRefused("The original llmster process is still running. Check the listener.")
-            start = process_start(pid)
-            if not start:
-                raise ModelRefused("The llmster process stopped. Retry launch.")
-            evidence = {**evidence, "boot": BOOT_ID, "pid": pid, "start": start}
-        else:
-            pid = evidence.get("pid")
-            if type(pid) is not int or pid < 2:
-                raise ApprovalChanged("Invalid approved process. Reconnect the model.")
-            start = process_start(pid)
-            if evidence.get("boot") != BOOT_ID or not start or start != evidence.get("start"):
-                if local:
-                    raise ApprovalChanged("Reconnect once to verify the executable for future llmster restarts.")
-                raise ApprovalChanged("The model server restarted. Reconnect the model.")
-        if evidence.get("localOnly") is True:
-            actual = live_llmster(owner, evidence["pid"], evidence["executable"], evidence["binary"])
-            if digest is not None and actual != digest:
-                raise ApprovalChanged("The llmster executable changed. Review model access.")
-            if secret is not None or source not in (None, "llmster"):
-                raise ModelRefused("The local-only listener changed. Review model access again.")
-        elif not valid_vendor_token(secret):
+    def resume(cls, owner, evidence, secret, *, source):
+        if (source != "lmstudio" or "localOnly" in evidence
+                or Path(evidence.get("executable", "")).name != "lm-studio"):
+            raise ApprovalChanged("Unsupported model source. Review LM Studio in Local Hermes.")
+        pid = evidence.get("pid")
+        if type(pid) is not int or pid < 2:
+            raise ApprovalChanged("Invalid approved process. Reconnect the model.")
+        start = process_start(pid)
+        if evidence.get("boot") != BOOT_ID or not start or start != evidence.get("start"):
+            raise ApprovalChanged("The model server restarted. Reconnect the model.")
+        if not valid_vendor_token(secret):
             raise ModelRefused("Reconnect the model using its dedicated API token.")
         route = cls.__new__(cls)
-        route.local_only = evidence.get("localOnly") is True
-        route.linux_llmster = route.local_only or source == "llmster"
-        if route.linux_llmster:
-            # Older protected records include the full vendor response.
-            key, instance = json.loads(evidence["instance"])
-            evidence = {**evidence, "instance": llmster_identity(key, instance)}
         route.bind(owner, evidence["pid"], evidence["executable"], evidence["port"],
                    evidence["model"], secret, tuple(evidence["binary"]), evidence["start"])
         if route.approval() != evidence:
             route.close()
             raise ApprovalChanged("The approved vendor process or loaded model changed. Refresh Models and approve the current instance again.")
-        if local:
-            route.digest = actual
         return route
 
     def close(self):
@@ -321,16 +256,14 @@ class Channel(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, path, target, model, secret, namespace, uid=10000):
-        local_only = isinstance(target, LinuxVendorModel) and target.local_only is True
-        if not MODEL.fullmatch(model) or not namespace or (secret is not None if local_only else not secret):
+        if not MODEL.fullmatch(model) or not namespace or not secret:
             raise ModelRefused("A verified process, model and runtime identity are required. Select the environment in Agents and approve the current server and model again in Models.")
         self.target = target
         self.namespace = namespace
         self.uid = uid
         self.model = model
         self.model_headers = {"Content-Type": "application/json", "Connection": "close"}
-        if not local_only:
-            self.model_headers["Authorization"] = "Bearer " + secret
+        self.model_headers["Authorization"] = "Bearer " + secret
         self.slots = threading.BoundedSemaphore(4)
         self.connections = threading.BoundedSemaphore(16)
         self.generations = 0

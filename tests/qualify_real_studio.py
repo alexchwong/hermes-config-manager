@@ -209,101 +209,12 @@ def exercise(package, home):
     return token
 
 
-def check_headless(home, token):
-    state = home / ".hcm-qualification"
-    state.mkdir(mode=0o700)
-    models.run_installer(home, state)
-    cli = home / ".lmstudio/bin/lms"
-    env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
-           "XDG_DATA_HOME": str(home / ".local/share"), "XDG_CACHE_HOME": str(home / ".cache")}
-
-    def run(*args):
-        subprocess.run([str(cli), *args], env=env, stdin=subprocess.DEVNULL, check=True, timeout=180)
-
-    daemon = None
-    try:
-        run("daemon", "up")
-        daemon = models.daemon_identity(str(cli))
-        assert daemon is not None
-        run("load", MODEL_KEY, "--identifier", MODEL, "--context-length", AGENT_CONTEXT, "--gpu", "off", "--yes")
-        run("server", "start", "--bind", "127.0.0.1", "--port", str(PORT))
-        listener = subprocess.check_output(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], text=True, timeout=10)
-        processes = set(re.findall(r"pid=(\d+),", listener))
-        assert len(processes) == 1 and Path(f"/proc/{processes.pop()}/exe").resolve().name == "llmster"
-        for path in ("/api/v1/models", "/v1/models"):
-            anonymous, authorized = api(path)[0], api(path, token)[0]
-            assert anonymous in {401, 403} and authorized == 200, (
-                f"The separate llmster process answered {path} with HTTP {anonymous} without a token and {authorized} with it.")
-        status, answer = api("/v1/chat/completions", token, {"model": MODEL,
-            "messages": [{"role": "user", "content": "What is two plus two?"}], "max_tokens": 24})
-        assert status == 200 and answer["choices"][0]["message"]["content"].strip()
-        print("PASS separate official llmster process required the token configured in the same disposable vendor home", flush=True)
-        verify_hcm_route(token, "llmster")
-    finally:
-        with suppress(OSError, subprocess.SubprocessError):
-            run("server", "stop")
-        if daemon:
-            with os.fdopen(os.pidfd_open(daemon["pid"]), "rb") as process:
-                run("daemon", "down")
-                assert select.select([process], [], [], 30)[0], "The disposable headless daemon did not exit."
-    check_managed_reload(home, state, token)
-
-
-def check_managed_reload(home, state, token):
-    platform = "Native Ubuntu"
-    result = state / "model-operation.json"
-    selection = {"source": "native", "model": MODEL_KEY, "context": 2048, "gpu": "off"}
-
-    def service_details():
-        subprocess.run([*models.USER_SYSTEMCTL, "status", "--no-pager", models.SERVICE], check=False)
-        subprocess.run(["journalctl", "--user-unit", models.SERVICE, "--no-pager", "--lines", "25"], check=False)
-        subprocess.run(["/usr/bin/ss", "-H", "-ltnp", f"sport = :{PORT}"], check=False)
-
-    def apply(action, **settings):
-        plan = models.preview(home, state, platform, {"action": action, **settings})
-        models.apply(home, state, platform, plan, result)
-        outcome = json.loads(result.read_text())
-        if outcome["status"] != "verified":
-            service_details()
-        assert outcome["status"] == "verified", outcome["message"]
-
-    apply("configure", **selection)
-    apply("start")
-    try:
-        before = models.owned_model(home, state, MODEL_KEY)["process"]
-        apply("save-preset", **{**selection, "context": 4096})
-        assert models.owned_model(home, state, MODEL_KEY)["process"] == before
-        assert models.current(state)["context"] == 2048
-        apply("apply-reload", **{**selection, "context": 4096})
-        after = models.owned_model(home, state, MODEL_KEY)["process"]
-        assert before != after
-        assert any(row["loaded"] == 4096 for row in models.detect(home)["models"]), (
-            "HCM did not detect the authenticated model's loaded context through the local CLI.")
-        status, listing = api("/api/v1/models", token)
-        assert status == 200 and any(item.get("id") == MODEL_KEY and item.get("config", {}).get("context_length") == 4096
-            for model in listing["models"] for item in model.get("loaded_instances", [])), "The authenticated vendor did not report a 4,096-token context."
-        verify_hcm_route(token, "llmster", MODEL_KEY)
-        print("PASS managed Save preset only preserved the live daemon; reviewed Apply and reload verified a new daemon and 4,096-token context", flush=True)
-    except (AssertionError, ValueError, OSError):
-        service_details()
-        raise
-    finally:
-        apply("stop")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runner_temp", type=Path)
-    parser.add_argument("--headless", action="store_true")
     args = parser.parse_args()
-    home = Path.home()
-    if args.headless and (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-                          or os.path.lexists(home / ".lmstudio") or os.path.lexists(home / ".lmstudio-home-pointer")):
-        parser.error("Use a disposable hosted runner with a fresh vendor home for the headless test.")
     with tempfile.TemporaryDirectory(prefix="hcm-studio-", dir=args.runner_temp, ignore_cleanup_errors=True) as staged:
         directory = Path(staged)
         package = verify_package(directory)
-        token = exercise(package, home if args.headless else directory / "home")
-        if args.headless:
-            check_headless(home, token)
+        exercise(package, directory / "home")
         assert not PINNED_FAILURES, "Installed pinned Agent test failed for " + ", ".join(PINNED_FAILURES)

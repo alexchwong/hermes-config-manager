@@ -1,0 +1,335 @@
+# Called only after the entire short graph succeeds. No independent event.
+name: Selected checks
+on:
+  workflow_call:
+    inputs:
+      request:
+        type: string
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: contains(fromJSON(inputs.request).jobs, 'browser')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - id: ubuntu-browser
+        uses: ./.github/actions/ubuntu-browser
+      - &diagnostics
+        name: Collect allowlisted failure diagnostics
+        if: failure() || cancelled()
+        timeout-minutes: 2
+        env:
+          STEP_RESULTS: ${{ toJSON(steps.*.conclusion) }}
+        run: python .github/diagnostics.py
+      - &evidence
+        uses: actions/upload-artifact@v4
+        if: failure() || cancelled()
+        with:
+          name: diagnostics-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: report/ci/diagnostics.json
+          if-no-files-found: warn
+
+  worker:
+    if: contains(fromJSON(inputs.request).jobs, 'worker')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - id: ubuntu-worker
+        uses: ./.github/actions/ubuntu-worker
+      - *diagnostics
+      - *evidence
+
+  installed-ubuntu:
+    if: fromJSON(inputs.request).installed-ubuntu[0] != ''
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.request).installed-ubuntu }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - id: ubuntu-installed
+        uses: ./.github/actions/ubuntu-installed
+        with:
+          part: ${{ fromJSON(inputs.request).installed-ubuntu }}
+      - name: Retain the disposable Desktop chat image
+        id: screenshot
+        if: ${{ !cancelled() && matrix.part == 'desktop' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-desktop-chat
+          path: ${{ runner.temp }}/hcm-official-*.png
+          if-no-files-found: ignore
+      - name: Keep the installed development archive
+        id: archive
+        if: matrix.part == 'files'
+        run: |
+          sudo cat /var/tmp/hcm-installed-browser/candidate.zip > candidate.zip
+          sha256sum candidate.zip > candidate.zip.sha256
+      - uses: actions/upload-artifact@v4
+        if: matrix.part == 'files'
+        with:
+          name: installed-candidate
+          path: |
+            candidate.zip
+            candidate.zip.sha256
+      - *diagnostics
+      - *evidence
+
+  installed-wsl:
+    if: fromJSON(inputs.request).installed-wsl[0] != ''
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.request).installed-wsl }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - name: Boot real Ubuntu with WSL2 and systemd
+        id: boot
+        timeout-minutes: 6
+        uses: ./.github/actions/boot-wsl
+      - id: wsl-browser-setup
+        uses: ./.github/actions/wsl-browser-setup
+      - id: wsl-installed
+        uses: ./.github/actions/wsl-installed
+        with:
+          part: ${{ fromJSON(inputs.request).installed-wsl }}
+      - id: wsl-shutdown
+        uses: ./.github/actions/wsl-shutdown
+        if: matrix.part == 'files'
+        timeout-minutes: 2
+      - id: wsl-reboot
+        uses: ./.github/actions/wsl-reboot
+        if: matrix.part == 'files'
+        timeout-minutes: 9
+      - id: wsl-relay
+        uses: ./.github/actions/wsl-relay
+        if: matrix.part == 'recovery'
+        timeout-minutes: 9
+      - *diagnostics
+      - *evidence
+
+  sudo-policy:
+    if: fromJSON(inputs.request).sudo-policy[0] != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ${{ fromJSON(inputs.request).sudo-policy }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: ./tests/sudo-policies-ubuntu.sh ${{ matrix.ubuntu }}
+      - *diagnostics
+      - *evidence
+
+  ubuntu-popup:
+    if: contains(fromJSON(inputs.request).jobs, 'ubuntu-popup')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: ./tests/run-ubuntu-popup.sh
+      - *diagnostics
+      - *evidence
+
+  ssh-activation:
+    if: contains(fromJSON(inputs.request).jobs, 'ssh-activation')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: ./tests/ssh-ubuntu.sh
+      - *diagnostics
+      - *evidence
+
+  legacy-gateway-removal:
+    if: contains(fromJSON(inputs.request).jobs, 'legacy-gateway-removal')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: ./tests/slice4-maintenance.sh
+      - *diagnostics
+      - *evidence
+
+  ubuntu-installers:
+    if: contains(fromJSON(inputs.request).jobs, 'ubuntu-installers')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - id: ubuntu-installers
+        uses: ./.github/actions/ubuntu-installers
+      - *diagnostics
+      - *evidence
+
+  wsl-installers:
+    if: contains(fromJSON(inputs.request).jobs, 'wsl-installers')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - name: Boot real Ubuntu with WSL2 and systemd
+        id: boot
+        timeout-minutes: 6
+        uses: ./.github/actions/boot-wsl
+      - id: wsl-installers
+        uses: ./.github/actions/wsl-installers
+      - *diagnostics
+      - *evidence
+
+  desktop:
+    if: contains(fromJSON(inputs.request).jobs, 'desktop')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - id: ubuntu-desktop
+        uses: ./.github/actions/ubuntu-desktop
+      - *diagnostics
+      - *evidence
+
+  linux-studio:
+    if: contains(fromJSON(inputs.request).jobs, 'linux-studio')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: python tests/provider_exercise.py linux-studio --require-complete
+      - id: ubuntu-studio
+        uses: ./.github/actions/ubuntu-studio
+      - *diagnostics
+      - *evidence
+
+  windows-studio-wsl:
+    if: contains(fromJSON(inputs.request).jobs, 'windows-studio-wsl')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: python tests/provider_exercise.py windows-studio-wsl --require-complete
+      - name: Boot real Ubuntu with WSL2 and systemd
+        id: boot
+        timeout-minutes: 6
+        uses: ./.github/actions/boot-wsl
+      - id: wsl-browser-setup
+        uses: ./.github/actions/wsl-browser-setup
+      - id: wsl-vendors
+        uses: ./.github/actions/wsl-vendors
+        timeout-minutes: 30
+      - *diagnostics
+      - *evidence
+
+  linux-ollama:
+    if: contains(fromJSON(inputs.request).jobs, 'linux-ollama')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: python tests/provider_exercise.py linux-ollama --require-complete
+      - run: python tests/provider_exercise.py linux-ollama
+      - *diagnostics
+      - *evidence
+
+  windows-ollama-wsl:
+    if: contains(fromJSON(inputs.request).jobs, 'windows-ollama-wsl')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: python tests/provider_exercise.py windows-ollama-wsl --require-complete
+      - name: Boot real Ubuntu with WSL2 and systemd
+        id: boot
+        timeout-minutes: 6
+        uses: ./.github/actions/boot-wsl
+      - id: wsl-browser-setup
+        uses: ./.github/actions/wsl-browser-setup
+      - run: python tests/provider_exercise.py windows-ollama-wsl
+      - *diagnostics
+      - *evidence
+
+  linux-llama-cpp:
+    if: contains(fromJSON(inputs.request).jobs, 'linux-llama-cpp')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: python tests/provider_exercise.py linux-llama-cpp --require-complete
+      - run: python tests/provider_exercise.py linux-llama-cpp
+      - *diagnostics
+      - *evidence
+
+  windows-llama-cpp-wsl:
+    if: contains(fromJSON(inputs.request).jobs, 'windows-llama-cpp-wsl')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - id: current
+        run: python .github/selection.py --check-head
+      - run: python tests/provider_exercise.py windows-llama-cpp-wsl --require-complete
+      - name: Boot real Ubuntu with WSL2 and systemd
+        id: boot
+        timeout-minutes: 6
+        uses: ./.github/actions/boot-wsl
+      - id: wsl-browser-setup
+        uses: ./.github/actions/wsl-browser-setup
+      - run: python tests/provider_exercise.py windows-llama-cpp-wsl
+      - *diagnostics
+      - *evidence

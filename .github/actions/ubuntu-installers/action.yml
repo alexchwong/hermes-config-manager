@@ -9,6 +9,6 @@ runs:
         sudo apt-get update -qq
         sudo apt-get install -y -qq apparmor bubblewrap xterm libatomic1 curl xvfb xauth
         sudo apparmor_parser --replace tests/apparmor/bwrap
-    - name: Interrupt and reinstall Desktop and install llmster in xterm
+    - name: Interrupt and reinstall Desktop in xterm
       shell: bash -e {0}
       run: sudo sh tests/installed-progress.sh

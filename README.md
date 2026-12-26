@@ -72,7 +72,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 
 | Tab | What you can do |
 | --- | --- |
-| **Components** | Inspect and maintain **Hermes**, **LM Studio & llmster**, and **Docker & sandbox**. Start service updates and both migrations in **Managed Hermes**. Check the upstream Agent release here on request for comparison only. HCM keeps its approved version. **Support** includes prerequisites, linger, legacy services and WSL setup. |
+| **Components** | Inspect and maintain **Hermes**, **LM Studio**, and **Docker & sandbox**. Start service updates and both migrations in **Managed Hermes**. Check the upstream Agent release here on request for comparison only. HCM keeps its approved version. **Support** includes prerequisites, linger, legacy services and WSL setup. |
 | **Agents** | Launch, stop or restart from the environment card. Review the four versions under **Manage**, alongside profiles, dispatch and recovery. |
 | **Inference** | Configure local model services. Compare saved settings, the detected server and Local approval here or on the Local card. Review expected terminal inputs before connecting. Choose **Return to setup** to continue first launch. |
 | **Checks** | Inspect host and runtime evidence, review unfinished operations and download a sanitized activity report. **Recovery** opens on managed backup and restore. Open **Maintenance backups** separately. |
@@ -80,7 +80,7 @@ HCM scans on launch. Use **Rescan** after changing software outside HCM. Select 
 
 ### Installation evidence and maintenance
 
-**Not detected** means the supported locations had no matching files. **Unknown** means the available evidence was inconclusive. The shared `lms` command alone cannot verify llmster. Windows paths require a recent status update from the bundled helper for the current distro. Detection does not grant HCM permission to modify an unrecognized installation.
+**Not detected** means the supported locations had no matching files. **Unknown** means the available evidence was inconclusive. The shared `lms` command and port 1234 cannot establish the server identity. Windows paths require a recent status update from the bundled helper for the current distro. Detection does not grant HCM permission to modify an unrecognized installation.
 
 Actions marked **Guided steps** open instructions for software managed outside HCM. Examples include the LM Studio AppImage, removing a vendor runtime and removing a Docker image tag. Keep your model files. HCM can remove its own model service definitions separately. The Ubuntu refresh actions use the current package lists and refuse transactions involving other packages.
 
@@ -119,15 +119,13 @@ Use Ctrl/Cmd or Shift to select multiple entries. **Move to…** supports keyboa
 
 Profiles in one runtime share its files and credentials. Treat Cloud publications as untrusted reference material. Owner credentials, administrator privileges and direct Windows control of WSL are outside the ordinary access boundary.
 
-For managed Linux inference, install llmster under **Components → LM Studio & llmster**. On native Ubuntu, use the separate LM Studio app to tune models loaded in that app. **Rescan** refreshes installed paths and versions, observed desktop and llmster processes, and the separate system and HCM user service/watchdog states. Process observations do not verify endpoint readiness.
+For Local inference, open LM Studio yourself. Enable API authentication, bind the server to IPv4 loopback and load one model. In **Managed Hermes → Local Hermes → Providers**, review the connection. On Linux verify the listener PID, executable SHA-256 and port. Enter the exact model ID and a dedicated token in the private terminal. Only that model is approved.
 
-On native Ubuntu, **Check for updates** compares installed vendor releases with the official stable release. A confirmed LM Studio upgrade verifies the publisher's checksum and adds a new AppImage. Managed llmster upgrades preserve the prior runtime and restore its service state when possible.
+**Upgrading from llmster**. Review the protected service update to stop managed work and disable the old connection. HCM keeps private evidence of prior use. No token or model approval carries over. In the preserved interface open **Components → LM Studio → Model services** and review **Retire model automation**. This disables matching user units permanently. Independent installations, models and historical backups remain in place.
 
-In **Inference → Configure** on native Ubuntu, select an available model from the verified local llmster server or enter the key manually. **Refresh models** repeats detection without starting the server or loading a model. Compare model limits, loaded settings and saved values before reviewing. GPU KV-cache placement does not indicate how many model layers run on the GPU. Unknown values are not measurements of zero. If detection is unavailable, use the exact key from `lms ls`.
+If HCM cannot verify a unit, inspect it with `systemctl --user status` and `systemctl --user cat`. Check the watchdog timer, watchdog service and main service, including their overrides. Stop independent software in its own application. Resolve unexpected links and startup settings with the administrator before retrying. Do not run an unrecognised stop hook.
 
-The **Context length** slider and exact token field use the model's reported maximum, capped at 262,144 tokens by HCM. If the server is unavailable, the form shows that the model maximum is unknown and uses the HCM cap. Context size is not a memory estimate. HCM remembers settings independently for each native llmster model. Use **Save preset only** to keep the active service unchanged. For the model already running in the managed llmster service, **Apply and reload** interrupts Local requests and loads the chosen context, GPU offload and parallel predictions. Review **Reconnect** in Agents before using Local Hermes again. Flash attention and KV-cache placement are reported when known and use the vendor defaults on this load path.
-
-The advanced inference fields save per-model presets. After choosing a verified Local connection, use **Configure and Test** to review application to the Local default agent and run a fixed-prompt check through the approved model route.
+On native Ubuntu use **Check for updates** to compare installed LM Studio AppImages with the official release. Review the new file before upgrading. Existing copies stay in place.
 
 ### Managed Hermes Desktop on Linux
 
@@ -135,7 +133,7 @@ Cloud and Local save separate Desktop preferences when their windows close. Thes
 
 After installing the intended HCM ZIP, go to **Components → Managed Hermes → Review service update**. A verified update restores both homes automatically. A service update does not upgrade the Agent. If Checks reports an incompatible service, use the matching HCM build. You can still launch an eligible environment. A pending restart fingerprint does not block the current session.
 
-After restarting a token-protected Linux server, choose **Reconnect model** (llmster) or **Reconnect Local Hermes** (LM Studio). After an approved Linux local-only connection, use **Launch Local Hermes** again even after restarting llmster. HCM verifies the owner, executable, listener, authentication mode and model settings each time. A temporary failure keeps the approval. Check **Review source** and retry. If an older approval has no fingerprint, launch once with the original process still running to save it. If that process has gone, **Reconnect model** once.
+After restarting LM Studio, reconnect Local Hermes and verify the running executable and exact model again.
 
 **Profiles and access** shows agent document paths. Cloud writes to `/library/files/<profile>/`. Local writes to `/safe/files/<profile>/` and can read the last published Library copy at `/copy/current/<profile>/`. Use the actual profile name, including `default`. Agents in one role share access. Give new folders about five seconds, then check assignment in HCM. Never put secrets in Library. A Desktop session's private home and temporary directories are separate from host document storage.
 
@@ -155,21 +153,13 @@ Use **Review Desktop installation** to inspect the official build. HCM checks th
 
 Use **Launch Local Hermes** or **Launch Cloud Hermes** in Agents. Review a switch before the active gateway stops. A gateway remains authorised when HCM closes. `--desktop local` and `--desktop cloud` can reopen Desktop for an active gateway. The client connects with a fresh role-specific ticket and runs in a private Linux environment. The Linux client can run under WSLg.
 
-If Linux llmster is running with no model loaded and API authentication disabled, **Agents → Local Hermes** shows the active saved Linux preset. Check the model, context and GPU offload, then choose **Load saved model**. HCM runs `lms load` under your login and leaves the server running. After verification choose **Launch Local Hermes** for an approved route or **Approve access and launch** for a new one. If loading fails, review the error and choose **Retry loading** or **Edit settings**.
-
-To use an already running Linux llmster, choose **Agents → Local Hermes → Review source**. Check the loaded model and context. HCM leaves independent servers under your control. You can approve one loaded language model without saving a preset or starting a second server. If Cloud is running, prepare the model first, then choose **Review stopping Cloud** and confirm only when its work can stop. Choose **Review model access**, check the server and model, then choose **Approve access and launch** to open Local Hermes after approval. If the connection changes, select **Review changes** to check the current model before approving again. A previously approved route can use the reviewed switch.
-
-**Test generation** and **Test Local default agent** are optional. The standalone test uses server generation defaults. For authenticated inference, use the Local default agent test through the approved route. Private X11 windows show **HCM Local** or **HCM Cloud** in the outer title. On Wayland and WSLg, check the connected environment in Agents.
-
-If Linux llmster accepts requests without authentication on `127.0.0.1:1234`, you can also choose **Approve local-only access** to save access without launching. Update the protected service first if prompted. Ubuntu still asks for your password to save the route. Other applications on this computer can also access an unauthenticated listener. Cloud Hermes stays isolated. A change in authentication mode requires fresh approval.
-
-For authenticated llmster on Linux, enable API authentication and create a dedicated token from LM Studio’s Model Server settings under the same Linux login. Quit LM Studio before starting llmster. Enter the token in HCM’s private Local launch terminal so it can verify the server and loaded model.
+In the preserved interface, open **Inference** and choose **Review model access**. HCM checks the listener and loaded model during approval. Review Local generation overrides separately. A change in server identity or inventory may require a new connection.
 
 When Cloud has no provider, choose **Configure and launch**. Review the network access and any environment that will stop, then choose a provider in Hermes’s own terminal. HCM opens Cloud once if the settings verify. A cancelled, failed or unverified setup never launches. **Configure offline** and **Launch without a provider** stay available. Verified settings do not prove that sign-in or inference works.
 
 Cloud looks up website names through [Quad9](https://quad9.net), a public service, so Quad9 sees the names Cloud asks for. If your network blocks outside name lookups, Cloud cannot open sites or reach its provider. Containers from an earlier version keep their previous lookup settings until you choose **Components → Managed Hermes → Replace containers, same Agent version**.
 
-On the Cloud card, choose **Configure offline → Open offline terminal** to edit settings in the private Cloud home. Repair an invalid or blocked provider offline first. LM Studio and llmster belong to Local, and Cloud startup refuses settings that select either vendor. Launch again after choosing an allowed provider.
+On the Cloud card, choose **Configure offline → Open offline terminal** to edit settings in the private Cloud home. Repair an invalid or blocked provider offline first. Cloud startup blocks LM Studio and retired local sources. Launch again after choosing an allowed provider.
 
 For **OpenAI Codex**, use **Agents → Cloud Hermes → Configure online → Open online terminal**. Update the protected service if prompted. Select **OpenAI Codex** in the terminal. When Hermes shows a device code, manually open [OpenAI device sign-in](https://auth.openai.com/codex/device) in your usual browser and enter the code there. Return to the terminal and finish choosing a model. The setup session uses device codes even if you previously selected browser login. No automatic browser window or host callback is needed.
 
@@ -235,13 +225,13 @@ WESTON_RDPRAIL_SHELL_APP_LIST_PATH=/home/YOUR_USER/.local/share/applications
 
 Save work in **all** WSL distributions before running `wsl --shutdown` in PowerShell. Restart HCM and reopen Desktop. This discovery setting is not required for the in-app sidebar.
 
-For a Windows-native model, start LM Studio or llmster on IPv4 loopback port 1234. Enable API authentication and load exactly one model. Review the SHA-256 of the running listener executable, then start the Windows relay in a private PowerShell terminal.
+For a Windows-native model, start LM Studio on IPv4 loopback port 1234. Enable API authentication and load exactly one model. Review the SHA-256 of the running listener executable, then start the Windows relay in a private PowerShell terminal.
 
 ```powershell
 .\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
 ```
 
-For llmster use `windows-llmster`. Keep the helper open. In Ubuntu under WSL2 with mirrored networking, open **Managed Hermes → Local Hermes → Providers** and connect the Windows source. In the preserved UI select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+Use the helper bundled with the current ZIP and keep it open. In Ubuntu under WSL2 with mirrored networking, open **Managed Hermes → Local Hermes → Providers** and connect the Windows source. In the preserved UI select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
 The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop is independent and outside managed launch in 0.1.0. Windows model pairing remains available.
 
@@ -249,7 +239,7 @@ The managed Desktop launcher supports the official Linux AppImage under WSLg. Na
 
 In the default UI use **Check again** for status and **Check recovery records** for unresolved work. The older screen names below refer to the preserved interface.
 
-During setup HCM replaces the review with the current step and elapsed time. Downloads show bytes and a percentage when the total is known. Follow privileged setup in the password terminal. Linux llmster runs in its own ordinary-user xterm without sudo. For Windows llmster run the displayed PowerShell command, then rescan in HCM. Closing a window does not confirm success. If verification is interrupted, rescan before repeating a change. An incomplete Desktop download starts again on retry.
+During setup HCM replaces the review with the current step and elapsed time. Downloads show bytes and a percentage when the total is known. Follow privileged setup in the password terminal. Closing a window does not confirm success. If verification is interrupted, rescan before repeating a change. An incomplete Desktop download starts again on retry.
 
 If initial Hermes setup stops, wait for the installer to exit and open **Agents → Rescan** in the same Ubuntu account. Choose **Resume installation** and review the terminal action. Docker may download missing layers again. Keep the terminal open until setup finishes. Do not delete containers, volumes or installation records.
 

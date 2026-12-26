@@ -97,11 +97,8 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(versions.check("studio", "0.4.31")["status"], "Comparison unavailable")
         fetch.return_value = fetch.return_value.replace("x64.AppImage", "arm64.AppImage")
         self.assertIsNone(versions.latest("studio"))
-        installer = SimpleNamespace(stdout=b'#!/bin/bash\nAPP_NAME="llmster"\nAPP_VERSION="0.1.5-1"\n')
-        with patch.object(versions.subprocess, "run", return_value=installer):
-            self.assertEqual(versions.check("llm", "0.1.5-1")["status"], "Up to date")
-            installer.stdout += b'APP_VERSION="0.1.5-2"\n'
-            self.assertIsNone(versions.latest("llm"))
+        with self.assertRaises(ValueError):
+            versions.check("llm", None)
         fetch.return_value = '{"tag_name":"v1.2.9","draft":false,"prerelease":false}'
         self.assertEqual(versions.check("hermes", "1.2.10")["status"], "Installed version is newer")
         self.assertEqual(versions.check("hermes", None)["status"], "Installed version unknown")
@@ -111,83 +108,6 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(versions.check("hermes", "1.1.1")["status"], "Check unavailable")
         with self.assertRaises(ValueError):
             versions.check("arbitrary", None)
-
-
-class ConfigureTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
-
-    @patch("hcm.models.query")
-    def test_listener(self, query):
-        proc = self.home / "proc"
-        process = proc / "123"
-        process.mkdir(parents=True)
-        (process / "stat").write_text("123 (test)" + " 1" * 20)
-        runtime = self.home / ".lmstudio/llmster/0.1.5-1/llmster"
-        runtime.parent.mkdir(parents=True)
-        runtime.touch()
-        (process / "exe").symlink_to(runtime)
-        line = 'LISTEN 0 512 127.0.0.1:1234 0.0.0.0:* users:(("llmster",pid=123,fd=1))'
-        query.return_value = line
-        self.assertIsNotNone(models.listener_identity(self.home, proc))
-        for value in (None, line + "\n" + line, line.replace("127.0.0.1", "0.0.0.0")):
-            query.return_value = value
-            self.assertIsNone(models.listener_identity(self.home, proc))
-        query.return_value = line
-        (process / "exe").unlink()
-        (process / "exe").symlink_to(process / "stat")
-        self.assertIsNone(models.listener_identity(self.home, proc))
-
-    @patch("hcm.models.listener_identity")
-    @patch("hcm.models.request")
-    def test_detection(self, request, listener):
-        listener.return_value = None
-        self.assertFalse(models.detect(self.home)["models"])
-        request.assert_not_called()
-        listener.return_value = (1, "fixture", 10)
-        profile = self.home / ".hermes/config.yaml"
-        profile.parent.mkdir()
-        profile.write_text(json.dumps({"model": {"default": "foo", "provider": "lmstudio", "max_tokens": 512,
-                                                "base_url": "http://127.0.0.1:1234/v1", "context_length": 8192}}))
-        instance = {"config": {"context_length": 4096, "offload_kv_cache_to_gpu": True}}
-        row = {"key": "foo", "type": "llm", "loaded_instances": [instance], "max_context_length": 32768}
-        request.return_value = {"models": [None, {"type": "embedding", "key": "bar"}, row]}
-        model, = models.detect(self.home)["models"]
-        request.assert_called_once_with("/api/v1/models")
-        self.assertEqual((model["maximum"], model["loaded"], model["kv"], model["gpu"]), (32768, 4096, True, None))
-        self.assertEqual(model["profileContext"], 8192)
-        self.assertNotIn("profileOutput", model)
-        instance["config"]["gpu_offload"] = 0.5
-        self.assertEqual(models.model_details(row)["gpu"], "50% (partial)")
-        row["loaded_instances"].append(instance)
-        self.assertIsNone(models.model_details(row)["loaded"])
-        self.assertIsNone(models.model_details(row)["gpu"])
-        listener.side_effect = [1, 2]
-        self.assertFalse(models.detect(self.home)["models"])
-
-    @patch("hcm.models.cli_inventory")
-    @patch("hcm.models.cli", return_value="/verified/lms")
-    @patch("hcm.models.listener_identity", return_value=(1, "fixture", 10))
-    @patch("hcm.models.request", side_effect=models.ModelAuthenticationRequired)
-    def test_protected_detection_uses_the_local_cli_without_a_token(self, request, listener, cli, inventory):
-        model = {"modelKey": "foo", "format": "gguf", "type": "llm", "maxContextLength": 32768}
-        inventory.side_effect = [[model], [{**model, "contextLength": 4096, "parallel": 1}]]
-        found, = models.detect(self.home)["models"]
-        self.assertEqual((found["loaded"], found["maximum"], found["parallel"]), (4096, 32768, 1))
-        request.assert_called_once_with("/api/v1/models")
-
-    @patch("hcm.models.query", return_value="inactive")
-    @patch("hcm.models.listener_identity", return_value=(1, "fixture", 10))
-    @patch("hcm.models.maximum_context")
-    def test_context_validation(self, maximum, listener, query):
-        entry = dict(action="configure", source="native", model="foo", context=4096, gpu="off")
-        maximum.return_value = 2048
-        with self.assertRaisesRegex(ValueError, "2048 tokens"):
-            models.preview(self.home, self.home, "Ubuntu", entry)
-        maximum.return_value = None
-        self.assertEqual(models.preview(self.home, self.home, "Ubuntu", entry)["entry"]["context"], 4096)
 
 
 class UpgradeTest(unittest.TestCase):
@@ -227,28 +147,6 @@ class UpgradeTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "already exists"):
                     versions.studio_plan(self.home, "0.4.31-1")
 
-    def test_llmster_drift_aborts_before_pause_and_install_failure_restores(self):
-        script = b'#!/bin/sh\nAPP_NAME="llmster"\nAPP_VERSION="0.1.6-1"\n'
-        with patch.object(models, "upgrade_layout", return_value="/fixture/lms"), \
-             patch.object(models, "managed_runtime", return_value="0.1.5-1"), \
-             patch.object(models, "update_script", return_value=script) as fetch, \
-             patch.object(models, "query", side_effect=lambda args: "installed" if "dpkg-query" in args[0]
-                          else "active" if args[-1] == models.TIMER else "inactive"), \
-             patch.object(models, "daemon_identity", return_value=None), \
-             patch.object(models, "call") as call, \
-             patch.object(models, "replace_runtime", side_effect=ValueError("Fixture install failed")) as run:
-            plan = models.installer_plan(self.home, self.home, "Ubuntu", "update", "native", "0.1.6-1")
-            fetch.return_value += b"# updated script\n"
-            with self.assertRaisesRegex(ValueError, "changed after preview"):
-                models.apply_installer(self.home, self.home, "Ubuntu", plan)
-            call.assert_not_called()
-            run.assert_not_called()
-            fetch.return_value = script
-            with self.assertRaisesRegex(ValueError, "previous service state was restored"):
-                models.apply_installer(self.home, self.home, "Ubuntu", plan)
-            self.assertEqual(run.call_args.args, (self.home, self.home, plan, script))
-            self.assertEqual(call.call_args.args[0], [*models.USER_SYSTEMCTL, "start", models.TIMER])
-
     def test_studio_trash_checks_runtime_and_identity(self):
         image = self.home / "LM-Studio-0.4.31-1-x64.AppImage"
         image.write_bytes(b"original")
@@ -272,51 +170,6 @@ class UpgradeTest(unittest.TestCase):
                 trash.side_effect = move
                 self.assertEqual(versions.apply_studio_remove(self.home, plan)["status"], "verified")
                 self.assertEqual((self.home / "trashed").read_bytes(), b"changed file")
-
-    def test_llmster_replacement_failure_restores_runtime_and_cli(self):
-        root = self.home / ".lmstudio"
-        old = root / "llmster/0.1.5-1"
-        old.mkdir(parents=True)
-        binary = root / "bin/lms"
-        binary.parent.mkdir()
-        binary.write_bytes(b"old CLI")
-        (old / "llmster").write_bytes(b"old runtime")
-        unrelated = root / "models"
-        unrelated.touch()
-        new = old.with_name("0.1.6-1")
-
-        def install(*args):
-            binary.write_bytes(b"new CLI")
-            (old / "llmster").unlink()
-            new.mkdir()
-            (new / "llmster").touch()
-
-        for stage in ("installer", "verification", "restart", "success"):
-            with self.subTest(stage=stage):
-                def run(*args, record=None):
-                    install(*args)
-                    if stage == "installer":
-                        raise ValueError("installer failed")
-                    if stage == "verification":
-                        (new / "llmster").unlink()
-
-                verify = Mock(side_effect=ValueError("could not restart") if stage == "restart" else None)
-                pause = Mock()
-                plan = {"binary": str(binary), "installedVersion": old.name, "targetVersion": new.name}
-                with patch.object(models, "run_installer", side_effect=run):
-                    if stage == "success":
-                        models.replace_runtime(self.home, self.home, plan, b"fixture", verify_services=verify, pause_services=pause)
-                        verify.assert_called_once_with()
-                        pause.assert_not_called()
-                        self.assertTrue((new / "llmster").exists())
-                    else:
-                        with self.assertRaisesRegex(ValueError, "previous runtime and CLI were restored"):
-                            models.replace_runtime(self.home, self.home, plan, b"fixture", verify_services=verify, pause_services=pause)
-                        self.assertEqual(pause.call_count, int(stage == "restart"))
-                        self.assertEqual(binary.read_bytes(), b"old CLI")
-                        self.assertEqual((old / "llmster").read_bytes(), b"old runtime")
-                        self.assertFalse(new.exists())
-                self.assertTrue(unrelated.exists())
 
     def test_studio_private_group_destination_and_trash_eligibility(self):
         group, owner = "app-owner", SimpleNamespace(pw_name="app-owner", pw_uid=os.getuid(), pw_gid=os.getgid())

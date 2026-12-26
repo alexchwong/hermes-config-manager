@@ -71,7 +71,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("llmster", "lmstudio"), required=True)
+    parser.add_argument("--source", choices=("lmstudio",), required=True)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--port", type=int, default=1234)
     parser.add_argument("--model", required=True)

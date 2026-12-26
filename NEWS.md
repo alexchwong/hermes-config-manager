@@ -1,5 +1,8 @@
 # Development
 
+- Local Hermes now accepts authenticated LM Studio only. Service updates disable old llmster connections and preserve private history.
+- Review retired user services under LM Studio. Independent installations and model files stay in place.
+
 - One click starts the listed first-install steps. Private password prompts remain. Interrupted setup still requires review.
 - Stale status no longer hides verified recovery and repair options. Messages referring to the old tabs now point to the current controls or the preserved interface.
 - HCM confirms Stop after refreshing the gateway, keeps reviews open when busy, and preserves queued uploads during status interruptions.

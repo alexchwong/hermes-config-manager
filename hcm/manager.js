@@ -148,7 +148,6 @@
     boundary,
     engines,
     inventory,
-    listener,
     clients = {},
     starting = true;
   const releases = {},
@@ -242,7 +241,6 @@
     refreshSource("inventory", (v) => (inventory = v));
     for (const role of ["local", "cloud"]) refreshSource("managed/desktop/" + role, (v) => (clients[role] = v));
     refreshSource("models/rescan", (v) => (engines = v));
-    refreshSource("models", (v) => (listener = v));
     return core();
   }
   async function discover(app) {
@@ -262,6 +260,8 @@
   const workflowStep = (step) => step.operation || (step.kind === "managed" ? "install" : step.kind);
   function matches(family, body, p) {
     if (!p?.code) return false;
+    if (family === "maintenance")
+      return p.action === body.action && body.action === "retire-model-units";
     if (family === "workflow") {
       const steps = p.steps?.map(workflowStep);
       if (p.operation !== body.operation || p.stage !== "review" || !steps?.length) return false;
@@ -290,11 +290,7 @@
       );
     if (p.kind !== "managed") return false;
     if (p.operation === "migrate-image" && !p.settings?.includes(boundary?.migrationImage)) return false;
-    if (
-      p.approval?.authentication === "disabled" &&
-      (p.approval.service !== "current" || p.modelVendor !== "llmster")
-    )
-      return false;
+    if (p.approval?.authentication === "disabled") return false;
     if (body.operation === "model-connect")
       return (
         ["model-bind", "model-reconnect"].includes(p.operation) &&
@@ -350,9 +346,7 @@
     const consent =
       plan.operation === "cloud-provider-online"
         ? "cloud-online"
-        : plan.approval?.authentication === "disabled"
-          ? "local-only"
-          : "";
+        : "";
     const componentNames = { agent: "Hermes Agent", service: "Managed service", desktop: "Hermes Desktop", hcm: "HCM" };
     const versions = Object.entries(plan.components || {}).map(([name, version]) => {
       const reported = version.installed?.version || version.installed?.status ||
@@ -386,7 +380,7 @@
       ${hcmStep ? desc(restart) : ""}
       ${started === null ? desc("The original review deadline is unavailable here. HCM checks it when you respond.") : ""}
       ${phrase ? `<label>Type ${phrase} to confirm <input autocomplete="off"></label>` : ""}
-      ${consent ? `<label><input type="checkbox"> ${consent === "cloud-online" ? "Allow Cloud network access during setup" : "Allow local-only access without authentication. Other local apps may also connect."}</label>` : ""}
+      ${consent ? `<label><input type="checkbox"> Allow Cloud network access during setup</label>` : ""}
       <p role="alert"></p><div class="hc-actions"><button class="hc-btn" autofocus>Cancel</button>
       <button class="hc-btn ${spec.destructive ? "hc-danger" : "hc-primary"}" data-confirm>${esc(spec.confirm || (hcmStep ? "Update HCM" : "Apply"))}</button></div>`;
     const entry = (review = {
@@ -911,6 +905,12 @@
             ),
           )
           .join("") || desc("Engine evidence unavailable. Check again.")) +
+        (inventory?.parts?.units?.paths?.length
+          ? desc("Retired user startup files remain. Review them before disabling HCM automation. Leave independent servers alone.") +
+            inventory.parts.units.paths.map(path => line("User unit", path)).join("") +
+            button("Retire model automation", () => request({title: "Retire model automation",
+              family: "maintenance", body: {action: "retire-model-units"}}))
+          : "") +
         (inventory ? "" : desc("Host inventory unavailable. Check again.")),
     );
   }
@@ -1453,7 +1453,7 @@
     );
   }
   const modelSourceLabel = (source) => ({
-    lmstudio: "LM Studio", "windows-lmstudio": "Windows LM Studio", "windows-llmster": "Windows llmster",
+    lmstudio: "LM Studio", "windows-lmstudio": "Windows LM Studio",
   })[source] || source;
   const providerStateLabel = (state) => ({
     configured: "Configured", saved: "Saved", absent: "No provider", invalid: "Invalid settings",
@@ -1573,7 +1573,6 @@
       );
     }
     const selected = engines?.protectedSelection,
-      l = listener?.listener,
       ref = boundary.modelReference;
     let html =
       line(
@@ -1589,14 +1588,7 @@
       desc(
         "Load one model externally and choose it in Desktop. Changes to the model, helper, listener or credentials may require approval again. No Cloud fallback. Connecting does not launch Local.",
       ) +
-      line("Linux listener", l?.state) +
-      desc(
-        l?.loadedCount !== undefined
-          ? "Load exactly one model. Detected: " + l.loadedCount
-          : l?.model
-            ? l.model + " · authentication " + l.authentication
-            : "No verified model. Check server and authentication.",
-      ) +
+      desc("Use an authenticated LM Studio server. Enter your dedicated token only in the private terminal.") +
       (wsl ? windowsHelp() : "");
     if (cloud?.running) return html + desc("Use Stop Cloud Hermes first.");
     if (!valid(ref) || !available()) return html + desc("Check the protected service before connecting.");
@@ -1620,22 +1612,6 @@
       );
     };
     if (
-      ["managed", "independent"].includes(l?.state) &&
-      l.model &&
-      l.loadedCount === undefined &&
-      ["required", "disabled"].includes(l.authentication) &&
-      data.serviceVersion === "current"
-    )
-      html += managed(
-        "Connect Linux llmster",
-        "model-connect",
-        { modelVendor: "llmster", model: l.model },
-        {
-          current: () => current() && same(l, listener?.listener),
-          note: desc(l.model + " · " + l.authentication),
-        },
-      );
-    if (
       engines?.engines?.some(
         (e) => e.engine === "lmstudio" && ["listening", "responding"].includes(e.serving) && !e.detectionOnly,
       )
@@ -1644,7 +1620,6 @@
     if (wsl)
       html += actions(
         connect("windows-lmstudio", "Windows LM Studio"),
-        connect("windows-llmster", "Windows llmster"),
       );
     return html + button("Check connection", refresh, "scan");
   }
@@ -1665,7 +1640,7 @@
         "Save work in every distribution. Run wsl --shutdown from Windows. This stops all distributions including HCM. Reopen Ubuntu and HCM.",
       ) +
       desc(
-        "As the normal Windows owner start the authenticated loopback server on port 1234 and load one model. Verify the listening executable and SHA-256. Run .\\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest <SHA256> (or use windows-llmster). Keep it open. Enter relay port, exact model ID, dedicated token and fresh pairing code only in the private terminal. If pairing is lost, restart the helper and reconnect.",
+        "As the normal Windows owner start the authenticated loopback server on port 1234 and load one model. Verify the listening executable and SHA-256. Run .\\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest <SHA256>. Keep it open. Enter relay port, exact model ID, dedicated token and fresh pairing code only in the private terminal. If pairing is lost, restart the helper and reconnect.",
       )
     );
   }

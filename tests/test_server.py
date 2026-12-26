@@ -623,52 +623,14 @@ class LocalSessionTest(unittest.TestCase):
             self.assertEqual(status, 409)
             self.assertIn("sudo apt install xterm", error["error"])
 
-    def test_llmster_apply_rechecks_identity_without_blocking_on_telemetry(self):
-        from hcm import managed_service, models
-
-        item = {"id": "sample", "config": {"context_length": 8192}, "elapsed": 1}
-        row = {"type": "llm", "key": "vendor/sample", "loaded_instances": [item]}
-        identity = ("123", self.home / "llmster", "10")
-        def inventory(path):
-            return {"models": [row]} if path.startswith("/api") else {"data": [{"id": item["id"]}]}
-
-        def review():
-            status, plan = self.request("/api/managed/plan", "POST", {
-                "operation": "model-bind", "environment": "local", "modelVendor": "llmster",
-                "model": "sample", "reference": "a" * 64}, **self.auth())
-            self.assertEqual(status, 200, plan)
-            return {"code": plan["code"], "confirmation": "local-only"}
-
-        def apply(body):
-            return self.request("/api/managed/apply", "POST", body, **self.auth())
-
-        unit = self.home / "installed.service"
-        unit.write_text(managed_service.UNIT)
-        with (patch.object(managed_service, "UNIT_PATH", unit),
-              patch.object(managed_service, "CODE", Path(managed_service.__file__).parent.parent),
-              patch.object(models, "listener_identity", return_value=identity) as listener,
-              patch.object(models, "binding", return_value=["127.0.0.1:1234"]),
-              patch.object(models, "cli", side_effect=ValueError),
-              patch.object(models, "request", side_effect=inventory) as api,
-              patch("hcm.server.subprocess.Popen") as terminal, patch("hcm.server.sudo_terminal", return_value="/usr/bin/xterm")):
-            body = review()
-            item["config"]["context_length"] = 4096
-            status, failure = apply(body)
-            self.assertEqual(status, 409)
-            self.assertIn("load settings", failure["error"])
-            body = review()
-            listener.return_value = (*identity[:2], "11")
-            self.assertIn("process", apply(body)[1]["error"])
-            body = review()
-            api.side_effect = models.ModelAuthenticationRequired
-            self.assertIn("authentication changed", apply(body)[1]["error"])
+    def test_retired_plans_are_refused_before_starting_a_terminal(self):
+        with patch("hcm.server.subprocess.Popen") as terminal:
+            for source in ("llmster", "windows-llmster"):
+                request = dict(operation="model-bind", modelVendor=source, environment="local", reference="a"*64)
+                self.assertEqual(self.request("/api/managed/plan", "POST", request, **self.auth())[0], 409)
+            for action in ("install", "configure", "start", "load-saved", "update", "apply-reload"):
+                self.assertEqual(self.request("/api/models/plan", "POST", {"action": action}, **self.auth())[0], 409)
             terminal.assert_not_called()
-            api.side_effect = inventory
-            body = review()
-            item.update(elapsed=2, statistics={"requests": 10})
-            self.assertEqual(apply(body)[0], 202)
-            self.assertEqual(apply(body)[0], 409)
-            terminal.assert_called_once()
 
     def test_local_only_requires_explicit_current_review_before_terminal(self):
         code = "a" * 64
@@ -682,8 +644,8 @@ class LocalSessionTest(unittest.TestCase):
             plan["approval"]["service"] = "current"
             self.assertEqual(self.request("/api/managed/apply", "POST", {"code": code}, **self.auth())[0], 409)
             terminal.assert_not_called()
-            self.assertEqual(self.request("/api/managed/apply", "POST", approve, **self.auth())[0], 202)
-            terminal.assert_called_once()
+            self.assertEqual(self.request("/api/managed/apply", "POST", approve, **self.auth())[0], 409)
+            terminal.assert_not_called()
 
     def test_online_provider_requires_review_and_waits_for_terminal_acknowledgement(self):
         request = {"operation": "cloud-provider-online", "environment": "cloud", "reference": "a" * 64}

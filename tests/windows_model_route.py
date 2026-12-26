@@ -46,7 +46,7 @@ def generate(target, directory):
 
 
 def check(source, powershell, directory, wsl=None):
-    binary = directory / ("LM Studio.exe" if source == "windows-lmstudio" else "llmster.exe")
+    binary = directory / "LM Studio.exe"
     shutil.copyfile(sys.executable, binary)
     binary.chmod(0o700)
     model_file, received = directory / "loaded", directory / "received"
@@ -133,7 +133,7 @@ if __name__ == "__main__":
         if args.installed_wsl:
             from wsl_relay_ssh import WslRelayForward
             forward = WslRelayForward(*args.installed_wsl, directory)
-        for selected in ("windows-llmster", "windows-lmstudio"):
+        for selected in ("windows-lmstudio",):
             fixture = directory / selected
             fixture.mkdir()
             check(selected, args.powershell, fixture, forward)

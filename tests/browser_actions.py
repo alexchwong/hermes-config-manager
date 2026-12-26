@@ -73,19 +73,15 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                 j["parts"]["docker"].update(status="Installed", absence="present",
                                                containerCounts={"active": 3, "inactive": 2})
                 j["parts"]["image"]["status"] = "Installed"
-                j["parts"]["llm"].update(status="Unknown", sharedOnly=True)
                 j["parts"]["units"]["status"] = "Installed"
                 j["parts"]["desktop"].update(status="Installed", paths=["/home/dev/legacy-linux/Hermes"])
                 j["parts"]["units"]["runtime"] = "active"
-                j["parts"]["units"]["llmsterListening"] = True
-                j["source"] = "wsl"
                 j["parts"]["helper"]["status"] = "Installed"
                 j["parts"]["libatomic"]["status"] = "Installed"
                 j["parts"]["compiler"]["status"] = "Not installed"
                 if alternate:
                     j["linger"] = "yes"
-                    j["parts"]["units"].update(runtime="inactive", timer="inactive", llmsterListening=False)
-                    j["parts"]["llm"].update(status="Not installed", sharedOnly=False)
+                    j["parts"]["units"].update(runtime="inactive", timer="inactive")
                     j["parts"]["libatomic"]["status"] = "Not installed"
                     j["parts"]["compiler"]["status"] = "Installed"
                 return route.fulfill(json=j)
@@ -203,21 +199,10 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             expect(p.get_by_role("button", name="Windows setup", exact=True)).to_have_count(0)
             expect(p.get_by_role("button", name="Review managed setup", exact=True)).to_have_count(0)
             assert len(actions) == count
-            select("LM Studio & llmster")
-            click("llmster (WSL)")
-            no_replacement()
-            assert p.locator(".hc-detail").get_by_text("Rescan", exact=True).count()
-            count = len(actions)
-            click("Uninstall")
-            p.get_by_text("Follow the vendor", exact=False).wait_for()
-            click("Back")
-            assert len(actions) == count
+            select("LM Studio")
             click("Model services")
-            test("Stop service", "models", action="stop")
-            no_replacement()
-            test("Uninstall", "maintenance", action="remove-model-units")
-            click("llmster (Windows)")
-            test("Install", "models", source="windows-llmster")
+            test("Retire model automation", "maintenance", action="retire-model-units")
+            expect(p.get_by_role("button", name="Start service")).to_have_count(0)
             select("Docker & sandbox")
             no_replacement()
             expect(p.get_by_role("button", name="Uninstall", exact=True)).to_have_count(0)
@@ -284,15 +269,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             p.locator(".hc-list button").filter(has_text="Local Hermes").click()
             expect(p.get_by_text("Library copy read only and Safe read and write.", exact=False).first).to_be_visible()
             click("Inference")
-            for btn, action in [
-                ("Stop source", "stop"),
-                ("Test generation", "verify"),
-            ]:
-                test(btn, "models", action=action)
-            for name, vendor in (("LM Studio", "windows-lmstudio"), ("llmster", "windows-llmster")):
-                p.locator(".hc-list button").filter(has_text=name).filter(has_text="Windows").click()
-                test("Review model access", "managed", operation="model-bind", environment="local",
-                     reference="9" * 64, modelVendor=vendor)
+            expect(p.get_by_role("button", name="Test generation")).to_have_count(0)
+            expect(p.locator(".hc-list")).to_contain_text("LM Studio")
             expect(p.get_by_role("button", name="Apply to default agent", exact=True)).to_have_count(0)
             click("Components")
             select("Docker & sandbox")
@@ -307,7 +285,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             expect(p.get_by_role("button", name="Migrate to user service")).to_have_count(0)
             p.locator("[name=unit]").select_option("hermes-gateway-legacy.service")
             test("Remove system gateway", "legacy-gateway-migrate", unit="hermes-gateway-legacy.service", remove=True)
-            test("Migrate model service", "legacy-model-migrate")
+            expect(p.get_by_role("button", name="Migrate model service")).to_have_count(0)
             select("WSL settings")
             test("Review hardening", "wsl")
             test("Restore previous settings", "wsl-restore")
@@ -330,11 +308,8 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
             alternate = True
             p.reload()
             click("Components")
-            select("LM Studio & llmster")
-            click("llmster (WSL)")
-            test("Install", "models", action="install", source="wsl")
-            click("Model services")
-            test("Start service", "models", action="start")
+            select("LM Studio")
+            expect(p.get_by_role("button", name="llmster")).to_have_count(0)
             click("Support")
             select("User linger")
             test("Disable", "prerequisite", kind="remove-linger")
@@ -754,239 +729,7 @@ with TemporaryDirectory() as d, sync_playwright() as pw:
                                    ("managed/plan", warning_plan), ("managed/apply", removal_applied)):
                 p.unroute("**/api/" + route, handler)
             click("Agents")
-            # An independently started llmster needs no saved preset or service activation.
-            local.clear()
-            local.update(environment="local", profiles=[], running=False, launchReason="Review the Local model connection.")
-            cloud.update(running=True, stopReference="e" * 64)
-            events = []
-
-            preset = dict(source="wsl", model="qwen4-35b-a3b", context=262144, gpu="max")
-            def local_source(route):
-                route.fulfill(json=dict(settings=preset, message="", listener=listener,
-                                        loadCommand="lms load qwen4-35b-a3b --identifier qwen4-35b-a3b --context-length 262144 --gpu max --yes",
-                                        managedLocal=local, modelReference="d" * 64,
-                                        activeCloud=cloud["running"]))
-
-            def stop_cloud(route):
-                assert route.request.post_data_json == {"environment": "cloud", "reference": "e" * 64}
-                events.append("stop")
-                cloud["running"] = False
-                route.fulfill(json={"status": "stopped"})
-
-            def approve_local(route):
-                assert route.request.post_data_json["code"] == "x"
-                assert actions[-1] == ("managed", {"operation": "model-bind", "environment": "local",
-                                                  "reference": "d" * 64, "modelVendor": "llmster", "model": "reasoner"})
-                events.append("approve")
-                local.update(modelConfigured=True, modelSource="llmster", model="reasoner", actionReference="f" * 64)
-                local.pop("launchReason")
-                route.fulfill(json={"status": "verified", "message": "Approved"})
-
-            def launch_local(route):
-                assert route.request.post_data_json == {"environment": "local", "actionReference": "f" * 64}
-                events.append("launch")
-                route.fulfill(json={"status": "launching"})
-
-            p.route("**/api/models", local_source)
-            p.route("**/api/managed/desktop/stop", stop_cloud)
-            p.route("**/api/managed/apply", approve_local)
-            p.route("**/api/managed/desktop", launch_local)
-            cloud["running"] = False
-            listener = dict(state="independent", authentication="disabled", loadedCount=0, listenerHash="a" * 64)
-            p.reload()
-            expect(p.locator(".hc-role-local").get_by_role("button", name="Load saved model")).to_be_enabled()
-            click("Review source")
-            access_panel = p.locator("[data-local-access]")
-            expect(access_panel).to_contain_text("no model loaded")
-            expect(access_panel).to_contain_text("Disabled")
-            expect(access_panel.get_by_role("button", name="Review model access")).to_have_count(0)
-            click("Review model loading")
-            expect(p.locator(".hc-detail")).to_contain_text("262,144 tokens")
-            expect(p.get_by_role("button", name="Load saved model", exact=True)).to_be_enabled()
-            p.locator(".hc-detail summary").filter(has_text="Technical details").click()
-            expect(p.locator(".hc-detail samp")).to_contain_text("lms load qwen4-35b-a3b")
-            expect(p.get_by_role("button", name="Copy Load saved model")).to_be_visible()
-            listener = dict(state="independent", authentication="disabled", model="qwen4-35b-a3b", context=262144)
-            click("Check again")
-            expect(access_panel).to_contain_text("262,144 tokens")
-            expect(access_panel.get_by_role("button", name="Review model access")).to_be_enabled()
-            expect(access_panel.get_by_role("button", name="Review model loading")).to_have_count(0)
-            test("Review model access", "managed", operation="model-bind", environment="local",
-                 modelVendor="llmster", model="qwen4-35b-a3b")
-            listener.pop("model")
-            click("Check again")
-            expect(access_panel).to_contain_text("could not verify the same")
-            expect(access_panel.get_by_role("button", name="Review model access")).to_have_count(0)
-            assert not events
-            preset = {"source": "unconfigured"}
-            cloud["running"] = True
-            listener = dict(state="independent", authentication="disabled", model="reasoner", context=8192)
-            p.reload()
-            click("Review source")
-            expect(p.locator(".hc-detail")).to_contain_text("Running independently")
-            expect(p.locator(".hc-detail")).to_contain_text("No token is needed")
-            expect(p.get_by_text("Start source", exact=True)).to_have_count(0)
-            expect(p.get_by_text("Review stopping Cloud", exact=True)).to_be_visible()
-            listener["authentication"] = "unknown"
-            click("Check again")
-            expect(p.locator(".hc-detail")).to_contain_text("Cannot verify both model APIs")
-            expect(p.get_by_text("Review stopping Cloud", exact=True)).to_have_count(0)
-            listener["authentication"] = "required"
-            click("Check again")
-            click("Review stopping Cloud")
-            click("Cancel")
-            assert not events
-            click("Review stopping Cloud")
-            click("Confirm stop")
-            click("Review model access")
-            click("Approve model access")
-            click("Launch Local Hermes")
-            expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
-            assert events == ["stop", "approve", "launch"]
-
-            # First approval must also work entirely from the Local launch card.
-            events.clear()
-            local.clear()
-            local.update(environment="local", profiles=[], running=False,
-                         launchReason="Review the Local model connection before launching.")
-            cloud["running"] = True
-            p.reload()
-            card = p.locator(".hc-role-local")
-            expect(card.get_by_role("button", name="Review source", exact=True)).to_be_visible()
-            card.get_by_role("button", name="Review stopping Cloud").click()
-            click("Cancel")
-            expect(card.get_by_role("button", name="Review stopping Cloud")).to_be_visible()
-            assert not events
-            click("Review stopping Cloud")
-            click("Confirm stop")
-            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
-            test("Review model access", "managed", operation="model-bind", environment="local",
-                 reference="d" * 64, modelVendor="llmster", model="reasoner")
-            assert events == ["stop"]
-            card.get_by_role("button", name="Review model access").click()
-            click("Approve model access")
-            expect(card).to_contain_text("Model access approved")
-            expect(card.get_by_role("button", name="Launch Local Hermes")).to_be_enabled()
-            expect(card.get_by_role("button", name="Review source", exact=True)).to_be_visible()
-            assert events == ["stop", "approve"]
-
-            # The user can continue with an older helper or update and review afresh.
-            local.clear()
-            local.update(environment="local", profiles=[], running=False)
-            events.clear()
-            flow = {"service": "legacy", "pending": True, "reference": "d" * 64}
-            def approval_overview(route):
-                route.fulfill(json={**route.fetch().json(), "managedDesktop": True, "clientIsolation": True,
-                                    "desktopDisplay": "wayland", "managedServiceInstalled": True,
-                                    "managedInstallation": "Installed", "serviceVersion": flow.get("comparison", "different")})
-
-            p.route("**/api/overview", approval_overview)
-
-            def approval_plan(route):
-                body = route.request.post_data_json
-                actions.append(("managed", body))
-                plan = {**body, "code": body["operation"], "effect": "Review this operation"}
-                if body["operation"] == "model-bind":
-                    plan["approval"] = {"service": flow["service"], "vendor": "llmster",
-                                        "authentication": listener["authentication"], "listener": listener["state"]}
-                route.fulfill(json=plan)
-
-            def apply_choice(route):
-                code = route.request.post_data_json["code"]
-                if listener["authentication"] == "disabled":
-                    assert route.request.post_data_json["confirmation"] == "local-only"
-                events.append(code)
-                if code == "update":
-                    flow.update(service="current", reference="8" * 64)
-                    flow["comparison"] = "current"
-                    route.fulfill(json={"status": "verified", "message": "Updated"})
-                else:
-                    route.fulfill(json={"status": "pending"})
-
-            p.route("**/api/files/status?*", lambda route: route.fulfill(json={
-                "reference": "c" * 64, "modelReference": flow["reference"], "environments": [local, cloud]}))
-            p.route("**/api/managed/plan", approval_plan)
-            p.route("**/api/managed/apply", apply_choice)
-            p.route("**/api/managed/result", lambda route: route.fulfill(json={"status": "pending"} if flow["pending"]
-                    else {"status": "failed", "message": "Cancelled in terminal"}))
-            p.reload()
-            p.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async v => window.copied = v}})")
-            click("Review model access")
-            steps = p.get_by_role("region", name="Terminal instructions")
-            expect(p.get_by_text("LM Studio authentication guide")).to_be_visible()
-            expect(p.locator(".hc-detail")).to_contain_text("Manage Tokens")
-            expect(steps.locator("li")).to_have_count(3)
-            expect(steps.locator("code")).to_have_text("local")
-            expect(p.locator(".hc-approval-notice")).to_contain_text("older confirmation")
-            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            click("Approve with existing service")
-            expect(p.get_by_role("heading", name="Approving Local model access")).to_be_visible()
-            expect(steps.locator("li")).to_have_count(3)
-            click("Copy local")
-            assert p.evaluate("window.copied") == "local"
-            flow["pending"] = False
-            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
-            flow["service"] = "unverified"
-            click("Review model access")
-            expect(p.locator(".hc-approval-notice")).to_contain_text("could not verify")
-            count = len(actions)
-            click("Go to Managed Hermes")
-            assert len(actions) == count
-            click("Review service update")
-            expect(p.get_by_role("button", name="Confirm", exact=True)).to_be_visible()
-            assert actions[-1] == ("managed", {"operation": "update", "reference": "c" * 64})
-            assert events == ["model-bind"]
-            click("Confirm")
-            expect(steps.locator("li")).to_have_count(2)
-            expect(steps.locator("code")).to_have_count(0)
-            expect(p.get_by_role("button", name="Approve model access")).to_be_enabled()
-            assert events == ["model-bind", "update"]
-            assert actions[-1][1]["reference"] == "8" * 64
-            click("Cancel")
-            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
             assert not errors, errors
-            listener["authentication"] = "disabled"
-            flow["service"] = "legacy"
-            click("Review model access")
-            expect(p.get_by_role("button", name="Review service update")).to_have_count(0)
-            expect(p.locator(".hc-detail")).to_contain_text("Service files are current.")
-            expect(p.get_by_role("button", name="Approve local-only access")).to_have_count(0)
-            click("Cancel")
-            flow["service"] = "current"
-            click("Review model access")
-            expect(steps.locator("li")).to_have_count(1)
-            expect(p.locator(".hc-detail")).to_contain_text("Other applications")
-            click("Approve local-only access")
-            expect(card.get_by_role("button", name="Review model access")).to_be_enabled()
-            assert events == ["model-bind", "update", "model-bind"]
-            assert not errors, errors
-            def changed(route):
-                route.fulfill(status=409, json={"error": "The loaded model identity or its load settings changed."})
-
-            p.route("**/api/managed/apply", changed)
-            click("Review changes")
-            click("Approve access and launch")
-            expect(p.locator(".hc-banner")).to_contain_text("load settings changed")
-            listener["model"] = "new-model"
-            click("Review changes")
-            expect(p.locator(".hc-detail")).to_contain_text("new-model")
-            assert actions[-1][1]["model"] == "new-model"
-            assert events == ["model-bind", "update", "model-bind"]
-
-            def complete(route):
-                assert route.request.post_data_json["confirmation"] == "local-only"
-                events.append("approved")
-                local.update(modelConfigured=True, modelSource="llmster", modelLocalOnly=True,
-                             model="new-model", actionReference="f" * 64)
-                route.fulfill(json={"status": "verified", "message": "Approved"})
-
-            p.route("**/api/managed/apply", complete)
-            click("Approve access and launch")
-            expect(p.get_by_text("Hermes Desktop connected to Local Hermes.", exact=True)).to_be_visible()
-            assert events[-2:] == ["approved", "launch"]
-            assert not errors, errors
-            # Exercise the Docker decision and copy control through the real Setup view.
-            p.unroute("**/api/overview", approval_overview)
             observed = {"absence": "docker-io-residue", "status": "Unknown", "paths": [],
                         "snapState": "absent", "socketState": "absent",
                         "packageStates": {"docker.io": "config-files"}, "containerCounts": None}

@@ -78,8 +78,9 @@ UNIT_WITH_LOOPBACK = PREVIOUS_UNIT.replace(
 )
 # Older installers reject unknown units. Bump this marker for incompatible
 # service changes and list only reviewed predecessors here.
-UNIT = "# HCM service revision 3\n" + UNIT_WITH_LOOPBACK
-SUPPORTED_UNITS = (UNIT.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
+UNIT = "# HCM service revision 4\n" + UNIT_WITH_LOOPBACK
+REVISION_3 = "# HCM service revision 3\n" + UNIT_WITH_LOOPBACK
+SUPPORTED_UNITS = (UNIT.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
 MODEL_ROUTE = STATE / "model-route.json"
 
 
@@ -1426,7 +1427,7 @@ def deletion_plan(runtime, root, scope, selection):
         plan["volumes"][key] = {"identity": retained["stores"][key], "contents": retained_contents(runtime, root, key),
                                 "generations": sorted(os.listdir(directory))}
     held_controls()
-    for path in [STATE / "profile-folders.json", STATE / PORTABLE_AUTH, MODEL_ROUTE, STATE / "boundary.json",
+    for path in [STATE / "profile-folders.json", STATE / PORTABLE_AUTH, MODEL_ROUTE, STATE / "retired-model.json", STATE / "boundary.json",
                  *sorted(STATE.glob("restore-*"))]:
         if os.path.lexists(path):
             if path.name.startswith("restore-") and not managed_backup.ARCHIVE_ID.fullmatch(path.name[8:]):
@@ -2019,6 +2020,29 @@ def stage_package(record):
         os.fsync(target)
 
 
+def retired_binding(record):
+    return bool(record and (record.get("source") in ("llmster", "windows-llmster")
+                            or "localOnly" in record or "localOnly" in record.get("evidence", {})))
+
+
+def retire_binding(record):
+    """Retain the private before-image independently of later route replacements."""
+    if retired_binding(record):
+        # A crash before archiving must leave no enabled grant to roll back to.
+        managed_guard.durable_record(MODEL_ROUTE, {"role": record["role"], "enabled": False, "retired": record})
+    elif "retired" in record and not record["enabled"]:
+        record = record["retired"]
+    else:
+        return record
+    history = STATE / "retired-model.json"
+    if history.exists():
+        if managed_guard.private_record(history) != record:
+            raise PermissionError("Conflicting retired model history. Keep Hermes stopped and review recovery.")
+    else:
+        managed_guard.durable_record(history, record)
+    return {"role": record["role"], "enabled": False}
+
+
 def update_service(guard, reviewed):
     """Install a reviewed package, then restore both homes from a temporary archive."""
     contents = payload()
@@ -2042,6 +2066,16 @@ def update_service(guard, reviewed):
     prior_guidance = {role: guidance(role, migrate="inspect") for role in managed_runtime.ROLES}
     print("Stopping managed Hermes for the update.", flush=True)
     quiesce(guard)
+    if MODEL_ROUTE.exists():
+        binding = managed_guard.private_record(MODEL_ROUTE)
+        if retired_binding(binding) or "retired" in binding:
+            # The service stop drains its channel. Verify the gateways independently.
+            for role in managed_runtime.ROLES:
+                status = runtime.role(role, before["image"])["State"]
+                if status["Running"] or status["Paused"]:
+                    raise PermissionError("Stop both managed environments before retiring model access.")
+            managed_guard.durable_record(MODEL_ROUTE, retire_binding(binding))
+            print("Retired model access disabled. Review LM Studio in Local Hermes.", flush=True)
     discard_sockets(roots)
     guard.check()
     bindings = STATE / "profile-folders.json"
@@ -3089,7 +3123,7 @@ def recover_model_policy(guard, record):
     if record["binding"] is None:
         MODEL_ROUTE.unlink(missing_ok=True)
     else:
-        managed_guard.durable_record(MODEL_ROUTE, record["binding"])
+        managed_guard.durable_record(MODEL_ROUTE, retire_binding(record["binding"]))
     publish_data_boundary(guard, STATE / "pending-policy.json", previous)
 
 
@@ -3785,7 +3819,7 @@ def configure_local_generation(reviewed, generation):
     with state_lock() as state:
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         prior = managed_guard.private_record(MODEL_ROUTE)
-        if (guard.blocked or pending_maintenance() or not prior["enabled"] or prior["role"] != "local"
+        if (guard.blocked or pending_maintenance() or retired_binding(prior) or not prior["enabled"] or prior["role"] != "local"
                 or model_reference(guard.expected, prior) != reviewed
                 or managed_guard.inventory(runtime, installed_files()) != guard.expected):
             raise PermissionError("The approved Local connection changed. Rescan before applying generation settings.")
@@ -3867,28 +3901,19 @@ print(json.dumps(raw))
     os.fsync(state)
 
 
-def confirm_local_model(reviewed_start, pid):
-    if reviewed_start is None:
-        print("\nConfirm access for Local Hermes\n"
+def confirm_local_model():
+    print("\nConfirm access for Local Hermes\n"
               "Type the word below in lowercase and press Enter.\n\n    local\n")
-        if input("Your confirmation: ").strip() != "local":
-            raise PermissionError("Model approval cancelled. Review model access in Agents to try again.")
-        return
-    # Reject a recycled PID before prompting for a credential. The pinned
-    # loopback transport checks the start time again before sending it.
-    current = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()[19]
-    if current != reviewed_start:
-        raise PermissionError("llmster changed after review. Check the source in Agents and review model access again.")
+    if input("Your confirmation: ").strip() != "local":
+        raise PermissionError("Model approval cancelled. Review model access in Agents to try again.")
 
 
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
-                 recover_writer=False, reconnect=False, proposed_model=None, reviewed_start=None, local_only_instance=None):
-    local_only = local_only_instance is not None
-    if local_only and not (source == "llmster" and role == "local" and port == 1234
-                           and reviewed_start and proposed_model and pid):
-        raise PermissionError("Review the running Linux llmster model for local-only access.")
+                 recover_writer=False, reconnect=False, proposed_model=None):
+    if source is not None and source not in {"lmstudio", *managed_inference.WindowsVendorModel.SOURCES}:
+        raise PermissionError("Unsupported model server. Review LM Studio in Local Hermes.")
     if source is not None and role != "local":
-        raise PermissionError("LM Studio and llmster are reserved for Local Hermes. Remove any former Cloud binding in Agents.")
+        raise PermissionError("LM Studio is reserved for Local Hermes. Remove any former Cloud binding in Agents.")
     config = owner_configuration()
     if (int(os.environ.get("SUDO_UID", "0")) != config["owner"]
             or Path(__file__).resolve() != CODE / "hcm/managed_service.py"):
@@ -3897,12 +3922,14 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
     with state_lock() as state:
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
+        if retired_binding(prior) or (prior and "retired" in prior):
+            raise PermissionError("Complete the reviewed service update before connecting LM Studio.")
         if guard.blocked or pending_maintenance():
             raise PermissionError("Review the current installation before changing the route.")
         if managed_guard.inventory(runtime, installed_files()) != guard.expected:
             guard.trip()
             raise PermissionError("The managed installation changed. Refresh Agents, check the current selection and approve a new plan.")
-        if source is None and not (recover_writer and role == "cloud") and (not prior or not prior["enabled"] or prior["role"] != role):
+        if source is None and not (recover_writer and role == "cloud") and (not prior or retired_binding(prior) or not prior["enabled"] or prior["role"] != role):
             raise ValueError("There is no configured model route to stop. Refresh Models or stop an independent server through its own controls.")
         expected = (paused_writer_reference(guard, prior, role) if recover_writer
                     else model_reference(guard.expected, prior))
@@ -3918,7 +3945,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             return
         if role == "local" and runtime.role("cloud", guard.expected["image"])["State"]["Running"]:
             raise PermissionError("Stop Cloud through Agents before changing Local model authority.")
-        if reconnect and (not prior or not prior["enabled"] or prior["role"] != "local"):
+        if reconnect and (not prior or retired_binding(prior) or not prior["enabled"] or prior["role"] != "local"):
             raise PermissionError("There is no existing Local approval. Review a new model connection.")
         pairing = None
         if source is not None:
@@ -3941,25 +3968,19 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             location = "Windows helper via WSL2 · pairing pending" if windows else f"PID {pid}, {executable}"
             print(f"Server: {source} · 127.0.0.1:{port}\nProcess: {location}\nModel: {model}")
             print("Only Local Hermes will receive access after verification. Cloud access stays blocked.")
-            confirm_local_model(reviewed_start, pid)
+            confirm_local_model()
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
-                secret = None if local_only else getpass("Dedicated vendor API token: ")
+                secret = getpass("Dedicated vendor API token: ")
                 if windows:
                     pairing = getpass("Windows model pairing code: ")
             if windows:
                 target = managed_inference.WindowsVendorModel(source, port, model, secret, pairing)
             else:
                 target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
-                                                            secret, desktop_digest=digest, expected_start=reviewed_start,
-                                                            local_only=local_only)
+                                                            secret, desktop_digest=digest)
             try:
                 evidence = target.approval()
-                if local_only:
-                    digest = managed_inference.live_llmster(config["owner"], pid, evidence["executable"], evidence["binary"])
-                    target.loopback.verify_binding()
-                if local_only and hashlib.sha256(evidence["instance"].encode()).hexdigest() != local_only_instance:
-                    raise ValueError("The reviewed llmster instance changed. Review model access again.")
             finally:
                 target.close()
         else:
@@ -3982,8 +4003,6 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
                   if source else {"role": role, "enabled": False})
-        if local_only:
-            record["executableSha256"] = digest
         if pairing:
             record["pairing"] = pairing
         if kept:
@@ -4032,7 +4051,6 @@ class RunningModel:
         self.role = None
         self.reconnect_required = False
         self.failures = {}
-        self.restart_reuse_pending = False
         self.attempts = {}
         self.approval = None
         self.target = None
@@ -4088,13 +4106,12 @@ class RunningModel:
             notes = "Review paused writer recovery in Agents."
         elif role == "local" and (not record or not record["enabled"] or record["role"] != "local"):
             notes = "Review the Local model connection before launching."
+        elif role == "local" and retired_binding(record):
+            notes = "Complete service recovery before reviewing LM Studio in Local Hermes."
         elif (role == "local" and record["source"] not in managed_inference.WindowsVendorModel.SOURCES
-              and record["evidence"].get("boot") != managed_inference.BOOT_ID
-              and not (record["evidence"].get("localOnly") is True and record.get("executableSha256"))):
+              and record["evidence"].get("boot") != managed_inference.BOOT_ID):
             self.reconnect_required = True
-            notes = ("Reconnect once to verify the executable for future llmster restarts."
-                     if record["evidence"].get("localOnly") else
-                     "The previous model process cannot be verified after restart. Reconnect Local Hermes.")
+            notes = "The previous model process cannot be verified after restart. Reconnect Local Hermes."
         elif role == "cloud":
             if record and record["enabled"] and record["role"] == "cloud":
                 provider = "blocked"
@@ -4180,7 +4197,6 @@ class RunningModel:
         changed = isinstance(error, managed_inference.ApprovalChanged)
         self.reconnect_required = changed
         if changed:
-            self.restart_reuse_pending = False
             message = str(error)[:200]
         elif isinstance(error, managed_inference.ModelRefused):
             message = "The model listener or inventory could not be verified. Review source and check again."
@@ -4205,8 +4221,8 @@ class RunningModel:
     def verify_target(self, record):
         if record["role"] != "local":
             raise PermissionError("The approved model channel is available to Local Hermes only.")
-        if "executableSha256" in record and not isinstance(record["executableSha256"], str):
-            raise managed_inference.ApprovalChanged("Invalid executable fingerprint. Reconnect the model.")
+        if not record.get("enabled") or retired_binding(record) or "executableSha256" in record:
+            raise managed_inference.ApprovalChanged("Unsupported approval. Review LM Studio in Local Hermes.")
         guard = self.guard
         policy = json.loads(policy_paths()["local"].read_bytes())
         evidence = record["evidence"]
@@ -4217,10 +4233,8 @@ class RunningModel:
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
             return managed_inference.WindowsVendorModel(record["source"], evidence["port"], model,
                                                         record["secret"], record["pairing"], expected=evidence)
-        if evidence.get("localOnly") and (record["source"] != "llmster" or evidence.get("port") != 1234):
-            raise managed_inference.ApprovalChanged("Invalid local-only listener approval. Reconnect the model.")
         return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
-                                                           source=record["source"], digest=record.get("executableSha256"))
+                                                          source=record["source"])
 
     def prepare_guidance(self, role):
         try:
@@ -4271,19 +4285,6 @@ class RunningModel:
                 time.sleep(0.25)
         self.approval = (identity, state["Pid"], state["StartedAt"])
 
-    def remember_executable(self, record, *, locked=False):
-        self.restart_reuse_pending = False
-        if self.target is None or not self.target.local_only or "executableSha256" in record:
-            return
-        try:
-            with nullcontext() if locked else state_lock():
-                if pending_maintenance() or managed_guard.private_record(MODEL_ROUTE) != record:
-                    return
-                self.target.loopback.verify_binding()
-                managed_guard.durable_record(MODEL_ROUTE, {**record, "executableSha256": self.target.digest})
-        except (OSError, ValueError, protected_engine.EngineRefused):
-            self.restart_reuse_pending = True
-
     def stop_verified(self):
         """Under the guard lock, require both Docker roles to be stopped before proceeding."""
         self.close()
@@ -4323,8 +4324,6 @@ class RunningModel:
                     if self.desktop is None:
                         self.desktop = managed_desktop.Gateway(self.approval, self.gateway_token)
                     self.desktop.start()
-                    if role == "local" and not running:
-                        self.remember_executable(record, locked=True)
                 except (OSError, ValueError, RuntimeError) as error:
                     self.failures[role] = "The protected gateway failed to start. Review Checks and reopen Desktop."
                     print("Desktop gateway readiness failed for " + role + " (" + type(error).__name__ + ").",
@@ -4598,11 +4597,8 @@ def serve():
                 row["reason"] = model.failures.get(role, "")
                 row["modelReady"] = model.approval is not None and row["running"] and not row["paused"]
                 row["reconnectRequired"] = model.reconnect_required
-                if model.restart_reuse_pending and "executableSha256" not in binding:
-                    row["restartReuse"] = "pending"
                 row["modelConfigured"] = True
                 row["modelSource"] = binding["source"]
-                row["modelLocalOnly"] = binding["evidence"].get("localOnly") is True
                 row["model"] = binding["evidence"]["model"]
                 row["generation"] = binding.get("generation", {})
             if row["paused"]:
@@ -4748,12 +4744,10 @@ def main():
     parser.add_argument("--digest")
     parser.add_argument("--backup")
     parser.add_argument("--image")
-    parser.add_argument("--source", choices=("lmstudio", "llmster", *sorted(managed_inference.WindowsVendorModel.SOURCES)))
+    parser.add_argument("--source", choices=("lmstudio", *sorted(managed_inference.WindowsVendorModel.SOURCES)))
     parser.add_argument("--pid", type=int)
     parser.add_argument("--port", type=int)
     parser.add_argument("--model")
-    parser.add_argument("--reviewed-start")
-    parser.add_argument("--local-only", metavar="INSTANCE_SHA256")
     parser.add_argument("--generation")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -4849,18 +4843,12 @@ def main():
             configure_local_generation(str(args.owner_state), json.loads(args.generation))
         elif args.operation in {"model-bind", "model-reconnect"} and args.owner_state and args.environment:
             if args.environment != "local":
-                raise PermissionError("LM Studio and llmster are reserved for Local Hermes.")
+                raise PermissionError("LM Studio is reserved for Local Hermes.")
             if not sys.stdin.isatty():
                 raise PermissionError("Use the reviewed password-required terminal to connect the model.")
-            if args.local_only is not None and not (args.reviewed_start and re.fullmatch("[0-9a-f]{64}", args.local_only)):
-                raise ValueError("Review the loaded llmster instance for local-only access.")
-            if args.reviewed_start is not None and not (
-                    args.source == "llmster" and args.pid and args.pid > 1 and args.port == 1234
-                    and args.model and args.reviewed_start.isdecimal()):
-                raise ValueError("Incomplete llmster review. Return to Agents and review the current model and listener.")
-            source = args.source or input("Model server (lmstudio, llmster, windows-lmstudio or windows-llmster): ").strip()
+            source = args.source or input("Model server (lmstudio or windows-lmstudio): ").strip()
             windows = source in managed_inference.WindowsVendorModel.SOURCES
-            if not windows and source not in {"lmstudio", "llmster"}:
+            if not windows and source != "lmstudio":
                 raise ValueError("Use a supported native vendor.")
             pid = None if windows else args.pid or int(input("PID of the Linux loopback listener: "))
             default_port = 12431 if windows else 1234
@@ -4871,8 +4859,7 @@ def main():
             if source == "lmstudio" and not digest:
                 digest = input("Reviewed SHA-256 of the running Linux LM Studio binary: ").strip()
             select_model(str(args.owner_state), args.environment, source, pid, port, digest,
-                         reconnect=args.operation == "model-reconnect", proposed_model=args.model,
-                         reviewed_start=args.reviewed_start, local_only_instance=args.local_only)
+                         reconnect=args.operation == "model-reconnect", proposed_model=args.model)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:
             select_model(str(args.owner_state), args.environment, recover_writer=args.operation == "recover-writer")
         elif args.operation == "serve" and args.owner_state is None:

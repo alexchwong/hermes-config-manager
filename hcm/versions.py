@@ -73,30 +73,6 @@ def studio_release():
     return None, None
 
 
-def llmster_release(text):
-    if re.findall(r"^APP_NAME=.*$", text, re.M) == ['APP_NAME="llmster"']:
-        lines = re.findall(r"^APP_VERSION=.*$", text, re.M)
-        if len(lines) == 1 and (match := re.fullmatch(rf'APP_VERSION="({BUILD})"', lines[0])):
-            return match[1]
-    return None
-
-
-def llmster_installer():
-    url = "https://lmstudio.ai/install.sh"
-    try:
-        result = subprocess.run(["/usr/bin/curl", "--fail", "--silent", "--location", "--disallow-username-in-url", "--proto", "=https",
-                                 "--proto-redir", "=https", "--max-filesize", str(1024**2), "--max-time", "30", url],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                check=True, timeout=40)
-        source = result.stdout
-        valid = source.startswith(b"#!") and len(source) <= 1024**2
-    except (OSError, ValueError, subprocess.SubprocessError):
-        valid = False
-    if not valid:
-        raise ValueError("The official llmster installer is unavailable or could not be verified. Check the vendor site and retry the download.")
-    return source
-
-
 def official_hermes_release():
     data = json.loads(fetch("api.github.com", HERMES_RELEASE_PATH))
     if isinstance(data, dict) and data.get("prerelease") is False and data.get("draft") is False:
@@ -160,8 +136,6 @@ def linux_desktop_release():
 def latest(app):
     if app == "studio":
         return studio_release()[0]
-    elif app == "llm":
-        return llmster_release(llmster_installer().decode("utf-8"))
     elif app == "hermes":
         return official_hermes_release()[1]
     return None
@@ -182,7 +156,7 @@ def comparison(app, installed, candidate):
 
 
 def check(app, installed):
-    if app not in ("studio", "llm", "hermes"):
+    if app not in ("studio", "hermes"):
         raise ValueError("Unsupported application.")
     try:
         candidate = latest(app)
@@ -271,7 +245,7 @@ def studio_remove_plan(home, path):
     copy = studio_copy(home, path)
     if not copy or not Path("/usr/bin/gio").is_file():
         raise ValueError("This AppImage is not eligible for Move to Trash. Review the original owner-controlled file in your file manager before moving it.")
-    observed = inference_runtime(os.getuid(), installation_details(studio_paths(home)), {})["studio"]
+    observed = inference_runtime(os.getuid(), installation_details(studio_paths(home)))["studio"]
     if observed["runtime"] != "stopped":
         raise ValueError("Close LM Studio first. HCM must verify it is stopped before moving an AppImage.")
     if studio_copy(home, path) != copy:

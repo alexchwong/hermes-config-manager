@@ -28,4 +28,4 @@ runs:
         export HCM_QUALIFY_PINNED_VENDOR=1
         python3 -m venv "$RUNNER_TEMP/hcm-studio-browser"
         "$RUNNER_TEMP/hcm-studio-browser/bin/pip" install 'playwright==1.57.0'
-        PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP" --headless
+        PYTHONPATH=. xvfb-run -a "$RUNNER_TEMP/hcm-studio-browser/bin/python" tests/qualify_real_studio.py "$RUNNER_TEMP"

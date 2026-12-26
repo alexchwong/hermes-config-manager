@@ -149,7 +149,7 @@ def file_identity(path):
     return (info.st_dev, info.st_ino) if stat.S_ISREG(info.st_mode) else None
 
 
-def installation_details(paths, runtime_root=None):
+def installation_details(paths):
     found = {}
     for entry in paths:
         path = Path(entry)
@@ -160,14 +160,8 @@ def installation_details(paths, runtime_root=None):
             resolved = path.resolve(strict=True)
         except (OSError, RuntimeError):
             continue
-        version = None
-        if runtime_root is None:
-            match = APPIMAGE.fullmatch(resolved.name)
-            version = match[1] if match else None
-        elif resolved.is_relative_to(runtime_root) and resolved.name == "llmster":
-            relative = resolved.relative_to(runtime_root)
-            matches = [match[1] for part in relative.parts[:-1] if (match := RUNTIME_VERSION.fullmatch(part))]
-            version = matches[0] if len(matches) == 1 else None
+        match = APPIMAGE.fullmatch(resolved.name)
+        version = match[1] if match else None
         found.setdefault(identity, []).append({"path": str(path), "version": version})
     details = {}
     for identity, entries in found.items():
@@ -225,17 +219,17 @@ def mounted_studio(process, executable, studio, identity):
     return False, None
 
 
-def inference_runtime(uid, studio, llm, proc=Path("/proc")):
+def inference_runtime(uid, studio, proc=Path("/proc")):
     """Return app-level observations, without exporting process details."""
-    observations = {"studio": [], "llm": []}
-    uncertain = {"studio": False, "llm": False}
+    observations = {"studio": []}
+    uncertain = {"studio": False}
     processes = {}
     try:
         entries = list(proc.iterdir())
     except OSError:
         entries = []
     if not any(p.name.isdecimal() for p in entries):
-        uncertain.update(studio=True, llm=True)
+        uncertain.update(studio=True)
     for process in entries:
         if not process.name.isdecimal():
             continue
@@ -252,10 +246,9 @@ def inference_runtime(uid, studio, llm, proc=Path("/proc")):
             identity = file_identity(link)
             if identity is None:
                 raise OSError("Executable identity unavailable")
-            is_llm = identity in llm and executable.name == "llmster"
-            app = "llm" if is_llm else "studio" if identity in studio and (
+            app = "studio" if identity in studio and (
                 executable.name.lower() in STUDIO_EXE or APPIMAGE.fullmatch(executable.name)) else None
-            version = (llm if is_llm else studio).get(identity, {}).get("version")
+            version = studio.get(identity, {}).get("version")
             processes[process.name] = (status.get("PPid", "").strip(), app, version)
             if app is None and executable.is_absolute() and any(part.startswith(".mount_") for part in executable.parts):
                 try:
@@ -269,19 +262,10 @@ def inference_runtime(uid, studio, llm, proc=Path("/proc")):
                         uncertain["studio"] = True
         except OSError:
             if process.exists():
-                uncertain.update(studio=True, llm=True)
+                uncertain.update(studio=True)
 
     for parent, app, version in processes.values():
         if app == "studio":
-            visited = set()
-            while parent in processes and parent not in visited:
-                visited.add(parent)
-                parent, ancestor, _ = processes[parent]
-                if ancestor == "llm":
-                    break
-            else:
-                observations[app].append(version)
-        elif app == "llm":
             observations[app].append(version)
     return {
         app: {"runtime": "running" if versions else "unknown" if uncertain[app] else "stopped",
@@ -300,7 +284,7 @@ def windows(state):
     payload = discovery.windows_payload(state)
     apps = payload.get("apps") if isinstance(payload, dict) else None
     result = {}
-    for key in ("studio", "winllm", "windesktop", "helper"):
+    for key in ("studio", "windesktop", "helper"):
         entries = apps.get(key) if isinstance(apps, dict) else None
         if not isinstance(entries, list):
             result[key] = component([], "Unknown")
@@ -406,7 +390,6 @@ def scan(home, state, platform):
             for k in (models.SERVICE, models.WATCHDOG, models.TIMER)
             if user.get(k, {}).get("path")
         ],
-        llmsterListening=models.listener_identity(home) is not None,
         runtime=user.get(models.SERVICE, {}).get("state"),
         timer=user.get(models.TIMER, {}).get("state"),
     )
@@ -414,36 +397,18 @@ def scan(home, state, platform):
         [system["lmstudio.service"]["path"]] if system.get("lmstudio.service", {}).get("path") else [],
         runtime=system.get("lmstudio.service", {}).get("state"),
     )
-    directory = home / ".lmstudio"
-    cli = binaries(["lms"], [directory / "bin/lms"])
-    runtimes = binaries(
-        ["llmster"],
-        [
-            directory / "bin/llmster",
-            directory / "llmster/llmster",
-            *directory.glob("llmster/*/llmster"),
-            *directory.glob("llmster/*/*/llmster"),
-        ],
-    )
-    parts["llm"] = component(
-        [*runtimes, *cli],
-        "Installed" if runtimes else "Unknown" if cli else "Not detected",
-        sharedOnly=bool(cli and not runtimes),
-    )
     parts["studio"] = component(studio_paths(home))
     if native:
         studio_installs = installation_details(parts["studio"]["paths"])
-        llm_installs = installation_details(runtimes, directory / "llmster")
-        for key, installs in (("studio", studio_installs), ("llm", llm_installs)):
-            parts[key]["newestInstalledVersion"] = newest_version(installs)
-            parts[key]["installations"] = list(installs.values())
+        parts["studio"]["newestInstalledVersion"] = newest_version(studio_installs)
+        parts["studio"]["installations"] = list(studio_installs.values())
         for copy in parts["studio"]["installations"]:
             copy["trashEligible"] = bool(versions.studio_copy(home, copy["path"]))
-        for key, fields in inference_runtime(home.stat().st_uid, studio_installs, llm_installs).items():
+        for key, fields in inference_runtime(home.stat().st_uid, studio_installs).items():
             parts[key].update(fields)
         parts["units"]["scopes"] = {
             "system": model_unit_pair(SYSTEM_MODEL_UNITS, system, system_loads, system_known),
-            "user": model_unit_pair((models.SERVICE, models.TIMER), user, user_loads, known),
+            "user": model_unit_pair((models.SERVICE, models.TIMER, models.WATCHDOG), user, user_loads, known),
         }
     docker = discovery.docker_evidence()
     absence = discovery.docker_absence(docker)
@@ -492,12 +457,7 @@ def scan(home, state, platform):
             extra["distro"] = models.windows_distro()
         except ValueError:
             extra["distro"] = None
-    try:
-        source = models.current(state).get("source")
-    except (OSError, ValueError, AttributeError):
-        source = "unknown"
     return {
-        "source": source,
         **folders.inventory(home, state),
         **extra,
         "parts": parts,

@@ -1,5 +1,5 @@
 # Disposable hosted Windows runner only. This checks the vendor endpoint before pairing.
-param([ValidateSet('studio','llmster')][string]$Vendor)
+param([ValidateSet('studio')][string]$Vendor)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable hosted runner.' }
@@ -14,13 +14,9 @@ if ($Vendor -eq 'studio') {
     $installer = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
     if ($installer.ExitCode) { throw 'LM Studio installation failed.' }
     Start-Process -FilePath "$env:LOCALAPPDATA\Programs\LM Studio\LM Studio.exe" -ArgumentList "--disable-gpu","--remote-debugging-port=19337" -PassThru | Out-Null
-} else {
-    Invoke-WebRequest https://lmstudio.ai/install.ps1 -OutFile "$env:RUNNER_TEMP\install-llmster.ps1"
-    & "$env:RUNNER_TEMP\install-llmster.ps1"
 }
 for ($attempt = 0; $attempt -lt 60 -and !(Test-Path $lms); $attempt++) { Start-Sleep 1 }
 & $lms --version
-if ($Vendor -eq 'llmster') { & $lms daemon up }
 $directory = Join-Path $env:USERPROFILE '.lmstudio\models\Qwen\Qwen2.5-0.5B-Instruct-GGUF'
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
 $file = 'qwen2.5-0.5b-instruct-q4_k_m.gguf'

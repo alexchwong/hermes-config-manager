@@ -5,16 +5,12 @@ param(
     [Parameter(ParameterSetName='Run', Mandatory)][switch]$Run,
     [Parameter(ParameterSetName='Open', Mandatory)][switch]$Open,
     [Parameter(ParameterSetName='Uninstall', Mandatory)][switch]$Uninstall,
-    [Parameter(ParameterSetName='InstallLlmster', Mandatory)][switch]$InstallLlmster,
     [Parameter(ParameterSetName='ManagedModel', Mandatory)][switch]$ManagedModel,
     [Parameter(ParameterSetName='Setup', Mandatory)][Parameter(ParameterSetName='Run', Mandatory)][Parameter(ParameterSetName='Open', Mandatory)]
-    [Parameter(ParameterSetName='Uninstall', Mandatory)][Parameter(ParameterSetName='InstallLlmster', Mandatory)]
+    [Parameter(ParameterSetName='Uninstall', Mandatory)]
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distro,
-    [Parameter(ParameterSetName='Setup')][Parameter(ParameterSetName='ManagedModel', Mandatory)]
-    [ValidateSet('windows-lmstudio','windows-llmster')][string]$ModelSource,
-    [Parameter(ParameterSetName='Setup')][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$')][string]$Model,
-    [Parameter(ParameterSetName='Setup')][ValidateRange(1,262144)][int]$Context = 2048,
-    [Parameter(ParameterSetName='Setup')][ValidateSet('off','max')][string]$Gpu = 'off',
+    [Parameter(ParameterSetName='ManagedModel', Mandatory)]
+    [ValidateSet('windows-lmstudio')][string]$ModelSource,
     [Parameter(ParameterSetName='ManagedModel', Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ModelDigest,
     [Parameter(ParameterSetName='ManagedModel')][ValidateRange(1024,65535)][int]$RelayPort = 12431
 )
@@ -40,7 +36,8 @@ function Get-ManagedModelIdentity([string]$source, [string]$digest) {
         throw 'The Windows model must own the only listener on port 1234 and bind to IPv4 loopback. Check Get-NetTCPConnection -LocalPort 1234 -State Listen in PowerShell. Close competing servers and bind the selected server to 127.0.0.1:1234.'
     }
     $process = Get-Process -Id $listeners[0].OwningProcess
-    $name = if ($source -eq 'windows-lmstudio') { 'LM Studio.exe' } else { 'llmster.exe' }
+    if ($source -cne 'windows-lmstudio') { throw 'Use the current LM Studio pairing command.' }
+    $name = 'LM Studio.exe'
     if (-not $process.Path -or [IO.Path]::GetFileName($process.Path) -ine $name -or
         (Get-ManagedModelDigest $process.Path) -ine $digest) {
         throw 'The approved Windows model executable could not be verified. Verify the installed model application and the process owning port 1234 before pairing again.'
@@ -129,7 +126,7 @@ function Start-ManagedModelRelay([string]$source, [string]$digest, [int]$port) {
                 $client.SendTimeout = 4000
                 $tls = [Net.Security.SslStream]::new($client.GetStream())
                 $tls.AuthenticateAsServer($cert, $false, [Security.Authentication.SslProtocols]::Tls12, $false)
-                if ((Read-ModelPairing $tls) -cne "HCM Windows Model 1 $key") { throw 'Model pairing refused. Restart pairing in HCM and the Windows companion using a fresh code.' }
+                if ((Read-ModelPairing $tls) -cne "HCM Windows Model 2 $key") { throw 'Model pairing refused. Restart pairing in HCM and the Windows companion using a fresh code.' }
                 $model = Connect-ManagedModel $identity
                 $tls.Write($hello, 0, $hello.Length)
                 $tls.Flush()
@@ -172,8 +169,6 @@ $menu = Join-Path ([Environment]::GetFolderPath('Programs')) "Hermes Container M
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $desktopKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519_hermes'
 $modelRecord = Join-Path $state "model-$Distro.json"
-$ownedModelRecord = Join-Path $state "model-listener-$Distro.json"
-$lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
 
 function Test-OwnedMenuShortcut($shortcut, [string]$distroName) {
     return ($shortcut.Description -ceq "HCM menu entry for $distroName" -and
@@ -241,108 +236,6 @@ os.execv(path, [path, "--windows-session"])
     }
 }
 
-function Read-ModelSettings {
-    if (-not (Test-Path -LiteralPath $modelRecord)) { return $null }
-    $selected = Get-Content -Raw -LiteralPath $modelRecord | ConvertFrom-Json
-    if ($selected.source -notin @('windows-lmstudio', 'windows-llmster') -or
-        $selected.model -notmatch '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$' -or
-        [int]$selected.context -lt 1 -or [int]$selected.context -gt 262144 -or
-        $selected.gpu -notin @('off','max')) { throw 'Invalid Windows model settings. Review the model key, context and GPU settings in Models and save again.' }
-    return $selected
-}
-
-function Get-OwnedWindowsModel {
-    if (-not (Test-Path -LiteralPath $ownedModelRecord -PathType Leaf)) { return $null }
-    try {
-        $ownerRecord = Get-Content -LiteralPath $ownedModelRecord -Raw | ConvertFrom-Json
-        $bindings = @(Get-ModelBindings)
-        if ($bindings.Count -ne 1 -or $bindings[0].LocalAddress -ne '127.0.0.1' -or
-            $bindings[0].OwningProcess -ne [int]$ownerRecord.ProcessId) { return $null }
-        $process = Get-Process -Id ([int]$ownerRecord.ProcessId) -ErrorAction Stop
-        if ($process.StartTime.Ticks -ne [long]$ownerRecord.Started) { return $null }
-        return $ownerRecord
-    } catch { return $null }
-}
-
-function Stop-OwnedWindowsModel {
-    if (-not (Get-OwnedWindowsModel)) { return }
-    & $lms server stop | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The managed Windows model server could not be stopped. Stop the server through its own controls and verify port 1234 is free.' }
-    if (Test-Path -LiteralPath $ownedModelRecord) { Remove-Item -LiteralPath $ownedModelRecord }
-}
-
-function Test-ModelEndpoint($selected) {
-    $bindings = @(Get-ModelBindings)
-    if ($bindings.Count -ne 1 -or $bindings[0].LocalAddress -ne '127.0.0.1') { return $false }
-    try {
-        $found = Invoke-RestMethod 'http://127.0.0.1:1234/v1/models' -TimeoutSec 3
-        return @($found.data | Where-Object { $_.id -eq $selected.model }).Count -ge 1
-    } catch { return $false }
-}
-
-function Start-WindowsModel($selected) {
-    if (-not (Test-Path -LiteralPath $lms -PathType Leaf)) { throw 'Install the selected Windows source and its lms command first.' }
-    if (Test-ModelEndpoint $selected) { return $null }
-    if (@(Get-ModelBindings).Count) { throw 'Port 1234 is already used by another or unverified listener. Check Get-NetTCPConnection -LocalPort 1234 -State Listen in PowerShell. Close competing servers and bind the selected server to 127.0.0.1:1234.' }
-    if ($selected.source -eq 'windows-llmster') {
-        & $lms daemon up | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'llmster could not start. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.' }
-    }
-    & $lms load $selected.model --identifier $selected.model --context-length $selected.context --gpu $selected.gpu --yes | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The selected model could not load. Verify the downloaded model key and available RAM or GPU memory. Try a smaller context.' }
-    & $lms server start --bind 127.0.0.1 --port 1234 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The model server could not bind to loopback. Check Get-NetTCPConnection -LocalPort 1234 -State Listen in PowerShell. Close competing servers and bind the selected server to 127.0.0.1:1234.' }
-    if (-not (Test-ModelEndpoint $selected)) {
-        & $lms server stop | Out-Null
-        throw 'The configured model and loopback listener could not be verified. Check the loaded model and local API at 127.0.0.1:1234 before repeating the test.'
-    }
-    $binding = @(Get-ModelBindings)[0]
-    $process = Get-Process -Id $binding.OwningProcess -ErrorAction Stop
-    @{ ProcessId = $process.Id; Started = $process.StartTime.Ticks } |
-        ConvertTo-Json -Compress | Set-Content -LiteralPath $ownedModelRecord -Encoding UTF8
-}
-
-function Install-WindowsLlmster {
-    if (Test-Path -LiteralPath $lms -PathType Leaf) {
-        Write-Output "An lms command is already installed at $lms."
-        return
-    }
-    $installerUrl = 'https://lmstudio.ai/install.ps1'
-    if (-not $PSCmdlet.ShouldProcess($installerUrl, 'Download and run the official llmster installer as the current Windows user')) { return }
-    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $bootstrap = @'
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Write-Output 'Downloading the official llmster installer...'
-$installer = Invoke-RestMethod 'https://lmstudio.ai/install.ps1'
-Write-Output 'Running the llmster installer...'
-$installer | Invoke-Expression
-'@
-    & $powershell -NoProfile -NonInteractive -Command $bootstrap
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $lms -PathType Leaf)) {
-        throw 'The official llmster installer did not complete or the vendor lms command could not be found. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.'
-    }
-    Write-Output 'Checking the installed lms command...'
-    & $lms --help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The installed lms command did not respond. Open a new PowerShell window and test lms --version. Repair the vendor installation if unavailable.' }
-    Write-Output 'The official llmster installer completed.'
-}
-
-function Save-WindowsModel {
-    if (-not $ModelSource) { return }
-    if (-not $Model) { throw 'Supply the chosen Windows model key with -Model.' }
-    if ($ModelSource -eq 'windows-llmster' -and -not (Test-Path -LiteralPath $lms -PathType Leaf)) {
-        Install-WindowsLlmster
-    }
-    if (-not $PSCmdlet.ShouldProcess($modelRecord, 'Record the Windows model, context and GPU setting for sign-in')) { return }
-    if (-not (Test-Path -LiteralPath $lms -PathType Leaf)) { throw 'Install LM Studio and its lms command first.' }
-    @{ source = $ModelSource; model = $Model; context = $Context; gpu = $Gpu } |
-        ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $modelRecord
-    if ($PSCmdlet.ShouldProcess("127.0.0.1:1234", 'Start the selected Windows source now')) {
-        Start-WindowsModel (Read-ModelSettings) | Out-Null
-    }
-}
-
 function Merge-Mirrored([string]$content) {
     $newline = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
     $lines = [Collections.Generic.List[string]]::new()
@@ -391,14 +284,11 @@ function Send-Status([string]$configured) {
                  recordedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                  observedMode = $null }
     $programs = Join-Path $env:LOCALAPPDATA 'Programs'
-    $runtime = Join-Path $env:USERPROFILE '.lmstudio\llmster'
     $status.apps = @{
         studio = @("$programs\LM Studio\LM Studio.exe", "$env:ProgramFiles\LM Studio\LM Studio.exe" |
             Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
         windesktop = @("$programs\Hermes\Hermes.exe", "$programs\Hermes Desktop\Hermes Desktop.exe",
             "$env:ProgramFiles\Hermes\Hermes.exe" | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
-        winllm = @(Get-ChildItem -Path "$runtime\llmster.exe","$runtime\*\llmster.exe","$runtime\*\*\llmster.exe" -File -ErrorAction SilentlyContinue |
-            ForEach-Object { $_.FullName })
         helper = @($link | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
     }
     if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
@@ -411,14 +301,6 @@ function Send-Status([string]$configured) {
             @{ name = $_.Name; version = $_.Version.ToString(); location = $_.InstallLocation
                architecture = $_.Architecture.ToString().ToLowerInvariant() }
         })
-    }
-    $activeModel = Read-ModelSettings
-    if ($activeModel) {
-        $bindings = @(Get-ModelBindings)
-        $status.source = $activeModel.source
-        $status.sourceBinding = if ($bindings.Count -eq 1 -and $bindings[0].LocalAddress -eq '127.0.0.1') {
-            'loopback'
-        } elseif ($bindings.Count) { 'unverified' } else { 'stopped' }
     }
     $encoded = [Convert]::ToBase64String($utf8.GetBytes(($status | ConvertTo-Json -Compress)))
     $writer = 'import base64,os,pathlib,stat,sys,tempfile; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; p.mkdir(mode=0o700,parents=True,exist_ok=True); s=p.lstat(); assert stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o700; f=tempfile.NamedTemporaryFile(dir=p,delete=False); f.write(base64.b64decode(sys.argv[1])); f.close(); os.replace(f.name,p/"windows-status.json")'
@@ -451,25 +333,14 @@ function Ensure-DesktopKey {
     }
 }
 
-if ($Setup -or $InstallLlmster) {
+if ($Setup) {
     $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     if ($windows.InstallationType -ne 'Client' -or [int]$windows.CurrentBuildNumber -lt 22621) {
         throw 'Hermes Container Manager requires Windows 11 version 22H2 or later. Check winver and update Windows before setup.'
     }
 }
 
-if ($InstallLlmster) {
-    Install-WindowsLlmster
-    if ($PSCmdlet.ShouldProcess($Distro, 'Refresh Windows installation status')) {
-        $mode = 'unknown'
-        if (Test-Path -LiteralPath $record) {
-            $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
-            if ((Get-Digest $config) -eq $saved.installedHash) { $mode = 'mirrored' }
-        }
-        Send-Status $mode
-        Write-Output 'Return to HCM and rescan to check Windows llmster.'
-    }
-} elseif ($Setup) {
+if ($Setup) {
     if (-not (Test-Path -LiteralPath $wsl -PathType Leaf)) {
         throw 'WSL is unavailable. Install WSL and an Ubuntu 24.04 or later distro before setup.'
     }
@@ -479,7 +350,6 @@ if ($InstallLlmster) {
         if ($PSCmdlet.ShouldProcess($Distro, 'Refresh WSL status')) { Send-Status 'mirrored' }
         Register-MenuShortcut
         Ensure-DesktopKey
-        Save-WindowsModel
         Write-Output 'WSL setup is already recorded for this distro.'
         return
     }
@@ -488,7 +358,7 @@ if ($InstallLlmster) {
     $replacement = Merge-Mirrored $original
     if (-not $PSCmdlet.ShouldProcess("$config, $link, $record and the status file in $Distro",
                                     'Back up configuration, set mirrored networking, register WSL startup and record status')) {
-        if ($WhatIfPreference) { Register-MenuShortcut; Ensure-DesktopKey; Save-WindowsModel }
+        if ($WhatIfPreference) { Register-MenuShortcut; Ensure-DesktopKey }
         return
     }
     New-Item -ItemType Directory -Path $state -Force | Out-Null
@@ -505,7 +375,6 @@ if ($InstallLlmster) {
     Register-MenuShortcut
     Send-Status 'mirrored'
     Ensure-DesktopKey
-    Save-WindowsModel
     Write-Output 'Restart WSL from Windows to apply mirrored networking. The recorded mode is configured state.'
 } elseif ($Run) {
     if (-not (Test-Path -LiteralPath $record)) { throw 'Complete WSL setup before starting this distro.' }
@@ -523,27 +392,18 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     while (path / "windows-status.json").is_file():
         time.sleep(3)
 '@
-    $selected = Read-ModelSettings
+    if (Test-Path -LiteralPath $modelRecord) {
+        Write-Warning 'Saved model startup is retired. Start LM Studio separately and review Local access in HCM.'
+    }
     $encodedKeep = [Convert]::ToBase64String($utf8.GetBytes($keep))
     $keepJob = Start-Job -ArgumentList $wsl, $Distro, $encodedKeep -ScriptBlock {
         param($exe, $distroName, $program)
         & $exe -d $distroName --exec python3 -c 'import base64,sys;sys.argv.pop(0);exec(base64.b64decode(sys.argv[0]))' $program
     }
     try {
-        if ($selected) { Start-WindowsModel $selected }
-        $failures = 0
         while ($keepJob.State -in @('NotStarted','Running') -and (Test-Path -LiteralPath $record)) {
             Send-Status $mode
             Start-Sleep -Seconds 30
-            if (-not $selected -or -not (Test-Path -LiteralPath $modelRecord) -or -not (Test-Path -LiteralPath $record)) { continue }
-            if (Test-ModelEndpoint $selected) { $failures = 0 } else { $failures++ }
-            if ($failures -ge 3) {
-                $failures = 0
-                try {
-                    Stop-OwnedWindowsModel
-                    if (-not @(Get-ModelBindings).Count) { Start-WindowsModel $selected }
-                } catch { Write-Warning 'The Windows model watchdog could not re-establish the endpoint.' }
-            }
         }
         if ((Test-Path -LiteralPath $record) -and $keepJob.State -in @('Completed','Failed','Stopped')) {
             throw 'The WSL keep-running process ended. Inspect Windows Subsystem for Linux before retrying. Run wsl --list --verbose in PowerShell and verify Ubuntu stays running.'
@@ -565,8 +425,6 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
     if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Selectively restore it before removing this record. Compare .wslconfig with the saved backup and preserve unrelated changes.' }
     if (-not $PSCmdlet.ShouldProcess("$config, $link and $menu", 'Restore the original WSL configuration and remove the managed Startup and Start menu shortcuts')) { return }
-    Stop-OwnedWindowsModel
-    if (Test-Path -LiteralPath $modelRecord) { Remove-Item -LiteralPath $modelRecord }
     $clear = 'import os,pathlib; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; (p/"windows-status.json").unlink(missing_ok=True)'
     Invoke-WslPython $clear
     if ($LASTEXITCODE -ne 0) { throw 'The distro refused cleanup. The setup record was preserved. Start the distribution as the original owner and retry cleanup.' }
@@ -577,7 +435,6 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     }
     if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
     Remove-MenuShortcut
-    if (Test-Path -LiteralPath $ownedModelRecord) { Remove-Item -LiteralPath $ownedModelRecord }
     Remove-Item -LiteralPath $record
     Invoke-WslPython $clear
     if ($LASTEXITCODE -ne 0) { throw 'Windows setup was removed. The distro refused the final status-file cleanup. Check the remaining HCM status file in the original Ubuntu distribution instead of reinstalling.' }

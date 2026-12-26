@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff"],
+        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -579,22 +579,23 @@ def A5(t):
     t.click("Connect Windows LM Studio")
     assert t.calls[-1][1]["modelVendor"] == "windows-lmstudio"
     t.click("Cancel")
+
+
+def phase3a(t):
+    t.status["modelReference"] = REF
+    t.overview["platform"] = "Ubuntu WSL2"
+    t.values["models/rescan"] = {"engines": [dict(engine="lmstudio", serving="listening", detectionOnly=False)]}
     t.values["models"] = {"listener": dict(state="independent", model="sample", authentication="disabled")}
-    t.values["managed/plan"] = dict(
-        kind="managed",
-        operation="model-bind",
-        code="bind",
-        environment="local",
-        modelVendor="llmster",
-        model="sample",
-        reference=REF,
-        approval=dict(authentication="disabled", service="current"),
-    )
-    t.focus()
-    t.click("Connect Linux llmster")
-    t.page.get_by_role("checkbox").check()
-    t.click("Apply")
-    assert t.calls[-1][1]["confirmation"] == "local-only"
+    t.open()
+    t.button("Providers").last.click()
+    expect(t.page.get_by_role("button", name="Connect Linux llmster")).to_have_count(0)
+    expect(t.page.get_by_role("button", name="Connect Windows llmster")).to_have_count(0)
+    t.click("Connect Linux LM Studio")
+    assert t.calls[-1][1]["modelVendor"] == "lmstudio"
+    t.click("Cancel")
+    t.click("Connect Windows LM Studio")
+    assert t.calls[-1][1]["modelVendor"] == "windows-lmstudio"
+    t.click("Cancel")
 
 
 def refuse(route, body):
@@ -1050,7 +1051,7 @@ def A12(t):
                         assigned=["default"],
                         modelReady=True,
                         modelConfigured=True,
-                        modelSource="llmster",
+                        modelSource="lmstudio",
                         model="sample",
                     )
                 if choice == "preserved":

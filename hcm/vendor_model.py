@@ -31,17 +31,8 @@ def valid_vendor_token(secret):
     return isinstance(secret, str) and re.fullmatch(r"[\x21-\x7e]{16,512}", secret) is not None
 
 
-def llmster_identity(key, instance):
-    """Bind the loaded model and all load settings, excluding runtime telemetry."""
-    stable = {"id": instance["id"], "config": instance["config"]}
-    return json.dumps([key, stable], sort_keys=True, allow_nan=False)
-
-
 class VendorModel:
     """A fixed vendor API with one approved authentication mode and loaded instance."""
-
-    local_only = False
-    linux_llmster = False
 
     def listing(self, path, authorized):
         with self.transport() as client:
@@ -51,12 +42,10 @@ class VendorModel:
             client.sock.settimeout(6)
             client.request("GET", path, headers=headers)
             with client.getresponse() as response:
-                if not authorized and not self.local_only:
+                if not authorized:
                     if response.status not in {401, 403}:
                         raise ModelRefused("API authentication could not be verified. Check both model APIs and review access again.")
                     return None
-                if self.local_only and response.status in {401, 403}:
-                    raise ApprovalChanged("API authentication changed. Reconnect the model and review access again.")
                 if response.status in {401, 403}:
                     raise ModelTokenRefused("The authenticated native model API rejected the token.")
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
@@ -77,17 +66,16 @@ class VendorModel:
 
     def inventory(self):
         paths = ("/api/v1/models", "/v1/models")
-        if not self.local_only:
-            for path in paths:
-                self.listing(path, authorized=False)
-        native, exposed = (self.listing(path, authorized=not self.local_only) for path in paths)
-        model, instance = self.loaded_instance(native.get("models"), exposed.get("data"), linux_llmster=self.linux_llmster)
+        for path in paths:
+            self.listing(path, authorized=False)
+        native, exposed = (self.listing(path, authorized=True) for path in paths)
+        model, instance = self.loaded_instance(native.get("models"), exposed.get("data"))
         if model != self.model:
             raise ApprovalChanged("The loaded model changed. Review model access again.")
         return instance
 
     @staticmethod
-    def loaded_instance(native, exposed, *, linux_llmster=False):
+    def loaded_instance(native, exposed):
         if not isinstance(native, list) or not isinstance(exposed, list):
             raise ModelRefused("The model inventories are invalid. Check the model server and review access again.")
         # Some vendor releases list downloaded models too. The channel exposes
@@ -107,8 +95,6 @@ class VendorModel:
         model = instance["id"]
         if sum(isinstance(row, dict) and row.get("id") == model for row in exposed) != 1:
             raise ModelRefused("The server must publish the exact selected model instance. Load only the selected model and refresh the server inventory.")
-        if linux_llmster:
-            return model, llmster_identity(row["key"], instance)
         return model, json.dumps([row["key"], instance], sort_keys=True, allow_nan=False)
 
     @contextmanager
@@ -122,7 +108,7 @@ class VendorModel:
 class WindowsVendorModel(VendorModel):
     """Use the paired Windows helper through WSL's IPv4 loopback."""
 
-    SOURCES = {"windows-lmstudio", "windows-llmster"}
+    SOURCES = {"windows-lmstudio"}
 
     def __init__(self, source, port, model, secret, pairing, *, expected=None):
         if (source not in self.SOURCES or type(port) is not int or not 1024 <= port < 65536
@@ -155,7 +141,7 @@ class WindowsVendorModel(VendorModel):
             with context.wrap_socket(raw, server_hostname="localhost") as sock:
                 if hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest() != self.fingerprint:
                     raise ModelRefused("The Windows helper certificate changed. Verify the Windows companion and the owner of port 1234 before requesting a new pairing code.")
-                sock.sendall(("HCM Windows Model 1 " + self.key + "\n").encode("ascii"))
+                sock.sendall(("HCM Windows Model 2 " + self.key + "\n").encode("ascii"))
                 with sock.makefile("rb", buffering=0) as response:
                     line = response.readline(1024)
                 if not line.endswith(b"\n"):

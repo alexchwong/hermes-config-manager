@@ -739,9 +739,7 @@ assert not (home / "ran-imported").exists()
 def exercise(owner, identity, source, part, reboot=None):
     desktop = part == "--desktop"
     home = Path(owner.pw_dir)
-    target = home / (".lmstudio/bin/llmster" if source == "llmster" else "lm-studio")
-    if target.parent != home:
-        subprocess.run(["runuser", "-u", owner.pw_name, "--", "mkdir", "-p", str(target.parent)], check=True)
+    target = home / "lm-studio"
     shutil.copyfile("/usr/bin/python3", target)
     settings = home / f"{source}-loaded"
     received = home / f"{source}-received"
@@ -789,10 +787,9 @@ def exercise(owner, identity, source, part, reboot=None):
                                    check=True, timeout=220)
                 print("PASS both gateways stayed stopped across reboot and a fresh Local approval restored generation")
                 return
-            if source == "llmster":
-                binding(owner, source, port, pid, target, token="deliberately-invalid-test-token", token_refused=True)
-                assert process.poll() is None and not received.exists()
-                print("PASS rejected Local token left the listener running and made no generation request", flush=True)
+            binding(owner, source, port, pid, target, token="deliberately-invalid-test-token", token_refused=True)
+            assert process.poll() is None and not received.exists()
+            print("PASS rejected Local token left the listener running and made no generation request", flush=True)
             binding(owner, source, port, pid, target)
             try:
                 marker = f"private {source} marker"
@@ -910,8 +907,8 @@ def main():
         for identity in roles.values():
             state = managed_runtime.inspect("container", identity)["State"]
             assert not state["Running"] and not state["Paused"]
-        return exercise(owner, roles["local"], "llmster", part, reboot=part)
-    desktop_error = exercise(owner, roles["local"], "lmstudio" if part == "--recovery" else "llmster", part)
+        return exercise(owner, roles["local"], "lmstudio", part, reboot=part)
+    desktop_error = exercise(owner, roles["local"], "lmstudio", part)
     if part == "--recovery":
         inspect_as_owner(owner)
         check_detection_only(owner)
@@ -931,7 +928,7 @@ def main():
 
 def windows_route(owner, source, port, *, real):
     pairing = sys.stdin.readline().strip()
-    assert pairing and source in {"windows-llmster", "windows-lmstudio"}
+    assert pairing and source == "windows-lmstudio"
     boundary = managed_guard.private_record(STATE / "boundary.json")
     if real:
         from hcm.vendor_model import valid_vendor_token
@@ -952,7 +949,7 @@ def real_linux_route(source, pid, model):
 
     owner = pwd.getpwuid(int(os.environ["SUDO_UID"]))
     token = sys.stdin.read(514).strip()
-    assert valid_vendor_token(token) and source in {"lmstudio", "llmster"}
+    assert valid_vendor_token(token) and source == "lmstudio"
     executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
     binding(owner, source, 1234, pid, executable, model=model, token=token, start=False)
     real_agent_test(owner, source, model, token)

@@ -68,7 +68,6 @@ class AgentFilesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlink"):
                 safe_tree(home, profile)
 
-    @unittest.skipIf(os.environ.get("HCM_SKIP_MODEL_TESTS") == "1", "llmster and GGUF testing waived")
     def test_recursive_profile_target_refuses_gguf_files(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

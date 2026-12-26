@@ -6,6 +6,7 @@ candidate=$fixture/candidate
 if [ ! -e "$fixture" ]; then
     mkdir -m 0755 "$fixture"
     python3 tools/build-zip.py "$fixture/candidate.zip"
+    sha256sum "$fixture/candidate.zip"
     python3 -m zipfile -e "$fixture/candidate.zip" "$candidate"
 fi
 test -f "$candidate/hcm/desktop_client.py"

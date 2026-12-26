@@ -414,7 +414,6 @@ def discover(home, platform, state=None):
     containers = query([*local_docker, "ps", "--filter", "label=hermes-agent=1",
                         "--format", "{{.ID}} {{.Names}} {{.Status}}"]) if local_docker and engine else None
     linux_models = home / ".lmstudio/models"
-    lms = shutil.which("lms") or (str(home / ".lmstudio/bin/lms") if (home / ".lmstudio/bin/lms").is_file() else None)
     try:
         group = grp.getgrnam("docker").gr_gid in (*os.getgroups(), os.getgid())
     except KeyError:
@@ -445,7 +444,6 @@ def discover(home, platform, state=None):
               if context and ("desktop" in context or "WSL2" in platform)
               else (context or "Docker did not report a context.")),
         asset("Docker group", "Active" if group else "Inactive", "Current process groups only."),
-        asset("llmster", "Detected" if lms else "Unknown", lms or "No lms executable in the standard layout or PATH."),
         asset("LM Studio user service", "User service", unit("lmstudio.service", user=True)),
         asset("LM Studio legacy service", "System service", unit("lmstudio.service")),
         asset("Models", "Standard directory", model_files(linux_models)),
@@ -462,6 +460,8 @@ def windows_payload(state):
         payload = json.loads(path.read_text())
         if payload["schema"] != 1 or payload["distro"] != os.environ.get("WSL_DISTRO_NAME"):
             return "Unknown. Status belongs to another distro or schema."
+        if payload.get("source") not in (None, "windows-lmstudio") or "winllm" in (payload.get("apps") or {}):
+            return "Unknown. Replace the old Windows helper and rescan."
         age = time.time() - payload["recordedAt"]
         if not 0 <= age <= 3600:
             return "Unknown. Windows helper status is stale."
@@ -479,8 +479,8 @@ def windows_status(state):
         source = payload.get("source")
         binding = payload.get("sourceBinding")
         message = f"Configured mode: {mode}. Effective networking mode remains unverified."
-        if source in ("windows-lmstudio", "windows-llmster") and binding in ("loopback", "stopped", "unverified"):
-            label = "LM Studio" if source == "windows-lmstudio" else "llmster"
+        if source == "windows-lmstudio" and binding in ("loopback", "stopped", "unverified"):
+            label = "LM Studio"
             message += f" Windows {label} listener: {binding}."
         return message
     except (OSError, ValueError, KeyError, TypeError):

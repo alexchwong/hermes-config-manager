@@ -10,7 +10,7 @@ import unittest
 import hcm
 
 import test_server
-from hcm import dispatch, hermes_assets, maintenance, models, privilege, profile_management, server, services
+from hcm import dispatch, hermes_assets, maintenance, privilege, profile_management, server, services
 
 # Former module lookups. None of these whole functions had retained import aliases.
 WHOLE = {
@@ -72,8 +72,6 @@ def guarded(test, session, *, control=False):
             branch(services, "preview", lambda home, kind: kind in ("engine", "desktop"))
             branch(maintenance, "preview", lambda home, state, data:
                    data.get("action") in ("image", "hermes-update", "hermes-replace"))
-            branch(models, "preview", lambda home, state, platform, data:
-                   data.get("action") in ("configure-profile", "verify-profile"))
             branch(profile_management, "preview", lambda home, state, action, data: action == "delete")
             branch(hermes_assets, "preview", lambda home, state, data: data.get("action") == "hermes-replace")
             for module in (privilege, server):
@@ -142,6 +140,8 @@ class RetirementControl(unittest.TestCase):
                 ("maintenance", {"action": "hermes-update"}, 409),
                 ("maintenance", {"action": "image"}, 409),
                 ("models", {"action": "configure-profile"}, 409),
+                ("models", {"action": "install", "source": "llmster"}, 409),
+                ("models", {"action": "start", "source": "windows-llmster"}, 409),
                 ("models", {"action": "verify-profile"}, 409),
             ):
                 self.assertEqual(self.post(route + "/plan", **data)[0], expected, route)

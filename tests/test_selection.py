@@ -1,0 +1,94 @@
+"""Exercise real Git parsing and the fixed provider acquisition boundaries offline."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import provider_exercise as providers
+
+spec = importlib.util.spec_from_file_location("selection", Path(__file__).resolve().parents[1] / ".github/selection.py")
+ci = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci)
+
+
+class Selection(unittest.TestCase):
+    def test_every_job(self):
+        for key, jobs in ci.REQUESTS.items():
+            for job in jobs:
+                ids = ci.parse(f"Title\n\n{key}: {job}\nSpec: example\n".encode())
+                self.assertEqual(ids, [job])
+                result = json.loads(ci.output(ids))
+                group, _, part = job.partition(":")
+                self.assertEqual(result[group if part else "jobs"], [part or job])
+        self.assertEqual(ci.parse(b"Title\n\nHCM-Long: worker,browser\n"), ["worker", "browser"])
+
+    def test_reserved(self):
+        for invalid in ("HCM-Long: *", "HCM-Long: ", "HCM-Long: browser,", "HCM-Long: browser,browser",
+                        "HCM-Long: installed-wsl:other", "HCM-Long: browser\nHCM-Providers: linux-studio",
+                        "HCM-Long: browser\nHCM-Long: worker", "HCM-long: browser", "HCM-Long browser",
+                        " HCM-Long: browser", "HCM-Long=browser", "HCM-Providers: browser",
+                        "HCM-Long: linux-studio", "HCM-Long: browser\n continuation", "HCM-Providers: $(id)"):
+            with self.subTest(invalid), self.assertRaises(ValueError):
+                ci.parse(f"Title\n\n{invalid}\nSpec: v4\n".encode())
+        for ignored in ("HCM-Long: browser", "Title\n\n> HCM-Long: browser",
+                        "Title\n\nHCM-Long: worker\n\nSpec: v4", "Title\n\nExample: HCM-Long: browser"):
+            self.assertEqual(ci.parse(ignored.encode()), [])
+
+    def test_event_and_supersession(self):
+        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, {"GIT_DIR": path}):
+            ci.git("init", "--bare", "-q", "--initial-branch=devel")
+            ci.git("remote", "add", "origin", path)
+            tree = ci.git("mktree", data=b"").strip().decode()
+
+            def commit(msg):
+                sha = ci.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit-tree",
+                             tree, "-m", msg).strip().decode()
+                ci.git("update-ref", ci.BRANCH, sha)
+                return sha
+
+            old = commit("Title\n\n" + "message " * 10000 + "\n\nHCM-Long: browser")
+            event = ("push", ci.REPOSITORY, ci.BRANCH)
+            self.assertEqual(ci.selection(*event, old), ["browser"])
+            self.assertTrue(ci.current(old))
+            for index, other in enumerate(("pull_request", "fork/other", "refs/heads/diag/test")):
+                changed = list(event)
+                changed[index] = other
+                self.assertFalse(ci.selection(*changed, old))
+            self.assertFalse(ci.selection("release", *event[1:], old))
+            head = commit("Ordinary short only")
+            self.assertFalse(ci.current(old))
+            self.assertTrue(ci.current(head))
+            with self.assertRaises(ValueError):
+                ci.selection(*event, old)
+            self.assertFalse(ci.selection(*event, head))
+
+    def test_provider_boundary(self):
+        expected = {"linux-ollama": "ollama-linux-amd64.tar.zst", "windows-ollama-wsl": "ollama-windows-amd64.zip",
+                    "linux-llama-cpp": "llama-b9000-bin-ubuntu-x64.tar.gz",
+                    "windows-llama-cpp-wsl": "llama-b9000-bin-win-cpu-x64.zip"}
+        self.assertEqual(ci.PROVIDERS, expected.keys() | providers.STUDIO.keys())
+        for job in ci.PROVIDERS:
+            with self.subTest(job), self.assertRaisesRegex(SystemExit, "Incomplete"):
+                providers.require_complete(job)
+            metadata, download, invoke = Mock(), Mock(), Mock()
+            if job in providers.STUDIO:
+                providers.acquire(job, metadata, download, invoke)
+                self.assertIn("tests/" + ("windows-vendor.ps1" if job.startswith("windows") else "qualify_real_studio.py"),
+                              invoke.call_args.args[0])
+                download.assert_not_called()
+                continue
+            project, tag = ("ollama/ollama", "v1.2.3") if "ollama" in job else ("ggml-org/llama.cpp", "b9000")
+            url = f"https://github.com/{project}/releases/download/{tag}/{expected[job]}"
+            asset = dict(name=expected[job], browser_download_url=url, digest="sha256:" + "a" * 64)
+            metadata.return_value = dict(assets=[asset], tag_name=tag)
+            providers.acquire(job, metadata, download, invoke)
+            metadata.assert_called_once_with(f"https://api.github.com/repos/{project}/releases/latest")
+            download.assert_called_once_with(url, "a" * 64)
+            asset["browser_download_url"] = "https://invalid.example"
+            with self.assertRaises(ValueError):
+                providers.acquire(job, metadata, download, invoke)
+            download.assert_called_once()
+            invoke.assert_not_called()

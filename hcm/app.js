@@ -238,7 +238,6 @@
     option(label, () => preview(label, path, typeof body === "function" ? body() : body), i, sub, false, danger);
   const maintenance = (label, action, opts = {}, i = "wrench", sub = "", danger = false) =>
     run(label, "maintenance", () => ({ action, ...(typeof opts === "function" ? opts() : opts) }), i, sub, danger);
-  const modelSource = () => (data.wsl ? "wsl" : "native");
   const runtime = (p) =>
     ({
       active: "Running",
@@ -351,11 +350,7 @@
     review = null;
     mode = "";
     instance = 0;
-    if (result?.command && result.status === "waiting") {
-      if (data.parts.winllm?.status === "Installed")
-        result = { status: "verified", message: "Windows llmster detected in the refreshed Windows inventory." };
-      else result.message = "Waiting for Windows installation. Finish in PowerShell, then rescan.";
-    } else result = { status: "verified", message: "Local inventory refreshed." };
+    result = { status: "verified", message: "Local inventory refreshed." };
     render();
   }
   async function move(t, g = 0, id = "") {
@@ -428,8 +423,6 @@
         el.checked = field[2];
       }
     }
-    if (view.querySelector('[name="contextRange"]')) syncContext();
-    syncGpu(true);
     syncGenerationSliders();
   }
   async function preview(label, route, body = {}, afterVerified = null) {
@@ -458,7 +451,6 @@
     opened = true;
     render();
     if (setup) view.querySelector(".hc-setup-review h2")?.scrollIntoView({ block: "nearest" });
-    if (plan.action === "apply-reload") view.querySelector("[data-cancel-reload]")?.focus();
   }
   const localAppImageButton = () => btn("Select a local AppImage", async () => {
     const { source } = await api("desktop/choose", {});
@@ -466,14 +458,12 @@
   }, "folder");
 
   function cancelReview() {
-    const reload = review.plan.action === "apply-reload";
     const {draft, returnFocus} = review;
     opened = review.opened;
     review = null;
     render();
     restoreFields(draft);
-    if (reload) view.querySelector("[data-review-reload]")?.focus();
-    else if (returnFocus) Array.from(view.querySelectorAll("button:not([disabled])"))
+    if (returnFocus) Array.from(view.querySelectorAll("button:not([disabled])"))
       .find(button => button.textContent.trim() === returnFocus)?.focus();
   }
   const shellArg = (word) =>
@@ -550,41 +540,24 @@
     if (nested) return {summary: summary.join(""), details: details.join("")};
     return summary.join("") + (details.length ? fold("Technical details", details.join("")) : "");
   }
-  function llmsterAuthentication(disabled) {
-    const guide = "If you need a new token, stop llmster using its own controls. Open LM Studio under the same Linux login. " +
-      "Go to Developer → Server Settings → Require Authentication → Manage Tokens → Create Token. " +
-      "Name it HCM Local Hermes, allow model listing and inference, and copy the token. " +
-      "Quit LM Studio, restart llmster, load one model and review access again. " +
-      "Enter the token only in the private terminal. " +
-      '<a href="https://lmstudio.ai/docs/developer/core/authentication" target="_blank" rel="noopener noreferrer">LM Studio authentication guide</a>';
-    return disabled ? msg("API authentication is disabled. No token is needed. Other applications on this computer may also access llmster. Cloud Hermes remains isolated.", "note") +
-      fold("Set up API authentication (optional)", guide) :
-      '<section class="hc-terminal-steps"><strong>API authentication required</strong><p>' + guide + '</p></section>';
-  }
-
   function approvalSteps(plan, expected = false) {
-    const {vendor, service} = plan.approval;
+    const {vendor} = plan.approval;
     const windows = vendor?.startsWith("windows-");
     const steps = ["Enter your <strong>Ubuntu password</strong> to save the protected connection."];
     if (!vendor) steps.push("Choose your model server and enter the connection details requested in the terminal.");
     if (windows) steps.push("Enter the Windows helper relay port.");
     if (vendor === "lmstudio") steps.push("Enter the listener PID, port and reviewed executable SHA-256.");
     if (!plan.model) steps.push("Enter the exact loaded model ID.");
-    if (service !== "current") steps.push(
+    steps.push(
       'When asked for the environment, type <span><code>local</code>' +
       '<button type="button" class="hc-btn" data-copy-local aria-label="Copy local">Copy</button></span> in lowercase and press Enter.');
-    if (plan.approval.authentication !== "disabled") steps.push("Enter your dedicated <strong>model API token</strong>.");
+    steps.push("Enter your dedicated <strong>model API token</strong>.");
     if (windows || !vendor) steps.push((windows ? "Enter" : "For a Windows server, enter") + " the Windows pairing code.");
     return '<section class="hc-terminal-steps" aria-label="' + (expected ? "Expected inputs" : "Terminal instructions") + '">' +
       (expected ? '<strong>Expected terminal inputs</strong><ol>' : '<strong>What to enter in the private terminal</strong><ol>') +
       steps.map(step => "<li>" + step + "</li>").join("") + "</ol>" +
-      (plan.approval.authentication === "disabled" ? "Your password stays hidden as you type. " : "Passwords and tokens stay hidden as you type. ") +
+      "Passwords and tokens stay hidden as you type. " +
       "Keep the terminal open until it finishes.</section>";
-  }
-
-  function canReviewLlmster(listener) {
-    return listener?.loadedCount === undefined && (listener?.authentication === "required" ||
-      (listener?.authentication === "disabled" && !!listener.model));
   }
 
   const deviceSignIn = detail => desc("Choose your provider in the terminal and follow its sign-in steps. Hermes keeps the sign-in.") +
@@ -648,83 +621,6 @@
     });
   }
 
-  function canLoadSaved(source) {
-    return source?.settings?.source === modelSource() && source.loadCommand && source.listener?.listenerHash &&
-      source.listener.authentication === "disabled" && source.listener.loadedCount === 0;
-  }
-
-  function loadSummary({settings, listener}) {
-    return desc((listener.state === "independent" ? "Running independently" : "Running") +
-      " on 127.0.0.1:1234 with no model loaded. Load without restarting llmster.") +
-      info(["Saved model", esc(settings.model)], ["Saved context", tokenCount(settings.context)],
-        ["GPU offload", esc(settings.gpu === "max" ? "Maximum" : String(settings.gpu))],
-        ...(settings.parallel ? [["Parallel predictions", esc(settings.parallel)]] : []));
-  }
-
-  async function editLoadSettings() {
-    await reviewSource({modelSource: "llmster"});
-    if (focus === "native") await detectModels();
-    else show("configure");
-  }
-
-  function loadErrorActions() {
-    const source = detailCache.models;
-    return actions(canLoadSaved(source) ? primary("Retry loading", () => loadSavedModel(source), "play") :
-      primary("Review source", () => reviewSource({modelSource: "llmster"}), "scan"),
-      btn("Edit settings", editLoadSettings, "sliders"),
-      btn("Copy error details", el => copy(el, result.message, view.querySelector("[data-result-message]")), "copy"));
-  }
-
-  async function loadSavedModel(source) {
-    let plan;
-    try {
-      plan = await api("models/plan", {action: "load-saved"});
-      if (plan.listenerHash !== source.listener.listenerHash ||
-          ["source", "model", "context", "gpu", "parallel"].some(key => plan.entry[key] !== source.settings[key]))
-        throw Error("The server or saved preset changed. Review the current settings before loading.");
-    } catch (error) {
-      await reviewSource({modelSource: "llmster"});
-      result = {status: "failed", message: error.message, loadFailure: true};
-      render();
-      return;
-    }
-    result = null;
-    const panel = operationPanel("models", plan, false);
-    try {
-      await execute(panel, {route: "models", plan, afterVerified: reviewModelChanges}, "");
-    } finally {
-      panel.stop();
-    }
-  }
-
-  async function reviewModelChanges(loaded) {
-    await backToLaunch();
-    const current = detailCache[managedStatusRoute];
-    const local = current?.environments?.find(row => row.environment === "local");
-    if (!local || current.incident || local.paused || !current.modelReference ||
-        current.environments.some(row => row.running) || installationPending(current)) return;
-    const {listener} = await api("models");
-    if (!canReviewLlmster(listener) || (loaded && (!loaded.instanceHash || listener.instanceHash !== loaded.instanceHash)))
-      return reviewSource({modelSource: "llmster"});
-    if (local.modelConfigured) return;
-    await preview("Review model access", "managed", {
-      operation: "model-bind", environment: "local",
-      reference: current.modelReference, modelVendor: "llmster", model: listener.model,
-    });
-  }
-
-  async function launchApprovedModel(plan) {
-    await backToLaunch();
-    const current = detailCache[managedStatusRoute];
-    const local = current?.environments?.find(row => row.environment === "local");
-    if (!local?.actionReference || current.incident || installationPending(current) || local.paused ||
-        local.reconnectRequired || local.switchReference || !local.modelConfigured || local.desktopConnected ||
-        current.environments.some(row => row.environment === "cloud" && row.running) ||
-        local.modelSource !== "llmster" || local.model !== plan.model ||
-        !!local.modelLocalOnly !== (plan.approval.authentication === "disabled")) return;
-    finishSetupLaunch("local", local);
-  }
-
   function serviceUpdateDecision(evidence = {}, overview = data) {
     if (overview.hcmRestartRequired) return "Relaunch HCM before reviewing changes.";
     if (needsRescan()) return "Rescan to check the current installation before updating.";
@@ -768,28 +664,6 @@
         return reviewServiceUpdate(evidence, resume);
       }, "shield");
   }
-  async function reviewApprovalUpdate() {
-    const previous = review;
-    await managedUpdates(async () => {
-      // An update invalidates all earlier plans. Never replay the previous confirmation.
-      await backToLaunch();
-      const current = detailCache[managedStatusRoute];
-      const local = current?.environments?.find(row => row.environment === "local");
-      if (!previous || !local || local.paused || current.incident || !current.modelReference ||
-          current.environments.some(row => row.running) || installationPending(current)) return;
-      const reconnect = previous.plan.operation === "model-reconnect";
-      if (!!local.modelConfigured !== reconnect) return;
-      const {listener} = await api("models");
-      if (!["independent", "managed"].includes(listener?.state) || !canReviewLlmster(listener) || listener.model !== previous.plan.model)
-        return reviewSource({modelSource: "llmster"});
-      await preview(reconnect ? "Reconnect model" : "Review model access", "managed", {
-        operation: previous.plan.operation, environment: "local", reference: current.modelReference,
-        modelVendor: "llmster", model: listener.model,
-      });
-    });
-
-  }
-
   function incompatibleService() {
     return data.serviceVersion === "incompatible";
   }
@@ -797,19 +671,6 @@
   function serviceNotice() {
     return msg("The installed service may be newer or incompatible. Review Checks and use a matching HCM package.", "note") +
       actions(btn("View Checks", go(3), "shield"));
-  }
-
-  function approvalNotice(service) {
-    if (incompatibleService() || service === "incompatible") return serviceNotice();
-    const message = {
-      legacy: "Your installed service uses the older confirmation prompt. Update it to skip typing local for fully reviewed connections.",
-      different: "The installed service differs from this HCM build. Review the update or continue with manual confirmation.",
-      unverified: "HCM could not verify the model approval capability. Check the service or continue with supported manual confirmation.",
-    }[service];
-    return message ? '<section class="hc-approval-notice"><strong>Local model approval</strong><p>' +
-      esc(message) + "</p>" + (serviceUpdateDecision(detailCache[managedStatusRoute]) ?
-        msg(serviceUpdateDecision(detailCache[managedStatusRoute]), "note") :
-        actions(btn("Go to Managed Hermes", reviewApprovalUpdate, "shield"))) + "</section>" : "";
   }
 
   // Uninstall, reinstall and update recovery. Protected records come from the
@@ -1004,7 +865,6 @@
     const { label, plan, confirmation, setup } = review;
     if (review.deleting) return deletePanel();
     if (review.removal) return uninstallPanel();
-    if (plan.action === "apply-reload") return reloadPanel(plan);
     if (providerPlan(plan)) {
       const current = detailCache[managedStatusRoute] || {};
       const environments = current.environments || [];
@@ -1028,7 +888,7 @@
         online ? "This terminal uses the Cloud network and private Cloud home. It has no access to Local Safe, the Library or Docker." :
           "Use online sign-in for providers that need it. Offline setup can edit settings without an internet connection.") +
         info(["Environment", "Cloud Hermes"], ["Current provider", cloudRouteLabel(cloud?.providerDetail) || cloudProviderLabel(cloud?.providerState)],
-          ["Local model access", "LM Studio and llmster denied"]) +
+          ["Local model access", "LM Studio denied"]) +
         (online ? deviceSignIn(cloud?.providerDetail) : "") +
         (environments.some(row => row.running) ? msg("Save your work. Opening the terminal stops the active Hermes environment. Launch it again after setup.", "note") : "") +
         (repair ? msg("Repair the Cloud provider offline before signing in.", "note") : "") +
@@ -1041,34 +901,7 @@
           btn("Back to Agents", () => choose("", false)));
     }
     const modelAccess = ["model-bind", "model-reconnect"].includes(plan.operation);
-    if (modelAccess && plan.approval) {
-      const {service, vendor, authentication} = plan.approval;
-      const localOnly = vendor === "llmster" && authentication === "disabled";
-      const notice = approvalNotice(service);
-      const canLaunch = vendor === "llmster" && service === "current" && plan.model && data.managedDesktop;
-      const approve = localOnly ? "Approve local-only access" : notice ? "Approve with existing service" : "Approve model access";
-      const guide = vendor === "llmster" ? llmsterAuthentication(localOnly) : "";
-      if (localOnly && service !== "current")
-        return back("Back", cancelReview) + heading(label, "Update the protected service to approve local-only access.") +
-          guide + (incompatibleService() || service === "incompatible" ? serviceNotice() + actions(btn("Cancel", cancelReview)) :
-            (serviceUpdateDecision(detailCache[managedStatusRoute]) ? msg(serviceUpdateDecision(detailCache[managedStatusRoute]), "note") :
-              actions(primary("Go to Managed Hermes", reviewApprovalUpdate, "shield"))) + actions(btn("Cancel", cancelReview)));
-      return back("Back", cancelReview) + heading(label, "Only Local Hermes receives model access.") +
-        (plan.approval.listener ? info(["Linux llmster", plan.approval.listener === "managed" ? "Managed by HCM" : "Running independently"],
-          ["Address", "127.0.0.1:1234"], ["Model", esc(plan.model || "Verify in terminal")]) : "") +
-        guide + notice + '<div class="hc-review">' + planDetails(plan) + "</div>" + approvalSteps(plan) +
-        actions(canLaunch ? primary("Approve access and launch", () => {
-          review.afterVerified = () => launchApprovedModel(plan);
-          return apply();
-        }, "play") : "",
-        canLaunch ? btn(approve, () => {
-          review.afterVerified = backToLaunch;
-          return apply();
-        }, "shield") : primary(approve, apply, "shield"), btn("Cancel", cancelReview));
-    }
-    const guidance = modelAccess
-      ? "Ubuntu needs your password to save the protected Local connection. Enter your password and dedicated model API token only in the private terminal."
-      : plan.windowsCommand
+    const guidance = plan.windowsCommand
       ? "The Windows command runs separately in PowerShell."
       : plan.diagnostics
         ? "Enter your password only in the separate terminal window. Keep it open until the operation finishes."
@@ -1096,39 +929,23 @@
     return (
       back("Back", cancelReview) +
       heading(label, "Review changes") + (review.note ? msg(review.note, "note") : "") +
-      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${plan.operation === "restore" ? restoreFacts() : ""}${dockerReview}${terminalPrompt}${planDetails(plan)}${msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
+      `<div class="hc-review">${recoveryScope ? info(...recoveryScope) : ""}${plan.operation === "restore" ? restoreFacts() : ""}${dockerReview}${terminalPrompt}${planDetails(plan)}${modelAccess ? approvalSteps({model: plan.model, approval: {vendor: plan.modelVendor}}) : msg(guidance, plan.diagnostics ? "note" : "info")}${confirmation ? field("Type " + confirmation + " to confirm", "confirmation", "") : ""}</div>` +
       actions(
         btn(modelAccess ? "Approve model access" : setup && plan.diagnostics ? "Continue in terminal" : "Confirm", apply, "check", "hc-btn hc-primary", confirmation ? "disabled" : ""),
         btn("Cancel", cancelReview),
       )
     );
   }
-  function reloadPanel({ entry, loaded, warning, effect }) {
-    const gpu = entry.gpu === "off" ? 0 : entry.gpu === "max" ? 100 : entry.gpu * 100;
-    const overrides = Object.keys(entry.generation || {}).length;
-    return '<section class="hc-stack" aria-labelledby="hc-reload-title">' +
-      `<h2 id="hc-reload-title">Apply Local settings?</h2>` +
-      info(["Model", esc(entry.model)], ["Loaded context → proposed", tokenCount(loaded.context) + " → " + tokenCount(entry.context)],
-        ["GPU offload", gpu.toFixed(2) + "%"], ["Parallel predictions", esc(entry.parallel ?? "Default")],
-        ["Generation", overrides === 1 ? "1 override pending" : `${overrides} overrides pending`]) +
-      msg(effect, "note") + (warning ? desc(warning) : "") +
-      actions(primary("Apply and reload", apply, "check"), btn("Save preset only", async () => {
-        await preview("Save model preset", "models", { ...entry, action: "save-preset" });
-        await apply();
-      }, "archive"), btn("Cancel", cancelReview, "", "hc-btn", "data-cancel-reload")) + "</section>";
-  }
   function operationPanel(route, plan, setup) {
-    const panel = view.querySelector(setup ? ".hc-setup-review" : plan.action === "load-saved" && tab === 1 ?
-      ".hc-role-local" : ".hc-detail");
-    const title = plan.action === "load-saved" ? "Loading saved model" : providerPlan(plan) ? "Configuring Cloud provider" : plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
+    const panel = view.querySelector(setup ? ".hc-setup-review" : ".hc-detail");
+    const title = providerPlan(plan) ? "Configuring Cloud provider" : plan.approval ? "Approving Local model access" : { desktop: "Installing Hermes Desktop", docker: "Installing Docker",
       prerequisite: "Installing prerequisite", "studio-upgrade": "Updating LM Studio",
       "hcm-update": "Updating HCM", ssh: "Setting up SSH" }[route] ||
       (route === "managed" && plan.removalMode ? "Uninstalling managed Hermes" :
        route === "managed" && plan.operation === "update" ? "Updating the protected service" :
        route === "managed" && plan.operation === "inspect-recovery" ? "Checking recovery records" :
        route === "managed" && [undefined, "install", "reinstall"].includes(plan.operation) ? "Installing managed Hermes" :
-       route === "models" && plan.windowsCommand ? "Windows model setup" :
-       route === "models" && ["install", "update"].includes(plan.action) ? "Setting up llmster" : "Applying changes");
+       "Applying changes");
     view.querySelector(".hc-progress")?.remove();
     panel.setAttribute("aria-label", title);
     panel.innerHTML = `<h2 tabindex="-1">${title}</h2>
@@ -1201,7 +1018,7 @@
       response = await api(route + "/apply", {
         code: plan.code,
         id: plan.id,
-        confirmation: deletion ? deletion : plan.operation === "cloud-provider-online" ? "cloud-online" : plan.approval?.authentication === "disabled" ? "local-only" : typed,
+        confirmation: deletion ? deletion : plan.operation === "cloud-provider-online" ? "cloud-online" : typed,
       });
       while (response.status === "pending") {
         await new Promise((resolve) => setTimeout(resolve, 750));
@@ -1217,7 +1034,7 @@
       }
     } catch (e) {
       if (changesLifecycle && e.beforeLaunch) recoveryRecords = previousRecords;
-      result = { status: "failed", message: e.message, loadFailure: plan.action === "load-saved", retryProvider: providerPlan(plan) && retryRoute, reviewModel: plan.approval?.vendor === "llmster" };
+      result = { status: "failed", message: e.message, retryProvider: providerPlan(plan) && retryRoute };
       render();
       return;
     }
@@ -1228,9 +1045,7 @@
         : "Workspace saved at " + response.path + ".");
     result = {
       status: response.status,
-      loadFailure: plan.action === "load-saved" && response.status !== "verified",
       retryProvider: providerPlan(plan) && response.status !== "verified" && retryRoute,
-      reviewModel: plan.approval?.vendor === "llmster" && ["failed", "interrupted"].includes(response.status),
       message,
       command: response.status === "waiting" || response.status === "verified" ? command : null,
       operation: route === "desktop" ? "desktop-install" : plan.operation,
@@ -1281,8 +1096,6 @@
     desktop: ["Hermes Desktop", "monitor", "purple", "Optional Linux graphical interface"],
     windesktop: ["Hermes Desktop", "monitor", "purple", "Independent Windows application"],
     studio: ["LM Studio", "wave", "purple", "Desktop inference"],
-    llm: ["llmster", "server", "accent", "Headless inference"],
-    winllm: ["llmster", "server", "blue", "Windows inference"],
     docker: ["Docker Engine", "docker", "blue", "Linux containers"],
     image: ["Hermes sandbox", "box", "accent", "Docker image"],
     libatomic: ["libatomic1", "layers", "blue", "Runtime library"],
@@ -1301,10 +1114,10 @@
   const core = [
     ["Managed Hermes", "Protected gateways and service", "shield", "accent", ["managed", "desktop"]],
     ["Independent Hermes", "Existing installations", "hermes", "accent", ["hermes", "gateway", "windesktop"]],
-    ["LM Studio & llmster", "Local inference", "wave", "purple", ["studio", "llm", "winllm", "units"]],
+    ["LM Studio", "Local inference", "wave", "purple", ["studio", "units"]],
     ["Docker & sandbox", "Agent isolation", "docker", "blue", ["docker", "image", "group"]],
   ];
-  const isWindows = (id) => data.wsl && ["studio", "windesktop", "winllm", "helper"].includes(id);
+  const isWindows = (id) => data.wsl && ["studio", "windesktop", "helper"].includes(id);
   function partLabel(id) {
     const names = {
       hermes: "Agent",
@@ -1312,8 +1125,6 @@
       desktop: data.wsl ? "Linux Desktop" : "Desktop",
       windesktop: "Windows Desktop",
       studio: data.wsl ? "LM Studio (Windows)" : "LM Studio",
-      llm: data.wsl ? "llmster (WSL)" : "llmster",
-      winllm: "llmster (Windows)",
     };
     return names[id] || catalog[id][0];
   }
@@ -1452,8 +1263,6 @@
   function install(id) {
     if (installEligibility(id) !== "install") return;
     const path = {
-      llm: ["models", { action: "install", source: modelSource() }],
-      winllm: ["models", { action: "install", source: "windows-llmster" }],
       docker: ["docker", {}],
       libatomic: ["prerequisite", { kind: id }],
       compiler: ["prerequisite", { kind: id }],
@@ -1484,10 +1293,7 @@
   function inferenceObservations() {
     const { scopes } = data.parts.units;
     if (!scopes) return "";
-    const { studio, llm } = data.parts;
-    let details = section(info(["LM Studio process", esc(processLabel(studio))], ["llmster process", esc(processLabel(llm))]));
-    if (studio.runtime === "running" && llm.runtime === "running")
-      details += msg("Both LM Studio and llmster were detected running.", "note");
+    let details = section(info(["LM Studio process", esc(processLabel(data.parts.studio))]));
     for (const [scope, heading] of [["system", "System units"], ["user", "HCM user units"]]) {
       const { managerReachable, units } = scopes[scope];
       details += section(info([heading, esc(managerReachable ? "Manager reachable" : "Manager unreachable")],
@@ -1500,20 +1306,18 @@
     return details;
   }
   function releaseAction(id) {
-    if (data.wsl || !["studio", "llm"].includes(id)) return "";
+    if (data.wsl || !["studio"].includes(id)) return "";
     const part = data.parts[id], release = part.release;
     if (part.status !== "Installed" || release?.status !== "Newer version available" || !release.latest || release.upgradeReason) return "";
     const targetVersion = release.latest;
     if (id === "studio")
       return reviewBtn("Upgrade to " + targetVersion, "studio-upgrade", { targetVersion }, "update");
-    return reviewBtn("Upgrade to " + targetVersion, "models", { action: "update", source: "native", targetVersion }, "update");
   }
 
   function releaseGuide(id) {
 
     const guides = {
       studio: ["Official LM Studio download", "https://lmstudio.ai/download"],
-      llm: ["Official llmster upgrade instructions", "https://lmstudio.ai/docs/cli/daemon/daemon-update"],
     };
     return Object.hasOwn(guides, id) ? `<p>${link(...guides[id])}</p>` : "";
   }
@@ -1638,12 +1442,8 @@
       links.push(option("Group membership", go(0, 0, "group"), "people"));
       menu.push(option("Check again", scan, "scan"));
     } else if (id === "units") {
-      const stop = p.runtime === "active" || p.timer === "active";
-      if (p.llmsterListening && !stop) links.push(option("Review source", () => reviewSource({modelSource: "llmster"}), "sliders"));
-      else if (data.source === modelSource())
-        menu.push(run(stop ? "Stop service" : "Start service", "models", {action: stop ? "stop" : "start"}, stop ? "stop" : "play"));
-      links.push(option("View source", go(2, 0, modelSource()), "cpu"), option("User linger", go(0, 1, "linger"), "clock"));
-      if (installed || stop) menu.push(maintenance("Uninstall", "remove-model-units", {}, "remove", "Keep the runtime and downloaded models", true));
+      if (installed || p.runtime === "active" || p.timer === "active")
+        menu.push(maintenance("Retire model automation", "retire-model-units", {}, "remove", "Keep installed software and models", true));
     } else if (id === "hermes" || id === "gateway") {
       const launchers = data.assets.hermes;
       if (id === "hermes") {
@@ -1659,11 +1459,10 @@
       if (installed) menu.push(run("Uninstall", "prerequisite", {kind: "remove-" + id}, "remove", "Remove the selected package only", true));
     } else if (id === "ssh") {
       if (installed) links.push(option("Uninstall", go(0, 1, "connection"), "remove", "Review SSH configuration and package"));
-    } else if (["llm", "winllm", "studio"].includes(id) && (installed || p.sharedOnly)) {
-      links.push(id === "studio" && !data.wsl ? link("Vendor documentation", "https://lmstudio.ai/docs") :
-        option("Model source", go(2, 0, id === "studio" ? "windows-lmstudio" : id === "winllm" ? "windows-llmster" : modelSource()), "cpu"));
+    } else if (id === "studio" && installed) {
+      links.push(link("Vendor documentation", "https://lmstudio.ai/docs"));
     }
-    if (["studio", "llm", "winllm", "xterm", "desktop", "image"].includes(id))
+    if (["studio", "xterm", "desktop", "image"].includes(id))
       guides.push(option(id === "desktop" ? "Remove an independent build" : "Uninstall", () => show("Uninstall"), "remove", "Guided steps"));
     const rows = [
       ["Installation", status(id === "desktop" && data.desktopPackageStatus === "installed" ? "Installed" : p.status)],
@@ -1676,12 +1475,9 @@
     if (id === "units" && !p.scopes) {
       rows.push(["Watchdog timer", esc(p.timer || "Unknown")]);
     }
-    if (["studio", "llm", "winllm", "units"].includes(id)) {
-      rows.push(["Configured source", esc(sourceName(data.source))]);
-    }
     if (p.version) rows.push(["Version", esc(p.version)]);
     rows.push(...packageRows(p));
-    const canCheck = installed && !data.wsl && ["studio", "llm"].includes(id);
+    const canCheck = installed && !data.wsl && ["studio"].includes(id);
     if (canCheck) {
       const version = p.newestInstalledVersion;
       rows.push(["Newest installed version", esc(version || "Unknown")]);
@@ -1721,9 +1517,7 @@
 
     }
     let note = id === "docker" ? dockerGuidance() : "";
-    if (p.sharedOnly)
-      note = msg("Only the shared lms command was found. Check the LM Studio or llmster installation, then rescan.", "note");
-    else if (eligibility === "rescan" && !isWindows(id))
+    if (eligibility === "rescan" && !isWindows(id))
       note = msg("Installation presence could not be confirmed. Rescan before installing.", "note");
     if (isWindows(id)) note = msg(data.windows, "info");
     if (id === "hermes")
@@ -1731,15 +1525,9 @@
         "Prepare the protected Cloud and Local runtimes from Agents. Independent host installations appear here for reviewed removal.",
       );
     if (p.release?.upgradeReason) note += msg(p.release.upgradeReason, "note");
-    if (id === "llm" && p.installations?.length > 1)
-      note += msg("Multiple llmster runtimes were detected. HCM does not assume it owns those copies or remove them automatically.", "note");
     if (id === "studio" && p.installations?.some((copy) => copy.trashEligible) && p.runtime !== "stopped")
       note += msg("Close LM Studio and rescan to move individual AppImages to Trash. HCM must be able to verify it is stopped.", "note");
-    if (id === "studio" || id === "llm" || id === "winllm")
-      note += msg(
-        "Choose one server for local inference. Cloud providers need neither." +
-          (!data.wsl ? " Tune models loaded in LM Studio there. Configure the managed llmster service in Inference." : ""),
-      );
+    if (id === "studio") note += msg("Load one model in LM Studio and enable API authentication.");
     if (id === "docker" || id === "image") {
       note +=
         msg("Docker and the Hermes sandbox enforce which workspace folders agents can read and write.") +
@@ -1761,8 +1549,6 @@
           (version && version === p.newestInstalledVersion ? " · Newest installed" : ""), path,
       ) + (id === "studio" && trashEligible && p.runtime === "stopped" ?
         actions(reviewBtn("Move to Trash · " + version, "studio-remove", { path }, "remove")) : "")).join("");
-      if (p.sharedOnly === false && id === "llm")
-        locations += paths(p.paths.filter((path) => /\/lms$/.test(path)), "Shared CLI");
     }
     if (id === "hermes" && data.assets.hermes.length)
       locations = data.assets.hermes
@@ -1779,7 +1565,7 @@
       section(info(...rows)) + note + selector +
       choiceGroup("Actions", ...menu) + choiceGroup("Check versions", ...checks) +
       choiceGroup("Guides", ...guides) + releaseGuide(id) + choiceGroup("Go to", ...links) +
-      (["studio", "llm", "units"].includes(id) ? inferenceObservations() : "") +
+      (["studio", "units"].includes(id) ? inferenceObservations() : "") +
       (locations ? section(locations) : desc("No verified location in the supported install paths."))
     );
   }
@@ -1843,15 +1629,6 @@
       );
     } else if (id === "docker") {
       return heading("Docker", "Manage installed components.") + actions(btn("Docker details", () => show(), "box"));
-    } else if (id === "llm" || id === "winllm") {
-      text = remove
-        ? "Stop the daemon and any managed services. Follow the vendor’s removal steps for the runtime. Keep the shared .lmstudio folder and downloaded models."
-        : "Use the official llmster installer on Windows. Run the helper afterwards to refresh HCM.";
-      url = "https://lmstudio.ai/docs/cli";
-      extra =
-        id === "llm"
-          ? actions(btn("Model services", go(0, 0, "units"), "clock"))
-          : actions(btn("Windows helper", go(0, 1, "helper"), "monitor"));
     } else {
       url = "https://lmstudio.ai/download";
       text = isWindows(id)
@@ -1930,13 +1707,12 @@
   document.addEventListener("visibilitychange", checkDesktopClosure);
 
   function sourceKey(vendor) {
-    return vendor === "lmstudio" ? "native-lmstudio" : vendor === "llmster" ? modelSource() : vendor;
+    return vendor === "lmstudio" ? "native-lmstudio" : vendor;
   }
 
   function sourceName(key) {
     const names = {
-      native: "llmster (Ubuntu)", wsl: "llmster (WSL Ubuntu)", "native-lmstudio": "LM Studio (Ubuntu)",
-      "windows-lmstudio": "LM Studio (Windows)", "windows-llmster": "llmster (Windows)",
+      "native-lmstudio": "LM Studio (Ubuntu)", "windows-lmstudio": "LM Studio (Windows)",
       unconfigured: "Not configured",
     };
     return Object.hasOwn(names, key) ? names[key] : "Unknown";
@@ -1944,8 +1720,7 @@
 
   async function reviewSource(record = {}) {
     delete detailCache.models;
-    const source = sourceKey(record.modelSource) || data.source;
-    await move(2, 0, source && source !== "unconfigured" ? source : modelSource());
+    await move(2, 0, sourceKey(record.modelSource));
     view.querySelector("[data-local-access] button")?.focus();
   }
 
@@ -1968,43 +1743,22 @@
 
   function reconnectVendor(record) {
     // Preserve the vendor choice only. The terminal must establish fresh process and model evidence.
-    return ["llmster", "lmstudio", "windows-lmstudio", "windows-llmster"].includes(record?.modelSource)
+    return ["lmstudio", "windows-lmstudio"].includes(record?.modelSource)
       ? record.modelSource : undefined;
   }
 
   function localAccess(evidence, vendor, onCard) {
     const local = evidence?.environments?.find(row => row.environment === "local");
     const cloud = evidence?.environments?.find(row => row.environment === "cloud");
-    const source = detailCache.models;
-    const saved = source?.settings;
-    const here = vendor === "llmster";
-    const running = ["independent", "managed"].includes(source?.listener?.state);
-    const listener = here ? source?.listener : null;
-    const disabled = listener?.authentication === "disabled";
-    const observed = here && running;
     const configured = local?.modelConfigured;
-    // Only observations of the approved source can invalidate its recorded approval.
-    const approved = local?.modelSource === "llmster" && running ? source.listener : null;
-    const mismatch = approved && ((approved.model && approved.model !== local.model) ||
-      (["required", "disabled"].includes(approved.authentication) &&
-       (approved.authentication === "disabled") !== !!local.modelLocalOnly));
-    const changed = configured && (vendor !== local.modelSource || mismatch);
+    const changed = configured && vendor !== local.modelSource;
     const reconnect = local?.reconnectRequired || changed;
     const ready = local?.actionReference && !reconnect && (!cloud?.running || local.switchReference);
-    const preset = saved?.source === sourceKey(vendor) && !!saved.model;
-    const model = listener?.model;
     const facts = info(
-      ["Saved settings", esc(!saved ? "Unverified" : !saved.model ? "None saved" :
-        !preset ? "Saved for another source" : saved.model + (saved.context ? " · " + tokenCount(saved.context) : ""))],
-      ["Model server", esc(!here ? "Checked when connecting" : observed ?
-        (listener.state === "managed" ? "Managed by HCM" : "Running independently") +
-        " · " + (model || (listener.loadedCount === 0 ? "no model loaded" : "Unverified")) +
-        (listener.context ? " · " + tokenCount(listener.context) : "") +
-        (disabled ? " · Disabled authentication" : listener.authentication === "required" ? " · Token required" : "") :
-        listener?.state === "conflict" ? "Port conflict" : listener?.state === "stopped" ? "Stopped" : "Unverified")],
+      ["Model server", "Checked when connecting"],
       ["Approval", esc(!local ? "Unverified" : !configured ? "Not approved" :
-        (local.reconnectRequired || mismatch ? "Reconnect needed" : "Model access approved") +
-        " · " + sourceName(sourceKey(local.modelSource)) + " · " + (local.model || "Unknown") + (local.modelLocalOnly ? " · local-only" : " · token"))]);
+        (local.reconnectRequired ? "Reconnect needed" : "Model access approved") +
+        " · " + sourceName(sourceKey(local.modelSource)) + " · " + (local.model || "Unknown"))]);
     const showSource = () => reviewSource({modelSource: vendor});
     const resume = onCard ? backToLaunch : showSource;
     const action = (name, fn, iconName = "shield") => actions(btn(name, fn, iconName, "hc-btn hc-primary hc-role-launch"));
@@ -2019,7 +1773,6 @@
       }
       finishSetupLaunch("local", local);
     };
-    let needsSource = false;
     function next() {
       if (desktopLaunches.size || review || stopReview) return desc("Session review or launch in progress.");
       if (evidence?.incident) return action("Review incident", go(3, 0, "protected"));
@@ -2027,20 +1780,7 @@
       if (local.paused) return pausedActions(local);
       if (local.running) return sessionControls(evidence, local);
       if (local.launchReason?.includes("migration")) return launchExplanation(local.launchReason);
-      if (here && preset && listener?.state === "stopped") return action("Start source", () =>
-        preview("Start source", "models", {action: "start"}, reviewModelChanges), "start");
-      if (here && canLoadSaved(source)) return loadSummary(source) +
-        action("Load saved model", () => loadSavedModel(source), "play") +
-        (!onCard ? btn("Review model loading", () => show("model-loading"), "sliders") : "");
-      if (here && !ready && (!observed || !canReviewLlmster(listener))) {
-        needsSource = true;
-        const problem = listener?.loadedCount !== undefined ? "Load exactly one language model in llmster." :
-          disabled ? "The two model APIs could not verify the same loaded language model." :
-          observed ? "Cannot verify both model APIs. Check authentication." : "Review the llmster listener and loaded model.";
-        return desc(problem) + (onCard ? action("Review source", showSource) :
-          listener?.loadedCount === 0 ? action("Review model loading", () => show("model-loading")) : "");
-      }
-      if (!ready && disabled && data.serviceVersion !== "current") {
+      if (data.serviceVersion !== "current") {
         const refusal = serviceUpdateDecision(evidence);
         return refusal ? reason(refusal) : action("Go to Managed Hermes", () => managedUpdates(backToLaunch));
       }
@@ -2055,20 +1795,18 @@
       if (!evidence.modelReference) return reason("Model approval reference unavailable.");
       if (cloud.running) return cloud.stopReference && !cloud.paused ?
         action("Review stopping Cloud", () => reviewCloudStop(resume)) : reason("Cloud cannot be stopped here.");
-      const label = reconnect ? (here ? "Reconnect model" : "Reconnect Local Hermes") : "Review model access";
+      const label = reconnect ? "Reconnect Local Hermes" : "Review model access";
       const previewAccess = () => {
         if (onCard && reconnect && local.reconnectRequired && !changed) return reviewLocalReconnect(evidence);
         return preview(label, "managed", {operation: reconnect ? "model-reconnect" : "model-bind",
-          environment: "local", reference: evidence.modelReference, modelVendor: vendor, model}, onCard ? null : backToLaunch);
+          environment: "local", reference: evidence.modelReference, modelVendor: vendor}, onCard ? null : backToLaunch);
       };
-      return approvalSteps({model, approval: {vendor, service: observed && model ? data.serviceVersion : null,
-        authentication: listener?.authentication}}, true) + action(label, previewAccess) +
+      return approvalSteps({approval: {vendor}}, true) + action(label, previewAccess) +
         (local.reconnectRequired && !changed && local.actionReference ? btn("Retry launch", launch, "play") : "");
     }
     const step = next();
-    return facts + step + (onCard && !needsSource && !desktopLaunches.size && !review && !stopReview ?
-      btn("Review source", showSource, "sliders", "hc-link") : "") +
-      (!onCard && observed && !ready ? llmsterAuthentication(disabled) : "");
+    return facts + step + (onCard && !desktopLaunches.size && !review && !stopReview ?
+      btn("Review source", showSource, "sliders", "hc-link") : "");
   }
 
   function pausedActions(row) {
@@ -2388,12 +2126,8 @@
       return setupShell(evidence, setupInstallation(evidence));
     }
     if (!evidence.incident && setupStep === "model") {
-      const models = detailCache.models;
       return setupShell(evidence, '<h2 tabindex="-1">On-device model</h2>' +
-        info(["LM Studio", esc(data.parts.studio?.status || "Unknown")],
-          ["llmster", esc(data.parts.llm?.status || "Unknown")],
-          ["Saved model", esc(models?.error ? "Unverified" : models?.settings?.model || "None selected")],
-          ["Saved presets", models && !models.error ? Object.keys(models.presets || {}).length : "Unverified"]) +
+        info(["LM Studio", esc(data.parts.studio?.status || "Unknown")]) +
         msg("Only Local needs an on-device model. Cloud providers are configured in Hermes.") +
         actions(primary("Choose Local source", go(2), "sliders"),
           btn("Continue to launch", () => showSetup("launch"), "right")));
@@ -2418,8 +2152,7 @@
       const providerDetails = !local && record.providerState !== "absent" && !incident && cloudRouteLabel(record.providerDetail);
       const setupLaunch = !local && !incident && !starting && !record.paused && !record.desktopConnected && !reopen && ready &&
         record.providerState === "absent" && record.providerReference && record.onlineProviderSetup;
-      const vendor = reconnectVendor(record) || (data.source?.startsWith("windows-") ? data.source :
-        data.source === "native-lmstudio" ? "lmstudio" : "llmster");
+      const vendor = reconnectVendor(record) || (data.wsl ? "windows-lmstudio" : "lmstudio");
       const launch = (name, fn) => actions(btn(name, fn, "play", "hc-btn hc-primary hc-role-launch"));
       const open = () => finishSetupLaunch(role, record);
       return `<section class="hc-card hc-role-card hc-role-${role}" aria-label="${name}">` +
@@ -2427,11 +2160,8 @@
           status(state, ready ? local ? "good" : "blue" : "warn")) +
         desc(local ? "External network off · Safe + read-only Library copy" : "External network on · Library access · No Safe access") +
         (record.launchFailure && !incident ? msg(record.launchFailure, "note") : "") +
-        (local && !incident && !record.paused && record.restartReuse === "pending" ?
-          desc("Restart reuse pending. You can keep using this llmster process. HCM will retry saving its fingerprint on the next Local start.") : "") +
         (local && !incident && !record.paused && incompatibleService() ? serviceNotice() : "") +
-        (local && !record.running && !record.launchReason?.includes("migration") && !serviceUpdateDecision(evidence) &&
-          !(vendor === "llmster" && detailCache.models?.listener?.authentication === "disabled" && !ready) ?
+        (local && !record.running && !record.launchReason?.includes("migration") && !serviceUpdateDecision(evidence) ?
           actions(btn("Go to Managed Hermes", () => managedUpdates(backToLaunch), "shield")) : "") +
         (providerDetails ? info([record.providerState === "blocked" ? "Detected route" : "Provider", providerDetails]) : "") +
         (!local && !incident && record.providerDetail?.startsWith("codex_") ?
@@ -2439,7 +2169,7 @@
             record.providerDetail === "codex_signin" ? "Sign-in required. Choose Configure online." :
             "Sign-in status unavailable. Review Codex in Configure online.") : "") +
         (providerRepair ? msg(record.providerState === "blocked"
-          ? "Cloud launch blocked. Replace LM Studio or llmster in Hermes, then check again."
+          ? "Cloud launch blocked. Replace LM Studio in Hermes, then check again."
           : "Cloud settings need attention. Repair the configuration in Hermes or review a backup.", "note") : "") +
         (record.desktopConnected ? desc("Desktop is open. Switch to its window.") : "") +
         (record.running && !record.desktopConnected && ready && !desktopLaunches.size && !record.paused ?
@@ -2598,9 +2328,6 @@
         ),
       ),
     );
-  const manualModel = "Enter manually";
-  const contextCeiling = 262144;
-  const tokenCount = (n) => n ? Number(n).toLocaleString("en-US") + " tokens" : "Unknown";
   const generationFields = [
     ["temperature", "Temperature", 0, 1, 0.01, "Higher values make responses less predictable."],
     ["top_p", "Top P", 0.01, 1, 0.01, "Limits sampling to a cumulative probability."],
@@ -2608,54 +2335,6 @@
     ["repeat_penalty", "Repeat penalty", 0.8, 1.5, 0.01, "Values above 1 discourage repetition."],
     ["seed", "Seed", 0, 2147483647, 1, "A fixed seed helps compare runs; it does not guarantee identical output."],
   ];
-
-  function contextControl(context, maximum) {
-    const limit = Math.min(maximum || contextCeiling, contextCeiling);
-    const shortcuts = [4096, 8192, 16384, 32768, 65536, 131072].filter((n) => n < limit);
-    return grid(
-      field("Context length (tokens)", "context", context, `type="number" min="1" max="${limit}" step="1"`),
-      `<input type="range" class="hc-range" name="contextRange" aria-label="Context length slider" aria-describedby="context-help" aria-valuetext="${tokenCount(Math.min(context, limit))}" min="1" max="${limit}" step="1" value="${Math.min(context, limit)}">`,
-      `<div class="hc-small" id="context-help">${!maximum ? "Model maximum unknown. " : maximum > limit ? "Model maximum: " + tokenCount(maximum) + ". " : ""}${!maximum || maximum > limit ? "HCM limit: " : "Maximum: "}${tokenCount(limit)}. Larger contexts use more memory.</div>`,
-      actions(...shortcuts.map((n) => btn(n / 1024 + "K", () => setContext(n))), btn("Max", () => setContext(limit))),
-    );
-  }
-
-  function syncContext() {
-    const slider = view.querySelector('[name="contextRange"]');
-    if (!slider) return;
-    const value = Number(val("context"));
-    if (Number.isInteger(value) && value >= 1) {
-      slider.value = value;
-      slider.setAttribute("aria-valuetext", tokenCount(slider.value));
-    }
-    const note = view.querySelector("#context-note");
-    const loaded = detailCache.models.catalog?.models.find((item) => item.key === val("model"))?.loaded;
-    if (note) note.textContent = value > Number(slider.max) ? "Requested context exceeds the limit; choose a new value to save."
-      : loaded && value > loaded ? "Requested context exceeds loaded context." : "";
-  }
-
-  function setContext(value) {
-    view.querySelector('[name="context"]').value = value;
-    syncContext();
-  }
-
-  function syncGpu(exactChanged = false) {
-    const output = view.querySelector("#gpu-value");
-    if (!output) return;
-    const gpu = view.querySelector('[name="gpu"]');
-    const exact = view.querySelector('[name="gpuExact"]');
-    if (exactChanged) {
-      if (!exact.value || !exact.validity.valid) {
-        output.textContent = "Enter an offload percentage from 0 to 100.";
-        return;
-      }
-      gpu.value = exact.value;
-    } else {
-      exact.value = gpu.value;
-    }
-    gpu.setAttribute("aria-valuetext", gpu.value + "%");
-    output.textContent = gpu.value + "% GPU offload requested";
-  }
 
   function optionalNumber(label, name, value, min, max, step, help) {
     return grid(field(label, name, value ?? "", `type="number" min="${min}" max="${max}" step="${step}" placeholder="Default"`), desc(help));
@@ -2687,230 +2366,31 @@
     }
   }
 
-  async function detectModels(refresh = false) {
-    const cache = detailCache.models;
-    const previous = refresh ? val("model") : cache.settings.source === "native" ? cache.settings.model : "";
-    const draft = refresh ? captureFields().filter(([name]) => !["availableModel", "model"].includes(name)) : [];
-    try {
-      cache.catalog = await api("models/detect", {});
-    } catch (e) {
-      cache.catalog = { models: [], controls: {}, message: e.message };
-    }
-    cache.key = previous || cache.catalog.models.find(model => model.instances === 1)?.key ||
-      cache.catalog.models[0]?.key || "";
-    show("configure");
-    if (refresh && cache.key === previous) {
-      restoreFields(draft);
-      view.querySelector('[name="model"]')?.focus({ preventScroll: true });
-    }
-  }
-
-  function nativeSettings(configure) {
-    const { catalog, key, settings, presets } = detailCache.models;
-    const model = catalog.models.find((item) => item.key === key);
-    const saved = Object.hasOwn(presets || {}, key) ? presets[key] :
-      settings.source === "native" && settings.model === key ? settings : null;
-    const limit = Math.min(model?.maximum || contextCeiling, contextCeiling);
-    const context = saved?.context ?? (model?.loaded && model.loaded <= limit ? model.loaded : Math.min(2048, limit));
-    const tokens = tokenCount;
-    const count = model?.instances;
-    const gpuPercent = (gpu) => gpu === "off" ? 0 : gpu === "max" ? 100 : Math.round(gpu * 10000) / 100;
-    const gpu = saved ? gpuPercent(saved.gpu) : Number(model?.gpu?.split("%")[0]) || 0;
-    const controls = catalog.controls || {};
-    const reload = detailCache.models.listener?.state !== "independent" &&
-      settings.source === "native" && key === settings.model && data.parts.units.runtime === "active";
-    const generation = controls.generation ? generationFields.map(([id, label, min, max, step, help]) =>
-      generationControl(label, id, saved?.generation?.[id], min, max, step, help)) : [];
-    const reset = () => {
-      setContext(Math.min(model?.loaded || 2048, limit));
-      const gpuField = view.querySelector('[name="gpu"]');
-      gpuField.value = 0;
-      gpuField.dispatchEvent(new Event("input", { bubbles: true }));
-      const temperatureMode = view.querySelector('[name="temperatureMode"]');
-      if (temperatureMode) temperatureMode.value = "Use default";
-      for (const id of ["parallel", ...generationFields.map(([id]) => id)]) {
-        const input = view.querySelector(`[name="${id}"]`);
-        if (input) input.value = "";
-      }
-      syncGenerationSliders();
-    };
-    return formHead("Configure llmster", "Settings apply on the next managed load. Detection does not load models.") +
-      stack(
-        catalog.message ? msg(catalog.message) : "",
-        `<div class="hc-inference-fields">` +
-        (catalog.models.length || Object.keys(presets || {}).length ? select("Available model", "availableModel",
-          [...new Set([...catalog.models.map((item) => item.key), ...Object.keys(presets || {})]), manualModel],
-          model?.key || (saved ? key : manualModel)) : "") +
-        field("Model key", "model", key, model || saved ? "readonly" : "") + `</div>`,
-        !catalog.models.length ? msg("Check API authentication first. Use lms ls to find an existing key. If you need a model, download it in LM Studio, then refresh models.") : "",
-        saved && !model ? msg("Saved model not detected. Its settings are retained.", "note") : "",
-        model ? '<details open><summary>Detected model details</summary>' + info(
-          ["Model status", count == null ? "Unknown" : count === 0 ? "Not loaded" : count === 1 ? "Loaded" : "Multiple loaded instances"],
-          ["Quantization", esc(model.quant || "Unknown")],
-          ...(model.format ? [["Format", esc(model.format.toUpperCase())]] : []),
-          ["Model maximum", tokens(model.maximum)],
-          ["Loaded context", tokens(model.loaded)],
-          ...(model.profileContext ? [["Default profile context", tokens(model.profileContext)]] : []),
-          ["Current GPU offload", esc(model.gpu || "Unknown")],
-          ["Loaded parallel predictions", esc(model.parallel ?? "Unknown")],
-          ["Flash attention", model.flash == null ? "Unknown" : model.flash ? "Enabled" : "Disabled"],
-          ["GPU KV-cache offload", model.kv == null ? "Unknown" : model.kv ? "Enabled" : "Disabled"],
-        ) + "</details>" : "",
-        saved ? small(`Saved preset · ${tokens(saved.context)} · ${gpuPercent(saved.gpu)}% GPU`) : "",
-        contextControl(context, model?.maximum),
-        `<span class="hc-small" id="context-note">${context > limit ? "Requested context exceeds the limit; choose a new value to save." : model?.loaded && context > model.loaded ? "Requested context exceeds loaded context." : ""}</span>`,
-        `<div class="hc-inference-fields">` +
-          field("Requested GPU offload", "gpu", gpu, `type="range" class="hc-range" min="0" max="100" step="0.01" aria-valuetext="${gpu}%"`) +
-          field("GPU offload (%)", "gpuExact", gpu, 'type="number" min="0" max="100" step="0.01" required') + `</div>`,
-        `<span class="hc-small" id="gpu-value">${gpu}% GPU offload requested</span>`,
-        ...(controls.generation ? [select("Temperature mode", "temperatureMode", ["Use default", "Custom"],
-          saved?.generation?.temperature == null ? "Use default" : "Custom"),
-          desc("Use default sends no temperature override. Saving a preset leaves the running agent’s settings in place."),
-          `<div id="temperature-custom">${generation[0]}<span class="hc-small" id="temperature-warning"></span></div>`]
-          : [desc("Generation overrides need a compatible Hermes runtime.")]),
-        fold("Advanced performance settings", (controls.parallel ? optionalNumber("Parallel predictions", "parallel", saved?.parallel, 1, 8, 1,
-          "Maximum simultaneous requests; higher values may increase memory use.") : desc("This llmster CLI does not expose parallel predictions.")) +
-          desc("Flash attention and KV-cache offload use llmster defaults on this managed CLI load path.")),
-        controls.generation ? fold("Advanced generation settings", `<div class="hc-inference-fields">${generation.slice(1).join("")}</div>`) : "",
-        actions(btn(reload ? "Review changes" : "Review source", () => configure(reload ? "apply-reload" : "configure"), "check",
-          "hc-btn hc-primary", reload ? "data-review-reload" : ""),
-          btn("Reset overrides", reset), btn("Refresh models", () => detectModels(true), "scan"),
-          btn("Save preset only", () => configure("save-preset"), "archive"), btn("Cancel", () => show())),
-      );
-  }
-
   function inference() {
-    const { settings, message, managedLocal, modelReference, listener } = detailCache.models;
-    const sources = {
-      [modelSource()]: ["llmster", data.wsl ? "Ubuntu on WSL2" : "Local Linux", "server", "accent"],
-      ...(data.wsl
-        ? {
-            "windows-lmstudio": ["LM Studio", "Windows", "wave", "purple"],
-            "windows-llmster": ["llmster", "Windows", "server", "blue"],
-          }
-        : { "native-lmstudio": ["LM Studio", "Local Linux", "wave", "purple"] }),
-    };
-    if (!Object.hasOwn(sources, focus))
-      focus = !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" :
-        Object.hasOwn(sources, settings.source) ? settings.source : modelSource();
-    const nativeStudio = focus === "native-lmstudio";
-    const windowsModel = focus.startsWith("windows-");
-    const selected = managedLocal?.modelSource === "llmster" ? modelSource() :
-      !data.wsl && managedLocal?.modelSource === "lmstudio" ? "native-lmstudio" : settings.source;
-    const active = focus === selected,
-      savedSource = focus === settings.source,
-      local = focus === modelSource();
-    const [name, host, i, t] = sources[focus],
-      component = local ? "llm" : nativeStudio || focus === "windows-lmstudio" ? "studio" : "winllm";
-    const rows = Object.entries(sources)
-      .map(([id, [name, host, i, t]]) => item(id, name, host, i, t, id === selected ? "Selected" : ""))
-      .join("");
-    const left = list(rows) + footer(small(message));
-    if (local && mode === "model-loading") {
-      const source = detailCache.models;
-      if (canLoadSaved(source))
-        return [left, back("Back to source", () => show()) + heading("Review model loading", "After loading, review Local access.") +
-          loadSummary(source) + actions(primary("Load saved model", () => loadSavedModel(source), "play"),
-            btn("Edit settings", editLoadSettings, "sliders"), btn("Cancel", backToLaunch, "back"), btn("Check again", scan, "scan")) +
-          "<details><summary>Technical details</summary>" + labelPath("Load saved model", source.loadCommand) + "</details>"];
-      const command = savedSource && source.loadCommand;
-      return [left, back("Back to source", () => show()) + heading("Review model loading",
-        "Keep llmster running. In a terminal under the same Linux login, run lms ps to check the loaded models.") +
-        (command ? info(["Saved model", esc(settings.model)], ["Saved context", tokenCount(settings.context)],
-          ["GPU offload", esc(settings.gpu === "max" ? "Maximum" : String(settings.gpu))]) +
-          desc("If no model is loaded, run this command to load the saved preset. Wait for loading to finish.") +
-          labelPath("Load saved model", command) :
-          desc("If no model is loaded, run lms ls to find the installed model key. Run lms load followed by that key.")) +
-        desc("If the model is already loaded, skip the load command. Check again to verify the running server.") +
-        actions(primary("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))];
-    }
+    const { managedLocal, modelReference } = detailCache.models;
+    const windowsModel = data.wsl;
+    const nativeStudio = !windowsModel;
+    focus = windowsModel ? "windows-lmstudio" : "native-lmstudio";
+    const left = list(item(focus, "LM Studio", windowsModel ? "Windows" : "Local Linux", "wave", "purple",
+      sourceKey(managedLocal?.modelSource) === focus ? "Selected" : ""));
     if (mode === "managed-generation") {
       const activeGeneration = managedLocal?.generation || {};
       const fields = generationFields.map(([id, label, min, max, step, help]) =>
         generationControl(label, id, activeGeneration[id], min, max, step, help));
       return [left, back("Inference", () => show()) +
         formHead("Configure and Test Local Hermes", "Blank generation fields use the model defaults.") +
-        info(["Loaded model", esc(managedLocal?.model || "Unknown")],
-          ["Saved context", settings.model === managedLocal?.model ? tokenCount(settings.context) : "Unknown"]) +
+        info(["Loaded model", esc(managedLocal?.model || "Unknown")]) +
         `<div class="hc-inference-fields">${fields.join("")}</div>` +
         formEnd("Review overrides", () => preview("Apply default Local generation settings", "managed", {
           operation: "local-generation", environment: "local", reference: modelReference,
           generation: Object.fromEntries(generationFields.flatMap(([id]) => val(id) ? [[id, Number(val(id))]] : [])),
         }))];
     }
-    const configure = (action) => {
-      const native = focus === "native";
-      const input = view.querySelector('[name="context"]');
-      const context = Number(input.value);
-      if (!Number.isInteger(context) || context < 1 || context > Number(input.max))
-        throw Error("Choose a context between 1 and " + tokenCount(input.max) + ".");
-      const previous = native && (Object.hasOwn(detailCache.models.presets || {}, val("model")) ? detailCache.models.presets[val("model")] :
-        settings.model === val("model") && settings.source === "native" ? settings : null);
-      const controls = detailCache.models.catalog?.controls || {};
-      const generation = Object.fromEntries(generationFields.flatMap(([id]) => {
-        if (!controls.generation) return Object.hasOwn(previous?.generation || {}, id) ? [[id, previous.generation[id]]] : [];
-        if (id === "temperature") {
-          if (val("temperatureMode") !== "Custom") return [];
-          const value = val(id);
-          if (!value || Number(value) < 0 || Number(value) > 1)
-            throw Error("Choose Use default or enter a temperature between 0 and 1.");
-        }
-        return val(id) ? [[id, Number(val(id))]] : [];
-      }));
-      const exactGpu = native ? view.querySelector('[name="gpuExact"]') : null;
-      if (exactGpu && (!exactGpu.value || !exactGpu.validity.valid)) throw Error("Enter a GPU offload percentage from 0 to 100.");
-      const gpu = exactGpu ? Number(exactGpu.value) : null;
-      const title = { "apply-reload": "Apply Local settings?", "save-preset": "Save model preset", configure: "Save model source" }[action];
-      return preview(title, "models", {
-        action,
-        source: focus,
-        model: val("model"),
-        context,
-        gpu: native ? gpu === 0 ? "off" : gpu === 100 ? "max" : gpu / 100 : val("gpu"),
-        ...(native ? {generation,
-          ...(controls.parallel ? (val("parallel") ? {parallel: Number(val("parallel"))} : {})
-            : previous?.parallel != null ? {parallel: previous.parallel} : {})} : {}),
-      });
-    };
-    if (mode === "configure" && focus === "native") return [left, nativeSettings(configure)];
-    if (mode === "configure")
-      return [
-        left,
-        formHead("Configure " + name, "Use the exact model key from lms ls. Save before starting the source.") +
-          stack(
-            field("Model key", "model", savedSource ? settings.model : (local && listener?.model) || ""),
-            contextControl(savedSource ? settings.context : local && listener?.context || 2048),
-            select("GPU offload", "gpu", ["off", "max"], savedSource ? settings.gpu : "off"),
-            formEnd("Review source", () => configure("configure")),
-          ),
-      ];
-    const sourceButton = local && !["managed", "independent"].includes(listener?.state) && installEligibility(component) === "install"
-      ? primary("Review llmster installation", () => install(component), "download")
-      : !local ? "" : primary(focus === settings.source ? "Edit settings" : "Configure",
-      () => focus === "native" ? detectModels() : show("configure"), "sliders");
-    let right = heading(name, host);
-    const running = listener ? listener.state === "managed" :
-      data.parts.units.runtime === "active" || data.parts.units.timer === "active";
-    right += '<div data-local-access>' + section(heading("Local Hermes access", "Cloud cannot use this model.") +
-      localAccess(detailCache[managedStatusRoute], local ? "llmster" : nativeStudio ? "lmstudio" : focus, false) +
-      actions(btn("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))) + "</div>";
-    right +=
-      actions(sourceButton, btn("Component", go(0, 0, component), "box")) +
-      section(
-        info(
-          ["Source", status(active ? "Selected" : savedSource ? "Saved preset" : "Not selected")],
-          ["Installation", status(data.parts[component].status)],
-          ...(nativeStudio && active ? [["Model", esc(managedLocal?.model || "Unknown")]] : savedSource
-            ? [
-                ["Model", esc(settings.model)],
-                ["Saved context", esc(settings.context) + " tokens"],
-                ["Saved GPU offload", typeof settings.gpu === "number" ? (settings.gpu * 100).toFixed(2).replace(/\.?0+$/, "") + "%" : esc(settings.gpu)],
-              ]
-            : []),
-          ...(local && !data.parts.units.scopes ? [["Service", status(runtime(data.parts.units))]] : []),
-        ),
-      );
-    if (local) right += fold("Processes and service units", inferenceObservations());
+    let right = heading("LM Studio", windowsModel ? "Windows" : "Local Linux") +
+      '<div data-local-access>' + section(heading("Local Hermes access", "Cloud cannot use this model.") +
+      localAccess(detailCache[managedStatusRoute], windowsModel ? "windows-lmstudio" : "lmstudio", false) +
+      actions(btn("Check again", scan, "scan"), btn("Back to Local Hermes", backToLaunch, "back"))) + "</div>" +
+      actions(btn("Component", go(0, 0, "studio"), "box"));
     if (nativeStudio) right += section(desc("Load the model in LM Studio. In Model Server settings, bind to loopback, require API authentication, and create a dedicated token. Enter the token in the private HCM terminal."));
     if (windowsModel) {
       const paired = managedLocal?.modelReady && managedLocal.modelSource === focus;
@@ -2938,19 +2418,6 @@
             render();
           }, "bolt")] : [])));
     }
-    if (savedSource && local) {
-      const canStart = !listener || listener.state === "stopped";
-      if (running || canStart) right += options(run(running ? "Stop source" : "Start source",
-        "models", { action: running ? "stop" : "start" }, running ? "stop" : "play"));
-      right += section(heading("Optional diagnostics", "Generation results do not determine launch eligibility.") +
-        (listener?.authentication === "required" ? desc("Use Test Local default agent after approval to test authenticated generation.") :
-          listener && listener.model !== settings.model ? desc("Check the loaded model before testing this preset.") :
-          options(run("Test generation", "models", { action: "verify" }, "bolt", "Send a fixed prompt using server defaults"))));
-      if (!running && canStart && !["active", "inactive"].includes(data.parts.units.runtime))
-        right += actions(
-          btn("Stop managed services", () => preview("Stop source", "models", { action: "stop" }), "stop"),
-        );
-    } else if (local) right += desc("The Local agent test is optional. No managed preset is needed for an independently running server.");
     return [left, right];
   }
 
@@ -3014,7 +2481,6 @@
       right += section(
         paths(data.parts.legacy.paths) +
           actions(
-            reviewBtn("Migrate model service", "legacy-model-migrate", {}, "server"),
             btn("Model services", go(0, 0, "units"), "clock"),
           ),
       );
@@ -4724,7 +4190,7 @@
     const failed = ["failed", "interrupted"].includes(result?.status);
     const notice = result
       ? split(
-          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · <span data-result-message>${esc(result.message)}</span>${result.loadFailure ? loadErrorActions() : ""}${result.retryProvider ? actions(primary("Retry configuration", () => retryProvider(result.retryProvider), "terminal")) : ""}${result.reviewModel ? actions(primary("Review changes", () => reviewModelChanges(), "shield")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
+          `<div class="hc-grow" role="status"><strong>${esc(result.status)}</strong> · <span data-result-message>${esc(result.message)}</span>${result.retryProvider ? actions(primary("Retry configuration", () => retryProvider(result.retryProvider), "terminal")) : ""}${result.command ? labelPath("Run in Windows PowerShell", result.command) + helper() : ""}</div>`,
           btn(
             "",
             () => {
@@ -4784,7 +4250,7 @@
     else task(() => fn(el));
   });
   view.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || busy || (review?.plan.action !== "apply-reload" && !review?.deleting)) return;
+    if (event.key !== "Escape" || busy || !review?.deleting) return;
     event.preventDefault();
     if (review.deleting) cancelDelete();
     else cancelReview();
@@ -4797,14 +4263,6 @@
     if (review?.confirmation && event.target.name === "confirmation")
       view.querySelector(":is(.hc-detail, .hc-setup-review) .hc-primary").disabled = event.target.value !== review.confirmation;
     if (event.target.name === "launcher") instance = event.target.selectedIndex;
-    if (event.target.name === "availableModel") {
-      detailCache.models.key = event.target.value === manualModel ? "" : event.target.value;
-      render();
-    }
-    if (event.target.name === "context") syncContext();
-    if (event.target.name === "contextRange") setContext(event.target.value);
-    if (event.target.name === "gpu") syncGpu();
-    if (event.target.name === "gpuExact") syncGpu(true);
     if (event.target.dataset.generationRange)
       view.querySelector(`[name="${event.target.dataset.generationRange}"]`).value = event.target.value;
     if (event.target.name === "temperatureMode" && val("temperatureMode") === "Use default")

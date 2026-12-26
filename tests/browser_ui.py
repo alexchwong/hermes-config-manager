@@ -43,8 +43,6 @@ def exercise(browser, home, platform):
 
     original_scan = inventory.scan
     stopped_studio = False
-    installed_llm = False
-    active_llm = False
 
     def fixture_scan(*args):
         result = original_scan(*args)
@@ -54,11 +52,6 @@ def exercise(browser, home, platform):
             parts["docker"].update(status="Installed", version="25.0.5", engineApi="1.44", compatibility="Meets API baseline")
             parts["studio"].update(runtime="stopped" if stopped_studio else "running",
                                    runningVersion=None if stopped_studio else "0.4.21-2")
-            if installed_llm:
-                parts["llm"].update(status="Installed", sharedOnly=False, newestInstalledVersion="0.1.5-1")
-            parts["llm"].update(runtime="running", runningVersion=None)
-            if active_llm:
-                parts["units"]["runtime"] = "active"
             system, user = (parts["units"]["scopes"][scope] for scope in ("system", "user"))
             system["managerReachable"] = True
             system["units"][0].update(state="inactive", load="loaded")
@@ -108,14 +101,13 @@ def exercise(browser, home, platform):
             assert not page.evaluate("location.hash")
             expect(page.locator(".hc-nav button")).to_have_text(["Components", "Agents", "Inference", "Checks", "File Browser"])
             expect(page.locator(".hc-list button")).to_have_count(4)
-            select("LM Studio & llmster")
+            select("LM Studio")
             if native:
                 studio_upgrade_reason = "Applications is writable by a shared or unverified group."
 
                 def version_check(route):
                     app = route.request.post_data_json["app"]
-                    installed, latest = {"studio": ("0.4.30-2", "0.4.31-1"), "hermes": ("1.0.4", "1.0.6"),
-                                         "llm": ("0.1.5-1", "0.1.5-1")}[app]
+                    installed, latest = {"studio": ("0.4.30-2", "0.4.31-1"), "hermes": ("1.0.4", "1.0.6")}[app]
                     assert route.request.post_data_json["installed"] == installed
                     result = {"latest": latest, "status": "Up to date" if latest == installed else "Newer version available"}
                     if app == "studio" and studio_upgrade_reason:
@@ -161,13 +153,10 @@ def exercise(browser, home, platform):
                 expect(detail).to_contain_text("Meets API baseline")
                 expect(detail).not_to_contain_text("Update availability")
                 expect(button("Check for updates")).to_have_count(0)
-                select("LM Studio & llmster")
+                select("LM Studio")
             else:
                 expect(button("Check for updates")).to_have_count(0)
-            click("llmster (WSL)" if "WSL2" in platform else "llmster")
-            expect(detail).to_contain_text("Only the shared lms command was found.")
-            expect(detail).to_contain_text(str(shared_cli))
-            expect(detail).to_contain_text("Unknown")
+            expect(detail.get_by_role("button", name="llmster")).to_have_count(0)
             select("Managed Hermes")
             if "WSL2" in platform:
                 select("Independent Hermes")
@@ -175,7 +164,7 @@ def exercise(browser, home, platform):
                 click("Check Windows")
                 expect(detail).to_contain_text("Download Windows helper")
                 click("Core")
-                select("LM Studio & llmster")
+                select("LM Studio")
                 expect(detail).not_to_contain_text("LM Studio process")
                 expect(detail).not_to_contain_text("Newest installed")
                 select("Independent Hermes")
@@ -210,125 +199,13 @@ def exercise(browser, home, platform):
             state_file.write_text(json.dumps({"source": "cloud"}))
             click("Inference")
             expect(page.get_by_text("Cloud only", exact=True)).to_have_count(0)
-            if native:
-                page.route("**/api/models/detect", lambda route: route.fulfill(json={"controls": {"parallel": True, "generation": True}, "models": [
-                    dict(key="fixture", maximum=8192, loaded=4096, instances=1, kv=True, gpu=None),
-                    dict(key="tiny", maximum=1024, instances=0)]}))
-            click("Configure")
-            if native:
-                expect(detail.locator("[name=context]")).to_have_value("4096")
-                slider = detail.get_by_role("slider", name="Context length slider")
-                expect(slider).to_have_attribute("max", "8192")
-                expect(detail).to_contain_text("8,192 tokens")
-                expect(detail).to_contain_text("Enabled")
-                expect(detail.locator("[name=gpu]")).to_have_value("0")
-                slider.press("End")
-                expect(detail.locator("[name=context]")).to_have_value("8192")
-                expect(detail.locator("[name=max_tokens]")).to_have_count(0)
-                temperature_mode = detail.get_by_label("Temperature mode")
-                temperature_slider = detail.get_by_role("slider", name="Temperature slider")
-                expect(temperature_mode).to_have_value("Use default")
-                expect(temperature_slider).to_be_hidden()
-                detail.locator("[name=context]").fill("5000")
-                expect(slider).to_have_value("5000")
-                temperature_mode.select_option("Custom")
-                expect(temperature_slider).to_have_attribute("max", "1")
-                temperature_slider.press("Home")
-                expect(detail.locator("[name=temperature]")).to_have_value("0")
-                temperature_slider.press("End")
-                expect(detail.locator("[name=temperature]")).to_have_value("1")
-                click("Reset overrides")
-                expect(detail.locator("[name=temperature]")).to_have_value("")
-                expect(temperature_mode).to_have_value("Use default")
-                expect(temperature_slider).to_be_hidden()
-                expect(slider).to_have_value("4096")
-                detail.locator("[name=availableModel]").select_option("tiny")
-                expect(detail.locator("[name=context]")).to_have_value("1024")
-                expect(slider).to_have_attribute("max", "1024")
-                expect(detail).not_to_contain_text("4,096 tokens")
-                detail.locator("[name=context]").fill("1025")
-                click("Review source")
-                expect(detail.locator(".hc-error")).to_contain_text("1,024 tokens")
-                detail.locator("[name=availableModel]").select_option("Enter manually")
-                expect(detail).to_contain_text("Model maximum unknown")
-                expect(slider).to_have_attribute("max", "262144")
-            else:
-                expect(button("Refresh models")).to_have_count(0)
-            page.locator("[name=model]").fill("sample")
-            click("Review source")
-            expect(detail).to_contain_text("sample")
-            click("Cancel")
-            if native:
-                click("Save preset only")
-                expect(detail).to_contain_text("Save a model preset for later use.")
-                confirm()
-                saved = json.loads(state_file.read_text())
-                assert saved["source"] == "unconfigured" and saved["presets"]["sample"]["model"] == "sample"
-                state_file.write_text(json.dumps({"source": "cloud", "presets": {
-                    "fixture": {"source": "native", "model": "fixture", "context": 4000, "gpu": .75,
-                                "generation": {"temperature": 1.5, "max_tokens": 512}},
-                    "tiny": {"source": "native", "model": "tiny", "context": 1024, "gpu": "off",
-                             "generation": {"temperature": 0}},
-                }}))
-                page.reload()
-                click("Inference")
-                click("Configure")
-                expect(detail.locator("[name=context]")).to_have_value("4000")
-                expect(detail.locator("[name=gpu]")).to_have_value("75")
-                expect(detail.locator("[name=temperature]")).to_have_value("1.5")
-                expect(detail).to_contain_text("Temperature 1.5 is outside 0–1")
-                click("Review source")
-                expect(detail.locator(".hc-error")).to_contain_text("Choose Use default or enter a temperature")
-                detail.locator("[name=availableModel]").select_option("tiny")
-                expect(detail.locator("[name=temperature]")).to_have_value("0")
-                detail.locator("[name=availableModel]").select_option("fixture")
-                temperature_mode.select_option("Use default")
-                expect(temperature_slider).to_be_hidden()
-                with page.expect_request("**/api/models/plan") as request:
-                    click("Review source")
-                assert request.value.post_data_json["generation"] == {}
-                click("Cancel")
-                expect(temperature_mode).to_have_value("Use default")
-                expect(temperature_slider).to_be_hidden()
-                saved_sources = state_file.read_bytes()
-                state_file.write_text(json.dumps({"source": "native", "model": "fixture", "context": 4096, "gpu": "off"}))
-                active_llm = True
-                page.set_viewport_size({"width": 420, "height": 800})
-                page.reload()
-                click("Inference")
-                select("llmster")
-                click("Edit settings")
-                detail.locator("[name=context]").fill("8192")
-                detail.locator("[name=gpuExact]").fill("37.5")
-                click("Refresh models")
-                expect(detail.locator("[name=context]")).to_have_value("8192")
-                expect(detail.locator("[name=gpuExact]")).to_have_value("37.5")
-                with patch("hcm.models.reload_review", return_value={"loaded": {"context": 4096},
-                           "effect": "Reloading interrupts Local requests. Save current work first."}):
-                    click("Review changes")
-                    review = page.get_by_role("region", name="Apply Local settings?")
-                    expect(review).to_contain_text("4,096 tokens → 8,192 tokens")
-                    expect(review).to_contain_text("37.50%")
-                    expect(review.get_by_role("button", name="Apply and reload")).to_be_enabled()
-                    expect(review.get_by_role("button", name="Cancel")).to_be_focused()
-                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                    page.keyboard.press("Escape")
-                    expect(review).to_have_count(0)
-                    expect(button("Review changes")).to_be_focused()
-                    expect(detail.locator("[name=context]")).to_have_value("8192")
-                    click("Review changes")
-                    review.get_by_role("button", name="Save preset only", exact=True).click()
-                    expect(page.locator(".hc-banner")).to_contain_text("Model preset saved for later use.")
-                    saved = json.loads(state_file.read_text())
-                    assert saved["context"] == 4096 and saved["presets"]["fixture"]["context"] == 8192
-                state_file.write_bytes(saved_sources)
-                active_llm = False
-                page.set_viewport_size({"width": 1366, "height": 768})
-                click("Rescan")
+            expect(page.locator(".hc-list")).to_contain_text("LM Studio")
+            expect(page.get_by_role("button", name="Save preset")).to_have_count(0)
+            assert json.loads(state_file.read_text()) == {"source": "cloud"}
             click("Components")
-            select("LM Studio & llmster")
+            select("LM Studio")
             click("Model services")
-            expect(detail).to_contain_text("Not configured")
+            expect(detail.get_by_role("button", name="Start service")).to_have_count(0)
             if "WSL2" in platform:
                 click("Support")
                 select("Windows helper")
@@ -367,9 +244,8 @@ def exercise(browser, home, platform):
             page.set_viewport_size({"width": 360, "height": 760})
             click("Components")
             if native:
-                select("LM Studio & llmster")
+                select("LM Studio")
                 for label in ("Installed 0.4.21-2", "Installed 0.4.30-2 · Newest installed", "Running — 0.4.21-2",
-                              "Running — version unknown", "Both LM Studio and llmster were detected running.",
                               "System units: watchdog is active without an active service.", "Manager unreachable"):
                     expect(detail).to_contain_text(label)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -391,9 +267,9 @@ def exercise(browser, home, platform):
             detail.get_by_role("button", name="Components", exact=True).click()
             expect(detail).not_to_be_visible()
             if native:
-                stopped_studio = installed_llm = True
+                stopped_studio = True
                 click("Rescan")
-                select("LM Studio & llmster")
+                select("LM Studio")
                 image = home / "LM-Studio-0.4.21-2-x64.AppImage"
 
                 def trash_preview(route):
@@ -405,25 +281,6 @@ def exercise(browser, home, platform):
                 expect(detail).to_contain_text(str(image))
                 click("Cancel")
                 assert image.exists()
-                click("llmster")
-                click("Check for updates")
-                expect(detail).to_contain_text("Up to date")
-                for width in (360, 1366):
-                    page.set_viewport_size({"width": width, "height": 760})
-                    assert_actions_fit("Check again")
-                    expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
-                    expect(detail.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
-                def llm_preview(route):
-                    assert route.request.post_data_json == dict(action="update", source="native", targetVersion="0.1.6-1")
-                    route.fulfill(json={"code": "fixture", "effect": "Update test runtime"})
-
-                page.route("**/api/versions/check", lambda route: route.fulfill(
-                    json={"latest": "0.1.6-1", "status": "Newer version available"}))
-                page.route("**/api/models/plan", llm_preview)
-                click("Check again")
-                click("Upgrade to 0.1.6-1")
-                expect(detail).to_contain_text("Update test runtime")
-                click("Cancel")
 
                 def local_models(route):
                     response = route.fetch().json()
@@ -437,6 +294,9 @@ def exercise(browser, home, platform):
                 page.route("**/api/files/status?*", lambda route: route.fulfill(json={
                     "modelReference": "c" * 64, "environments": [{"environment": "local"}, {"environment": "cloud"}]}))
                 page.route("**/api/models", local_models)
+                page.route("**/api/overview", lambda route: route.fulfill(json={**route.fetch().json(),
+                        "managedServiceInstalled": True, "serviceVersion": "current", "managedInstallation": "Installed"}))
+                click("Rescan")
                 page.route("**/api/managed/plan", review_studio_connection)
                 click("Inference")
                 select("LM Studio")

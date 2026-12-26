@@ -1,4 +1,3 @@
-# The HCM app, its privileges and the installed service. See tests/README.md.
 name: App and managed service
 
 on:
@@ -6,24 +5,29 @@ on:
     branches: [devel]
   pull_request:
     branches: [devel, main]
-  workflow_dispatch:
-    inputs:
-      browser: {description: Browser journeys, type: boolean, default: false}
-      worker: {description: Contained worker and isolation, type: boolean, default: false}
-      installed-ubuntu: {description: Installed Ubuntu, type: boolean, default: false}
-      installed-wsl: {description: Installed WSL2, type: boolean, default: false}
 
 permissions:
   contents: read
 
-concurrency:
-  group: app-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  selection:
+    if: "!startsWith(github.head_ref, 'diag/')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      request: ${{ steps.select.outputs.request }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: select
+        run: python3 .github/selection.py
+      - name: Exercise selection and acquisition boundaries
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=tests python3 -m unittest -v test_selection
+
   offline:
     if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
@@ -31,9 +35,12 @@ jobs:
   syntax:
     if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: node --check hcm/app.js
+      - run: node --check hcm/manager.js
+        if: ${{ !cancelled() }}
       - name: Shell syntax
         if: ${{ !cancelled() }}
         run: |
@@ -42,42 +49,6 @@ jobs:
             sh -n "$script" || status=1
           done
           exit "$status"
-
-  sudo-policy:
-    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        ubuntu: ['24.04', '26.04']
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/sudo-policies-ubuntu.sh ${{ matrix.ubuntu }}
-
-  ubuntu-popup:
-    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/run-ubuntu-popup.sh
-
-  ssh-activation:
-    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/ssh-ubuntu.sh
-
-  legacy-gateway-removal:
-    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./tests/slice4-maintenance.sh
 
   owner-checkers:
     if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
@@ -103,117 +74,51 @@ jobs:
           path: report/owner-ci/
           if-no-files-found: error
 
-  # Integration jobs run on every devel push or by manual request.
-  browser:
-    needs: &foundation [offline, syntax, sudo-policy, ubuntu-popup, ssh-activation, legacy-gateway-removal]
-    if: github.event_name == 'push' || inputs.browser
+  model-logic:
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - id: ubuntu-browser
-        uses: ./.github/actions/ubuntu-browser
-      - &diagnostics
-        name: Collect allowlisted failure diagnostics
-        if: failure() || cancelled()
-        timeout-minutes: 2
+      - name: Test model, vendor and Desktop logic
         env:
-          STEP_RESULTS: ${{ toJSON(steps.*.conclusion) }}
-        run: python .github/diagnostics.py
-      - &evidence
-        uses: actions/upload-artifact@v4
-        if: failure() || cancelled()
-        with:
-          name: diagnostics-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
-          path: report/ci/diagnostics.json
-          if-no-files-found: warn
+          PYTHONPATH: .:tests
+        run: >-
+          python3 -m unittest -v test_models test_model_channel test_vendor_model_route
+          test_install_output test_application_update test_managed_desktop
 
-  worker:
-    needs: *foundation
-    if: github.event_name == 'push' || inputs.worker
-    runs-on: ubuntu-24.04
-    timeout-minutes: 32
-    steps:
-      - uses: actions/checkout@v4
-      - id: ubuntu-worker
-        uses: ./.github/actions/ubuntu-worker
-      - *diagnostics
-      - *evidence
-
-  installed-ubuntu:
-    needs: *foundation
-    if: github.event_name == 'push' || inputs.installed-ubuntu
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        part: &installed-parts [files, upgrade-maintenance, restore-reinstall, deletion-recovery, desktop, recovery]
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - id: ubuntu-installed
-        uses: ./.github/actions/ubuntu-installed
-        with:
-          part: ${{ matrix.part }}
-      - name: Retain the disposable Desktop chat image
-        id: screenshot
-        if: ${{ !cancelled() && matrix.part == 'desktop' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: installed-desktop-chat
-          path: ${{ runner.temp }}/hcm-official-*.png
-          if-no-files-found: ignore
-      - name: Keep the installed development archive
-        id: archive
-        if: matrix.part == 'files'
-        run: |
-          sudo cat /var/tmp/hcm-installed-browser/candidate.zip > candidate.zip
-          sha256sum candidate.zip > candidate.zip.sha256
-      - uses: actions/upload-artifact@v4
-        if: matrix.part == 'files'
-        with:
-          name: installed-candidate
-          path: |
-            candidate.zip
-            candidate.zip.sha256
-      - *diagnostics
-      - *evidence
-
-  installed-wsl:
-    needs: *foundation
-    if: github.event_name == 'push' || inputs.installed-wsl
+  windows-helper:
+    if: "!startsWith(github.ref, 'refs/heads/diag/') && !startsWith(github.head_ref, 'diag/')"
     runs-on: windows-2025
-    strategy:
-      fail-fast: false
-      matrix:
-        part: *installed-parts
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Boot real Ubuntu with WSL2 and systemd
-        id: boot
-        timeout-minutes: 6
-        uses: ./.github/actions/boot-wsl
-      - id: wsl-browser-setup
-        uses: ./.github/actions/wsl-browser-setup
-      - id: wsl-installed
-        uses: ./.github/actions/wsl-installed
-        with:
-          part: ${{ matrix.part }}
-      - id: wsl-shutdown
-        uses: ./.github/actions/wsl-shutdown
-        if: matrix.part == 'files'
-        timeout-minutes: 2
-      - id: wsl-reboot
-        uses: ./.github/actions/wsl-reboot
-        if: matrix.part == 'files'
-        timeout-minutes: 9
-      - id: wsl-relay
-        uses: ./.github/actions/wsl-relay
-        if: matrix.part == 'recovery'
-        timeout-minutes: 9
-      - *diagnostics
-      - *evidence
+      - shell: powershell
+        run: ./tests/windows-offline.ps1
+      - name: Native listener and paired transport
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: python tests/windows_model_route.py
+
+
+  # Only the prior SHA can be displaced, including by a short-only push.
+  # The independent short jobs never occupy a candidate's concurrency group.
+  supersede:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/devel' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    concurrency:
+      group: long-${{ github.event.before }}
+      cancel-in-progress: true
+    steps:
+      - run: echo "Superseded previous devel candidate"
+
+  selected:
+    needs: [selection, offline, syntax, owner-checkers, model-logic, windows-helper]
+    if: needs.selection.outputs.request != ''
+    concurrency:
+      group: long-${{ github.sha }}
+      cancel-in-progress: false
+    uses: ./.github/workflows/selected.yml
+    with:
+      request: ${{ needs.selection.outputs.request }}

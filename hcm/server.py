@@ -23,7 +23,7 @@ from hcm import inventory, versions
 from hcm import managed_files
 from hcm import maintenance, models, profile_management, services, ssh_setup, vendor
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
-from hcm.privilege import DOCKER_REMOVAL_RETIRED, agent_sandbox_plan, code_for, current_plan, docker_plan, legacy_gateway_plan, legacy_model_plan, managed_plan, plan_change, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
+from hcm.privilege import DOCKER_REMOVAL_RETIRED, agent_sandbox_plan, code_for, current_plan, docker_plan, legacy_gateway_plan, managed_plan, plan_change, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
 
 
@@ -136,19 +136,10 @@ def local_connect_request(server, request):
         detected = models.rescan_engines(server.workspace.home)
         candidates = [row["engine"] for row in detected if not row["detectionOnly"]
                       and row["serving"] in {"listening", "responding"}]
-        if not candidates and models.listener_identity(server.workspace.home):
-            candidates = ["llmster"]
         if len(candidates) != 1 or ("WSL2" in server.platform and role.get("modelSource") in WindowsVendorModel.SOURCES):
             raise ValueError("Select one verified Linux listener or paired Windows helper.")
         vendor, = candidates
-    if vendor == "llmster":
-        listener = models.listener_status(server.workspace.home, server.workspace.state)
-        if (not listener.get("model") or "loadedCount" in listener
-                or listener.get("authentication") not in {"required", "disabled"}
-                or model is not None and model != listener["model"]):
-            raise ValueError("Verify one loaded llmster model and its authentication before connecting.")
-        model = listener["model"]
-    elif vendor in WindowsVendorModel.SOURCES and "WSL2" in server.platform:
+    if vendor in WindowsVendorModel.SOURCES and "WSL2" in server.platform:
         if not model and vendor == role.get("modelSource"):
             model = role.get("model")
     elif vendor != "lmstudio":
@@ -570,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"engines": engines, "protectedSelection": selected})
         elif self.path == "/api/models":
             try:
-                result = models.status(self.server.workspace.state, self.server.workspace.home)
+                result = {}
                 try:
                     with self.server.file_client.request("GET", "/status?store=safe&path=", self.server.token) as response:
                         status = json.load(response) if response.status == 200 else {}
@@ -964,11 +955,6 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/versions/check":
                     app = request.get("app")
                     release = versions.check(app, request.get("installed"))
-                    if app == "llm" and release["status"] == "Newer version available":
-                        try:
-                            models.upgrade_layout(self.server.workspace.home, self.server.workspace.state)
-                        except (OSError, ValueError) as error:
-                            release["upgradeReason"] = str(error) if isinstance(error, ValueError) else "HCM could not verify the managed llmster layout."
                     if app == "hermes" and release["status"] == "Newer version available":
                         try:
                             vendor.upgrade_checkout(self.server.workspace.home)
@@ -982,7 +968,7 @@ class Handler(BaseHTTPRequestHandler):
                             release["upgradeReason"] = str(error)
                     self.reply(200, release)
                 else:
-                    self.reply(200, models.detect(self.server.workspace.home))
+                    raise ValueError("Source management has retired. Rescan Local providers instead.")
             elif self.path in ("/api/studio-remove/plan", "/api/studio-remove/apply"):
                 if "WSL2" in self.server.platform:
                     raise ValueError("Available on native Ubuntu only.")
@@ -1054,11 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/models/plan":
                 if request.get("action") in ("configure-profile", "verify-profile"):
                     raise ValueError("The selected managed default agent has no verified model route. Configure and test the selected environment’s connection in Models.")
-                plan = models.preview(self.server.workspace.home, self.server.workspace.state, self.server.platform, request)
-                code = code_for(plan)
-                self.server.plans.clear()
-                self.server.plans["model"] = (code, plan)
-                self.reply(200, {"code": code, **plan})
+                raise ValueError("Source management has retired. Review LM Studio in Local Hermes.")
             elif self.path == "/api/managed/check-cloud":
                 from hcm.desktop_client import open_gateway
                 reference = request.get("reference")
@@ -1100,18 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
                 worker.start()
                 self.reply(202, {"status": "pending"})
             elif self.path == "/api/models/apply":
-                approved = self.server.plans.get("model")
-                if approved is None or request.get("code") != approved[0]:
-                    raise ValueError("Review the model plan before confirming.")
-                code, plan = self.server.plans.pop("model")
-                state = self.server.workspace.state
-                pending = state / f"model-operation-{code}.json"
-                write_record(pending, {"status": "pending", "plan": plan})
-                worker = threading.Thread(target=models.apply, args=(self.server.workspace.home, state,
-                                                                      self.server.platform, plan, pending))
-                self.server.vendor_job = (worker, pending)
-                worker.start()
-                self.reply(202, {"status": "pending"})
+                raise ValueError("This plan has retired. Rescan Local providers.")
             elif self.path == "/api/agents/sandbox-prepare/plan":
                 kind = "sandbox-prepare"
                 home, state = self.server.workspace.home, self.server.workspace.state
@@ -1193,7 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.deletion = (token, approved[0], time.monotonic() + DELETE_CONFIRMATION_SECONDS)
                 self.reply(200, {"confirmation": token})
             elif self.path in ("/api/managed/plan", "/api/docker/plan", "/api/wsl/plan", "/api/wsl-restore/plan",
-                               "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan", "/api/ssh-remove/plan", "/api/legacy-model-migrate/plan", "/api/legacy-gateway-migrate/plan"):
+                               "/api/ssh/plan", "/api/prerequisite/plan", "/api/agent-sandbox/plan", "/api/ssh-remove/plan", "/api/legacy-gateway-migrate/plan"):
                 sudo_terminal()
                 kind = self.path.split("/")[2]
                 nonce = secrets.token_hex(16)
@@ -1204,7 +1175,7 @@ class Handler(BaseHTTPRequestHandler):
                         request = local_connect_request(self.server, request)
                     request = retention_request(request, self.server.popup)
                     vendor = request.get("modelVendor")
-                    if vendor in ("windows-lmstudio", "windows-llmster") and "WSL2" not in self.server.platform:
+                    if vendor == "windows-lmstudio" and "WSL2" not in self.server.platform:
                         raise ValueError("Review Windows model pairing from the managed Ubuntu WSL2 distribution.")
                     plan = managed_plan(self.server.workspace.state, nonce, request.get("operation", "install"),
                                         request.get("reference"), request.get("environment"), request.get("profiles"),
@@ -1222,8 +1193,6 @@ class Handler(BaseHTTPRequestHandler):
                 elif kind == "legacy-gateway-migrate":
                     plan = legacy_gateway_plan(self.server.workspace.state, nonce,
                                                request.get("unit"), request.get("remove", False))
-                elif kind == "legacy-model-migrate":
-                    plan = legacy_model_plan(self.server.workspace.state, nonce)
                 elif kind == "ssh-remove":
                     plan = ssh_remove_plan(request.get("package"), nonce)
                 elif kind == "agent-sandbox":
@@ -1241,7 +1210,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.managed_deadline = time.monotonic() + MANAGED_REVIEW_SECONDS
                 self.reply(200, {"code": code, **plan})
             elif self.path in ("/api/managed/apply", "/api/docker/apply", "/api/wsl/apply", "/api/wsl-restore/apply",
-                               "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply", "/api/ssh-remove/apply", "/api/legacy-model-migrate/apply", "/api/legacy-gateway-migrate/apply"):
+                               "/api/ssh/apply", "/api/prerequisite/apply", "/api/agent-sandbox/apply", "/api/ssh-remove/apply", "/api/legacy-gateway-migrate/apply"):
                 kind = self.path.split("/")[2]
                 approved = self.server.plans.get(kind)
                 if approved is None or request.get("code") != approved[0]:
@@ -1258,8 +1227,7 @@ class Handler(BaseHTTPRequestHandler):
                 if kind == "managed" and plan.get("operation") in {"cloud-provider-online", "cloud-add-openrouter"} and request.get("confirmation") != "cloud-online":
                     raise ValueError("Review and confirm network access for Cloud sign-in.")
                 if kind == "managed" and plan.get("approval", {}).get("authentication") == "disabled":
-                    if plan["approval"]["service"] != "current" or request.get("confirmation") != "local-only":
-                        raise ValueError("Use the current protected service and explicitly approve local-only access.")
+                    raise ValueError("This approval is retired. Rescan and review authenticated LM Studio access.")
                 if kind == "managed" and plan.get("operation") == "recheck" and request.get("confirmation") != "REVIEWED":
                     raise ValueError("Confirm that exposed authorisations have been reviewed.")
                 if kind == "managed" and plan.get("operation") == "remove-profile" and request.get("confirmation") != plan["profile"]:

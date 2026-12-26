@@ -40,16 +40,11 @@ Only the original digest qualifies for the installed tests and CI. Do not use th
 
 ## CI actions
 
-Every push to `devel` runs the app and vendor workflows in full. Commit messages do not select tests. Integration jobs start after their prerequisites pass. PRs targeting `devel` or `main` run foundation checks only. Diagnostic branches (`diag/*`) are excluded.
+[App and managed service](../.github/workflows/app.yml) runs six independent short checks on devel pushes and pull requests targeting devel or main. These are `selection`, `offline`, `syntax`, `owner-checkers` (Ubuntu and Windows), `model-logic` and `windows-helper`. Diagnostic branches are excluded. A failed short check blocks the entire [selected graph](../.github/workflows/selected.yml).
 
-| Action | Area |
-| --- | --- |
-| [App and managed service](../.github/workflows/app.yml) | The HCM app, privileges, stores, isolation and the installed service |
-| [Models and vendor software](../.github/workflows/vendors.yml) | Real LM Studio, llmster and Hermes Desktop: installation, routing and generation |
+Only the final trailer block of the pushed devel tip can select long jobs. Use one comma-separated list without spaces, for example `HCM-Long: browser,installed-ubuntu:recovery`. Use the exact job names below. Append a single part to each installed ID and a version to each sudo-policy ID, such as `sudo-policy:24.04`. A new push supersedes the prior candidate's long work even without a request. Check the event SHA, current devel head, selected parts and actual steps before accepting a result.
 
-For diagnostics, use **Run workflow** and select integration groups. Foundation checks still run. A newer push cancels superseded runs. Inspect the first failed step and available `diagnostics-*` artifacts before rerunning only the affected jobs.
-
-Use disposable CI hosts, not a workstation, for installed and vendor tests. Vendor jobs download real software and the small Qwen2.5 0.5B model. They do not authorize paid services or personal credentials.
+Real inference jobs require separate, explicit owner authorisation for each named job and a separate `HCM-Providers` trailer. Never combine the selectors. Missing exercises fail before acquisition. Use disposable CI hosts for installed tests. Routine and selected engineering jobs use synthetic model endpoints. Independent Hermes Desktop tests use the official stable feed.
 
 ## App and managed service
 
@@ -59,12 +54,12 @@ The offline suite includes `PYTHONPATH=tests:. python3 -m unittest test_saved_re
 
 ### Foundation
 
-The offline, syntax and owner-checker jobs are short. The disposable system and package installation checks are long. Both groups run automatically as prerequisites where indicated in the workflow.
+Only the six short checks above run by default. Installer, privilege, SSH, removal and integration jobs below require selection.
 
 | Job | Coverage and command | Host |
 | --- | --- | --- |
 | `offline` | `python3 -m unittest discover -s tests -v` — HTTP, Desktop receipt and publication checks, Docker discovery, package dependency changes, persistence, security boundaries, model and filesystem fixtures | Ubuntu |
-| `syntax` | `node --check hcm/app.js` and `sh -n` on the launcher and each `tests/*.sh` | Ubuntu |
+| `syntax` | `node --check hcm/app.js`, `node --check hcm/manager.js` and `sh -n` on the launcher and each `tests/*.sh` | Ubuntu |
 | `sudo-policy` | `./tests/sudo-policies-ubuntu.sh 24.04` and `./tests/sudo-policies-ubuntu.sh 26.04` — sudo and sudo-rs tickets, prompts and policies | Disposable Docker containers |
 | `ubuntu-popup` | `./tests/run-ubuntu-popup.sh` — actual xterm password prompt and Docker package install | Disposable Docker container, Xvfb |
 | `ssh-activation` | `./tests/ssh-ubuntu.sh` — OpenSSH installation, configuration and listeners | Disposable hosted Ubuntu only; replaces SSH |
@@ -105,7 +100,7 @@ Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenan
 | --- | --- | --- |
 | `model-logic` (short) | `python3 -m unittest` on the model, vendor and Desktop modules named in the workflow. `offline` also runs them | Ubuntu |
 | `windows-helper` (short) | `./tests/windows-offline.ps1` and `python tests/windows_model_route.py` — helper, native listener and paired relay | Windows Server, Windows PowerShell 5.1 |
-| `ubuntu-installers` (long) | `sh tests/installed-progress.sh` — interrupted and completed Desktop download, then the vendor llmster installer in xterm. Downloads about 1 GB | Disposable hosted Ubuntu only |
+| `ubuntu-installers` (long) | `sh tests/installed-progress.sh` — interrupt and retry the Desktop download | Disposable Ubuntu |
 | `wsl-installers` (long) | The same installer test in WSL2 | Windows Server with real Ubuntu WSL2, clean disk |
 
 ### Integration (long)
@@ -113,10 +108,11 @@ Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenan
 | Job | Coverage and command | Host |
 | --- | --- | --- |
 | `desktop` | Rejected token, Desktop clients, Kanban, Local and Cloud switching, publication, Local settings, restart, provider drift and reconnect |
-| `linux-llmster` | `bash tests/qualify-real-llmster.sh` — actual HCM installer and CPU generation | Ubuntu |
-| `linux-studio` | `tests/qualify_real_studio.py --headless` with pinned vendor enabled — Studio, headless transition, authentication and installed routing | Ubuntu, Docker and Xvfb |
-| `windows-llmster` | `./tests/windows-vendor.ps1 -Vendor llmster` — fresh standalone installation and generation | Windows Server |
-| `windows-vendors-wsl` | Installed harness `--install-only` and `./tests/windows-vendor.ps1 -Vendor studio` — both native authenticated providers and installed relay | Windows Server with real Ubuntu WSL2 |
+| `linux-studio`, `windows-studio-wsl` | LM Studio with the official AppImage or signed Windows installer | Ubuntu or Windows with WSL2 |
+| `linux-ollama`, `windows-ollama-wsl` | Ollama CPU release | Ubuntu or Windows with WSL2 |
+| `linux-llama-cpp`, `windows-llama-cpp-wsl` | llama.cpp CPU release | Ubuntu or Windows with WSL2 |
+
+At phase A, `test_selection` exercises acquisition with offline inputs. Real jobs report incomplete until the installed routing and startup exercises are available.
 
 ## Retired macOS feasibility experiment
 
@@ -180,7 +176,7 @@ key, terminal response, server file path or login material in scripts, arguments
 | `portable-inspect`, `portable-restore`, `portable-recover` | Choose a managed backup ID or select the external file in the private terminal. Verify both roles stay stopped, schedules are paused, hooks and plugins stay inactive, skills and scripts are restored and old sign-in fails. |
 | `delete-backup`, `delete-backups`, `delete-retained`, `delete-all` | Supply a backup ID only for one item. Inspect the entire list in the terminal. Cancel first. Compare all survivors after approval. |
 | `cloud-add-openrouter`, `cloud-select-default` | Use the Cloud provider reference and exact profile. Only the first operation contacts OpenRouter for key verification. Use an authorised disposable key outside CI. Check the staged switch only between registered custom choices. Use Hermes Desktop to add providers B and C, select each and return to A. |
-| `model-connect` | Verify a single loaded llmster target, or specify the source and model. Pair Windows privately. Ollama and llama.cpp remain detection-only. |
+| `model-connect` | Verify the exact LM Studio model. Pair Windows privately. Ollama and llama.cpp remain detection only. |
 
 The long installed files, restore-reinstall and deletion-recovery jobs exercise keep and reuse, portable restore,
 legacy survivor recovery and deletion with disposable data. Restore-reinstall checks the private

@@ -314,18 +314,6 @@ def wsl_restore_plan(state, nonce, source_code=None):
 
 
 def plan_change(plan, current):
-    if plan.get("approval", {}).get("vendor") == "llmster":
-        observed = current.get("approval", {})
-        if observed.get("authentication") != plan["approval"].get("authentication"):
-            return "llmster API authentication changed. Review the new access requirements."
-        if observed.get("service") != plan["approval"].get("service"):
-            return "The protected service changed. Review the installed version."
-        if current.get("model") != plan.get("model"):
-            return "The loaded model changed. Review the new model."
-        if current.get("settings") != plan.get("settings"):
-            return "The llmster process or executable changed. Verify the new listener."
-        if current.get("actions") != plan.get("actions"):
-            return "The loaded model identity or its load settings changed. Review the current model."
     return "Target state changed. Review a new plan."
 
 
@@ -335,10 +323,6 @@ def current_plan(state, plan):
                             plan.get("environment"), plan.get("profiles"), plan.get("profile"), plan.get("keys"),
                             plan.get("backup"), model=plan.get("model"), generation=plan.get("generation"),
                             model_vendor=plan.get("modelVendor"), mode=plan.get("removalMode"), choice=plan.get("choice"))
-        # Starting ownership is informational. Neither approval action controls the daemon.
-        previous = plan.get("approval", {}).get("listener")
-        if previous in ("independent", "managed") and current.get("approval", {}).get("listener") in ("independent", "managed"):
-            current["approval"]["listener"] = previous
         return current
     if plan.get("kind") == "docker":
         return {**docker_plan(), "nonce": plan.get("nonce")}
@@ -355,8 +339,6 @@ def current_plan(state, plan):
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}
     if plan.get("kind") == "legacy-gateway-migrate":
         return legacy_gateway_plan(state, plan.get("nonce"), plan.get("sourceUnit"), plan.get("removeOnly", False))
-    if plan.get("kind") == "legacy-model-migrate":
-        return legacy_model_plan(state, plan.get("nonce"))
     if plan.get("kind") == "ssh-remove":
         return ssh_remove_plan(plan.get("package"), plan.get("nonce"))
     if plan.get("kind") == "agent-sandbox":
@@ -372,7 +354,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     from hcm.vendor_model import WindowsVendorModel
 
     if model_vendor is not None and (not isinstance(model_vendor, str)
-            or model_vendor not in {"llmster", "lmstudio", *WindowsVendorModel.SOURCES}
+            or model_vendor not in {"lmstudio", *WindowsVendorModel.SOURCES}
             or operation not in {"model-bind", "model-reconnect"}):
         raise ValueError("Choose a supported Local model server before reviewing the connection.")
 
@@ -487,58 +469,18 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
     if operation in {"model-bind", "model-reconnect", "model-stop", "recover-writer"}:
         connect = operation in {"model-bind", "model-reconnect"}
         if connect and environment != "local":
-            raise ValueError("LM Studio and llmster are reserved for Local Hermes.")
+            raise ValueError("LM Studio is reserved for Local Hermes.")
         if (not isinstance(reference, str) or not re.fullmatch("[a-f0-9]{64}", reference)
                 or environment not in ("cloud", "local")):
             raise ValueError("Rescan and choose the managed environment.")
         action = ["/usr/bin/python3", "-I", str(CODE / "hcm/managed_service.py"), operation, reference,
                   "--environment", environment]
-        observed = []
-        service = None
-        authentication = None
-        if model_vendor and model_vendor != "llmster":
-            action.extend(("--source", model_vendor))
-        elif connect:
-            from hcm import models
-
-            selected = models.source_record(state) if not model_vendor else None
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-            listener = models.listener_identity(home) if model_vendor or selected["source"] in models.LINUX else None
-            if model_vendor and not listener:
-                raise ValueError("The llmster listener changed. Choose Review source and check the server again.")
-            if listener:
-                pid, executable, started = listener
-                status = models.listener_status(home, state)
-                authentication = status.get("authentication")
-                if authentication not in {"required", "disabled"} or models.listener_identity(home) != listener:
-                    raise ValueError("Cannot verify both llmster APIs. Choose Review source, load one model and check again.")
-                if "loadedCount" in status or (model and status.get("model", model) != model):
-                    raise ValueError("The loaded model or number of instances changed. Check the current llmster model.")
-                model = model or status.get("model") or (selected or {}).get("model")
-                if authentication == "disabled" and not status.get("model"):
-                    raise ValueError("Choose Review source and verify the loaded llmster model again.")
-                action.extend(("--source", "llmster", "--pid", pid, "--port", "1234"))
-                observed.extend([f"llmster on 127.0.0.1:1234, PID {pid}, process start {started}.",
-                                 f"Executable: {executable}",
-                                 f"Local default model: {model or 'Enter the loaded model ID in the terminal'}.",
-                                 "Only Local Hermes receives access. Cloud stays blocked."])
-                if model:
-                    # Older installed helpers do not accept the process start argument.
-                    try:
-                        installed = (CODE / "hcm/managed_service.py").read_bytes()
-                        if installed == Path(__file__).with_name("managed_service.py").read_bytes():
-                            from hcm.managed_service import service_version
-                            service = service_version()
-                        elif b"Type the environment name to approve:" in installed and b"--reviewed-start" not in installed:
-                            service = "legacy"
-                        else:
-                            service = "different"
-                    except OSError:
-                        service = "unverified"
-                    if service == "current":
-                        action.extend(("--reviewed-start", started))
-                    if authentication == "disabled":
-                        action.extend(("--local-only", status["instanceHash"]))
+        if connect:
+            from hcm.managed_service import service_version
+            if service_version() != "current":
+                raise ValueError("Update the protected service before connecting LM Studio.")
+            if model_vendor:
+                action.extend(("--source", model_vendor))
         if connect and model is not None:
             from hcm.managed_inference import MODEL
             if not isinstance(model, str) or not MODEL.fullmatch(model) or ".." in model:
@@ -554,22 +496,16 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     "settings": ["Keep the files and completed transfers.", next_step],
                     "warnings": ["Active sessions in the affected environment will end."]}
         effect = f"{'Connect a model to' if connect else 'Stop the model route for'} {environment.title()} Hermes."
-        settings = [*observed, "Enter the dedicated API token only in the private terminal."] if observed else (
-            ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else [])
-        if authentication == "disabled":
-            settings = [*observed, "API authentication disabled. Other applications on this computer can access llmster. Matching restarts will reconnect using the verified executable fingerprint."]
+        settings = ["Enter the model ID, vendor API token and process details or Windows pairing code in the private terminal."] if connect else []
         if model_vendor == "lmstudio":
             settings = ["LM Studio on this Linux computer", "Review the loopback listener PID and executable SHA-256 in the terminal. Enter the exact model ID and the dedicated token there."]
         elif model_vendor in WindowsVendorModel.SOURCES:
-            vendor = "LM Studio" if model_vendor == "windows-lmstudio" else "llmster"
+            vendor = "LM Studio"
             settings = [f"{vendor} on Windows. Start the HCM model helper with its loopback listener.",
                         "Enter the relay port, pairing code, model ID and dedicated API token in the private terminal. Cloud has no access."]
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation, "nonce": nonce,
                 "reference": reference, "environment": environment, "target": environment.title() + " Hermes", "model": model,
                 "modelVendor": model_vendor,
-                **({"approval": {"service": service, "vendor": "llmster" if observed else model_vendor,
-                                 "authentication": authentication, **({"listener": status["state"]} if observed else {})}}
-                   if connect else {}),
                 "settings": settings, "warnings": ["The protected service briefly pauses during this change."]}
     if operation in DATA_OPERATIONS:
         from hcm.managed_runtime import platform_image
@@ -623,7 +559,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         return {**with_sudo([action], effect), "kind": "managed", "operation": operation,
                 "reference": reference, "nonce": nonce, "target": str(CODE), "sourceDigests": files,
                 "settings": ["Package " + digest, "Preserve the installed image, policies and five volumes",
-                             "Reuse verified local-only llmster approvals after matching restarts.",
+                             "Disable retired model access and retain its private record. Review LM Studio separately.",
                              "Apply folder guidance for each role, taking precedence over personal environment hints."],
                 "warnings": ["This replaces the installed service with this ZIP’s code. Confirm you have the intended build.",
                              "Upgrading from the old folder layout removes exact copies of HCM’s original README.md in verified Cloud agent folders, including retained folders. Edited guides are kept.",
@@ -854,72 +790,6 @@ def legacy_gateway_plan(state, nonce, unit_name=None, remove_only=False):
             "userRollback": USER_SYSTEMCTL + ["disable", "--now", user_name]}
 
 
-def legacy_model_plan(state, nonce):
-    from hcm import models
-    from hcm.confinement import private_text
-    from hcm.services import USER_SYSTEMCTL
-
-    if not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
-        raise ValueError("Invalid legacy model migration identifier. Refresh HCM and request a new preview.")
-    home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
-    binary = models.cli(home)
-    settings = models.current(state)
-    if settings.get("source") not in models.LINUX:
-        raise ValueError("Configure the Linux model source before migrating its service.")
-    for name, content in models.unit_files(state).items():
-        path = models.unit_path(home, name)
-        if private_text(path, 16384) != content:
-            raise ValueError("Configure the managed user service before migration.")
-    if models.query(USER_SYSTEMCTL + ["is-active", models.SERVICE]) == "active":
-        raise ValueError("Stop the user model service before migration.")
-    systemctl = "/usr/bin/systemctl"
-    name = "lmstudio.service"
-    unit = Path("/etc/systemd/system") / name
-    if unit.resolve() != unit:
-        raise ValueError("The legacy unit is not a regular system unit. Back up the existing model unit and review its ownership and custom settings before migrating.")
-    info = unit.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        raise ValueError("The legacy unit has unsupported ownership or permissions. Back up the existing model unit and review its ownership and custom settings before migrating.")
-    if info.st_size > 4096:
-        raise ValueError("The legacy unit does not match the supported layout. Back up the existing model unit and review its ownership and custom settings before migrating.")
-    original = unit.read_bytes()
-    expected = {
-        "[Unit]", "Description=LM Studio (llmster)", "[Service]",
-        "Type=oneshot", "RemainAfterExit=yes", f"User={home.owner()}",
-        f"Environment=HOME={home}", f"ExecStartPre={binary} daemon up",
-        f"ExecStart={binary} server start", f"ExecStop={binary} daemon down",
-        "[Install]", "WantedBy=multi-user.target",
-    }
-    directives = [line.strip() for line in original.decode().splitlines()
-                  if line.strip() and not line.lstrip().startswith(("#", ";"))]
-    if len(directives) != len(expected) or set(directives) != expected:
-        raise ValueError("The legacy unit does not match the supported definition. Back up the existing model unit and review its ownership and custom settings before migrating.")
-    for property, accepted in (("FragmentPath", {str(unit)}),
-                               ("DropInPaths", {""}), ("User", {home.owner()}),
-                               ("ActiveState", {"active", "inactive"}),
-                               ("UnitFileState", {"enabled", "disabled"})):
-        result = invoke([systemctl, "show", "-p", property, "--value", name], capture=True)
-        if result.returncode or result.stdout.strip() not in accepted:
-            raise ValueError("The legacy unit state is unsupported. Back up the existing model unit and review its ownership and custom settings before migrating.")
-        if property == "ActiveState":
-            active = result.stdout.strip() == "active"
-        if property == "UnitFileState":
-            enabled = result.stdout.strip() == "enabled"
-    backup = state / f"legacy-unit-{nonce}.service"
-    actions = [[systemctl, "disable", "--now", name], ["/usr/bin/rm", "--", str(unit)], [systemctl, "daemon-reload"]]
-    recover = []
-    if enabled:
-        recover.append([systemctl, "enable", name])
-    if active:
-        recover.append([systemctl, "start", name])
-    user_actions = [USER_SYSTEMCTL + ["enable", "--now", value] for value in (models.SERVICE, models.TIMER)]
-    plan = with_sudo(actions, "Hand the legacy model service over to the configured user service and watchdog. Keep all model files and settings and retain the old unit until the replacement verifies.")
-    return {**plan, "kind": "legacy-model-migrate", "nonce": nonce, "unit": str(unit),
-            "unitHash": hashlib.sha256(original).hexdigest(), "backup": str(backup),
-            "settings": settings, "userActions": user_actions, "rollback": recover,
-            "userRollback": USER_SYSTEMCTL + ["disable", "--now", models.TIMER, models.SERVICE]}
-
-
 def ssh_remove_plan(remove_package, nonce):
     if type(remove_package) is not bool or "wsl2" not in os.uname().release.lower():
         raise ValueError("SSH removal applies only to the managed WSL Desktop connection. Open HCM in the intended Ubuntu WSL2 distribution.")
@@ -1119,8 +989,6 @@ def run(state, code):
         if plan != reviewed:
             raise ValueError(plan_change(reviewed, plan))
     except ValueError as error:
-        if reviewed.get("approval", {}).get("vendor") == "llmster":
-            write_record(record, {"status": "failed", "message": str(error)})
         return 1
     result = {"status": "failed", "completed": [], "remaining": list(plan["actions"]),
               "message": "Batch interrupted or refused. Check terminal output and rescan before repeating any step."}
@@ -1153,7 +1021,7 @@ def run(state, code):
             payload = materialize_wsl(state, plan)
         elif plan["kind"] == "ssh":
             payload = materialize_ssh(plan)
-        if plan["kind"] in {"legacy-model-migrate", "legacy-gateway-migrate"}:
+        if plan["kind"] == "legacy-gateway-migrate":
             unit = Path(plan["unit"]).read_bytes()
             if hashlib.sha256(unit).hexdigest() != plan["unitHash"]:
                 raise ValueError("The legacy unit changed before backup. Stop competing changes and compare the current service with the migration preview and backup.")
@@ -1167,19 +1035,6 @@ def run(state, code):
             if plan["kind"] == "legacy-gateway-migrate":
                 if index == 1 and hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
                     raise ValueError("The system gateway unit changed before removal. Stop competing changes and compare the current service with the migration preview and backup.")
-                migration_started = True
-            if plan["kind"] == "legacy-model-migrate":
-                if index == 1:
-                    from hcm import models
-
-                    if models.current(state) != plan["settings"]:
-                        raise ValueError("The model source changed during migration. Stop competing changes and compare the current service with the migration preview and backup.")
-                    for user_action in plan["userActions"]:
-                        models.call(user_action, timeout=165)
-                    if models.binding() != ["127.0.0.1:1234"] or plan["settings"]["model"] not in models.observed_models():
-                        raise ValueError("The replacement service did not verify. Keep the replacement stopped and check the private backup before reactivating either service.")
-                    if hashlib.sha256(Path(plan["unit"]).read_bytes()).hexdigest() != plan["unitHash"]:
-                        raise ValueError("The legacy unit changed before removal. Stop competing changes and compare the current service with the migration preview and backup.")
                 migration_started = True
             if plan["kind"] == "ssh":
                 started = True
@@ -1400,10 +1255,6 @@ def run(state, code):
             if os.path.lexists(plan["unit"]):
                 raise ValueError("The system gateway definition is still present. Inspect the original systemd unit before repeating removal.")
             result.update(status="verified", message="The selected system gateway unit was removed.")
-        elif plan["kind"] == "legacy-model-migrate":
-            if Path(plan["unit"]).exists():
-                raise ValueError("The legacy unit was not removed. Inspect the original systemd unit before repeating removal.")
-            result.update(status="verified", message="The user service and watchdog replaced the legacy unit. Model files were retained.")
         elif plan["kind"] == "ssh-remove":
             if ssh_setup.DROP_IN.exists():
                 raise ValueError("The managed SSH configuration remains on disk. Review /etc/ssh/sshd_config.d/ and verify SSH is stopped before cleanup.")
@@ -1440,13 +1291,6 @@ def run(state, code):
         pass
     finally:
         if migration_started and result["status"] != "verified":
-            if plan["kind"] == "legacy-model-migrate":
-                from hcm import models
-
-                try:
-                    models.call(plan["userRollback"], timeout=90)
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    result["message"] += " The replacement could not be fully stopped. Inspect listener state before reactivating the prior service."
             if os.path.lexists(plan["unit"]):
                 result["message"] += " The prior unit remains on disk. Review the reactivation commands in the preview."
             else:

@@ -26,7 +26,7 @@ CLOUD = {
     "minimax",
     "qwen-cloud",
 }
-LOCAL = {"lmstudio", "lm-studio", "llmster", "ollama", "llama-cpp", "llamacpp", "local"}
+LOCAL = {"lmstudio", "lm-studio", "ollama", "llama-cpp", "llamacpp", "local"}
 
 
 def inference(model):

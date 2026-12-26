@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 
-from hcm import desktop_client, models
+from hcm import desktop_client
 
 home = Path.home()
 state = home / "progress-test"
@@ -83,17 +83,6 @@ class InstalledProgress(unittest.TestCase):
                 self.assertEqual(result["status"], "verified", result.get("message"))
                 self.assertEqual(desktop_client.installed_version(state), release["version"])
                 print("PASS downloaded, verified, extracted and installed Desktop", flush=True)
-
-    def test_llmster(self):
-        platform = "WSL2 Ubuntu" if "microsoft" in os.uname().release.lower() else "Ubuntu"
-        source = "wsl" if "WSL2" in platform else "native"
-        record = state / "llmster-test.json"
-        plan = models.installer_plan(home, state, platform, "install", source)
-        print("Running vendor llmster installer via xterm", source, flush=True)
-        models.apply(home, state, platform, plan, record)
-        result = json.loads(record.read_text())
-        self.assertEqual(result["status"], "verified", result.get("message"))
-        print("PASS llmster installed via ordinary-user terminal and lms verified", flush=True)
 
 
 if __name__ == "__main__":

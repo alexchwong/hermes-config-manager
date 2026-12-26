@@ -378,9 +378,10 @@ class LocalModelAuthorityTest(unittest.TestCase):
         from hcm.privilege import current_plan, managed_plan
 
         with self.assertRaisesRegex(PermissionError, "reserved for Local Hermes"):
-            select_model("0" * 64, role="cloud", source="llmster")
+            select_model("0" * 64, role="cloud", source="lmstudio")
         with self.assertRaisesRegex(ValueError, "reserved for Local Hermes"):
             managed_plan(None, "nonce", "model-bind", "0" * 64, "cloud")
-        plan = managed_plan(None, "nonce", "model-bind", "0" * 64, "local", model_vendor="lmstudio")
-        self.assertEqual(plan["actions"][0][-2:], ["--source", "lmstudio"])
-        self.assertEqual(current_plan(None, plan), plan)
+        with patch("hcm.managed_service.service_version", return_value="current"):
+            plan = managed_plan(None, "nonce", "model-bind", "0" * 64, "local", model_vendor="lmstudio")
+            self.assertEqual(plan["actions"][0][-2:], ["--source", "lmstudio"])
+            self.assertEqual(current_plan(None, plan), plan)

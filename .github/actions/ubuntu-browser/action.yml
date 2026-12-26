@@ -15,7 +15,10 @@ runs:
       id: journeys
       shell: bash -e {0}
       run: |
-        export PYTHONPATH=.
+        python3 tools/build-zip.py "$RUNNER_TEMP/browser.zip"
+        sha256sum "$RUNNER_TEMP/browser.zip"
+        python3 -m zipfile -e "$RUNNER_TEMP/browser.zip" "$RUNNER_TEMP/browser"
+        export PYTHONPATH="$RUNNER_TEMP/browser"
         status=0
         for suite in ui actions files model_loading; do
           "$RUNNER_TEMP/ui/bin/python" "tests/browser_$suite.py" || status=1
