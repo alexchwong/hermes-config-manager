@@ -84,9 +84,13 @@ REVISION_5 = "# HCM service revision 5\n" + UNIT_WITH_LOOPBACK.replace(
     "Restart=on-failure\n", "FileDescriptorStoreMax=4\nFileDescriptorStorePreserve=yes\nRestart=on-failure\n")
 REVISION_6 = REVISION_5.replace("service revision 5", "service revision 6")
 REVISION_7 = REVISION_6.replace("service revision 6", "service revision 7")
-UNIT = REVISION_7.replace("service revision 7", "service revision 8")
+REVISION_8 = REVISION_7.replace("service revision 7", "service revision 8")
+# Let the main process finish verifying its children on SIGTERM. systemd
+# still kills the entire control group if the service fails to stop.
+UNIT = REVISION_8.replace("service revision 8", "service revision 9").replace(
+    "Type=notify\n", "Type=notify\nKillMode=mixed\n")
 REVISION_3 = "# HCM service revision 3\n" + UNIT_WITH_LOOPBACK
-SUPPORTED_UNITS = (UNIT.encode(), REVISION_7.encode(), REVISION_6.encode(), REVISION_5.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
+SUPPORTED_UNITS = (UNIT.encode(), REVISION_8.encode(), REVISION_7.encode(), REVISION_6.encode(), REVISION_5.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
 MODEL_ROUTE = STATE / "model-route.json"
 CLOUD_TABLE = "cloud-boundary.json"
 CLOUD_SETUP = "cloud-setup.json"
@@ -549,7 +553,7 @@ def verified_table(runtime):
 def release_cloud_boundary(runtime):
     """Let systemd drop the kept table once no managed container can run."""
     remove_setup(runtime)
-    if UNIT_PATH.exists() and UNIT_PATH.read_bytes() in (REVISION_5.encode(), REVISION_6.encode(), REVISION_7.encode(), UNIT.encode()):
+    if UNIT_PATH.exists() and UNIT_PATH.read_bytes() in (REVISION_5.encode(), REVISION_6.encode(), REVISION_7.encode(), REVISION_8.encode(), UNIT.encode()):
         # Cleaning needs a stopped unit without a recorded failure.
         subprocess.run([SYSTEMD, "reset-failed", SERVICE], check=False, timeout=30)
         subprocess.run([SYSTEMD, "clean", "--what=fdstore", SERVICE], check=True, timeout=30)

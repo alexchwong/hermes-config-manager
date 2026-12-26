@@ -628,8 +628,6 @@ def refuse(route, body):
 def A6(t):
     t.overview["serviceVersion"] = "different"
     t.values["workflow/plan"] = refuse
-    t.open()
-    t.click("Upgrade Managed Hermes")
     for fault in (
         {"reference": OTHER},
         {"checkedAt": None},
@@ -637,11 +635,15 @@ def A6(t):
         {"environments": []},
         {"environments": [t.rows[0], dict(t.rows[1], paused=True)]},
     ):
+        # Start with a clean notice so a previous refusal cannot satisfy
+        # the assertion while the next comparison is still in flight.
+        t.open()
+        t.click("Upgrade Managed Hermes")
         t.values["safe"] = {**t.status, **fault}
         t.click("Review service update")
         t.see("Evidence changed")
+        t.values.pop("safe")
     assert not any(p == "managed/plan" for p, b in t.calls)
-    t.values.pop("safe")
     t.click("Review service update")
     expect(t.button("Apply").first).to_be_visible()
     assert t.calls[-1] == ("managed/plan", dict(operation="update", reference=REF))

@@ -134,7 +134,13 @@ class GenerationTest(unittest.TestCase):
 
         current = revision(units[0])
         self.assertIn("FileDescriptorStorePreserve=yes", managed_service.UNIT)
-        for older in (managed_service.UNIT.encode(), managed_service.REVISION_5.encode(), managed_service.REVISION_4.encode(),
+        # An orderly stop must not kill ss or Docker helpers while guard.check
+        # still needs their result. Keep the final group-wide forced stop.
+        self.assertEqual([line for line in managed_service.UNIT.splitlines() if line.startswith("KillMode=")],
+                         ["KillMode=mixed"])
+        self.assertNotIn("SendSIGKILL=no", managed_service.UNIT)
+        for older in (managed_service.UNIT.encode(), managed_service.REVISION_8.encode(),
+                      managed_service.REVISION_5.encode(), managed_service.REVISION_4.encode(),
                       managed_service.UNIT_WITH_LOOPBACK.encode()):
             self.assertTrue(managed_backup.compatible(revision(older), current, units))
         self.assertFalse(managed_backup.compatible(revision(managed_service.PREVIOUS_UNIT.encode()), current, units))
