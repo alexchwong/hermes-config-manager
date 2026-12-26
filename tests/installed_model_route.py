@@ -593,17 +593,21 @@ with client.request("GET", "/download?store=safe&path=hcm-stop-test.bin", secret
 
 def review_paused_cloud_writer(owner, cloud):
     activate_role(owner, "cloud")
-    managed_runtime.run_engine("pause", cloud)
-    reviewed = role_status(owner)["pausedWriterReference"]
+    recover_paused_writer(owner, "cloud", cloud)
+
+
+def recover_paused_writer(owner, role, identity):
+    managed_runtime.run_engine("pause", identity)
+    reviewed = role_status(owner, role)["pausedWriterReference"]
     assert reviewed
-    stale = subprocess.run(command(owner, "recover-writer", "0" * 64, "--environment", "cloud"),
+    stale = subprocess.run(command(owner, "recover-writer", "0" * 64, "--environment", role),
                            timeout=30, capture_output=True)
-    assert stale.returncode and managed_runtime.inspect("container", cloud)["State"]["Paused"]
-    subprocess.run(command(owner, "recover-writer", reviewed, "--environment", "cloud"),
+    assert stale.returncode and managed_runtime.inspect("container", identity)["State"]["Paused"]
+    subprocess.run(command(owner, "recover-writer", reviewed, "--environment", role),
                    timeout=220, check=True)
-    observed = role_status(owner)
+    observed = role_status(owner, role)
     assert not observed["running"] and not observed["paused"]
-    print("PASS reviewed Cloud writer recovery refused stale review and stopped the exact paused process", flush=True)
+    print(f"PASS reviewed {role} writer recovery refused stale review and stopped the exact paused process", flush=True)
 
 
 def clean_crash(owner, role, identity):
@@ -1131,6 +1135,10 @@ assert (call("remote")[0] == 200) == (sys.argv[2] == "cloud")
 """, str(port), role, str(timeout), timeout=max(30, timeout * 3 + 6))
             if verify_worker:
                 verify_worker()
+                before = managed_guard.private_record(MODEL_ROUTE)
+                recover_paused_writer(owner, role, roles[role])
+                assert managed_guard.private_record(MODEL_ROUTE) == before
+                activate_role(owner, role)
             activate_role(owner, role, endpoint="stop")
             installed_assign(owner, {key: next_role})
             assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]

@@ -59,6 +59,39 @@ class AssignmentTest(unittest.TestCase):
         with patch("builtins.input", side_effect=[answer, "b" * 64, "b" * 64]):
             service.review_assignments(ref or self.reference(), changes, int(time.monotonic()) + 600)
 
+    def test_paused_writer_recovery_keeps_server_approvals_and_checks_stopped_identity(self):
+        self.apply(self.changes)
+        before = self.route.read_bytes(), self.policy.read_bytes()
+        binding = managed_guard.private_record(self.route)
+        runtime = self.guard.runtime
+        self.guard.expected["roles"] = {"local": "one", "cloud": "two"}
+        config = {"owner": self.owner, "installation": "test"}
+        with patch.dict(os.environ, SUDO_UID=str(self.owner)), patch.object(
+                service, "owner_configuration", return_value=config), patch.object(
+                service.managed_runtime, "ManagedDocker", return_value=runtime), patch.object(
+                managed_guard, "inventory", return_value=self.guard.expected), patch.object(
+                service.subprocess, "run") as stop:
+            for role, identity in self.guard.expected["roles"].items():
+                paused = {"Id": identity, "State": {"Paused": True, "Running": True, "Pid": 42, "StartedAt": "first"}}
+                runtime.role.side_effect = None
+                runtime.role.return_value = paused
+                reviewed = service.paused_writer_reference(self.guard, binding, role)
+                stop.reset_mock()
+                self.start.reset_mock()
+                with self.assertRaisesRegex(PermissionError, "paused process"):
+                    service.select_model("0" * 64, role, recover_writer=True)
+                stop.assert_not_called()
+                stopped = {"Running": False, "Paused": False}
+                for observed in (paused, {"Id": "other", "State": stopped}):
+                    runtime.role.side_effect = [paused, observed]
+                    with self.assertRaisesRegex(PermissionError, "verified stopped"):
+                        service.select_model(reviewed, role, recover_writer=True)
+                self.start.assert_not_called()
+                runtime.role.side_effect = [paused, {"Id": identity, "State": stopped}]
+                service.select_model(reviewed, role, recover_writer=True)
+                self.start.assert_called_once()
+                self.assertEqual(before, (self.route.read_bytes(), self.policy.read_bytes()))
+
     def test_conflicting_profile_blocks_new_grant_but_never_prevents_withdrawal(self):
         self.apply({self.keys[0]: "local"})
         before = self.route.read_bytes(), self.policy.read_bytes()

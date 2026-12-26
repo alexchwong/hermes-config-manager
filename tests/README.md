@@ -98,7 +98,7 @@ Ubuntu has nine independent parts and WSL has ten. Each part gets a fresh host. 
 | `cloud-recovery` | Paused Cloud writer, provider terminal, network isolation and approved servers, verified crash cleanup and incident recovery |
 | `model-routing` | Native server grants, default and named profiles, equal model names, session cleanup and withdrawal |
 | `cloud-routing` | Same-name models on two assigned Cloud servers, default and named profile delivery through the pinned CLI, model changes and withdrawal with saved settings. |
-| `server-moves` | Staged Ollama restart, Local and Cloud delivery, alias refusal, single-server and idle-router llama.cpp assignments, authentication and offline withdrawal. Compiles a loopback-only C responder as the disposable owner so HCM can check the actual Linux executable, command and sockets. No inference software or weights are used. |
+| `server-moves` | Staged Ollama restart, Local and Cloud delivery, worker tracking, paused writer recovery with retained assignments, alias refusal, single-server and idle-router llama.cpp assignments, authentication and offline withdrawal. Compiles a loopback-only C responder as the disposable owner so HCM can check the actual Linux executable, command and sockets. No inference software or weights are used. |
 | `windows-servers` (WSL only) | Native Windows loopback fixtures for Ollama and llama.cpp. The paired helper must observe new processes and actual launch options. Uses the same installed assignment, refusal and delivery checks as `server-moves`. |
 | `windows-relay` (WSL only) | Windows foundation before installation, two real Ubuntu fixture approvals and withdrawal, then paired helper delivery, restart, Windows approval and Cloud with the helper connected and closed |
 

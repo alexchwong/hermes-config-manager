@@ -4924,7 +4924,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
     with state_lock() as state:
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
-        if server_mode(prior, config["owner"]):
+        if server_mode(prior, config["owner"]) and not recover_writer:
             raise PermissionError("Use Configure Local Providers to change server assignments.")
         if retired_binding(prior) or (prior and "retired" in prior):
             raise PermissionError("Complete the reviewed service update before connecting LM Studio.")
@@ -4933,18 +4933,24 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
         if managed_guard.inventory(runtime, installed_files()) != guard.expected:
             guard.trip()
             raise PermissionError("The managed installation changed. Refresh Agents, check the current selection and approve a new plan.")
-        if source is None and not (recover_writer and role == "cloud") and (not prior or retired_binding(prior) or prior.get("version") == 2 or not prior["enabled"] or prior["role"] != role):
+        # Paused file writers belong to a role. Stopping one does not withdraw
+        # server assignments or replace the protected provider list.
+        stop_only = recover_writer and (bool(prior and prior.get("version") == 2)
+                                        or role == "cloud" and (not prior or prior["role"] != role or not prior["enabled"]))
+        if source is None and not stop_only and (not prior or retired_binding(prior) or prior.get("version") == 2
+                                                 or not prior["enabled"] or prior["role"] != role):
             raise ValueError("There is no configured model route to stop. Refresh Models or stop an independent server through its own controls.")
         expected = (paused_writer_reference(guard, prior, role) if recover_writer
                     else model_reference(guard.expected, prior))
         if expected is None or expected != reference:
             raise PermissionError("The reviewed route or paused process changed. Refresh Agents and review the current affected environment.")
-        if recover_writer and role == "cloud" and (not prior or prior["role"] != "cloud" or not prior["enabled"]):
+        if stop_only:
             subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
             guard.check()
             stopped = runtime.role(role, guard.expected["image"])
-            if stopped["State"]["Running"] or stopped["State"]["Paused"]:
-                raise PermissionError("The reviewed Cloud writer could not be verified stopped.")
+            if (stopped["Id"] != guard.expected["roles"][role]
+                    or stopped["State"]["Running"] or stopped["State"]["Paused"]):
+                raise PermissionError("The reviewed writer could not be verified stopped.")
             start_after_review()
             return
         if role == "local" and runtime.role("cloud", guard.expected["image"])["State"]["Running"]:
