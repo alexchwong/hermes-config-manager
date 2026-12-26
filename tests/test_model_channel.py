@@ -126,6 +126,16 @@ class ModelHTTPTest(unittest.TestCase):
         self.assertIn(b"num_ctx", data)
         self.assertEqual(route.call_count, 2)
 
+    def test_server_grant_never_forwards_native_context_discovery(self):
+        self.server.model = SERVER_GRANT
+        client = HTTPConnection(*self.server.server_address, timeout=3)
+        try:
+            client.request("POST", "/api/show", json.dumps({"model": "common:7b"}), {"Content-Type": "application/json"})
+            self.assertEqual(client.getresponse().status, 400)
+            self.server.model_channel.assert_not_called()
+        finally:
+            client.close()
+
     def test_server_grant_discovery_including_idle(self):
         self.server.model = SERVER_GRANT
         response = self.server.model_channel.return_value.__enter__.return_value.getresponse.return_value.__enter__.return_value

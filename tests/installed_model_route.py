@@ -1074,19 +1074,29 @@ def same_name_servers(owner, identity):
         assert set(approved["servers"]) == set(servers)
         activate_role(owner, "local")
         clean_crash(owner, "local", identity)
+        first, second = servers
+        client("""
+import subprocess
+subprocess.run(["/opt/hermes/.venv/bin/hermes", "profile", "create", "research",
+                "--no-alias", "--no-credentials", "--no-skills"], capture_output=True, check=True, timeout=45)
+""")
         for key, (port, receiver) in servers.items():
             client(MULTI_REQUESTS, port)
-            client(picker + """
-import subprocess
-select_provider("HCM LM Studio " + sys.argv[1], "common:7b")
-result = subprocess.run(["/opt/hermes/.venv/bin/hermes", "chat", "--oneshot", "-Q", "-q", "Respond with OK."],
-                        capture_output=True, timeout=65, check=True)
-assert b"PINE" in result.stdout
-""", port)
+            profile = "research" if key == first else "default"
+            client(picker + PROFILE_HOME + """
+select_provider("HCM LM Studio " + sys.argv[2], "common:7b")
+""", profile, port)
+            client(PROFILE_CHAT, profile, key)
             assert Path(f"{receiver}-delivery").read_text().splitlines() == ["second:3b", "common:7b"]
         assert managed_guard.private_record(MODEL_ROUTE) == approved
         activate_role(owner, "local", endpoint="stop")
-        first, second = servers
+        activate_role(owner, "local")
+        for key, profile in ((first, "research"), (second, "default")):
+            client(PROFILE_CHAT, profile, key)
+            assert Path(f"{servers[key][1]}-delivery").read_text().splitlines() == ["second:3b", "common:7b", "common:7b"]
+            assert "/api/show" not in Path(f"{servers[key][1]}-requests").read_text().splitlines()
+        activate_role(owner, "local", endpoint="stop")
+        print("PASS native picker choices persisted across restart for default and named profiles", flush=True)
         installed_assign(owner, {first: "neither"})
         removed, receiver = servers[first]
         requests = Path(f"{receiver}-requests")
@@ -1096,6 +1106,8 @@ assert b"PINE" in result.stdout
 with socket.socket() as sock:
     assert sock.connect_ex(("127.0.0.1", int(sys.argv[1]))) != 0
 """, removed)
+        client(PROFILE_HOME + PROFILE_CHOICE, "research", first)
+        client(PROFILE_CHAT, "default", second)
         client(MULTI_REQUESTS, servers[second][0])
         assert requests.read_bytes() == before
         activate_role(owner, "local", endpoint="stop")
@@ -1103,6 +1115,26 @@ with socket.socket() as sock:
         assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
         print("PASS installed Local picker, equal names, idle server, both auth modes and withdrawal", flush=True)
 
+
+PROFILE_HOME = """
+import os, sys
+from pathlib import Path
+home = Path("/opt/data") if sys.argv[1] == "default" else Path("/opt/data/profiles") / sys.argv[1]
+os.environ["HERMES_HOME"] = str(home)
+"""
+
+PROFILE_CHOICE = """
+from ruamel.yaml import YAML
+choice = YAML(typ="safe").load((home / "config.yaml").read_text())["model"]
+assert choice["provider"] == "custom:" + sys.argv[2] and choice["default"] == "common:7b"
+"""
+
+PROFILE_CHAT = PROFILE_HOME + PROFILE_CHOICE + """
+import subprocess
+result = subprocess.run(["/opt/hermes/.venv/bin/hermes", "chat", "--oneshot", "-Q", "-q", "Respond with OK."],
+                        capture_output=True, timeout=65, check=True)
+assert b"PINE" in result.stdout
+"""
 
 MULTI_REQUESTS = """
 import json, sys
@@ -1118,6 +1150,10 @@ def request(path, body=None, expected=200):
     if expected == 200:
         return json.loads(raw)
 assert request("models")["data"] == [{"id": name, "object": "model"} for name in ("common:7b", "second:3b")]
+metadata = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=10)
+metadata.request("POST", "/api/show", json.dumps({"model": "common:7b"}), {"Content-Type": "application/json"})
+assert metadata.getresponse().status == 400
+metadata.close()
 assert request("embeddings", {"model": "second:3b", "input": "probe"})["data"][0]["embedding"] == [0.5]
 chat = {"model": "second:3b", "messages": [{"role": "user", "content": "test"}]}
 request("chat/completions", dict(chat, options={"num_ctx": 8192}), 400)
