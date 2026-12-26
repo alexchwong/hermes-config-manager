@@ -6,6 +6,7 @@ working control from an ordinary container. Run as root with HCM_DISPOSABLE=1.
 import contextlib
 import json
 import os
+import select
 from pathlib import Path
 import shutil
 import socket
@@ -132,13 +133,19 @@ def record(title, passed, detail=""):
 class Talker:
     def __init__(self, argv):
         self.child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        if self.child.stdout.readline().strip() != "ready":
+        if self.line() != "ready":
             raise RuntimeError("A sender did not start.")
+
+    def line(self, wait=30):
+        # Each reply is one short line, so nothing stays buffered between requests.
+        if not select.select([self.child.stdout], [], [], wait)[0]:
+            raise RuntimeError("A sender did not answer.")
+        return self.child.stdout.readline().strip()
 
     def ask(self, op, **fields):
         self.child.stdin.write(json.dumps({"op": op, **fields}) + "\n")
         self.child.stdin.flush()
-        return json.loads(self.child.stdout.readline())
+        return json.loads(self.line())
 
 
 class Receiver:
