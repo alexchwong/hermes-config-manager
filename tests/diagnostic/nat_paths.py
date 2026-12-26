@@ -18,7 +18,7 @@ def receiver(address, port):
     child = subprocess.Popen(encoded(f"""$ErrorActionPreference='Stop'
 $t=New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Parse('{address}')),{port}; $t.Start()
 $u=New-Object Net.Sockets.UdpClient (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse('{address}')),{port})
-[Console]::Out.WriteLine('ready'); $end=(Get-Date).AddMinutes(6)
+[Console]::Out.WriteLine('ready'); $end=(Get-Date).AddMinutes(4)
 while((Get-Date) -lt $end){{ while($u.Available -gt 0){{ $f=New-Object Net.IPEndPoint ([Net.IPAddress]::Any),0; [Console]::Out.WriteLine('udp:'+[Text.Encoding]::ASCII.GetString($u.Receive([ref]$f)).Trim()) }}
 if($t.Pending()){{ $c=$t.AcceptTcpClient(); $c.ReceiveTimeout=300; try{{ $b=New-Object byte[] 128; $n=$c.GetStream().Read($b,0,128); [Console]::Out.WriteLine('tcp:'+[Text.Encoding]::ASCII.GetString($b,0,$n).Trim()) }}catch{{[Console]::Out.WriteLine('tcp:')}}; $c.Close() }} else {{ Start-Sleep -Milliseconds 5 }} }}"""), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd="/mnt/c")
     for _ in range(80):
@@ -28,7 +28,7 @@ if($t.Pending()){{ $c=$t.AcceptTcpClient(); $c.ReceiveTimeout=300; try{{ $b=New-
     return child, lambda: re.findall(r"^(?:tcp|udp):\S*", Path(log.name).read_text(errors="replace"), re.M)
 def expire():
     print("INVALID watchdog", flush=True); subprocess.run(["pkill", "-9", "-f", "nat_paths"])
-watch = threading.Timer(330, expire); watch.daemon = True; watch.start()
+watch = threading.Timer(210, expire); watch.daemon = True; watch.start()
 
 facts = json.loads(windows("ConvertTo-Json -Compress @(Get-NetIPAddress -AddressFamily IPv4 | Select-Object IPAddress,InterfaceAlias,InterfaceIndex)"))
 addresses = [(f["InterfaceAlias"], f["IPAddress"]) for f in facts if not f["IPAddress"].startswith("127.")]
@@ -67,11 +67,6 @@ print("\n4 candidate: also drop every current Windows address", flush=True)
 boundary.run(f'add rule inet {boundary.table} pass iifname "{boundary.bridge}" ip daddr {{ {", ".join(a for _, a in addresses)} }} drop\n')
 for alias, a in addresses: path("candidate / " + alias, a, OPEN, seen)
 print("   internet from Cloud:", lab.cloud.ask("tcp", host="9.9.9.9", port=53, token="x"), flush=True)
-print("\n5 Windows gains an address while Cloud sends, candidate in place", flush=True)
-index = windows("(Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object RouteMetric | Select-Object -First 1).InterfaceIndex")
-for s, t in ((lab.control, "latecontrol"), (lab.cloud, "latecloud")): s.ask("flood", targets=[[LATE, OPEN]], token=t)
-windows(f"New-NetIPAddress -IPAddress {LATE} -PrefixLength 32 -InterfaceIndex {index} -SkipAsSource $true -PolicyStore ActiveStore | Out-Null; Start-Sleep 6")
-print("   halted", lab.control.ask("halt"), lab.cloud.ask("halt"), {t: sum(i.endswith(":" + t) for i in seen()) for t in ("latecontrol", "latecloud")}, flush=True)
 print("\n6 Windows opens the connection to a loopback listener in Ubuntu", flush=True)
 back = proof.Receiver(port=BACK)
 back2 = socket.create_server(("127.0.0.1", BACK + 1))

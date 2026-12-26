@@ -38,5 +38,5 @@ jobs:
           wsl.exe -d Ubuntu-24.04 -u root --exec bash -ec $setup bash $archive
       - name: NAT paths to an exposed Windows server
         if: ${{ !cancelled() }}
-        timeout-minutes: 8
-        run: wsl.exe -d Ubuntu-24.04 -u root --exec timeout -k 5 400 /usr/bin/python3 -u /var/tmp/x1/tests/diagnostic/nat_paths.py
+        timeout-minutes: 5
+        run: wsl.exe -d Ubuntu-24.04 -u root --exec timeout -k 5 230 /usr/bin/python3 -u /var/tmp/x1/tests/diagnostic/nat_paths.py
