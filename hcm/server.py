@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hcm import inventory, versions
 from hcm import managed_files
 from hcm import maintenance, models, profile_management, services, ssh_setup, vendor
+from hcm.cloud_boundary import NFT
 from hcm.discovery import asset, diagnostic_report, discover, pending_operations, windows_status, wsl_hardening
 from hcm.privilege import DOCKER_REMOVAL_RETIRED, agent_sandbox_plan, code_for, current_plan, docker_plan, legacy_gateway_plan, managed_plan, plan_change, prerequisite_plan, ssh_plan, ssh_remove_plan, write_record, wsl_plan, wsl_restore_plan
 from hcm.workspace import Workspace, private_directory
@@ -197,6 +198,8 @@ def workflow_plan(server, operation, nonce):
             steps.append({**prerequisite_plan("bubblewrap"), "nonce": nonce})
         if problem:
             steps.append({**prerequisite_plan("xephyr"), "nonce": nonce})
+        if not os.access(NFT, os.X_OK):
+            steps.append({**prerequisite_plan("nftables"), "nonce": nonce})
         if steps:
             return result
         if installation != "Installed":
@@ -639,6 +642,7 @@ class Handler(BaseHTTPRequestHandler):
                 "desktopMark": installed_mark(state) if desktop_version else None,
                 "clientIsolation": os.access(BWRAP, os.X_OK),
                 "desktopDisplay": desktop_display,
+                "cloudFirewall": os.access(NFT, os.X_OK),
                 "x11IsolationRequired": desktop_display == "x11-needs-xephyr",
                 "managedServiceInstalled": managed_installation == "Installed",
                 "managedInstallation": managed_installation,

@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 
+from hcm.cloud_boundary import mode_refusal, network_mode
 from hcm.protected_engine import FAILURES
 
 try:
@@ -475,10 +476,9 @@ def windows_status(state):
     if not isinstance(payload, dict):
         return payload
     try:
-        mode = "mirrored" if payload["configuredMode"] == "mirrored" else "unknown"
         source = payload.get("source")
         binding = payload.get("sourceBinding")
-        message = f"Configured mode: {mode}. Effective networking mode remains unverified."
+        message = "The Windows helper reported recently."
         if source == "windows-lmstudio" and binding in ("loopback", "stopped", "unverified"):
             label = "LM Studio"
             message += f" Windows {label} listener: {binding}."
@@ -490,7 +490,10 @@ def windows_status(state):
 def wsl_hardening():
     if "wsl2" not in os.uname().release.lower():
         return []
-    results = []
+    mode = network_mode()
+    refusal = mode_refusal(mode)
+    results = [asset("WSL networking", "Unknown" if mode == "unknown" else "Fail" if refusal else "Pass",
+                     refusal or "NAT, the supported mode.")]
     try:
         if Path("/proc/1/comm").read_text().strip() == "systemd":
             results.append(asset("Systemd", "Pass", "Running as PID 1."))

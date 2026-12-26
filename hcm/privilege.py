@@ -148,7 +148,8 @@ def prerequisite_plan(kind):
         action = isolated_package_removal(package)
         return {**with_sudo([action], f"Remove only the selected {package} package."),
                 "kind": kind, "target": action[-1]}
-    names = {"libatomic": "libatomic1", "compiler": "build-essential", "bubblewrap": "bubblewrap", "xephyr": "xserver-xephyr"}
+    names = {"libatomic": "libatomic1", "compiler": "build-essential", "bubblewrap": "bubblewrap", "xephyr": "xserver-xephyr",
+             "nftables": "nftables"}
     if kind in names:
         name = names[kind]
         result = invoke([DPKG, "--show", "--showformat=${db:Status-Status}", name], capture=True)
@@ -333,7 +334,7 @@ def current_plan(state, plan):
     if plan.get("kind") == "ssh":
         return ssh_plan(state, plan.get("nonce"), plan.get("port", ssh_setup.PORT))
     if plan.get("kind") in PACKAGE_REFRESH or plan.get("kind") in {
-        "linger", "libatomic", "compiler", "bubblewrap", "xephyr", "remove-linger",
+        "linger", "libatomic", "compiler", "bubblewrap", "xephyr", "nftables", "remove-linger",
         "remove-libatomic", "remove-compiler",
     }:
         return {**prerequisite_plan(plan["kind"]), "nonce": plan.get("nonce")}

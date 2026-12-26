@@ -272,7 +272,7 @@
       return (
         p.operation === "setup" &&
         steps.every((s) =>
-          ["docker", "bubblewrap", "xephyr", "install", "inspect-recovery", "desktop"].includes(s),
+          ["docker", "bubblewrap", "xephyr", "nftables", "install", "inspect-recovery", "desktop"].includes(s),
         )
       );
     }
@@ -507,7 +507,7 @@
   // Only this foreground click owns the sequence. Startup and refresh never enter it.
   async function firstInstall(plan, started) {
     const body = { operation: "setup" };
-    const prerequisites = ["docker", "bubblewrap", "xephyr"];
+    const prerequisites = ["docker", "bubblewrap", "xephyr", "nftables"];
     const order = [...prerequisites, "inspect-recovery", "install", "desktop"];
     let last;
     resume = true;
@@ -728,8 +728,7 @@
       ],
       [/\b(?:Agents|Checks)\b/, "Use Managed Hermes to check status and recovery."],
     ].find(([pattern]) => pattern.test(text));
-    if (text === "Review the compatible runtime migration in Agents to enable the gateway listener.")
-      return "Use Managed Hermes → Upgrade → Replace containers to enable the gateway listener.";
+    if (migrations.has(text)) return migrations.get(text);
     return text + (extra ? " " + extra[1] : "");
   }
   const notice = (text) => (view.querySelector("#outcome").textContent = guide(text));
@@ -1072,7 +1071,7 @@
       return grouped("Resume installation", "setup");
     return (
       desc("One click approves these steps. Keep the private terminal open for password prompts. Models can wait.") +
-      desc("1. Install missing prerequisites as needed: Ubuntu Docker (docker.io), bubblewrap and Xephyr.") +
+      desc("1. Install missing prerequisites as needed: Ubuntu Docker (docker.io), bubblewrap, Xephyr and nftables.") +
       desc("2. Check protected records. Existing data or interrupted setup stops installation for review.") +
       desc("3. Install Cloud and Local containers, persistent stores and the managed service. Independent installations are preserved. Gateways stay stopped.") +
       desc("4. Install official Linux Hermes Desktop if missing. No additional click or password for Desktop.") +
@@ -1182,6 +1181,16 @@
     const safe = await api(root("safe"));
     requireMatch(clean(safe) && safe.reference === boundary.reference && fallback() === kind);
   }
+  const migrations = new Map([
+    [
+      "Review the compatible runtime migration in Agents to enable the gateway listener.",
+      "Use Managed Hermes → Upgrade → Replace containers to enable the gateway listener.",
+    ],
+    [
+      "Replace the older Cloud container before launching. Its name lookups can depend on this network.",
+      "Use Managed Hermes → Upgrade → Replace containers, then launch Cloud. The older Cloud container can depend on this network for name lookups. Your data stays.",
+    ],
+  ]);
   function replacement() {
     return (
       available() &&
@@ -1189,7 +1198,7 @@
       /@sha256:[a-f0-9]{64}$/.test(boundary.migrationImage) &&
       boundary.environments.some(
         (r) =>
-          r.launchReason === "Review the compatible runtime migration in Agents to enable the gateway listener.",
+          migrations.has(r.launchReason),
       )
     );
   }
@@ -1313,7 +1322,12 @@
             desc("Check your graphical session, WSLg, bubblewrap and private X11 prerequisites.") +
               grouped("Resume installation", "setup"),
           )
-        : "") +
+        : data.cloudFirewall === false
+          ? card(
+              desc("Cloud Hermes needs Ubuntu's nftables package. It keeps Cloud away from private network addresses. Local Hermes works without it.") +
+                grouped("Resume installation", "setup"),
+            )
+          : "") +
       (desktopUpdate() && direct !== "Desktop" ? "" :
         data.desktopPackageStatus !== "installed" ||
         (official() && offer().comparison !== "Up to date")
@@ -1627,17 +1641,17 @@
     return (
       line("Windows report", inventory?.windows || "Unknown") +
       desc(
-        "Missing or stale evidence means unknown. Configuration cannot prove restart, pairing or reachability. Mirrored networking is required.",
+        "Missing or stale evidence means unknown. Configuration cannot prove restart, pairing or reachability. WSL must use its default NAT networking.",
       ) +
       '<a href="/hermes-config-manager-windows.ps1" download>Download Windows helper</a>' +
       desc(
         "In Windows PowerShell from the helper folder, replace Ubuntu with the exact name from wsl --list --quiet. Preview .\\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu -WhatIf",
       ) +
       desc(
-        "Setup backs up existing .wslconfig, configures mirrored networking, registers Startup and Start menu shortcuts, creates a key if needed and copies only the public key to the clipboard. Review before running without -WhatIf.",
+        "Setup registers Startup and Start menu shortcuts, creates a key if needed and copies only the public key to the clipboard. Review before running without -WhatIf.",
       ) +
       desc(
-        "Save work in every distribution. Run wsl --shutdown from Windows. This stops all distributions including HCM. Reopen Ubuntu and HCM.",
+        "If an earlier version set mirrored networking, run the helper with -Uninstall first. It restores your .wslconfig if nobody changed it since.",
       ) +
       desc(
         "As the normal Windows owner start the authenticated loopback server on port 1234 and load one model. Verify the listening executable and SHA-256. Run .\\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest <SHA256>. Keep it open. Enter relay port, exact model ID, dedicated token and fresh pairing code only in the private terminal. If pairing is lost, restart the helper and reconnect.",

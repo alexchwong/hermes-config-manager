@@ -10,21 +10,83 @@ $trialErrors = $null
     (Join-Path $PSScriptRoot 'wsl-f1-trial.ps1'), [ref]$null, [ref]$trialErrors)
 if ($trialErrors.Count) { throw ($trialErrors | Out-String) }
 
-$mergeAst = $ast.Find({ param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Merge-Mirrored'
-}, $true)
-. ([scriptblock]::Create($mergeAst.Extent.Text))
+Write-Output 'PASS: PowerShell parse'
 
-$before = "# example`r`n[wsl2]`r`nmemory=8GB`r`nnetworkingMode = NAT  ; note`r`n"
-$expected = "# example`r`n[wsl2]`r`nmemory=8GB`r`nnetworkingMode = mirrored  ; note`r`n"
-$result = Merge-Mirrored $before
-if ($result -cne $expected) { throw 'The mirrored setting changed unrelated content or formatting.' }
-if ((Merge-Mirrored $result) -cne $result) { throw 'A second merge changed the file.' }
-$refused = $false
-try { [void](Merge-Mirrored "[wsl2]`nnetworkingMode=NAT`nnetworkingMode=mirrored") }
-catch { $refused = $true }
-if (-not $refused) { throw 'An ambiguous networkingMode directive was accepted.' }
-Write-Output 'PASS: PowerShell parse, preserving merge, repeat and duplicate-key refusal'
+# Uninstall and Setup against redirected folders and a stand-in for wsl.exe.
+$area = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
+[void](New-Item -ItemType Directory -Path $area)
+$saved = @{ USERPROFILE = $env:USERPROFILE; LOCALAPPDATA = $env:LOCALAPPDATA; HCM_STUB_EXIT = $env:HCM_STUB_EXIT }
+try {
+    $stub = Join-Path $area 'wsl.ps1'
+    Set-Content -LiteralPath $stub -Value 'exit [int]$env:HCM_STUB_EXIT'
+    $source = [IO.File]::ReadAllText((Join-Path $project 'hermes-config-manager-windows.ps1'))
+    foreach ($change in @{ from = "Join-Path `$env:SystemRoot 'System32\wsl.exe'"; to = "'$stub'" },
+                        @{ from = "[Environment]::GetFolderPath('Startup')"; to = "'$area'" },
+                        @{ from = "[Environment]::GetFolderPath('Programs')"; to = "'$area'" }) {
+        if (-not $source.Contains($change.from)) { throw "The redirected line is missing: $($change.from)" }
+        $source = $source.Replace($change.from, $change.to)
+    }
+    $copy = Join-Path $area 'helper.ps1'
+    [IO.File]::WriteAllText($copy, $source)
+    $env:USERPROFILE = $area
+    $env:LOCALAPPDATA = $area
+    $env:HCM_STUB_EXIT = '0'
+    $wslconfig = Join-Path $area '.wslconfig'
+    $folder = Join-Path $area 'hermes-config-manager'
+    [void](New-Item -ItemType Directory -Path $folder)
+    $mirrored = "[wsl2]`nnetworkingMode=mirrored`n"
+    function Save-Case([string]$name, $original, $current) {
+        # The state an earlier version left behind, then what the owner has now.
+        Remove-Item -LiteralPath $wslconfig -Force -ErrorAction SilentlyContinue
+        [IO.File]::WriteAllText($wslconfig, $mirrored)
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $wslconfig).Hash
+        if ($null -ne $original) { [IO.File]::WriteAllText((Join-Path $folder "wsl-$name.original"), $original) }
+        @{ installedHash = $hash; original = ($null -ne $original) } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $folder "wsl-$name.json")
+        if ($null -eq $current) { Remove-Item -LiteralPath $wslconfig -Force } else { [IO.File]::WriteAllText($wslconfig, $current) }
+    }
+    function Read-Config { if (Test-Path -LiteralPath $wslconfig) { [IO.File]::ReadAllText($wslconfig) } else { $null } }
+    $nat = "[wsl2]`nmemory=8GB`n"
+    foreach ($case in @(
+        @{ name = 'unchanged'; original = $nat; current = $mirrored; after = $nat; says = 'is back' },
+        @{ name = 'edited'; original = $nat; current = $mirrored + "memory=4GB`n"; after = $mirrored + "memory=4GB`n"; says = 'left as it is' },
+        @{ name = 'already-nat'; original = $nat; current = "[wsl2]`nnetworkingMode=nat`n"; after = "[wsl2]`nnetworkingMode=nat`n"; says = 'left as it is' },
+        @{ name = 'deleted'; original = $nat; current = $null; after = $null; says = 'left as it is' },
+        @{ name = 'absent'; original = $null; current = $mirrored; after = $null; says = 'is back' }
+    )) {
+        Save-Case $case.name $case.original $case.current
+        $refused = $false
+        try { & $copy -Setup -Distro $case.name -Confirm:$false } catch { $refused = "$_" -match '-Uninstall' }
+        if (-not $refused) { throw "Setup accepted an earlier mirrored installation: $($case.name)" }
+        $said = (& $copy -Uninstall -Distro $case.name -Confirm:$false) -join ' '
+        if ((Read-Config) -cne $case.after) { throw "Uninstall left the wrong .wslconfig: $($case.name)" }
+        if ($said -notmatch $case.says) { throw "Uninstall did not explain the result: $($case.name)" }
+        if (Test-Path -LiteralPath (Join-Path $folder "wsl-$($case.name).json")) { throw "The record remains: $($case.name)" }
+        if (& $copy -Uninstall -Distro $case.name -Confirm:$false) { throw 'A repeated uninstall acted again.' }
+    }
+    # Two distributions. The second was set up over the first one's edit.
+    Save-Case 'first' $nat $mirrored
+    Save-Case 'second' $mirrored $mirrored
+    [void](& $copy -Uninstall -Distro 'first' -Confirm:$false)
+    [void](& $copy -Uninstall -Distro 'second' -Confirm:$false)
+    if ((Read-Config) -cne $nat) { throw 'Removing two distributions lost the original configuration.' }
+    # A distribution that cannot answer must not keep the owner's setup.
+    Save-Case 'broken' $nat $mirrored
+    $env:HCM_STUB_EXIT = '1'
+    $warned = @(& $copy -Uninstall -Distro 'broken' -Confirm:$false 3>&1) -join ' '
+    if ((Read-Config) -cne $nat -or $warned -notmatch 'windows-status.json' -or
+        (Test-Path -LiteralPath (Join-Path $folder 'wsl-broken.json'))) { throw 'A failed cleanup blocked uninstall.' }
+    # This version records no edit and never touches the file.
+    [IO.File]::WriteAllText($wslconfig, $mirrored)
+    '{"schema":2}' | Set-Content -LiteralPath (Join-Path $folder 'wsl-current.json')
+    $env:HCM_STUB_EXIT = '0'
+    [void](& $copy -Uninstall -Distro 'current' -Confirm:$false)
+    if ((Read-Config) -cne $mirrored) { throw 'Uninstall changed a file HCM never edited.' }
+} finally {
+    foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    Remove-Item -LiteralPath $area -Recurse -Force
+}
+Write-Output 'PASS: Uninstall finishes for unchanged, edited, NAT, absent, repeated and unreachable cases'
 
 $digestAst = $ast.Find({ param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-ManagedModelDigest'

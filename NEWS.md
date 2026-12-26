@@ -1,5 +1,12 @@
 # Development
 
+- Cloud Hermes can no longer reach private network addresses, including this computer, a NAS, printer or router page.
+- Cloud needs direct internet access. A web proxy on a private address is blocked.
+- Cloud launches need Ubuntu's nftables package. Use Resume installation if it is missing.
+- An older Cloud container needs Replace containers once before launching. Your data stays.
+- WSL must use its default NAT networking. Other modes keep Cloud and Windows model servers closed.
+- Windows setup no longer changes `.wslconfig`. Uninstall restores an unchanged earlier edit and always finishes.
+
 - Local Hermes now accepts authenticated LM Studio only. Service updates disable old llmster connections and preserve private history.
 - Review retired user services under LM Studio. Independent installations and model files stay in place.
 

@@ -17,12 +17,15 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from hcm import cloud_boundary
+from hcm import cloud_boundary, managed_guard, managed_runtime, managed_service
 
 NETWORK, OTHER = "hcm-boundary-cloud", "hcm-boundary-other"
 SMALL = "hcm-boundary-python:local"
 PORT, PUBLISHED, CLOSED = 31668, 31670, 31671
 LATE, PEER, LINK = "203.0.113.11", "198.51.100.20", "198.18.7.1"
+# Private addresses of another computer: a model server, a NAS, a router and a company network.
+SERVER, OTHERS = "192.168.77.20", ("10.77.0.5", "172.29.0.9", "169.254.77.1", "100.64.7.7")
+STREAM = 31672
 RESULTS = []
 
 # One JSON request per line, one JSON reply per line. Floods from its first instruction if asked.
@@ -69,6 +72,21 @@ for line in sys.stdin:
     if op == "ipv6":
         try: r = sorted({x.split()[5] for x in open("/proc/net/if_inet6")} - {"lo"})
         except FileNotFoundError: r = []
+    if op == "stream":
+        # Send continuously on one connection and report the longest gap and how it ended.
+        def run():
+            count.update(sent=0, connected=0, gap=0, ended="open", at=0)
+            try:
+                with socket.create_connection((q["host"], q["port"]), timeout=2) as s:
+                    count["connected"] = 1; last = time.monotonic()
+                    while not stop.is_set():
+                        s.sendall(b"x"); s.settimeout(4)
+                        if not s.recv(1): break
+                        now = time.monotonic(); count["gap"] = max(count["gap"], now - last); last = now
+                        count["sent"] += 1; count["at"] = time.time(); time.sleep(.02)
+            except OSError as e: count["ended"] = type(e).__name__
+        stop.clear(); threading.Thread(target=run, daemon=True).start(); r = "started"
+    if op == "peek": r = dict(count)
     if op == "halt": stop.set(); time.sleep(.5); r = dict(count)
     if op == "hold":
         held = socket.socket(); held.bind((q["source"], 0)); r = held.getsockname()[1]
@@ -107,11 +125,21 @@ def datagrams(family, where):
     while True: got("udp", s.recv(2048))
 threading.Thread(target=datagrams, args=(socket.AF_INET, "0.0.0.0"), daemon=True).start()
 if os.path.exists("/proc/net/if_inet6"): threading.Thread(target=datagrams, args=(socket.AF_INET6, "::"), daemon=True).start()
+def echo(l):
+    while True:
+        c, _ = l.accept()
+        def talk(c=c):
+            with c:
+                try:
+                    while data := c.recv(64): c.sendall(data)
+                except OSError: pass
+        threading.Thread(target=talk, daemon=True).start()
 def one(c):
     with c:
         c.settimeout(2)
         try: got("tcp", c.recv(256)); c.sendall(b"ok")
         except OSError: got("tcp", b"")
+if len(sys.argv) > 2: threading.Thread(target=echo, args=(socket.create_server(("0.0.0.0", int(sys.argv[2]))),), daemon=True).start()
 l = socket.create_server(("0.0.0.0", port), backlog=128)
 print("ready", flush=True)
 while True: threading.Thread(target=one, args=(l.accept()[0],), daemon=True).start()
@@ -149,9 +177,9 @@ class Talker:
 
 
 class Receiver:
-    def __init__(self, prefix=(), port=PORT):
+    def __init__(self, prefix=(), port=PORT, stream=()):
         self.log = tempfile.NamedTemporaryFile("w+", delete=False)
-        self.child = subprocess.Popen([*prefix, sys.executable, "-I", "-c", RECEIVER, str(port)], stdout=self.log)
+        self.child = subprocess.Popen([*prefix, sys.executable, "-I", "-c", RECEIVER, str(port), *map(str, stream)], stdout=self.log)
         while "ready" not in self.seen():
             if self.child.poll() is not None:
                 raise RuntimeError("A receiver did not start.")
@@ -214,7 +242,10 @@ class Lab:
                      ["route", "add", "default", "via", LINK]):
             run("ip", "-n", "hcmboundary", *args)
         run("ip", "route", "add", PEER + "/32", "via", "198.18.7.2")
-        self.remote = Receiver(("ip", "netns", "exec", "hcmboundary"))
+        for address in (SERVER, *OTHERS):
+            run("ip", "-n", "hcmboundary", "addr", "add", address + "/32", "dev", "lo")
+            run("ip", "route", "add", address + "/32", "via", "198.18.7.2")
+        self.remote = Receiver(("ip", "netns", "exec", "hcmboundary"), stream=(STREAM,))
         self.host = Receiver()
         run("docker", "run", "-d", "--name", "hcm-boundary-peer", "--network", OTHER, "-p", f"{PUBLISHED}:{PORT}",
             "--entrypoint", python, image, "-I", "-u", "-c", RECEIVER, str(PORT))
@@ -288,6 +319,7 @@ def proof(lab):
     finally:
         run("iptables", "-t", "nat", "-D", "PREROUTING", "-p", "tcp", "-d", PEER, "--dport", "31999", "-j", "REDIRECT", "--to-ports", str(PORT))
     allowed("Another computer stays reachable", lab)
+    private_network(lab, boundary)
     record("Cloud has no IPv6 interface", lab.cloud.ask("ipv6") == [])
 
     # A host address that appears while Cloud is already sending to it.
@@ -346,11 +378,90 @@ def proof(lab):
     record("Another program cannot remove the boundary", foreign != 0)
     following.check()
 
+    setup_containers(lab)
     # Without any boundary the same traffic arrives, so the denials above are the boundary's.
     following.close()
     lab.cloud.ask("tcp", host=lab.address, port=PORT, token="open")
     time.sleep(.2)
     record("Removing the boundary restores delivery", bool(lab.host.got("open")))
+
+
+def private_network(lab, boundary):
+    for address in (SERVER, *OTHERS):
+        denied(f"Another computer at {address}", lab, address, PORT, lab.remote.seen)
+    boundary.permit({(SERVER, PORT), (SERVER, STREAM)})
+    lab.cloud.ask("tcp", host=SERVER, port=PORT, token="approved")
+    time.sleep(.2)
+    record("An approved server is reachable", bool(lab.remote.got("approved")))
+    boundary.check()
+    denied("UDP to the approved server", lab, SERVER, PORT, lab.remote.seen, ("udp",))
+    lab.cloud.ask("tcp", host=OTHERS[0], port=PORT, token="sibling")
+    # One stream survives renewals, then ends by itself once nothing renews it.
+    lab.cloud.ask("stream", host=SERVER, port=STREAM)
+    for _ in range(4):
+        time.sleep(2)
+        boundary.permit({(SERVER, PORT), (SERVER, STREAM)})
+    renewed = time.time()
+    during = lab.cloud.ask("peek")
+    record("A stream keeps running through renewals", during["ended"] == "open" and during["sent"] > 200 and during["gap"] < .5, during)
+    time.sleep(cloud_boundary.REMOTE_SECONDS + 5)
+    after = lab.cloud.ask("peek")
+    record("Without renewal the kernel ends it within 15 seconds",
+           after["ended"] != "open" and 10 < after["at"] - renewed < cloud_boundary.REMOTE_SECONDS + 1,
+           f"{after['at'] - renewed:.1f} s, {after['ended']}")
+    lab.cloud.ask("halt")
+    lab.cloud.ask("tcp", host=SERVER, port=PORT, token="expired")
+    boundary.check()
+    boundary.permit({(SERVER, PORT)})
+    boundary.permit(())
+    lab.cloud.ask("tcp", host=SERVER, port=PORT, token="withdrawn")
+    time.sleep(.2)
+    record("Expiry and withdrawal close it, and a sibling never opened",
+           not any(lab.remote.got(token) for token in ("expired", "withdrawn", "sibling")))
+    boundary.run(f"add element inet {boundary.table} remote {{ {OTHERS[0]} . {PORT} timeout 9s }}\n")
+    try:
+        boundary.check()
+        refused = False
+    except cloud_boundary.BoundaryRefused:
+        refused = True
+    boundary.permit(())
+    boundary.check()
+    record("An unapproved entry in the kernel is detected", refused)
+
+
+def setup_containers(lab):
+    """A setup terminal that dies leaves a container behind a complete table, and the service removes it."""
+    boundary = cloud_boundary.Boundary(lab.network)
+    runtime = managed_runtime.ManagedDocker(1000, "a" * 32)
+    runtime.network = lambda: lab.network
+    with tempfile.TemporaryDirectory() as folder:
+        managed_service.STATE = Path(folder)
+        managed_guard.durable_record(managed_service.STATE / managed_service.CLOUD_TABLE,
+                                     {"table": boundary.table, "bridge": boundary.bridge, "rules": boundary.expected})
+        targets = json.dumps([[lab.gateway, PORT], [SERVER, PORT]])
+        arguments = ("-i", "--entrypoint", lab.python, lab.image, "-I", "-B", "-c", AGENT, targets, "setup")
+        child = os.fork()
+        if not child:
+            with managed_service.setup_container(runtime, lab.network, *arguments) as identity:
+                run("docker", "start", identity)
+                time.sleep(1)
+                os._exit(0)
+        os.waitpid(child, 0)
+        left = managed_guard.private_record(managed_service.STATE / managed_service.CLOUD_SETUP)["id"]
+        survived = run("docker", "inspect", "-f", "{{.State.Running}}", left) == "true"
+        time.sleep(1)
+        managed_service.remove_setup(runtime)
+        gone = left not in run("docker", "ps", "-aq", "--no-trunc")
+        leaked = lab.host.got("setup") + lab.remote.got("setup")
+        record("A killed setup terminal leaves nothing uncovered or behind", survived and gone and not leaked,
+               f"survived {survived}, removed {gone}, delivered {leaked or 'nothing'}")
+        boundary.close()
+        try:
+            with managed_service.setup_container(runtime, lab.network, *arguments):
+                created = True
+        except cloud_boundary.BoundaryRefused:
+            created = False
+        record("No setup container without the table", not created)
 
 
 def main():

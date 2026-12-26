@@ -1,23 +1,58 @@
-"""Kernel denial of direct Cloud traffic to this computer, and its zero-byte exposure test."""
+"""Kernel denial of Cloud traffic to private addresses, and the WSL networking mode it relies on."""
+import array
 import ctypes
 import ipaddress
 import os
 import re
+import select
+import socket
 import subprocess
 
 NFT = "/usr/sbin/nft"
+WSLINFO = "/usr/bin/wslinfo"
 TABLES = ("hcm_cloud_a", "hcm_cloud_b")
 BRIDGE = re.compile(r"br-[0-9a-f]{12}\Z")
 ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 # The largest TCP segment that cannot carry data: a 20 byte IPv4 header and a full TCP header.
 EMPTY_SYN = 60
 PROBE_SECONDS = 5
+# An approved server is renewed every five seconds. If the service stops, the kernel closes it.
+REMOTE_SECONDS = 15
+# Every range that is not the public internet. Cloud reaches these only through an approved server.
+PRIVATE = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+           "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3")
 REPAIR = ("Keep Cloud stopped. Check that nftables is installed and that the kernel supports owned tables, "
           "then review the protected service in Checks.")
 
 
 class BoundaryRefused(RuntimeError):
     """Direct Cloud traffic to this computer could not be proven denied."""
+
+
+def network_mode():
+    """None outside WSL2. Otherwise "nat", another mode WSL reports, or "unknown"."""
+    if "wsl2" not in os.uname().release.lower():
+        return None
+    if os.path.lexists("/sys/class/net/loopback0"):
+        return "mirrored"
+    try:
+        done = subprocess.run([WSLINFO, "--networking-mode"], capture_output=True, timeout=5, check=True, env=ENVIRONMENT)
+        found = done.stdout.decode("ascii").strip().lower()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
+    return found if re.fullmatch(r"[a-z]{2,20}", found) else "unknown"
+
+
+def mode_refusal(mode):
+    """Why Cloud and Windows model servers stay closed in this mode, or None."""
+    if mode in {None, "nat"}:
+        return None
+    if mode == "unknown":
+        return ("The WSL networking mode could not be read. Cloud and Windows model servers stay closed. Save your work, "
+                "run wsl --update and wsl --shutdown in Windows PowerShell, then reopen Ubuntu.")
+    return (f"WSL uses {mode} networking, which this version does not support. Cloud and Windows model servers stay closed. "
+            "Remove the networkingMode line from .wslconfig in your Windows user folder, save your work, "
+            "run wsl --shutdown in Windows PowerShell, then reopen Ubuntu.")
 
 
 def bridge_name(network):
@@ -28,7 +63,7 @@ def bridge_name(network):
 
 
 def rules(table, bridge):
-    """One complete policy. Traffic between Cloud and other computers never matches a drop."""
+    """One complete policy. Cloud reaches public addresses and unexpired approved servers only."""
     if table not in TABLES or not BRIDGE.fullmatch(bridge):
         raise ValueError("Invalid Cloud boundary.")
     # One empty SYN from one held socket. Every later packet of that connection is denied.
@@ -37,6 +72,7 @@ def rules(table, bridge):
     return f"""table inet {table} {{
  flags owner;
  set probe {{ type ipv4_addr . inet_service . ipv4_addr . inet_service; flags timeout; }}
+ set remote {{ type ipv4_addr . inet_service; flags timeout; }}
  chain arrive {{
   type filter hook prerouting priority -310; policy accept;
   {probe}
@@ -50,7 +86,9 @@ def rules(table, bridge):
  chain pass {{
   type filter hook forward priority -310; policy accept;
   {probe}
-  iifname "{bridge}" oifname {{ "docker0", "br-*", "loopback0" }} drop
+  iifname "{bridge}" ip daddr . tcp dport @remote accept
+  iifname "{bridge}" meta nfproto != ipv4 drop
+  iifname "{bridge}" ip daddr {{ {", ".join(PRIVATE)} }} drop
  }}
 }}
 """
@@ -64,6 +102,30 @@ def listed():
         return set(re.findall(r"^table inet (\S+)$", done.stdout.decode("utf-8"), re.MULTILINE))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise BoundaryRefused("The kernel firewall could not be inspected. " + REPAIR) from error
+
+
+def listing(table):
+    """The table as nft prints it, without the values that change while it is in use."""
+    # The JSON form omits table flags in supported nftables versions.
+    try:
+        done = subprocess.run([NFT, "-s", "list", "table", "inet", table], capture_output=True,
+                              timeout=10, check=True, env=ENVIRONMENT)
+        return done.stdout.decode("ascii")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BoundaryRefused("The Cloud boundary is missing. " + REPAIR) from error
+
+
+def structure(text):
+    # nft names the owning process in a comment while that process runs.
+    text = re.sub(r"[ \t]*# progname [^\n]*", "", text)
+    return re.sub(r"\n\s*elements = \{[^}]*\}", "", text)
+
+
+def permitted(text):
+    """The approved servers the kernel currently admits."""
+    found = re.search(r"set remote \{(?:(?!\n\t\}).)*?elements = \{([^}]*)\}", text, re.DOTALL)
+    return {(address, int(port)) for address, port in
+            re.findall(r"(\d+\.\d+\.\d+\.\d+) \. (\d+)", found[1])} if found else set()
 
 
 def sockets():
@@ -87,6 +149,7 @@ class Boundary:
             raise BoundaryRefused("Two Cloud boundaries already exist. " + REPAIR)
         self.table = free[0]
         self.context = None
+        self.remote = set()
         try:
             self.library = ctypes.CDLL("libnftables.so.1")
         except OSError as error:
@@ -115,14 +178,7 @@ class Boundary:
             raise BoundaryRefused("The kernel refused the Cloud boundary. " + REPAIR)
 
     def observed(self):
-        # The JSON form omits table flags in supported nftables versions.
-        try:
-            done = subprocess.run([NFT, "-s", "list", "table", "inet", self.table], capture_output=True,
-                                  timeout=10, check=True, env=ENVIRONMENT)
-            text = done.stdout.decode("ascii")
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            raise BoundaryRefused("The Cloud boundary is missing. " + REPAIR) from error
-        return re.sub(r"\n\s*elements = \{[^}]*\}", "", text)
+        return structure(listing(self.table))
 
     def settled(self):
         """Two equal readings, so a listing interrupted by another firewall change is never recorded."""
@@ -136,7 +192,9 @@ class Boundary:
 
     def check(self):
         for _ in range(3):
-            if self.observed() == self.expected:
+            text = listing(self.table)
+            # An expired server is only unavailable. One that was never approved is possible exposure.
+            if structure(text) == self.expected and permitted(text) <= self.remote:
                 return
         raise BoundaryRefused("The Cloud boundary changed. " + REPAIR)
 
@@ -153,7 +211,120 @@ class Boundary:
     def withdraw(self):
         self.run(f"flush set inet {self.table} probe\n")
 
+    def permit(self, servers):
+        """Replace the approved servers in one step. Each ends by itself unless renewed."""
+        values = []
+        for address, port in sorted(servers):
+            if type(port) is not int or not 0 < port < 65536:
+                raise ValueError("Invalid approved server.")
+            values.append(f"{ipaddress.IPv4Address(address)} . {port} timeout {REMOTE_SECONDS}s")
+        text = f"flush set inet {self.table} remote\n"
+        if values:
+            text += f"add element inet {self.table} remote {{ {', '.join(values)} }}\n"
+        # Widen the record before the kernel admits a server, and narrow it only afterwards.
+        self.remote |= set(servers)
+        self.run(text)
+        self.remote = set(servers)
+
     def close(self):
         if self.context:
             self.library.nft_ctx_free(self.context)
             self.context = None
+
+
+def notify(message, fds=()):
+    """Send one message to systemd, with descriptors for its store."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        raise BoundaryRefused("The service manager is unavailable. " + REPAIR)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as manager:
+        manager.connect("\0" + address[1:] if address.startswith("@") else address)
+        attached = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
+        manager.sendmsg([message.encode("ascii")], attached)
+
+
+def settle_notifications():
+    """Wait until systemd has handled every earlier message."""
+    reading, writing = os.pipe2(os.O_CLOEXEC)
+    try:
+        notify("BARRIER=1", [writing])
+        os.close(writing)
+        writing = None
+        # systemd closes its copy once it reaches this message, which ends the pipe.
+        if not select.select([reading], [], [], 10)[0]:
+            raise BoundaryRefused("The service manager did not answer. " + REPAIR)
+    finally:
+        for item in (reading, writing):
+            if item is not None:
+                os.close(item)
+
+
+def inherited():
+    """Tables that systemd kept from an earlier run of this service."""
+    if os.environ.pop("LISTEN_PID", None) != str(os.getpid()):
+        return {}
+    count, names = int(os.environ.pop("LISTEN_FDS", "0")), os.environ.pop("LISTEN_FDNAMES", "").split(":")
+    found = {}
+    for offset in range(count):
+        os.set_inheritable(3 + offset, False)
+        found.setdefault(names[offset] if offset < len(names) else "", []).append(3 + offset)
+    return found
+
+
+def stored_count(service):
+    try:
+        done = subprocess.run(["/usr/bin/systemctl", "show", service, "-p", "NFileDescriptorStore",
+                               "-p", "FileDescriptorStorePreserve"], capture_output=True, timeout=10, check=True, env=ENVIRONMENT)
+        found = dict(line.split("=", 1) for line in done.stdout.decode("ascii").splitlines())
+        if found["FileDescriptorStorePreserve"] == "yes":
+            return int(found["NFileDescriptorStore"])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+    raise BoundaryRefused("Ubuntu's service manager cannot keep the Cloud boundary. " + REPAIR)
+
+
+def release(stored, name):
+    """Drop one kept table. Its last descriptor closes when systemd and this process let go."""
+    notify(f"FDSTOREREMOVE=1\nFDNAME={name}")
+    settle_notifications()
+    for fd in stored.pop(name):
+        os.close(fd)
+
+
+def establish(network, stored, service):
+    """Add and store a complete table before releasing an earlier one, so Cloud is never uncovered."""
+    bridge = bridge_name(network)
+    for name in stored.keys() - listed():
+        release(stored, name)
+    if set(TABLES) <= stored.keys():
+        # A restart was interrupted between storing the new table and releasing the old one. Both are complete.
+        release(stored, next((name for name in TABLES if f'"{bridge}"' not in listing(name)), TABLES[0]))
+    boundary = Boundary(network)
+    try:
+        notify(f"FDSTORE=1\nFDNAME={boundary.table}\nFDPOLL=0", [boundary.fd])
+        settle_notifications()
+        if stored_count(service) < 1 + sum(name in TABLES for name in stored):
+            raise BoundaryRefused("Ubuntu's service manager did not keep the Cloud boundary. " + REPAIR)
+        for name in [name for name in stored if name != boundary.table]:
+            release(stored, name)
+        boundary.check()
+    except BaseException:
+        try:
+            notify(f"FDSTOREREMOVE=1\nFDNAME={boundary.table}")
+        except (OSError, BoundaryRefused):
+            pass
+        boundary.close()
+        raise
+    return boundary
+
+
+def verify_stored(record, network):
+    """Prove from another process that a stopped service left complete protection and no approved server."""
+    if (not isinstance(record, dict) or set(record) != {"table", "bridge", "rules"} or record["table"] not in TABLES
+            or record["bridge"] != bridge_name(network) or f'"{record["bridge"]}"' not in record["rules"]):
+        raise BoundaryRefused("The stored Cloud boundary could not be identified. " + REPAIR)
+    for _ in range(3):
+        text = listing(record["table"])
+        if structure(text) == record["rules"] and "elements" not in text:
+            return
+    raise BoundaryRefused("The stored Cloud boundary is incomplete. " + REPAIR)

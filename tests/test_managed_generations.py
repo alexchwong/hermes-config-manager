@@ -133,7 +133,9 @@ class GenerationTest(unittest.TestCase):
             return {**self.boundary, "files": {unit: hashlib.sha256(data).hexdigest(), owner: "binding"}}
 
         current = revision(units[0])
-        for older in (managed_service.UNIT.encode(), managed_service.UNIT_WITH_LOOPBACK.encode()):
+        self.assertIn("FileDescriptorStorePreserve=yes", managed_service.UNIT)
+        for older in (managed_service.UNIT.encode(), managed_service.REVISION_4.encode(),
+                      managed_service.UNIT_WITH_LOOPBACK.encode()):
             self.assertTrue(managed_backup.compatible(revision(older), current, units))
         self.assertFalse(managed_backup.compatible(revision(managed_service.PREVIOUS_UNIT.encode()), current, units))
         self.assertFalse(managed_backup.compatible(current, revision(units[1]), units))
@@ -738,7 +740,7 @@ class KeepDataTest(unittest.TestCase):
                                 policy_paths=self.paths, containers_present=self.present, managed_networks=self.network,
                                 guidance=None, owner_runtime=({}, self.runtime), retire_package=None).items():
             self.enterContext(patch.object(managed_service, func, return_value=value))
-        self.enterContext(patch.object(managed_service.subprocess, "run"))
+        self.enterContext(patch.object(managed_service.subprocess, "run")).return_value.stdout = b""
         self.enterContext(patch.object(managed_runtime, "verify_daemon", return_value=self.root))
         self.enterContext(patch.object(managed_runtime, "inspect", side_effect=lambda kind, identity: {
             "Id": identity, "State": {"Running": False}, "Config": {"Labels": {managed_runtime.LABEL: "original"}}}))

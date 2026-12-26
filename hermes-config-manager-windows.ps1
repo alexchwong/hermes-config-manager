@@ -241,39 +241,6 @@ os.execv(path, [path, "--windows-session"])
     }
 }
 
-function Merge-Mirrored([string]$content) {
-    $newline = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $lines = [Collections.Generic.List[string]]::new()
-    foreach ($line in ($content -split '\r?\n')) { $lines.Add($line) }
-    $start = -1
-    $end = $lines.Count
-    $entry = -1
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match '^\s*\[([^\]]+)\]\s*(?:[;#].*)?$') {
-            if ($Matches[1].Trim() -ieq 'wsl2') {
-                if ($start -ge 0) { throw 'Duplicate [wsl2] section. Back up .wslconfig and keep one [wsl2] section with a single networkingMode entry.' }
-                $start = $i
-            } elseif ($start -ge 0 -and $end -eq $lines.Count) {
-                $end = $i
-            }
-        } elseif ($start -ge 0 -and $end -eq $lines.Count -and $lines[$i] -match '^\s*networkingMode\s*=') {
-            if ($entry -ge 0) { throw 'Duplicate networkingMode key. Back up .wslconfig and keep one [wsl2] section with a single networkingMode entry.' }
-            $entry = $i
-        }
-    }
-    if ($entry -ge 0) {
-        $lines[$entry] = [regex]::Replace($lines[$entry], '^(\s*networkingMode\s*=\s*)[^;#]*?(\s*(?:[;#].*)?)$', '${1}mirrored${2}', 'IgnoreCase')
-    } elseif ($start -ge 0) {
-        $lines.Insert($end, 'networkingMode=mirrored')
-    } else {
-        if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -ne '') { $lines.Add('') }
-        $lines.Add('[wsl2]')
-        $lines.Add('networkingMode=mirrored')
-        $lines.Add('')
-    }
-    return ($lines -join $newline)
-}
-
 function Get-Digest([string]$file) {
     if (Test-Path -LiteralPath $file) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
     return $null
@@ -284,10 +251,8 @@ function Invoke-WslPython([string]$source, [string[]]$arguments = @()) {
     & $wsl -d $Distro --exec python3 -c 'import base64,sys;sys.argv.pop(0);exec(base64.b64decode(sys.argv[0]))' $program @arguments
 }
 
-function Send-Status([string]$configured) {
-    $status = @{ schema = 1; distro = $Distro; configuredMode = $configured
-                 recordedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-                 observedMode = $null }
+function Send-Status {
+    $status = @{ schema = 1; distro = $Distro; recordedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
     $programs = Join-Path $env:LOCALAPPDATA 'Programs'
     $status.apps = @{
         studio = @("$programs\LM Studio\LM Studio.exe", "$env:ProgramFiles\LM Studio\LM Studio.exe" |
@@ -339,6 +304,10 @@ function Ensure-DesktopKey {
 }
 
 if ($Setup) {
+    # Earlier versions set mirrored networking and recorded a digest of that edit.
+    if ((Test-Path -LiteralPath $record) -and (Get-Content -LiteralPath $record -Raw | ConvertFrom-Json).installedHash) {
+        throw "An earlier version set WSL to mirrored networking, which this version does not support. Run this helper with -Uninstall -Distro $Distro, then run -Setup again."
+    }
     $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     if ($windows.InstallationType -ne 'Client' -or [int]$windows.CurrentBuildNumber -lt 22621) {
         throw 'Hermes Container Manager requires Windows 11 version 22H2 or later. Check winver and update Windows before setup.'
@@ -350,42 +319,31 @@ if ($Setup) {
         throw 'WSL is unavailable. Install WSL and an Ubuntu 24.04 or later distro before setup.'
     }
     if (Test-Path -LiteralPath $record) {
-        $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
-        if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Review it before continuing. Compare .wslconfig with the saved backup and preserve unrelated changes.' }
-        if ($PSCmdlet.ShouldProcess($Distro, 'Refresh WSL status')) { Send-Status 'mirrored' }
+        if ($PSCmdlet.ShouldProcess($Distro, 'Refresh WSL status')) { Send-Status }
         Register-MenuShortcut
         Ensure-DesktopKey
         Write-Output 'WSL setup is already recorded for this distro.'
         return
     }
     if (Test-Path -LiteralPath $link) { throw 'The Startup shortcut already exists outside this installation record. Check the shortcut target and move it aside only if it belongs to a retired installation.' }
-    $original = if (Test-Path -LiteralPath $config) { [IO.File]::ReadAllText($config, $utf8) } else { '' }
-    $replacement = Merge-Mirrored $original
-    if (-not $PSCmdlet.ShouldProcess("$config, $link, $record and the status file in $Distro",
-                                    'Back up configuration, set mirrored networking, register WSL startup and record status')) {
+    if (-not $PSCmdlet.ShouldProcess("$link, $record and the status file in $Distro", 'Register WSL startup and record status')) {
         if ($WhatIfPreference) { Register-MenuShortcut; Ensure-DesktopKey }
         return
     }
     New-Item -ItemType Directory -Path $state -Force | Out-Null
-    $hadOriginal = Test-Path -LiteralPath $config
-    if ($hadOriginal) { Copy-Item -LiteralPath $config -Destination $backup }
-    [IO.File]::WriteAllText($config, $replacement, $utf8)
-    @{ installedHash = (Get-Digest $config); original = $hadOriginal } |
-        ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $record
+    @{ schema = 2 } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $record
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($link)
     $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $shortcut.Arguments = "-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`" -Run -Distro $Distro"
     $shortcut.Save()
     Register-MenuShortcut
-    Send-Status 'mirrored'
+    Send-Status
     Ensure-DesktopKey
-    Write-Output 'Restart WSL from Windows to apply mirrored networking. The recorded mode is configured state.'
+    Write-Output 'Setup complete. WSL networking was not changed.'
 } elseif ($Run) {
     if (-not (Test-Path -LiteralPath $record)) { throw 'Complete WSL setup before starting this distro.' }
-    $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
-    $mode = if ((Get-Digest $config) -eq $saved.installedHash) { 'mirrored' } else { 'unknown' }
-    Send-Status $mode
+    Send-Status
     $keep = @'
 import fcntl
 import os
@@ -405,7 +363,7 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     }
     try {
         while ($keepJob.State -in @('NotStarted','Running') -and (Test-Path -LiteralPath $record)) {
-            Send-Status $mode
+            Send-Status
             Start-Sleep -Seconds 30
         }
         if ((Test-Path -LiteralPath $record) -and $keepJob.State -in @('Completed','Failed','Stopped')) {
@@ -426,20 +384,31 @@ with (path / "windows-lifetime.lock").open("a") as lock:
 } elseif ($Uninstall) {
     if (-not (Test-Path -LiteralPath $record)) { return }
     $saved = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
-    if ((Get-Digest $config) -ne $saved.installedHash) { throw '.wslconfig changed since setup. Selectively restore it before removing this record. Compare .wslconfig with the saved backup and preserve unrelated changes.' }
-    if (-not $PSCmdlet.ShouldProcess("$config, $link and $menu", 'Restore the original WSL configuration and remove the managed Startup and Start menu shortcuts')) { return }
-    $clear = 'import os,pathlib; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; (p/"windows-status.json").unlink(missing_ok=True)'
-    Invoke-WslPython $clear
-    if ($LASTEXITCODE -ne 0) { throw 'The distro refused cleanup. The setup record was preserved. Start the distribution as the original owner and retry cleanup.' }
-    if ($saved.original) {
-        Copy-Item -LiteralPath $backup -Destination $config -Force
-    } else {
-        Remove-Item -LiteralPath $config
+    $edited = [bool]$saved.installedHash
+    # Reverse only HCM's own unchanged edit. Anything else in .wslconfig belongs to the owner.
+    $restore = $edited -and (Get-Digest $config) -eq $saved.installedHash -and
+        (-not $saved.original -or (Test-Path -LiteralPath $backup -PathType Leaf))
+    $effect = if ($restore) { 'Restore the original WSL configuration and remove the managed Startup and Start menu shortcuts' }
+              else { 'Remove the setup record and the managed Startup and Start menu shortcuts. Leave .wslconfig as it is' }
+    if (-not $PSCmdlet.ShouldProcess("$record, $link and $menu", $effect)) { return }
+    if ($restore) {
+        if ($saved.original) { Copy-Item -LiteralPath $backup -Destination $config -Force }
+        else { Remove-Item -LiteralPath $config -Force }
     }
     if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
     Remove-MenuShortcut
     Remove-Item -LiteralPath $record
-    Invoke-WslPython $clear
-    if ($LASTEXITCODE -ne 0) { throw 'Windows setup was removed. The distro refused the final status-file cleanup. Check the remaining HCM status file in the original Ubuntu distribution instead of reinstalling.' }
-    Write-Output 'Restart WSL from Windows to apply the restored configuration.'
+    $clear = 'import os,pathlib; p=pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home()/".local/state")/"hermes-config-manager"; (p/"windows-status.json").unlink(missing_ok=True)'
+    try { Invoke-WslPython $clear; $cleared = $LASTEXITCODE -eq 0 } catch { $cleared = $false }
+    if (-not $cleared) {
+        Write-Warning "Windows setup was removed, but $Distro did not remove its status file. If that distribution still exists, delete ~/.local/state/hermes-config-manager/windows-status.json there."
+    }
+    if ($restore) {
+        Write-Output 'Your original .wslconfig is back. Save your work in every distribution, then run wsl --shutdown to apply it.'
+    } elseif ($edited) {
+        Write-Output "Your .wslconfig changed after setup, so it was left as it is. The earlier copy, if any, is $backup."
+        Write-Output 'To check the mode, run wslinfo --networking-mode in Ubuntu. If it is not nat, remove the networkingMode line from .wslconfig, save your work in every distribution and run wsl --shutdown.'
+    } else {
+        Write-Output 'Setup was removed. WSL networking was not changed.'
+    }
 }

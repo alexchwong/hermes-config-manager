@@ -74,14 +74,24 @@ class CloudPickerTest(unittest.TestCase):
         self.runtime.cloud_home.return_value = self.home
         self.runtime.cloud_provider.return_value = (("updated",), "configured", "codex_saved")
         self.run_command = self.enterContext(patch.object(service.subprocess, "run"))
+        self.enterContext(patch.object(service.cloud_boundary, "network_mode", return_value=None))
+        self.boundary = self.enterContext(patch.object(service, "verified_table"))
+        self.created = self.enterContext(patch.object(service, "setup_container"))
+        self.created.return_value.__enter__.return_value = "c" * 64
 
     def test_reviewed_network_and_mounts(self):
         for online in (False, True):
             def invoke(args, **kwargs):
                 if args[0] == runtime.DOCKER:
-                    self.assertEqual(args[args.index("--network") + 1], "a" * 64 if online else "none")
-                    self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--dns"],
-                                     ["9.9.9.9", "149.112.112.112"] if online else [])
+                    if online:
+                        # The boundary is proved and the container recorded before Docker starts it.
+                        self.assertEqual(args[3:], ["start", "--attach", "--interactive", "c" * 64])
+                        self.boundary.assert_called()
+                        _, network, *args = self.created.call_args.args
+                        self.assertEqual(network, "a" * 64)
+                    else:
+                        self.assertEqual(args[args.index("--network") + 1], "none")
+                        self.created.assert_not_called()
                     self.assertEqual(args[args.index("--log-driver") + 1], "none")
                     self.assertEqual(args[args.index("--user") + 1], "10000:10000")
                     self.assertEqual(args[args.index("--cap-drop") + 1], "ALL")
@@ -114,6 +124,20 @@ class CloudPickerTest(unittest.TestCase):
         self.runtime.network.assert_not_called()
         self.assertEqual(self.run_command.call_count, 1)  # stopped service only
         self.restart.assert_called_once()
+
+    def test_unproved_boundary_or_wsl_mode_never_opens_the_network(self):
+        self.boundary.side_effect = service.cloud_boundary.BoundaryRefused("missing")
+        with self.assertRaises(service.cloud_boundary.BoundaryRefused):
+            service.configure_cloud("reviewed", online=True)
+        self.created.assert_not_called()
+        self.restart.assert_called_once()
+        self.run_command.reset_mock()
+        for mode in ("mirrored", "unknown"):
+            with patch.object(service.cloud_boundary, "network_mode", return_value=mode), \
+                    self.assertRaises(engine.EngineRefused) as refused:
+                service.configure_cloud("reviewed", online=True)
+            self.assertEqual(refused.exception.code, "wsl-mode")
+        self.run_command.assert_not_called()
 
     def test_picker_outcomes(self):
         before = runtime.cloud_policy_fingerprint(self.home)
@@ -178,6 +202,7 @@ class StagedProviderTest(unittest.TestCase):
         self.policy = self.root / service.PORTABLE_AUTH
         service.managed_guard.durable_record(self.policy, {"generation": "b"*32, "pending": {"cloud": ["default"]}})
         self.accepted = self.enterContext(patch.object(service, "verify_new_key"))
+        self.enterContext(patch.object(service, "verified_table"))
         self.command = self.enterContext(patch.object(service.subprocess, "run", side_effect=self.command))
 
     def command(self, args, **kwargs):

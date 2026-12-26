@@ -146,6 +146,12 @@ class Guard:
             ids = list(self.expected["roles"].values())
             if self.worker:
                 ids.append(self.worker)
+            setup = self.state / "cloud-setup.json"
+            if setup.exists():
+                try:
+                    ids.extend(filter(None, [private_record(setup).get("id")]))
+                except (OSError, ValueError):
+                    ids.append("")  # An unreadable record cannot count as a verified stop.
             record = {"time": int(time.time()), "scope": "both", "stopVerified": False}
             try:
                 durable_record(self.incident, record)

@@ -399,7 +399,6 @@ class InventoryTest(unittest.TestCase):
             "recordedAt": time.time(),
             "schema": 1,
             "distro": "Ubuntu",
-            "configuredMode": "mirrored",
             "apps": {"studio": [r"C:\Apps\LM Studio.exe"]},
         }
         self.file("state/windows-status.json", json.dumps(payload))

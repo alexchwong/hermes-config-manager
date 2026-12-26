@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from hcm import server
+from hcm import managed_service, server
 
 REF = "a" * 64
 OTHER = "b" * 64
@@ -227,6 +227,16 @@ def A3(t):
     t.see("1. docker")
     t.see("2. bubblewrap")
     t.click("Cancel")
+    # An existing installation without nftables keeps Local and offers the same reviewed setup.
+    t.overview.update(managedInstallation="Installed", managedServiceInstalled=True, cloudFirewall=False)
+    t.values["workflow/plan"] = dict(operation="setup", stage="review", steps=[{"kind": "nftables"}], code="setup")
+    t.focus()
+    t.see("Cloud Hermes needs Ubuntu's nftables package")
+    t.click("Resume installation")
+    t.see("1. nftables")
+    t.click("Cancel")
+    t.overview.update(managedInstallation="Incomplete", managedServiceInstalled=False, cloudFirewall=True)
+    t.focus()
     t.values["workflow/plan"] = dict(operation="setup", stage="inspect", reason="Check Docker")
     t.click("Resume installation")
     t.see("Components → Docker")
@@ -573,7 +583,7 @@ def A5(t):
     for report in ("configured", "stale", None):
         t.values["inventory"] = {"windows": report}
         t.focus()
-        t.see("wsl --shutdown")
+        t.see("default NAT networking")
         t.see("-WhatIf")
     expect(t.page.locator("input")).to_have_count(0)
     t.click("Connect Windows LM Studio")
@@ -1203,6 +1213,9 @@ def desktop(t):
     t.rows[0]["launchReason"] = "migration"
     t.focus()
     expect(t.button("Replace containers")).to_have_count(0)
+    t.rows[0]["launchReason"] = managed_service.OLD_CLOUD
+    t.focus()
+    expect(t.button("Replace containers")).to_be_visible()
     t.rows[0]["launchReason"] = (
         "Review the compatible runtime migration in Agents to enable the gateway listener."
     )

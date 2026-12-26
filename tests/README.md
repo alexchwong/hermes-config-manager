@@ -122,11 +122,12 @@ a disposable hosted Mac and does not qualify HCM.
 
 ## Cloud boundary
 
-Both checks use synthetic traffic and `hcm/cloud_boundary.py`, which the installed app does not use yet. A refusal counts only when an unprotected container gets through.
+These checks use synthetic traffic and the installed app's own `hcm/cloud_boundary.py`. A refusal counts only when an unprotected container gets through.
 
 | Check | Class | Command and host |
 | --- | --- | --- |
-| `cloud_boundary_proof.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_proof.py` on a disposable Linux host with Docker. It flushes the firewall, so restart Docker afterwards. Set `HCM_PROOF_IMAGE` to use the pinned Hermes image |
+| `cloud_boundary_proof.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_proof.py` on a disposable Linux host with Docker. It covers private addresses, approved servers and their expiry, and setup containers. It flushes the firewall, so restart Docker afterwards. Set `HCM_PROOF_IMAGE` to use the pinned Hermes image |
+| `cloud_boundary_service.py` | Short | `sudo HCM_DISPOSABLE=1 python3 tests/cloud_boundary_service.py` on a disposable host with systemd 254 or later. It proves that systemd keeps the table across stop, crash, reload and an interrupted restart, with the product's unit settings |
 | `wsl-cloud-boundary.sh` | Manual | `bash tests/wsl-cloud-boundary.sh` as an ordinary user in Ubuntu on Windows 11 with WSL2, in NAT or mirrored mode, and LM Studio's server running in Windows. It stops before testing if its receiver cannot start or nothing in Windows listens on port 1234. It removes its temporary Docker objects and firewall table, and saves `report/wsl-cloud-boundary.txt` with network addresses relabelled |
 
 ## Cloud network trial
@@ -136,6 +137,8 @@ A long manual test of the planned Cloud network protection. It uses its own copy
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\wsl-f1-trial.ps1
 ```
+
+This trial predates NAT-only support and belongs to a separate objective. HCM itself no longer supports mirrored mode.
 
 `wsl-f1-trial.ps1` creates a separate Ubuntu named `HCM-F1-Trial`, runs `f1_trial.py` in it and saves a JSON result. It refuses to start while another WSL distribution is running, because they share one network. It downloads the approved Hermes image, but never starts Hermes or uses a home or sign-in.
 

@@ -205,14 +205,16 @@ If recovery refuses because files changed, keep the recovery data and ask your a
 
 ## Windows 11 and WSL2
 
-Run the Linux app inside the Ubuntu distro you want to manage. The Windows helper previews and applies mirrored networking, registers startup and adds a Start menu entry for that distro. Run `-Setup` again after moving the helper or to add the entry to an existing setup. `-Uninstall` removes the entry. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.
+Run the Linux app inside the Ubuntu distro you want to manage. WSL must use its default NAT networking. With any other mode HCM keeps Cloud and Windows model servers closed and explains how to return to NAT. Local Hermes with a server inside Ubuntu still works. The Windows helper registers startup and adds a Start menu entry for that distro. Run `-Setup` again after moving the helper or to add the entry to an existing setup. `-Uninstall` removes both. From Windows PowerShell in the checkout or extracted candidate, replace `Ubuntu` with the exact distro name shown by `wsl --list --quiet`.
 
 ```powershell
 .\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu -WhatIf
 .\hermes-config-manager-windows.ps1 -Setup -Distro Ubuntu
 ```
 
-The relay requires mirrored networking. Setup backs up an existing .wslconfig, creates a key if needed and copies only the public key to the clipboard. Review the preview before running without -WhatIf. A configured report cannot prove restart or reachability. Once your work in all WSL distros is saved, run `wsl --shutdown` from Windows and reopen the target distro. That command stops all running WSL distros.
+Setup creates a key if needed and copies only the public key to the clipboard. It never changes WSL networking. Review the preview before running without -WhatIf.
+
+Earlier development versions set mirrored networking. `-Setup` then asks you to run `-Uninstall` first. That restores your original `.wslconfig` if it has not changed since, and otherwise leaves it alone and explains how to check the mode. Save your work in all WSL distros before running `wsl --shutdown` to apply a change. That command stops them all.
 
 If WSLg is unavailable, start HCM with `./hermes-config-manager --no-open` and open the printed URL in a browser. **Check Ubuntu display** shows the selected distro and recovery steps. Restore the display before launching managed Desktop or using a private terminal. HCM opens the official Linux package through WSLg. Launch of the Windows package requires separate confinement verification.
 
@@ -231,7 +233,7 @@ For a Windows-native model, start LM Studio on IPv4 loopback port 1234. Enable A
 .\hermes-config-manager-windows.ps1 -ManagedModel -ModelSource windows-lmstudio -ModelDigest SHA256
 ```
 
-Use the helper bundled with the current ZIP and keep it open. In Ubuntu under WSL2 with mirrored networking, open **Managed Hermes → Local Hermes → Providers** and connect the Windows source. In the preserved UI select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
+Use the helper bundled with the current ZIP and keep it open. In Ubuntu under WSL2, open **Managed Hermes → Local Hermes → Providers** and connect the Windows source. In the preserved UI select the Windows source in **Inference** and choose **Review pairing**, or review model access from **Launch Local Hermes**. Enter the relay port, loaded model ID, vendor API token and pairing code in the private terminal. The route stops when the paired listener or loaded model changes.
 
 The managed Desktop launcher supports the official Linux AppImage under WSLg. Native Windows Desktop is independent and outside managed launch in 0.1.0. Windows model pairing remains available.
 

@@ -28,7 +28,7 @@ import warnings
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hcm import managed_profiles, managed_inference, managed_backup, managed_files, managed_runtime, managed_guard, managed_desktop, protected_engine
-from hcm import managed_folders
+from hcm import cloud_boundary, managed_folders
 from hcm.publication import descriptor, exchange, mount_identity
 from hcm.store_files import CloudImports, DIRECTORY
 from hcm.vendor_model import ModelTokenRefused, TOKEN_REFUSED_EXIT
@@ -41,7 +41,7 @@ STATE = Path("/var/lib/hermes-config-manager")
 CONFIG = STATE / "owner.json"
 RETAINED = STATE / "retained.json"
 UNIT_PATH = Path("/etc/systemd/system") / SERVICE
-MODULES = ("managed_service", "managed_profiles", "managed_backup", "managed_guard", "managed_inference", "model_channel", "managed_runtime", "managed_files", "managed_folders", "protected_engine", "publication", "store_files", "managed_desktop", "vendor_model")
+MODULES = ("managed_service", "managed_profiles", "managed_backup", "managed_guard", "managed_inference", "model_channel", "managed_runtime", "managed_files", "managed_folders", "protected_engine", "publication", "store_files", "managed_desktop", "vendor_model", "cloud_boundary")
 PREVIOUS_UNIT = f"""[Unit]
 Description=Protected Hermes Config Manager
 Requires=docker.service
@@ -78,10 +78,17 @@ UNIT_WITH_LOOPBACK = PREVIOUS_UNIT.replace(
 )
 # Older installers reject unknown units. Bump this marker for incompatible
 # service changes and list only reviewed predecessors here.
-UNIT = "# HCM service revision 4\n" + UNIT_WITH_LOOPBACK
+REVISION_4 = "# HCM service revision 4\n" + UNIT_WITH_LOOPBACK
+# systemd keeps the Cloud boundary while the service is stopped, crashes or restarts.
+UNIT = "# HCM service revision 5\n" + UNIT_WITH_LOOPBACK.replace(
+    "Restart=on-failure\n", "FileDescriptorStoreMax=4\nFileDescriptorStorePreserve=yes\nRestart=on-failure\n")
 REVISION_3 = "# HCM service revision 3\n" + UNIT_WITH_LOOPBACK
-SUPPORTED_UNITS = (UNIT.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
+SUPPORTED_UNITS = (UNIT.encode(), REVISION_4.encode(), REVISION_3.encode(), UNIT_WITH_LOOPBACK.encode(), PREVIOUS_UNIT.encode())
 MODEL_ROUTE = STATE / "model-route.json"
+CLOUD_TABLE = "cloud-boundary.json"
+CLOUD_SETUP = "cloud-setup.json"
+SETUP_LABEL = "io.hermes-config-manager.setup"
+OLD_CLOUD = "Replace the older Cloud container before launching. Its name lookups can depend on this network."
 
 
 def installed_files():
@@ -350,6 +357,92 @@ def payload():
             SERVICE: UNIT.encode()}
 
 
+def verified_table(runtime):
+    """The stopped service must have left complete Cloud protection before a setup container starts."""
+    try:
+        record = managed_guard.private_record(STATE / CLOUD_TABLE)
+    except (OSError, ValueError) as error:
+        raise cloud_boundary.BoundaryRefused("The stored Cloud boundary could not be identified. "
+                                             + cloud_boundary.REPAIR) from error
+    cloud_boundary.verify_stored(record, runtime.network())
+
+
+def release_cloud_boundary(runtime):
+    """Let systemd drop the kept table once no managed container can run."""
+    remove_setup(runtime)
+    if UNIT_PATH.exists() and UNIT_PATH.read_bytes() == UNIT.encode():
+        # Cleaning needs a stopped unit without a recorded failure.
+        subprocess.run([SYSTEMD, "reset-failed", SERVICE], check=False, timeout=30)
+        subprocess.run([SYSTEMD, "clean", "--what=fdstore", SERVICE], check=True, timeout=30)
+    if os.access(cloud_boundary.NFT, os.X_OK):
+        deadline = time.monotonic() + 5  # The kernel drops the table when the last descriptor closes.
+        while cloud_boundary.listed() & set(cloud_boundary.TABLES):
+            if time.monotonic() > deadline:
+                raise PermissionError("The Cloud boundary is still held by another process.")
+            time.sleep(.1)
+    (STATE / CLOUD_TABLE).unlink(missing_ok=True)
+
+
+def setup_target(runtime, record):
+    """Find the recorded setup container. A name is never evidence."""
+    if (set(record) != {"installation", "network", "label", "arguments", "id"} or record["installation"] != runtime.installation
+            or not re.fullmatch("[0-9a-f]{32}", record["label"])):
+        raise managed_runtime.RuntimeRefused("The recorded Cloud setup container is invalid.")
+    found = managed_runtime.run_engine("container", "ls", "--all", "--no-trunc", "--quiet", "--filter",
+                                       f"label={SETUP_LABEL}={record['label']}").decode("ascii").split()
+    if record["id"] and found not in ([], [record["id"]]) or len(found) > 1:
+        raise managed_runtime.RuntimeRefused("The recorded Cloud setup container changed identity.")
+    if not found:
+        return None
+    container = managed_runtime.inspect("container", found[0])
+    labels = container["Config"].get("Labels") or {}
+    if (container["Id"] != found[0] or labels.get(SETUP_LABEL) != record["label"]
+            or labels.get(managed_runtime.LABEL) != record["installation"]
+            or container["HostConfig"].get("NetworkMode") != record["network"]):
+        raise managed_runtime.RuntimeRefused("The recorded Cloud setup container could not be verified.")
+    return found[0]
+
+
+def remove_setup(runtime):
+    """Remove only the setup container this installation recorded, then prove it is gone."""
+    if not os.path.lexists(STATE / CLOUD_SETUP):
+        return
+    record = managed_guard.private_record(STATE / CLOUD_SETUP)
+    identity = setup_target(runtime, record)
+    if identity:
+        managed_runtime.run_engine("container", "rm", "--force", identity)
+        if setup_target(runtime, record):
+            raise managed_runtime.RuntimeRefused("The Cloud setup container could not be removed.")
+    (STATE / CLOUD_SETUP).unlink()
+    with descriptor(STATE, DIRECTORY) as state:
+        os.fsync(state)
+
+
+@contextmanager
+def setup_container(runtime, network, *arguments):
+    """Create one recorded setup container on the Cloud network, behind the stored boundary."""
+    remove_setup(runtime)
+    verified_table(runtime)
+    record = {"installation": runtime.installation, "network": network, "label": secrets.token_hex(16),
+              "arguments": managed_guard.reference(list(arguments)), "id": None}
+    managed_guard.durable_record(STATE / CLOUD_SETUP, record)
+    try:
+        identity = managed_runtime.run_engine(
+            "create", "--label", runtime.label(), "--label", f"{SETUP_LABEL}={record['label']}",
+            "--network", network, *managed_runtime.CLOUD_DNS_ARGS, *arguments).decode("ascii").strip()
+        if not re.fullmatch("[0-9a-f]{64}", identity):
+            raise managed_runtime.RuntimeRefused("Docker did not identify the Cloud setup container.")
+        record["id"] = identity
+        managed_guard.durable_record(STATE / CLOUD_SETUP, record)
+        if setup_target(runtime, record) != identity:
+            raise managed_runtime.RuntimeRefused("The Cloud setup container could not be verified.")
+        verified_table(runtime)
+        yield identity
+    finally:
+        # A lost terminal or a timed-out client leaves the record. The service removes the container before it starts.
+        remove_setup(runtime)
+
+
 def digests(contents):
     return {name: hashlib.sha256(raw).hexdigest() for name, raw in contents.items()}
 
@@ -359,7 +452,7 @@ def installed_payload_matches(files):
                for name, digest in digests(payload()).items())
 
 
-LEGACY_UPDATE_OMISSIONS = {"managed_desktop.py", "vendor_model.py", "managed_folders.py"}
+LEGACY_UPDATE_OMISSIONS = {"managed_desktop.py", "vendor_model.py", "managed_folders.py", "cloud_boundary.py"}
 
 
 def service_version():
@@ -641,6 +734,7 @@ def remove_managed(reviewed=None):
         if UNIT_PATH.exists():
             subprocess.run([SYSTEMD, "disable", "--now", SERVICE], check=True, timeout=190)
         no_volume_writers()
+        release_cloud_boundary(runtime)
         current = dict(line.split(" ", 1) for line in managed_runtime.run_engine(
             "container", "ls", "--all", "--no-trunc", "--format", "{{.Names}} {{.ID}}").decode().splitlines())
         targets = [(policy["name"], record["before"]["roles"][role]) for role, policy in managed_runtime.ROLES.items()]
@@ -987,6 +1081,7 @@ def remove_recorded(runtime, record):
     if UNIT_PATH.exists():
         subprocess.run([SYSTEMD, "disable", "--now", SERVICE], check=True, timeout=190)
     no_volume_writers()
+    release_cloud_boundary(runtime)
 
     print("Removing managed runtimes.", flush=True)
     targets = {boundary["roles"][role]: policy["name"] for role, policy in managed_runtime.ROLES.items()}
@@ -3198,6 +3293,7 @@ def repair_service(reviewed_package):
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         if guard.expected != expected:
             raise PermissionError("The installation changed after repair was reviewed.")
+        remove_setup(runtime)
         print("Verifying installed identities before restarting the service.", flush=True)
         guard.check()
         subprocess.run([SYSTEMD, "enable", SERVICE], check=True, timeout=30)
@@ -3221,6 +3317,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                 if str(module) not in previous:
                     files.remove(module)
         guard = managed_guard.Guard(runtime, STATE, files)
+        remove_setup(runtime)
         if rollback:
             record = interrupted_change()
             if managed_guard.reference(record) != reviewed:
@@ -3457,14 +3554,15 @@ print("accepted")
 """
 
 
-def verify_new_key(stage, network, label):
-    reply = managed_runtime.run_engine(
-        "run", "--rm", "--network", network, *managed_runtime.CLOUD_DNS_ARGS, "--log-driver", "none",
+def verify_new_key(runtime, stage, network, label):
+    with setup_container(
+        runtime, network, "--log-driver", "none",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--user", f"{managed_runtime.AGENT[0]}:{managed_runtime.AGENT[1]}", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
         "--mount", f"type=bind,src={stage},dst=/opt/data,readonly",
         "--env", "HOME=/opt/data", "--entrypoint", "/opt/hermes/.venv/bin/python", managed_runtime.IMAGE,
-        "-I", "-c", OPENROUTER_CHECK, label, timeout=30)
+        "-I", "-c", OPENROUTER_CHECK, label) as identity:
+        reply = managed_runtime.run_engine("start", "--attach", identity, timeout=30)
     if reply != b"accepted\n":
         raise PermissionError("The new OpenRouter credential could not be verified.")
 
@@ -3634,6 +3732,8 @@ def stage_cloud_settings(guard, operation, profile, terminal):
     network = runtime.network() if adding else "none"
     if adding and not re.fullmatch("[a-f0-9]{64}", network):
         raise PermissionError("Cloud network is not verified.")
+    if adding:
+        verified_table(runtime)
     with tempfile.TemporaryDirectory(dir=STATE) as temporary, provider_policy(False) as policy:
         stage = Path(temporary)
         for key, data in original.items():
@@ -3657,7 +3757,7 @@ def stage_cloud_settings(guard, operation, profile, terminal):
         if not provider_change(operation, before, after, original, staged):
             return protected_engine.PROVIDER_INVALID
         if adding:
-            verify_new_key(stage, network, label)
+            verify_new_key(runtime, stage, network, label)
         guard.check()
         if (cloud_files(home) != original or runtime.profiles(root, "cloud") != profiles
                 or managed_runtime.choice_review(home) != before or cloud_files(stage) != staged):
@@ -3704,6 +3804,7 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
     runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
     with state_lock() as state:
         guard = managed_guard.Guard(runtime, STATE, installed_files())
+        remove_setup(runtime)
         if operation == "cloud-settings-recover":
             record = managed_guard.private_record(STATE / DATA_JOURNAL)
             if (guard.blocked or record.get("operation") != "provider-settings"
@@ -3719,6 +3820,8 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
                 managed_guard.inventory(runtime, installed_files()) != guard.expected or
                 cloud_setup_reference(guard) != reviewed):
             raise PermissionError("Cloud setup or the running environment changed. Rescan before continuing.")
+        if (online or operation == "cloud-add-openrouter") and cloud_boundary.mode_refusal(cloud_boundary.network_mode()):
+            protected_engine.refuse("wsl-mode")
         subprocess.run([SYSTEMD, "stop", SERVICE], check=True, timeout=190)
         guard.check()
         try:
@@ -3731,6 +3834,7 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
                 network = runtime.network()
                 if not re.fullmatch("[a-f0-9]{64}", network):
                     raise PermissionError("Cannot verify the Cloud network.")
+                verified_table(runtime)
                 print("Choose a provider and follow its sign-in steps. For OpenAI Codex, open https://auth.openai.com/codex/device in your browser and enter the code shown here.", flush=True)
             else:
                 print("OpenRouter key verification uses the reviewed Cloud network." if operation == "cloud-add-openrouter"
@@ -3741,17 +3845,22 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
             if operation in CLOUD_WRITES:
                 return stage_cloud_settings(guard, operation, profile, terminal)
             with provider_policy(online) as policy:
-                process = subprocess.run([
-                    managed_runtime.DOCKER, "--host", "unix:///run/docker.sock", "run", "--rm", "-it",
-                    "--network", network, *(managed_runtime.CLOUD_DNS_ARGS if online else ()),
-                    "--log-driver", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                engine = [managed_runtime.DOCKER, "--host", "unix:///run/docker.sock"]
+                arguments = [
+                    "-it", "--log-driver", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                     "--user", f"{managed_runtime.AGENT[0]}:{managed_runtime.AGENT[1]}",
                     "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
                     "--mount", f"type=bind,src={home},dst=/opt/data",
                     "--mount", f"type=bind,src={policy},dst=/etc/hermes,readonly",
                     "--env", "HOME=/opt/data", "--env", f"TERM={terminal}",
-                    "--entrypoint", managed_runtime.GATEWAY, managed_runtime.IMAGE, "model",
-                ], env=managed_runtime.ENGINE_ENV, check=False)
+                    "--entrypoint", managed_runtime.GATEWAY, managed_runtime.IMAGE, "model"]
+                if online:
+                    with setup_container(runtime, network, *arguments) as identity:
+                        process = subprocess.run([*engine, "start", "--attach", "--interactive", identity],
+                                                 env=managed_runtime.ENGINE_ENV, check=False)
+                else:
+                    process = subprocess.run([*engine, "run", "--rm", "--network", "none", *arguments],
+                                             env=managed_runtime.ENGINE_ENV, check=False)
             if process.returncode in (130, -signal.SIGINT):
                 return protected_engine.PROVIDER_CANCELLED
             if process.returncode:
@@ -3956,6 +4065,8 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             if not sys.stdin.isatty():
                 raise PermissionError("Use a private terminal to review the model and enter its token.")
             windows = source in managed_inference.WindowsVendorModel.SOURCES
+            if windows and cloud_boundary.mode_refusal(cloud_boundary.network_mode()):
+                protected_engine.refuse("wsl-mode")
             if windows and "wsl2" not in os.uname().release.lower():
                 raise ValueError("A Windows model requires WSL2 and the native Windows helper. Launch the Windows companion under your normal Windows account and repeat pairing from WSL2.")
             if not windows and (type(pid) is not int or pid < 2):
@@ -4058,6 +4169,60 @@ class RunningModel:
         self.desktop = None
         self.gateway_token = None
         self.cloud_fingerprint = None
+        self.boundary = None
+        self.boundary_problem = "The Cloud boundary is not ready yet. Check again shortly."
+        self.stored = {}
+        self.mode = "unknown"
+
+    def network_problem(self):
+        """Why Cloud cannot start on this network, or None. NAT cannot change without restarting WSL."""
+        if self.mode not in {None, "nat"}:
+            self.mode = cloud_boundary.network_mode()
+        return cloud_boundary.mode_refusal(self.mode)
+
+    def protect(self):
+        """Install, check and store the Cloud boundary. Local works without it."""
+        try:
+            boundary = cloud_boundary.establish(self.guard.expected["network"], self.stored, SERVICE)
+        except cloud_boundary.BoundaryRefused as error:
+            self.boundary_problem = str(error)
+            return
+        managed_guard.durable_record(STATE / CLOUD_TABLE, {"table": boundary.table, "bridge": boundary.bridge,
+                                                   "rules": boundary.expected})
+        self.boundary, self.boundary_problem = boundary, None
+
+    def unprotect(self):
+        """Close every approved server before the service stops. systemd keeps the table."""
+        if self.boundary is not None:
+            try:
+                self.boundary.permit(())
+                self.boundary.withdraw()
+            finally:
+                self.boundary.close()
+                self.boundary = None
+
+    def check_boundary(self):
+        """A missing or changed table while Cloud runs is possible exposure."""
+        if self.boundary is None:
+            return self.protect()
+        try:
+            self.boundary.check()
+        except cloud_boundary.BoundaryRefused as error:
+            self.boundary_problem = str(error)
+            # Keep whatever is left of it until a complete replacement is stored.
+            self.stored = {self.boundary.table: [os.dup(self.boundary.fd)]}
+            self.boundary.close()
+            self.boundary = None
+            if self.role == "cloud" and self.approval is not None:
+                self.guard.trip()
+                self.close()
+                raise managed_runtime.RuntimeRefused("The Cloud boundary was lost while Cloud was running.") from error
+
+    def require_boundary(self):
+        self.check_boundary()
+        problem = self.network_problem() or (self.boundary_problem if self.boundary is None else None)
+        if problem:
+            raise cloud_boundary.BoundaryRefused(problem)
 
     def close(self):
         try:
@@ -4104,6 +4269,12 @@ class RunningModel:
             notes = "Review the compatible runtime migration in Agents to enable the gateway listener."
         elif current[role]["State"].get("Paused"):
             notes = "Review paused writer recovery in Agents."
+        elif role == "cloud" and current[role]["HostConfig"].get("Dns") != list(managed_runtime.CLOUD_DNS):
+            notes = OLD_CLOUD
+        elif role == "cloud" and (self.network_problem() or self.boundary is None):
+            notes = self.network_problem() or self.boundary_problem
+        elif role == "local" and record and record["source"] in managed_inference.WindowsVendorModel.SOURCES and self.network_problem():
+            notes = self.network_problem()
         elif role == "local" and (not record or not record["enabled"] or record["role"] != "local"):
             notes = "Review the Local model connection before launching."
         elif role == "local" and retired_binding(record):
@@ -4174,6 +4345,7 @@ class RunningModel:
         self.gateway_token = provision_gateway_token("cloud")
         identity = self.guard.expected["roles"]["cloud"]
         self.work.callback(self.halt, identity)
+        self.require_boundary()
         managed_runtime.run_engine("start", identity, timeout=90)
         item = runtime.role("cloud", self.guard.expected["image"])
         state = item["State"]
@@ -4429,6 +4601,7 @@ class RunningModel:
                     self.close()
 
     def check(self):
+        self.check_boundary()
         if self.role == "cloud" and self.cloud_fingerprint is not None:
             try:
                 item = self.guard.runtime.role("cloud", self.guard.expected["image"])
@@ -4481,6 +4654,7 @@ def serve():
     runtime = managed_runtime.ManagedDocker(configuration["owner"], configuration["installation"])
     guard = managed_guard.Guard(runtime, STATE, installed_files())
     model = RunningModel(guard)
+    model.stored = cloud_boundary.inherited()
     journal = STATE / "profile-folders.json"
     try:
         with descriptor(journal, os.O_RDONLY | os.O_NOFOLLOW) as source:
@@ -4634,7 +4808,17 @@ def serve():
             ]
         return evidence
 
+    # The table comes first, so nothing on the Cloud network is ever uncovered while the service recovers.
+    if os.path.lexists(cloud_boundary.NFT):
+        model.protect()
+    else:
+        model.boundary_problem = "Install nftables before launching Cloud Hermes. Use Resume installation in Managed Hermes, or run sudo apt install nftables in Ubuntu. Local Hermes works without it."
     if not guard.blocked:
+        try:
+            remove_setup(runtime)
+        except (OSError, RuntimeError, ValueError, KeyError):
+            guard.trip()
+            raise
         guard.check()
     def terminate(_signum, _frame):
         raise SystemExit(0)
@@ -4642,6 +4826,7 @@ def serve():
     signal.signal(signal.SIGTERM, terminate)
     with ExitStack() as session:
         stores = session.enter_context(runtime.stores())
+        session.callback(model.unprotect)
         session.callback(model.close)
         if not guard.blocked:
             guard.approved_running = model.approved
@@ -4877,6 +5062,8 @@ def main():
             code = error.code
         elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
             code = "storage-full"
+        elif isinstance(error, cloud_boundary.BoundaryRefused):
+            code = "cloud-boundary"
         elif isinstance(error, managed_runtime.RuntimeRefused):
             code = "docker-operation"
         # Never send arbitrary exception text, subprocess output or paths to the caller.

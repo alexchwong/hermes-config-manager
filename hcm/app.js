@@ -642,8 +642,9 @@
     if (!serviceUpdateDecision(detailCache[managedStatusRoute])) updateReturn = returnTo;
   }
   function launchExplanation(reason) {
-    return reason?.includes("migration") ?
-      desc("Replace the containers with the same approved Agent version to enable the gateway.") +
+    return /migration|^Replace the older Cloud container/.test(reason || "") ?
+      desc(reason.includes("migration") ? "Replace the containers with the same approved Agent version to enable the gateway." :
+        "Replace the older Cloud container with the same approved Agent version. It can depend on this network for name lookups. Your data stays.") +
       actions(btn("Go to Managed Hermes", () => managedUpdates(), "right")) : desc(reason);
   }
   async function reviewServiceUpdate(evidence, afterVerified = null) {
@@ -2085,6 +2086,8 @@
           ? reviewBtn("Review private X11 display installation", "prerequisite", { kind: "xephyr" }, "shield")
         : verified
             ? primary("Continue to model", () => showSetup("model"), "right")
+          : data.cloudFirewall === false
+            ? reviewBtn("Review nftables installation", "prerequisite", { kind: "nftables" }, "shield")
           : incomplete || data.managedServiceInstalled
             ? reviewBtn(incomplete ? "Resume installation" : "Check installation", "managed", {}, "shield")
             : freshDockerAction();
@@ -2549,7 +2552,7 @@
         stack(
           helper(),
           desc(
-            "Save the helper in a permanent folder. Run the selected command there in Windows PowerShell. Setup configures mirrored networking and a startup shortcut.",
+            "Save the helper in a permanent folder. Run the selected command there in Windows PowerShell. Setup adds a startup shortcut. It does not change WSL networking.",
           ),
           labelPath("Install or refresh", command("Setup")),
           labelPath("Start helper", command("Run")),

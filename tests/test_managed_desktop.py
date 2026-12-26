@@ -336,7 +336,9 @@ class LocalModelAuthorityTest(unittest.TestCase):
         session = service.RunningModel(guard)
         session.role = "local"
         session.approval = ("local", 7, "now")
+        session.mode, session.boundary = None, Mock()
         current = {role: {"Id": role, "Config": {"Cmd": service.managed_runtime.GATEWAY_ARGS},
+                          "HostConfig": {"Dns": list(service.managed_runtime.CLOUD_DNS)},
                           "State": {"Running": role == "local", "Pid": 7, "StartedAt": "now"}}
                    for role in ("local", "cloud")}
         with patch.object(service, "MODEL_ROUTE") as route, patch.object(

@@ -28,6 +28,8 @@ FAILURES = {
     "setup-busy": "Another protected operation is running. Wait for it to finish, then rescan Agents.",
     "setup-maintenance": "Maintenance was interrupted. In Agents, open Review recovery and review interrupted maintenance before resuming setup.",
     "setup-owner": "A different account owns this installation. Sign in to Ubuntu as the original owner and rescan Agents.",
+    "wsl-mode": "This WSL networking mode is not supported. Return WSL to its default NAT networking, then rescan. Components › Windows Subsystem for Linux explains how.",
+    "cloud-boundary": "Cloud's network protection could not be verified, so nothing was started. Check that nftables is installed, then rescan Managed Hermes.",
     "docker-socket": "Cannot verify the Docker socket. Check systemctl status docker and socket ownership and permissions in Ubuntu.",
     "docker-policy": "Docker must be rootful with seccomp and without live restore. Review the engine configuration before setup.",
     "docker-tcp": "Docker has a TCP listener. Ask your administrator to disable Docker TCP access before protected setup.",

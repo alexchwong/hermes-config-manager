@@ -157,11 +157,12 @@ def compatible(snapshot_boundary, current, units=()):
             supported = [hashlib.sha256(data).hexdigest() for data in units]
             if files[unit] not in supported:
                 raise ValueError("Unrecognised service revision")
-            # Only a revision marker may differ. Older network policies are not interchangeable.
+            # Only a revision marker and the descriptor store may differ. Neither changes storage or
+            # network policy. Older network policies are not interchangeable.
             if boundary is snapshot_boundary and current["files"].get(unit) == supported[0]:
                 saved_unit = units[supported.index(files[unit])]
-                strip_revision = rb"^# HCM service revision [0-9]+\n"
-                if re.sub(strip_revision, b"", saved_unit) == re.sub(strip_revision, b"", units[0]):
+                neutral = rb"\A# HCM service revision [0-9]+\n|^FileDescriptorStore(?:Max=4|Preserve=yes)\n"
+                if re.sub(neutral, b"", saved_unit, flags=re.M) == re.sub(neutral, b"", units[0], flags=re.M):
                     files[unit] = supported[0]
         return identity
 
