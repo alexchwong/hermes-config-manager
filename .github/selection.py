@@ -12,6 +12,7 @@ PARTS = ("files", "upgrade-maintenance", "restore-reinstall", "deletion-recovery
 RECOVERY = ("writer-recovery", "cloud-recovery", "model-routing", "server-moves", "cloud-routing", "assignment-recovery")
 RECOVERY_PARTS = {"installed-ubuntu": RECOVERY, "installed-wsl": RECOVERY + ("windows-relay", "windows-servers")}
 MATRICES = {job: PARTS + parts for job, parts in RECOVERY_PARTS.items()}
+MATRICES["installed-wsl"] += ("windows-startup",)
 MATRICES["sudo-policy"] = ("24.04", "26.04")
 LONG = {"browser", "worker", "desktop", "ubuntu-installers", "wsl-installers", "ubuntu-popup",
         "ssh-activation", "legacy-gateway-removal"} | {
@@ -44,6 +45,8 @@ def parse(message):
     for job, parts in RECOVERY_PARTS.items():
         if f"{job}:recovery" in ids and any(f"{job}:{part}" in ids for part in parts):
             raise ValueError("Select recovery or individual recovery parts on each host, not both")
+    if "installed-wsl:files" in ids and "installed-wsl:windows-startup" in ids:
+        raise ValueError("WSL files already includes Windows startup")
     return ids
 
 
@@ -66,7 +69,12 @@ def output(ids):
         for name in ids:
             group, _, part = name.partition(":")
             if group == job:
-                result[job].extend(RECOVERY_PARTS[job] if part == "recovery" else [part])
+                if part == "recovery":
+                    result[job].extend(RECOVERY_PARTS[job])
+                else:
+                    result[job].append(part)
+                    if name == "installed-wsl:files":
+                        result[job].append("windows-startup")
     return json.dumps(result, separators=(",", ":"))
 
 

@@ -41,7 +41,7 @@ runs:
           $settings += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
         }
         $part = '${{ inputs.part }}'
-        if ($part -eq 'windows-servers') { $part = '--install-only' }
+        if ($part -in 'windows-servers','windows-startup') { $part = '--install-only' }
         wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env @settings bash tests/run-installed-browser.sh --disposable $part
     - name: Exercise native Windows servers through the installed service
       id: servers
@@ -49,11 +49,11 @@ runs:
       shell: powershell
       run: python tests/windows_server_moves.py
     - name: Install the Windows console test dependency
-      if: inputs.part == 'files'
+      if: inputs.part == 'windows-startup'
       shell: pwsh
       run: "python -m pip install --only-binary=:all: pywinpty==3.1.2"
     - name: Exercise sign-in startup with the paired Windows console
-      if: inputs.part == 'files'
+      if: inputs.part == 'windows-startup'
       id: startup
       shell: powershell
       run: ./tests/windows-startup-owner.ps1

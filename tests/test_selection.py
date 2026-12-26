@@ -25,6 +25,8 @@ class Selection(unittest.TestCase):
                 expected = ["writer-recovery", "cloud-recovery", "model-routing", "server-moves", "cloud-routing", "assignment-recovery"] if part == "recovery" else [part or job]
                 if job == "installed-wsl:recovery":
                     expected.extend(["windows-relay", "windows-servers"])
+                if job == "installed-wsl:files":
+                    expected.append("windows-startup")
                 self.assertEqual(result[group if part else "jobs"], expected)
         self.assertEqual(ci.parse(b"Title\n\nHCM-Long: worker,browser\n"), ["worker", "browser"])
 
@@ -41,7 +43,9 @@ class Selection(unittest.TestCase):
                     ci.parse(f"Title\n\nHCM-Long: {host}:{part},{host}:recovery\n".encode())
 
     def test_reserved(self):
-        for invalid in ("HCM-Long: installed-ubuntu:windows-servers",
+        for invalid in ("HCM-Long: installed-ubuntu:windows-startup",
+                        "HCM-Long: installed-wsl:files,installed-wsl:windows-startup",
+                        "HCM-Long: installed-ubuntu:windows-servers",
                         "HCM-Long: installed-wsl:recovery,installed-wsl:windows-servers",
                         "HCM-Long: installed-ubuntu:windows-relay",
                         "HCM-Long: installed-wsl:recovery,installed-wsl:windows-relay",
@@ -148,7 +152,13 @@ class Selection(unittest.TestCase):
         root = Path(ci.__file__).parent
         actions = yaml.safe_load((root / "actions/wsl-installed/action.yml").read_text())["runs"]["steps"]
         startup, = [s for s in actions if s.get("id") == "startup"]
-        self.assertEqual(startup["if"], "inputs.part == 'files'")
+        self.assertEqual(startup["if"], "inputs.part == 'windows-startup'")
+        dependency, = [s for s in actions if "pywinpty" in s.get("run", "")]
+        self.assertEqual(dependency["if"], startup["if"])
+        installed, = [s for s in actions if s.get("id") == "installed"]
+        self.assertIn("'windows-startup') { $part = '--install-only' }", installed["run"])
+        parts = json.loads(ci.output(["installed-wsl:files"]))["installed-wsl"]
+        self.assertEqual(parts, ["files", "windows-startup"])
         self.assertEqual(startup["shell"], "powershell")
         self.assertEqual(startup["run"], "./tests/windows-startup-owner.ps1")
         graph = yaml.safe_load((root / "workflows/selected.yml").read_text())["jobs"]
