@@ -16,6 +16,7 @@ class RecoveryParts(unittest.TestCase):
         routing = ["same_name_servers"]
         moves = ["move_ollama", "llama_servers"]
         cloud_routing = ["cloud_routing"]
+        cuts = ["assignment_recovery"]
         calls = []
         with ExitStack() as stack:
             stack.enter_context(patch.object(driver, "STATE", Path(stack.enter_context(tempfile.TemporaryDirectory()))))
@@ -24,12 +25,12 @@ class RecoveryParts(unittest.TestCase):
             stack.enter_context(patch.object(driver, "wait_for_profiles"))
             stack.enter_context(patch.object(driver.managed_guard, "private_record",
                                              return_value={"roles": {"local": "one", "cloud": "two"}}))
-            for name in writer + cloud + routing + moves + cloud_routing + ["studio_fixture"]:
+            for name in writer + cloud + routing + moves + cloud_routing + cuts + ["studio_fixture"]:
                 target, method = (installed_boundary, "exercise") if name == "boundary" else (driver, name)
                 stack.enter_context(patch.object(target, method, side_effect=lambda *args, label=name, **kw: calls.append(label)))
-            for part, steps in (("recovery", writer + cloud + routing + moves + cloud_routing), ("writer-recovery", writer),
+            for part, steps in (("recovery", writer + cloud + routing + moves + cloud_routing + cuts), ("writer-recovery", writer),
                                 ("cloud-recovery", cloud), ("model-routing", ["studio_fixture"] + routing),
-                                ("server-moves", moves), ("cloud-routing", cloud_routing),
+                                ("server-moves", moves), ("assignment-recovery", cuts), ("cloud-routing", cloud_routing),
                                 ("windows-relay", ["studio_fixture", "same_name_servers"])):
                 calls.clear()
                 with self.subTest(part=part), patch.object(driver.sys, "argv", ["test", "--disposable", "owner", "--" + part]):

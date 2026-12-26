@@ -1230,6 +1230,88 @@ assert b"PINE" in result.stdout
         print("PASS installed Cloud same-name profile delivery, model changes and withdrawal", flush=True)
 
 
+# Run the installed transaction unchanged up to each durable boundary.
+# Only this disposable test process exits early. No installed files are edited.
+CUT_ASSIGNMENT = """
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from hcm import managed_guard, managed_service as service
+stage, reference, changes = sys.argv[2:]
+publish = managed_guard.durable_record
+def write(path, record, *args, **kwargs):
+    publish(path, record, *args, **kwargs)
+    if path == service.STATE / "pending-policy.json" and stage == "intent":
+        os._exit(73)
+    if path == service.MODEL_ROUTE and stage == ("grant" if record["enabled"] else "withdrawal"):
+        os._exit(73)
+managed_guard.durable_record = write
+def cut(fn):
+    def interrupted(*args, **kwargs):
+        fn(*args, **kwargs)
+        os._exit(73)
+    return interrupted
+if stage == "drain":
+    service.quiesce = cut(service.quiesce)
+if stage == "acknowledgement":
+    service.start_after_review = cut(service.start_after_review)
+service.review_assignments(reference, json.loads(changes), int(time.monotonic()) + 600)
+"""
+
+
+def assignment_recovery(owner, identity):
+    from installed_boundary import proof_until, terminal
+    from hcm.managed_service import server_key
+
+    binary = studio_fixture(owner)
+    home = Path(owner.pw_dir)
+    receiver = home / "assignment-recovery"
+    settings = home / "assignment-loaded"
+    settings.write_text("2048")
+    os.chown(settings, owner.pw_uid, owner.pw_gid)
+    Path(f"{receiver}-anonymous").touch()
+    cli = hashlib.sha256((home / ".lmstudio/bin/lms").read_bytes()).hexdigest()
+    prompt = ("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ", cli)
+    journal = STATE / "pending-policy.json"
+    with subprocess.Popen(["runuser", "-u", owner.pw_name, "--", str(binary), "-c", VENDOR,
+                           "127.0.0.1", str(settings), str(receiver)], stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert select.select([process.stdout], [], [], 12)[0]
+            port, _ = map(int, process.stdout.readline().split())
+            key = server_key(owner.pw_uid, port, hashlib.sha256(binary.read_bytes()).hexdigest())
+            for stage in ("intent", "drain", "withdrawal", "grant", "acknowledgement"):
+                grant = stage == "grant"
+                if not grant:
+                    installed_assign(owner, {key: "local"}, [prompt])
+                if stage == "intent":
+                    activate_role(owner, "local")
+                    reference, _ = role_status(owner, "server-review")
+                else:
+                    from hcm.managed_service import assignment_reference, server_candidates
+                    reference = assignment_reference(managed_guard.private_record(STATE / "boundary.json"),
+                                                     managed_guard.private_record(MODEL_ROUTE), owner.pw_uid,
+                                                     server_candidates(owner.pw_uid))
+                changes = json.dumps({key: "local" if grant else "neither"})
+                args = ["/usr/bin/env", f"SUDO_UID={owner.pw_uid}", "/usr/bin/python3", "-I", "-c",
+                        CUT_ASSIGNMENT, str(CODE), stage, reference, changes]
+                result, _ = terminal(args, [("Type approve to continue: ", "approve")] + ([prompt] if grant else []))
+                assert result == 73, stage
+                if stage == "intent":
+                    proof_until(lambda: not managed_runtime.inspect("container", identity)["State"]["Running"],
+                                "An abandoned assignment left the original gateway running.", 45)
+                if stage != "acknowledgement":
+                    intent = managed_guard.private_record(journal)
+                    assert intent["operation"] == "assign-servers" and not intent["closed"]["servers"]
+                    subprocess.run(command(owner, "rollback", managed_guard.reference(intent)), timeout=240, check=True)
+                assert not journal.exists() and not managed_guard.private_record(MODEL_ROUTE)["servers"]
+                assert not managed_runtime.inspect("container", identity)["State"]["Running"]
+                assert not role_status(owner, "local")["actionReference"]
+                replay, transcript = terminal(args, [("Type approve to continue: ", "cancel")], seconds=30)
+                assert replay not in (0, 73) and not journal.exists() and "Type approve" not in transcript
+                print(f"PASS installed assignment interrupted at {stage}, closed and rejected replay", flush=True)
+        finally:
+            process.terminate()
+
+
 def same_name_servers(owner, identity, *, prepare_relay=False):
     """Exercise the installed private terminal, both bridges and the pinned picker."""
     from contextlib import ExitStack
@@ -1365,7 +1447,7 @@ assert request("chat/completions", chat)["choices"][0]["message"]["content"] == 
 
 def main():
     parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot",
-             "--writer-recovery", "--cloud-recovery", "--model-routing", "--server-moves", "--cloud-routing", "--windows-relay")
+             "--writer-recovery", "--cloud-recovery", "--model-routing", "--server-moves", "--cloud-routing", "--assignment-recovery", "--windows-relay")
     if os.geteuid() != 0 or len(sys.argv) != 4 or sys.argv[1] != "--disposable" or sys.argv[3] not in parts:
         raise SystemExit("Use --disposable OWNER with one of " + ", ".join(parts) + " on the disposable installed-service test host.")
     owner, part = pwd.getpwnam(sys.argv[2]), sys.argv[3]
@@ -1402,6 +1484,8 @@ def main():
         llama_servers(owner, roles["local"])
     if part in ("--cloud-routing", "--recovery"):
         cloud_routing(owner, roles["cloud"])
+    if part in ("--assignment-recovery", "--recovery"):
+        assignment_recovery(owner, roles["local"])
     if part == "--check":
         # Later tests compare whole homes. HCM drops these stale sockets before its own home operations.
         runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])

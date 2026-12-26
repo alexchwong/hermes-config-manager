@@ -3404,6 +3404,10 @@ def publish_data_boundary(guard, journal, boundary):
         raise PermissionError("The complete recovered boundary does not match the reviewed installation. Keep both environments stopped. Preserve the recovery data and review the verified pre-change backup in Agents before proceeding.")
     guard.expected = boundary
     guard.check()
+    commit_boundary(journal, boundary)
+
+
+def commit_boundary(journal, boundary):
     managed_guard.durable_record(STATE / "boundary.json", boundary)
     journal.unlink()
     with descriptor(STATE, DIRECTORY) as state:
@@ -4945,7 +4949,7 @@ def recover_servers(guard, record):
     path = policy_paths()["local"]
     observed = managed_guard.inventory(guard.runtime, guard.files)
     observed["files"][str(path)] = before["files"][str(path)]
-    if guard.blocked or observed != before:
+    if observed != before:
         raise PermissionError("Protection changed. Keep both environments stopped and review the incident.")
     checked_assignments(record["closed"], guard.runtime.owner)
     if record["closed"]["enabled"]:
@@ -4953,7 +4957,21 @@ def recover_servers(guard, record):
     managed_guard.durable_record(MODEL_ROUTE, record["closed"])
     profiles = guard.runtime.profiles(managed_runtime.verify_daemon(guard.runtime.owner), "local")
     managed_guard.durable_record(path, assignment_policy({}, profiles, record["dispatch"]), 0o644)
-    publish_server_boundary(guard, STATE / "pending-policy.json", before)
+    journal = STATE / "pending-policy.json"
+    if guard.blocked:
+        # A service crash during the drain requires two reviews. Finish only
+        # the withdrawal here. The incident still prevents normal operation.
+        incident = managed_guard.incident_reference(guard)
+        ids = list(before["roles"].values()) + ([guard.worker] if guard.worker else [])
+        closed = {**before, "files": {**before["files"], **managed_guard.fingerprint([path])}}
+        if (not managed_guard.halt(ids) or managed_guard.inventory(guard.runtime, guard.files) != closed
+                or managed_guard.private_record(MODEL_ROUTE) != record["closed"]
+                or managed_guard.incident_reference(guard) != incident):
+            raise PermissionError("The stopped installation changed. Preserve the incident and review recovery.")
+        commit_boundary(journal, closed)
+        print("Server access withdrawn. Review the protection incident before reopening Hermes.")
+        return
+    publish_server_boundary(guard, journal, before)
 
 
 def server_mode(record, owner):
@@ -5681,14 +5699,21 @@ class RunningModel:
 
     @staticmethod
     def checked_cloud_profile(runtime, home, observed):
-        check_restored_cloud(runtime)
-        fingerprint, verdict, _detail = review_cloud_provider(runtime)
-        if verdict not in {"absent", "configured"}:
-            print(f"Cloud provider verification returned {verdict}.", file=sys.stderr, flush=True)
-            raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
-        if fingerprint != observed or managed_runtime.cloud_policy_fingerprint(home) != fingerprint:
-            raise PermissionError("Cloud settings changed during review. Check the provider in Agents.")
-        return fingerprint
+        # Cloud can initialise a second file during the offline read. If
+        # the reader already verified the newer snapshot, repeat the whole
+        # review once so restored credentials also cover that snapshot.
+        for _ in range(2):
+            check_restored_cloud(runtime)
+            fingerprint, verdict, _detail = review_cloud_provider(runtime)
+            if verdict not in {"absent", "configured"}:
+                print(f"Cloud provider verification returned {verdict}.", file=sys.stderr, flush=True)
+                raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
+            if managed_runtime.cloud_policy_fingerprint(home) != fingerprint:
+                break
+            if fingerprint == observed:
+                return fingerprint
+            observed = fingerprint
+        raise PermissionError("Cloud settings changed during review. Check the provider in Agents.")
 
     def verify_cloud_provider(self):
         runtime = self.guard.runtime
@@ -5912,7 +5937,7 @@ class RunningModel:
                     reader = managed_runtime.ManagedDocker(runtime.owner, runtime.installation)
                     self.checked_cloud_profile(reader, cloud_home, observed)
             current = managed_guard.private_record(MODEL_ROUTE)
-            if (self.guard.blocked or self.role != role or current.get("revision") != revision
+            if (self.guard.blocked or interrupted_maintenance() or self.role != role or current.get("revision") != revision
                     or current.get("enabled") is not True or current.get("servers", {}).get(key) != expected
                     or expected["authority"]["role"] != role or self.guard.expected["roles"][role] != identity
                     or managed_guard.fingerprint([path])[str(path)] != digest):
@@ -6190,6 +6215,12 @@ def serve():
     if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
         raise PermissionError("Start the installed service copy through systemd.")
     if interrupted_maintenance() or os.path.lexists(RETAINED):
+        # An assignment intent can predate shutdown. Neither the pending
+        # operation nor the prior session receipt authorises a survivor.
+        if os.path.lexists(STATE / SESSION_RECORD) and not os.path.lexists(STATE / "incident.json"):
+            config = owner_configuration()
+            runtime = managed_runtime.ManagedDocker(config["owner"], config["installation"])
+            managed_guard.Guard(runtime, STATE, installed_files()).trip()
         raise PermissionError("Interrupted maintenance. Preserve the verified backup for recovery. Review the interrupted change in Agents and complete recovery before making further changes.")
     configuration = owner_configuration()
     runtime = managed_runtime.ManagedDocker(configuration["owner"], configuration["installation"])
@@ -6230,6 +6261,12 @@ def serve():
 
     def supervise():
         nonlocal folder_issue
+        if interrupted_maintenance():
+            # The terminal may have disappeared after recording a withdrawal.
+            with guard.lock:
+                if model.role is not None:
+                    model.stop_verified()
+            return
         if not guard.blocked and not unverified():
             try:
                 model.renew_servers()

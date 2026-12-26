@@ -365,6 +365,10 @@ class AssignmentTest(unittest.TestCase):
             verify = session.grant_check(record, key, current["State"], current["Id"])
             with patch.object(service.managed_runtime, "inspect", return_value=current):
                 verify()
+                managed_guard.durable_record(self.journal, {"operation": "assign-servers"})
+                with self.assertRaises(PermissionError):
+                    verify()
+                self.journal.unlink()
                 current["State"]["Pid"] = 21
                 with self.assertRaises(PermissionError):
                     verify()
@@ -411,6 +415,28 @@ class AssignmentTest(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     verify()
                 self.assertEqual(review.call_count, 3)
+
+                # The gateway can finish initialising a newer settings file
+                # while the offline reader is inspecting the previous one.
+                def initialise(_reader):
+                    if config.read_text() == "{}":
+                        config.write_text('{"model": {}}')
+                    return service.managed_runtime.cloud_policy_fingerprint(home), "absent", None
+
+                config.write_text('{}')
+                review.side_effect = initialise
+                with patch.object(service, "check_restored_cloud") as restored:
+                    verify()
+                    self.assertEqual(restored.call_count, 2)
+
+                def unstable(_reader):
+                    config.write_text(config.read_text() + " ")
+                    return service.managed_runtime.cloud_policy_fingerprint(home), "absent", None
+
+                review.side_effect = unstable
+                with self.assertRaises(PermissionError):
+                    verify()
+                self.assertEqual(review.call_count, 7)
 
     def test_ollama_change_preserves_other_fields_and_refuses_races(self):
         home = self.two.home
@@ -598,6 +624,37 @@ class AssignmentTest(unittest.TestCase):
         self.assertEqual((home / "delivery").read_text(), "small:7b\n")
         self.apply({key: "cloud"})
         self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+        self.assertEqual(json.loads(self.policy.read_text())["providers"], {})
+
+    def test_interrupted_drain_cannot_resume_a_gateway_or_clear_its_incident(self):
+        self.apply(self.changes)
+        self.guard.expected["roles"] = {"local": "a" * 64, "cloud": "b" * 64}
+        self.guard.worker = None
+        self.guard.incident = service.STATE / "incident.json"
+        self.stop.side_effect = OSError("lost terminal during drain")
+        with self.assertRaises(OSError):
+            self.apply(dict.fromkeys(self.keys, "neither"))
+        intent = service.interrupted_change()
+        managed_guard.durable_record(service.STATE / service.SESSION_RECORD, {"role": "local"})
+        with patch.object(service, "owner_configuration", return_value={"owner": self.owner, "installation": "test"}), \
+                patch.object(service.managed_runtime, "ManagedDocker", return_value=self.guard.runtime):
+            with self.assertRaisesRegex(PermissionError, "Interrupted maintenance"):
+                service.serve()
+            self.guard.trip.assert_called_once()
+        self.guard.blocked = True
+        incident = {"time": 1, "scope": "both", "stopVerified": False}
+        managed_guard.durable_record(self.guard.incident, incident)
+        self.stop.side_effect = None
+        with patch.object(managed_guard, "halt", side_effect=[False, True]):
+            with self.assertRaises(PermissionError):
+                service.recover_servers(self.guard, intent)
+            self.assertTrue(self.journal.exists())
+            self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+            service.recover_servers(self.guard, intent)
+        self.assertFalse(self.journal.exists())
+        self.assertTrue(self.guard.blocked)
+        self.assertEqual(managed_guard.private_record(self.guard.incident), incident)
+        self.assertEqual(managed_guard.private_record(self.route)["servers"], {})
         self.assertEqual(json.loads(self.policy.read_text())["providers"], {})
 
     def test_interrupted_publication_recovers_closed(self):
