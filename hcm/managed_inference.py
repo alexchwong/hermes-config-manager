@@ -771,6 +771,29 @@ class WindowsStudio(WindowsVendorModel):
             yield client
 
 
+class WindowsSelection(WindowsVendorModel):
+    """Keep a narrow model selection bound to the same Link and process checks as a server grant."""
+    observe = WindowsStudio.observe
+
+    def __init__(self, helper, server, model, secret, *, expected=None):
+        self.helper, self.server = helper, server
+        self.link_digest = server.get("linkDigest")
+        if (server["listeners"] != ["127.0.0.1"] or not isinstance(self.link_digest, str)
+                or not re.fullmatch("[0-9a-f]{64}", self.link_digest)
+                or expected and (self.link_digest != expected.get("linkDigest")
+                                 or server["principal"] != expected.get("principal"))
+                or not self.observe(time.monotonic() + 10)):
+            raise ApprovalChanged(LINK_REFUSAL)
+        super().__init__(server["source"], server["port"], model, secret, helper, expected=expected)
+
+    def check(self, found):
+        WindowsStudio.check(self, found)
+        super().check(found)
+
+    def approval(self):
+        return {**super().approval(), "linkDigest": self.link_digest, "principal": self.server["principal"]}
+
+
 def windows_weights(path):
     if not isinstance(path, str) or not re.fullmatch(r"[a-zA-Z]:[\\/][^:]+", path):
         raise ModelRefused("Use an absolute model path on a local Windows drive.")

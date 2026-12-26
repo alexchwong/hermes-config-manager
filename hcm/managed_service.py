@@ -4940,7 +4940,11 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                 raise ValueError("Select the PID of the vendor's native Linux listener.")
             helper = HelperClient(HELPER_SOCKET) if windows else None
             if windows:
-                port = helper_choice(helper, source)["port"]
+                server = helper_choice(helper, source)
+                port = server["port"]
+                if not server.get("linkDigest"):
+                    raise PermissionError(managed_inference.LINK_REFUSAL)
+                print(f"Windows account {server['principal']} · review .lmstudio/bin/lms.exe SHA-256 {server['linkDigest']}")
             executable = None if windows else Path(f"/proc/{pid}/exe").resolve(strict=True)
             model = proposed_model or input("Exact loaded model ID: ").strip()
             if not managed_inference.MODEL.fullmatch(model) or ".." in model:
@@ -4955,7 +4959,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                 warnings.simplefilter("error", GetPassWarning)
                 secret = getpass("Dedicated vendor API token: ")
             if windows:
-                target = managed_inference.WindowsVendorModel(source, port, model, secret, helper)
+                target = managed_inference.WindowsSelection(helper, server, model, secret)
             else:
                 target = managed_inference.LinuxVendorModel(source, config["owner"], pid, executable, port, model,
                                                             secret, desktop_digest=digest)
@@ -5652,8 +5656,11 @@ class RunningModel:
         if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
             if "nativePort" not in evidence:
                 raise managed_inference.ApprovalChanged("This Windows approval predates the current helper. Open the helper, pair it and review Local access again.")
-            return managed_inference.WindowsVendorModel(record["source"], evidence["nativePort"], model,
-                                                        record["secret"], self.helper, expected=evidence)
+            server = next((row for row in self.helper.report()["servers"]
+                           if row["source"] == record["source"] and row["port"] == evidence["nativePort"]), None)
+            if not server:
+                raise managed_inference.ApprovalChanged("Check the paired Windows server and rescan.")
+            return managed_inference.WindowsSelection(self.helper, server, model, record["secret"], expected=evidence)
         target = managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
                                                           source=record["source"])
         try:
@@ -5674,7 +5681,8 @@ class RunningModel:
         if record.get("version") != 2:
             target = self.local_target(record)
             work.callback(target.close)
-            return {"model": (target, managed_inference.PORT, record["evidence"]["model"], record.get("linkDigest"))}
+            digest = record["evidence"].get("linkDigest") if record["source"] == "windows-lmstudio" else record.get("linkDigest")
+            return {"model": (target, managed_inference.PORT, record["evidence"]["model"], digest)}
         runtime = self.guard.runtime
         servers = checked_assignments(record, runtime.owner)
         profiles = runtime.profiles(managed_runtime.verify_daemon(runtime.owner), "local")
@@ -5790,7 +5798,7 @@ class RunningModel:
 
     def bind_channel(self, identity, namespace, target, port, path, model, digest, slots, verify):
         def link(deadline):
-            if isinstance(target, managed_inference.WindowsStudio):
+            if isinstance(target, (managed_inference.WindowsStudio, managed_inference.WindowsSelection)):
                 return target.observe(deadline)
             return managed_inference.linux_link_disabled(target, digest, deadline)
 

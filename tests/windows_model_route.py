@@ -260,8 +260,13 @@ cat "$0.status"
             status = Path(str(cli) + ".status")
             status.write_text('{"status":"offline","issues":["deviceDisabled"],"peers":[]}')
             assert hub.link(identity, sha, time.monotonic() + 10)
-            from hcm.managed_inference import WindowsStudio
+            from hcm.managed_inference import WindowsSelection, WindowsStudio
             current = next(s for s in hub.report()["servers"] if s["id"] == studio.id)
+            selection = WindowsSelection(hub, current, MODEL, TOKEN).approval()
+            assert selection["linkDigest"] == sha and selection["principal"] == current["principal"]
+            WindowsSelection(hub, current, MODEL, TOKEN, expected=selection)
+            refused(ApprovalChanged, lambda: WindowsSelection(hub, current, MODEL, TOKEN, expected={
+                **selection, "principal": "other/S-1-5-21-1001"}))
             route = WindowsStudio(hub, os.getuid(), current, ask_token=lambda: TOKEN)
             record = route.server_record()
             assert record["authenticated"] and record["authority"]["linkDigest"] == sha
@@ -272,6 +277,7 @@ cat "$0.status"
             for value in ('{"status":"offline","peers":[]}', '{"enabled":true}', "x" * 65537):
                 status.write_text(value)
                 assert not hub.link(identity, sha, time.monotonic() + 10)
+            refused(ApprovalChanged, lambda: WindowsSelection(hub, current, MODEL, TOKEN, expected=selection))
             assert "deviceDisabled" not in "".join(helper.lines)
             print("PASS paired Link command, digest, instance and bounded disabled status", flush=True)
         target = WindowsVendorModel("windows-lmstudio", studio.port, MODEL, TOKEN, hub)
