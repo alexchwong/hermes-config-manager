@@ -6100,11 +6100,17 @@ class RunningModel:
                 self.start("local", record)
             try:
                 if record.get("version") == 2:
-                    raise PermissionError("Select a model and test it in Hermes.")
-                model = record["evidence"]["model"]
-                profiles = self.guard.runtime.profiles(managed_runtime.verify_daemon(self.guard.runtime.owner), "local")
-                local_generation_probe(self.guard.runtime, profiles, model)
-                generations = self.channel.generations
+                    providers = json.loads(policy_paths()["local"].read_bytes())["providers"]
+                    selected = managed_inference.local_choices(self.guard.runtime, {"default"}, providers, selected=True)
+                    channel = self.channels.get(selected["default"])
+                    if channel is None or channel.target is None or channel.fenced:
+                        raise PermissionError("Choose an available server and model in the default Hermes profile.")
+                else:
+                    model = record["evidence"]["model"]
+                    profiles = self.guard.runtime.profiles(managed_runtime.verify_daemon(self.guard.runtime.owner), "local")
+                    local_generation_probe(self.guard.runtime, profiles, model)
+                    channel = self.channel
+                generations = channel.generations
                 try:
                     result = managed_runtime.run_engine("exec", self.approval[0], managed_runtime.GATEWAY,
                                                         "chat", "--oneshot", "--quiet", "--ignore-rules", "--max-turns", "1",
@@ -6117,7 +6123,7 @@ class RunningModel:
                 if not result.strip():
                     raise managed_desktop.LocalTestFailed("empty")
                 # Printed text alone could be an error message, so require a reply seen by the approved channel.
-                if self.channel.generations == generations:
+                if channel.generations == generations:
                     raise managed_desktop.LocalTestFailed("model")
             finally:
                 if temporary:

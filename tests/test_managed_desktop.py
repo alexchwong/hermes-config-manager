@@ -262,6 +262,35 @@ class DesktopEnvironmentTest(unittest.TestCase):
                     worker.join()
 
 class LocalModelAuthorityTest(unittest.TestCase):
+    def test_default_agent_requires_delivery_on_the_selected_server(self):
+        from hcm import managed_desktop, managed_service as service
+
+        session = service.RunningModel(Mock(lock=nullcontext()))
+        session.approval = ("local", 7, "now")
+        first, second = "hcm-" + "a" * 16, "hcm-" + "b" * 16
+        session.channels = {name: Mock(generations=0, fenced=False) for name in (first, second)}
+        plan = {"actionReference": "a" * 64, "switchReference": None}
+        record = {"version": 2}
+        policy = Mock()
+        policy.read_bytes.return_value = json.dumps({"providers": {first: {}, second: {}}}).encode()
+        read = session.guard.runtime.inspect_role_config
+        read.return_value = json.dumps([first])
+        def generate(*_args, **_options):
+            session.channels[second].generations += 1
+            return b"OK"
+        with (patch.object(session, "plan", return_value=(plan, record, None)),
+              patch.object(service, "policy_paths", return_value={"local": policy}),
+              patch.object(service.managed_runtime, "run_engine", side_effect=generate) as engine):
+            with self.assertRaises(managed_desktop.LocalTestFailed):
+                session.test_local(plan["actionReference"])
+            read.return_value = json.dumps([second])
+            session.test_local(plan["actionReference"])
+            for value in ("missing", "selection", "collision", "unknown"):
+                read.return_value = json.dumps([value])
+                with self.assertRaises(PermissionError):
+                    session.test_local(plan["actionReference"])
+            self.assertEqual(engine.call_count, 2)
+
     def test_local_agent_needs_a_reply_seen_by_the_approved_channel(self):
         import subprocess
         from hcm import managed_desktop, managed_service as service

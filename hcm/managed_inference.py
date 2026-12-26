@@ -213,7 +213,9 @@ def review(expected):
             return "auxiliary"
     if not isinstance(main, dict) or not raw.get("model"):
         return "missing"
-    return "verified" if matches(main, selected) else "selection"
+    if not matches(main, selected):
+        return "selection"
+    return main["provider"].removeprefix("custom:") if sys.argv[2:] == ["selected"] else "verified"
 
 names, expected = json.loads(sys.argv[1])
 results = []
@@ -234,11 +236,14 @@ print(json.dumps(results))
 """
 
 
-def local_choices(runtime, profiles, providers, *, preview=None):
+def local_choices(runtime, profiles, providers, *, preview=None, selected=False):
     names = sorted(profiles)
     args = ("local", LOCAL_CHOICES, json.dumps([names, providers]))
+    if selected:
+        args += ("selected",)
     result = json.loads(runtime.inspect_role_config(*args, preview=preview))
     if not isinstance(result, list) or len(result) != len(names) or any(
+            not (selected and isinstance(value, str) and value in providers) and
             value not in ("verified", "unknown", "environment", "alias", "collision", "fallback",
                           "selection", "auxiliary", "missing") for value in result):
         raise ModelRefused("Local profile review failed. Check the installed Hermes version and rescan.")

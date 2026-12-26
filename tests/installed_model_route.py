@@ -45,60 +45,49 @@ def review_route():
     return model_reference(managed_guard.private_record(STATE / "boundary.json"), previous)
 
 
-def binding(owner, source, port, pid=None, executable=None, *, model=MODEL, token=TOKEN,
-            start=True, token_refused=False, reconnect=False):
-    review = review_route()
-    args = command(owner, "model-reconnect" if reconnect else "model-bind", review, "--environment", "local", "--source", source)
-    if not source.startswith("windows-"):
-        args.extend(("--port", str(port)))
-    if pid is not None:
-        args.extend(("--pid", str(pid)))
+def withdraw_studio(owner):
+    record = managed_guard.private_record(MODEL_ROUTE)
+    if record["servers"]:
+        if role_status(owner, "local")["running"]:
+            activate_role(owner, "local", endpoint="stop")
+        installed_assign(owner, dict.fromkeys(record["servers"], "neither"))
+
+
+def binding(owner, source, port, *, token=TOKEN, start=True, token_refused=False):
+    from hcm.managed_service import server_candidates
+    from installed_boundary import proof_until, terminal
+
+    def find():
+        return next((key for key, row in server_candidates(owner.pw_uid).items()
+                     if row["port"] == port and row["source"] == source), None)
+
+    proof_until(find, "The reviewed server did not appear.", 60)
+    key = find()
+    prompts = []
     if source == "lmstudio":
-        with executable.open("rb") as binary:
-            args.extend(("--digest", hashlib.file_digest(binary, "sha256").hexdigest()))
-    child, terminal = pty.fork()
-    if not child:
-        os.execv(args[0], args)
-    try:
-        transcript = b""
-        deadline = time.monotonic() + 220
-        prompts = [(b"Exact loaded model ID: ", model), ((b"Your confirmation: ", b"to approve: "), "local"),
-                   (b"Dedicated vendor API token: ", token)]
-        if source == "lmstudio" and not token_refused:
-            cli = Path(owner.pw_dir) / ".lmstudio/bin/lms"
-            with cli.open("rb") as stream:
-                prompts.append((b"Reviewed lms SHA-256: ", hashlib.file_digest(stream, "sha256").hexdigest()))
-        for prompt, answer in prompts:
-            choices = prompt if isinstance(prompt, tuple) else (prompt,)
-            while not any(choice in transcript for choice in choices):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
-                    raise AssertionError("The reviewed model binding did not prompt in time.")
-                try:
-                    transcript += os.read(terminal, 4096)
-                except OSError as error:
-                    if error.errno != errno.EIO:
-                        raise
-                    raise AssertionError("The reviewed binding terminated before the prompt.") from error
-            os.write(terminal, (answer + "\n").encode())
-        while time.monotonic() < deadline and select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
-            try:
-                if not os.read(terminal, 4096):
-                    break
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-                break
-        else:
-            raise AssertionError("The binding did not finish within the test deadline.")
-        status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
-        assert status == (TOKEN_REFUSED_EXIT if token_refused else 0), f"Unexpected binding exit status: {status}"
-    finally:
-        os.close(terminal)
-    active = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
-    assert not managed_runtime.inspect("container", active)["State"]["Running"], "Approval unexpectedly started Local Hermes."
-    if start and not token_refused:
+        cli = Path(owner.pw_dir) / ".lmstudio/bin/lms"
+        prompts.append(("Reviewed SHA-256 of ~/.lmstudio/bin/lms: ", hashlib.sha256(cli.read_bytes()).hexdigest()))
+    prompts.append(("Dedicated vendor API token: ", token))
+    if token_refused:
+        ref, _ = role_status(owner, "server-review")
+        args = command(owner, "assign-servers", ref, "--assignments", json.dumps({key: "local"}),
+                       "--review-until", str(int(time.monotonic()) + 600))
+        status, text = terminal(args, [("Type approve to continue: ", "approve"), *prompts])
+        assert status == TOKEN_REFUSED_EXIT and token not in text
+        assert not MODEL_ROUTE.exists() or not managed_guard.private_record(MODEL_ROUTE)["enabled"]
+        return
+    installed_assign(owner, {key: "local"}, prompts)
+    if start:
+        proof_until(lambda: role_status(owner, "local")["actionReference"], "Local was not ready.", 90)
         activate_role(owner, "local")
+        if source == "lmstudio":
+            identity = managed_guard.private_record(STATE / "boundary.json")["roles"]["local"]
+            picker = Path(__file__).with_name("pinned_picker.py").read_text().split("def exercise():")[0]
+            managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c",
+                                       picker + PROFILE_HOME + """
+select_provider("HCM LM Studio " + sys.argv[2], sys.argv[3])
+""", "default", str(port), MODEL, timeout=110)
+            activate_role(owner, "local", restart=True)
 
 
 def activate_role(owner, role, *, switch=False, rejected=False, test=False, restart=False, endpoint=None):
@@ -669,7 +658,7 @@ def confirm_generation(identity, port, marker):
     interpreter = "/opt/hermes/.venv/bin/python"
     probe = """from http.client import HTTPConnection
 import json, sys
-con = HTTPConnection("127.0.0.1", 1123, timeout=10)
+con = HTTPConnection("127.0.0.1", int(sys.argv[4]), timeout=30)
 data = {"model": sys.argv[1], "messages": [{"role": "user", "content": sys.argv[2]}]}
 con.request("POST", "/v1/chat/completions", json.dumps(data), {"Content-Type": "application/json"})
 response = con.getresponse()
@@ -684,25 +673,25 @@ if response.status == 200:
     assert response.status == 200, response.status
     assert json.load(response)["choices"][0]["message"]["content"] == "PINE"
 """
-    for model, expected in (("unapproved", 400), (MODEL, 200)):
+    for model, expected in (("../invalid", 400), (MODEL, 200)):
         managed_runtime.run_engine("exec", identity, interpreter, "-I", "-c", probe, model, marker,
-                                   str(expected), timeout=30)
-    # No direct host listener exists in the disconnected Local network.
+                                   str(expected), str(port), timeout=90)
+    # No legacy shared endpoint is available in the disconnected Local network.
     denied = """import socket, sys
 socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2)
 """
-    result = subprocess.run([managed_runtime.DOCKER, "exec", identity, interpreter, "-I", "-c", denied, str(port)],
+    result = subprocess.run([managed_runtime.DOCKER, "exec", identity, interpreter, "-I", "-c", denied, "1123"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     assert result.returncode
 
 
-def link_renewal(identity):
+def link_renewal(identity, port):
     # Only the installed service is supervising this stream. Its client
     # remains in the real Local PID namespace with the usual role mounts.
     program = """
-import json, time
+import json, sys, time
 from http.client import HTTPConnection
-client = HTTPConnection("127.0.0.1", 1123, timeout=15)
+client = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=15)
 body = {"model": "approved", "stream": True, "messages": [{"role": "user", "content": "HCM-LINK-RENEWAL"}]}
 client.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type":"application/json"})
 response = client.getresponse()
@@ -711,28 +700,8 @@ started = time.monotonic()
 assert response.read().count(b": heartbeat") == 335
 assert time.monotonic() - started >= 330
 """
-    managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", program, timeout=380)
+    managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", program, str(port), timeout=380)
     print("PASS Linux LM Link remained verified across three renewal periods", flush=True)
-
-
-def review_paused_writer(owner, identity):
-    installed = owner_configuration()
-    guard = managed_guard.Guard(managed_runtime.ManagedDocker(owner.pw_uid, installed["installation"]),
-                                STATE, installed_files())
-    record = managed_guard.private_record(MODEL_ROUTE)
-    managed_runtime.run_engine("pause", identity)
-    reviewed = paused_writer_reference(guard, record, "local")
-    assert reviewed
-    stale = subprocess.run(command(owner, "recover-writer", "0" * 64, "--environment", "local"),
-                           timeout=30, capture_output=True)
-    assert stale.returncode and managed_runtime.inspect("container", identity)["State"]["Paused"]
-    subprocess.run(command(owner, "recover-writer", reviewed, "--environment", "local"),
-                   timeout=220, check=True)
-    state = managed_runtime.inspect("container", identity)["State"]
-    assert not state["Running"] and not state["Paused"]
-    assert managed_guard.private_record(MODEL_ROUTE)["enabled"] is False
-    subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True)
-    print("PASS approved Local writer recovery refused stale review and stopped the exact paused process")
 
 
 def report_desktop_failure(role, error):
@@ -840,42 +809,42 @@ def exercise(owner, identity, source, part, reboot=None):
             assert select.select([process.stdout], [], [], 12)[0], "The vendor fixture did not listen."
             port, pid = map(int, process.stdout.readline().split())
             if part == "--restored-schedule":
-                binding(owner, source, port, pid, target)
+                binding(owner, source, port)
                 try:
                     restored_schedule(owner, "local", identity)
                 finally:
-                    subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
-                                   check=True, timeout=220)
+                    withdraw_studio(owner)
                 return
             if reboot == "--prepare-reboot":
-                binding(owner, source, port, pid, target, start=False)
+                binding(owner, source, port, start=False)
                 return
             if reboot == "--after-reboot":
                 local = role_status(owner, "local")
-                assert local["reconnectRequired"] and not local["actionReference"]
-                binding(owner, source, port, pid, target, reconnect=True)
+                assert not local["running"]
+                withdraw_studio(owner)
+                binding(owner, source, port)
                 try:
                     confirm_generation(identity, port, "after WSL reboot")
                     assert received.read_text().endswith("after WSL reboot\n")
                 finally:
-                    subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
-                                   check=True, timeout=220)
+                    withdraw_studio(owner)
                 print("PASS both gateways stayed stopped across reboot and a fresh Local approval restored generation")
                 return
-            binding(owner, source, port, pid, target, token="deliberately-invalid-test-token", token_refused=True)
+            binding(owner, source, port, token="deliberately-invalid-test-token", token_refused=True)
             assert process.poll() is None and not received.exists()
             print("PASS rejected Local token left the listener running and made no generation request", flush=True)
-            binding(owner, source, port, pid, target)
+            binding(owner, source, port)
             try:
                 marker = f"private {source} marker"
                 confirm_generation(identity, port, marker)
                 assert received.read_text() == marker + "\n"
                 control = managed_guard.private_record(STATE / "model-route.json")
-                assert control["source"] == source and control["role"] == "local"
+                authority, = [item["authority"] for item in control["servers"].values()]
+                assert authority["source"] == source and authority["role"] == "local" and authority["port"] == port
                 assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
                 if part == "--recovery":
                     if "microsoft" not in os.uname().release.lower():
-                        link_renewal(identity)
+                        link_renewal(identity, port)
                     measure_installed_writer_pauses(owner, identity)
                 if desktop:
                     from managed_desktop_e2e import exercise as verify_desktop
@@ -942,8 +911,11 @@ for cfg in (read_raw_config(), load_config()):
                     print("PASS reviewed restart verified a new Local gateway process", flush=True)
                     verify_cloud_drift(owner, cloud, identity)
                 settings.write_text("4096")
-                wait_until_stopped(identity)
-                assert received.read_text() == marker + "\n"
+                # Loaded model changes no longer invalidate an entire server.
+                time.sleep(6)
+                assert managed_runtime.inspect("container", identity)["State"]["Running"]
+                confirm_generation(identity, port, "after context change")
+                assert received.read_text() == marker + "\nafter context change\n"
                 subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True)
                 if desktop:
                     settings.write_text("2048")
@@ -952,20 +924,23 @@ for cfg in (read_raw_config(), load_config()):
                             assert select.select([replacement.stdout], [], [], 12)[0]
                             new_port, new_pid = map(int, replacement.stdout.readline().split())
                             assert new_pid != pid
-                            binding(owner, source, new_port, new_pid, target, reconnect=True)
+                            withdraw_studio(owner)
+                            binding(owner, source, new_port)
                             confirm_generation(identity, new_port, "replacement marker")
                             assert received.read_text().endswith("replacement marker\n")
                             print("PASS reviewed reconnect to a replacement listener after drift", flush=True)
                         finally:
                             replacement.terminate()
             finally:
-                subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"),
-                               check=True, timeout=220)
-            print(f"PASS installed service protected {source} generation and stopped on model drift", flush=True)
+                withdraw_studio(owner)
+            print(f"PASS installed service protected {source} generation and preserved approval on model changes", flush=True)
             if part == "--recovery":
                 settings.write_text("2048")
-                binding(owner, source, port, pid, target)
-                review_paused_writer(owner, identity)
+                binding(owner, source, port)
+                before = managed_guard.private_record(MODEL_ROUTE)
+                recover_paused_writer(owner, "local", identity)
+                assert managed_guard.private_record(MODEL_ROUTE) == before
+                withdraw_studio(owner)
         finally:
             process.terminate()
     if desktop:
@@ -1534,7 +1509,7 @@ def windows_servers(owner):
 def installed_windows_review(owner, port, identity):
     from hcm.managed_service import windows_candidates
     from installed_boundary import proof_until
-    subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
+    withdraw_studio(owner)
     def candidate():
         return next((key for key, row in windows_candidates(owner.pw_uid, None).items()
                      if row["port"] == port and row["source"] == "windows-lmstudio"), None)
@@ -1575,8 +1550,6 @@ def windows_route(owner, source, *, real):
         record = managed_guard.private_record(MODEL_ROUTE)
         if record.get("servers"):
             installed_assign(owner, dict.fromkeys(record["servers"], "neither"))
-        elif record.get("enabled"):
-            subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
     print(f"PASS installed WSL service used the paired native {source} process", flush=True)
 
 

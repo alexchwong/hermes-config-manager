@@ -166,6 +166,9 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
             (home / "config.yaml").write_text(json.dumps(default))
             found = local_choices(PinnedRuntime(), names, settings["providers"])
             assert found == {"default": verdict, "research": "verified"}, (case, found)
+            if case == "same model":
+                actual = local_choices(PinnedRuntime(), names, settings["providers"], selected=True)
+                assert actual == {"default": first, "research": second}, actual
         (home / "config.yaml").write_text(json.dumps({"model": chosen}))
         settings = server_policy(names, ["research"], servers[1:])
         (policy / "config.yaml").write_text(json.dumps(settings))

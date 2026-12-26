@@ -42,12 +42,14 @@ class ExposureEvidenceTest(unittest.TestCase):
         self.helper.report.return_value = {"servers": [{**SERVER, "listeners": ["127.0.0.1"]}]}
         with (patch.object(cloud_boundary, "network_mode", return_value="nat"),
               patch.object(service, "HelperClient", return_value=self.helper),
-              patch.object(driver, "review_route", return_value="review"),
-              patch.object(driver.subprocess, "run"),
-              patch.object(driver, "installed_assign", side_effect=StopIteration) as apply):
+              patch.object(driver, "MODEL_ROUTE", self.route),
+              patch.object(driver, "role_status", return_value={"running": False}),
+              patch.object(driver, "installed_assign", side_effect=[None, StopIteration]) as apply):
+            candidates = service.windows_candidates(owner.pw_uid, self.helper)
+            self.reserve({"version": 2, "servers": candidates})
             with self.assertRaises(StopIteration):
                 driver.installed_windows_review(owner, SERVER["port"], "local")
-            candidates = service.windows_candidates(owner.pw_uid, self.helper)
+            self.assertEqual(apply.call_args_list[0].args[1], dict.fromkeys(candidates, "neither"))
             self.assertEqual(apply.call_args.args[1], dict.fromkeys(candidates, "local"))
             self.assertEqual(service.assignment_steps(apply.call_args.args[1], candidates, {}, {}), {})
 
