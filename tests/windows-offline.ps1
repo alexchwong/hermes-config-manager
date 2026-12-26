@@ -189,6 +189,89 @@ try {
 }
 Write-Output 'PASS: native relay binary digest'
 
+foreach ($name in 'Get-ProviderShortcutArguments','Assert-ProviderShortcut') {
+    $function = $ast.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true)
+    . ([scriptblock]::Create($function.Extent.Text))
+}
+$single = Get-ProviderShortcutArguments @('-m','C:\Models\Cold model.gguf') 8080
+$router = Get-ProviderShortcutArguments @('--port','9090','--offline','--models-dir','D:\GGUF') 9090
+if ($single -cne '-m "C:\Models\Cold model.gguf"' -or $router -cne '--port "9090" --offline --models-dir "D:\GGUF"') {
+    throw 'Shortcut would change the model arguments.'
+}
+foreach ($unsafe in @('--models-dir','C:\Models'), @('--model','C:\x.gguf','--api-key','secret'),
+        @('-m','C:\x.gguf','--host','0.0.0.0'), @('-m','C:\x.gguf','--model','C:\b.gguf'),
+        @('-m','C:\%NAME%.gguf'), @('-m','C:\x.gguf','--port','8000'), @('--models-preset','D:\local.ini')) {
+    $refused = $false
+    try { $null = Get-ProviderShortcutArguments $unsafe 8080 } catch { $refused = $true }
+    if (-not $refused) { throw 'Unsafe startup options accepted.' }
+}
+$shortcut = @{TargetPath='C:\Apps\ollama app.exe'; Arguments=''; Hotkey=''; WindowStyle=1}
+Assert-ProviderShortcut $shortcut $shortcut.TargetPath ''
+$shortcut.Arguments = 'serve'
+$refused = $false
+try { Assert-ProviderShortcut $shortcut $shortcut.TargetPath '' } catch { $refused = $true }
+if (-not $refused) { throw 'Foreign shortcut accepted.' }
+Write-Output 'PASS: fixed vendor target, argument boundaries and rejected startup options'
+
+# Real file operations in a temporary folder only. Native runs also use the Windows shortcut API.
+& {
+    foreach ($name in 'Get-ProviderLinkDigest','Set-ProviderLink') {
+        $function = $ast.Find({ param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+        }, $true)
+        . ([scriptblock]::Create($function.Extent.Text))
+    }
+    function Assert-OllamaPath($path,$directory) {
+        if (-not $path.StartsWith($root) -or (Get-Item -LiteralPath $path).PSIsContainer -ne $directory) {
+            throw 'Test escaped temporary folder.'
+        }
+    }
+    if ($env:OS -ne 'Windows_NT') {
+        function New-Object($ComObject) {
+            $shell = [PSCustomObject]@{}
+            $shell | Add-Member ScriptMethod CreateShortcut {
+                param($path)
+                $result = [PSCustomObject]@{ Path=$path; TargetPath=''; Arguments=''; Description=''; Hotkey=''; WindowStyle=1 }
+                if (Test-Path -LiteralPath $path) { $result = [IO.File]::ReadAllText($path) | ConvertFrom-Json }
+                $result | Add-Member ScriptMethod Save { [IO.File]::WriteAllText($this.Path, ($this | ConvertTo-Json -Compress)) }
+                return $result
+            }
+            return $shell
+        }
+    }
+    $root = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+    $folder = [IO.Directory]::CreateDirectory($root)
+    try {
+        $target = Join-Path $root 'llama-server.exe'
+        [IO.File]::WriteAllText($target, 'inert')
+        $path = Join-Path $root 'test.lnk'
+        $review = @{ reference='example'; path=$path; enable=$true; target=$target; arguments=$single; description='HCM test' }
+        $id = [Guid]::NewGuid().ToString('N')
+        Set-ProviderLink $review $root $id
+        $digest = Get-ManagedModelDigest $path
+        $denied = $false
+        try { Set-ProviderLink $review $root $id } catch { $denied = $true }
+        if (-not $denied) { throw 'Duplicate startup change.' }
+        $review.enable = $false
+        $review.digest = 'incorrect'
+        $denied = $false
+        try { Set-ProviderLink $review $root ([Guid]::NewGuid().ToString('N')) } catch { $denied = $true }
+        if (-not $denied -or (Get-ManagedModelDigest $path) -cne $digest) { throw 'Foreign link changed.' }
+        $review.digest = $digest
+        $off = [Guid]::NewGuid().ToString('N')
+        Set-ProviderLink $review $root $off
+        $review.template = Join-Path (Join-Path $root $off) 'original.lnk'
+        $review.templateDigest = $digest
+        if ((Test-Path -LiteralPath $path) -or (Get-ManagedModelDigest $review.template) -cne $digest) { throw 'Original was lost.' }
+        $review.enable = $true
+        Set-ProviderLink $review $root ([Guid]::NewGuid().ToString('N'))
+        if ((Get-ManagedModelDigest $path) -cne $digest) { throw 'Vendor shortcut bytes changed.' }
+    } finally { $folder.Delete($true) }
+}
+Write-Output 'PASS: temporary shortcut enable, stale review, exact withdrawal and reversal'
+
 foreach ($name in 'Test-OwnedMenuShortcut', 'Test-SessionAddress') {
     $function = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name

@@ -261,6 +261,96 @@ function Save-OllamaSettings($review) {
     if (-not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($actual.before,$now.after)) { throw 'Check the retained setting.' }
 }
 
+function Get-ProviderShortcutArguments([string[]]$options, [int]$port) {
+    # Quote each validated token separately. Never copy command lines or API keys.
+    $seen = @{}
+    $quoted = [Collections.Generic.List[string]]::new()
+    $aliases = @{ '-m' = '--model'; '-c' = '--ctx-size'; '-ngl' = '--gpu-layers'; '-a' = '--alias' }
+    for ($i = 0; $i -lt $options.Count; $i++) {
+        $flag = $options[$i]
+        $name = if ($aliases.ContainsKey($flag)) { $aliases[$flag] } else { $flag }
+        if ($seen.ContainsKey($name) -or $flag -cne $flag.ToLowerInvariant()) { throw 'Repeated or unknown option.' }
+        $seen[$name] = $true
+        $quoted.Add($flag)
+        if ($name -cin '--offline','--no-webui','--no-cache-prompt','--no-agent','--models-autoload','--embeddings') { continue }
+        if (++$i -ge $options.Count) { throw 'Missing server option.' }
+        $value = $options[$i]
+        if ($name -cin '--model','--models-dir') {
+            if ($value -notmatch '^[A-Za-z]:\\' -or $value -match '[%"\x00-\x1f]|\\$|\\\.\.?\\' -or
+                ($name -ceq '--model' -and $value -notmatch '\.gguf$')) { throw 'Check the local model path.' }
+        } elseif ($name -cin '--ctx-size','--gpu-layers','--port','--models-max','--cache-ram','--threads') {
+            if ($value -cnotmatch '^[0-9]{1,9}$') { throw 'Check the numeric option.' }
+        } elseif ($name -ceq '--alias') {
+            if ($value -cnotmatch '^[a-zA-Z0-9._:-]+$') { throw 'Check the model alias.' }
+        } elseif ($name -cne '--host' -or $value -cne '127.0.0.1') { throw 'Only supported local options without credentials are allowed.' }
+        $quoted.Add('"' + $value + '"')
+        $seen[$name] = $value
+    }
+    $actual = if ($seen.ContainsKey('--port')) { [int]$seen['--port'] } else { 8080 }
+    if ($actual -ne $port -or $port -lt 1 -or $port -gt 65535 -or
+        $seen.ContainsKey('--model') -eq $seen.ContainsKey('--models-dir') -or
+        ($seen.ContainsKey('--models-dir') -and (-not $seen['--offline'] -or $seen.ContainsKey('--alias')))) {
+        throw 'Check the serving port, single model or offline router.'
+    }
+    return ($quoted -join ' ')
+}
+
+function Assert-ProviderShortcut($shortcut, $target, $arguments) {
+    if ($shortcut.TargetPath -ine $target -or $shortcut.Arguments -cne $arguments -or
+        $shortcut.Hotkey -or $shortcut.WindowStyle -ne 1) { throw 'Different startup shortcut. Review it in Windows.' }
+}
+
+function Get-ProviderLinkDigest($shell, $path, $target, $arguments) {
+    Assert-OllamaPath $path $false
+    $before = Get-ManagedModelDigest $path
+    Assert-ProviderShortcut ($shell.CreateShortcut($path)) $target $arguments
+    if ($before -cne (Get-ManagedModelDigest $path)) { throw 'Shortcut changed. Review startup again.' }
+    return $before
+}
+
+function Set-ProviderLink($review, $folder, $transaction) {
+    # Only native review data reaches this function. Never load paths or commands from the wire.
+    if ($transaction -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid startup review.' }
+    Assert-OllamaPath $folder $true
+    $journal = Join-Path $folder $transaction
+    [void](New-Item -ItemType Directory -Path $journal -ErrorAction Stop)
+    Assert-OllamaPath $journal $true
+    $shell = New-Object -ComObject WScript.Shell
+    $path = $review.path
+    $target = $review.target
+    $arguments = $review.arguments
+    $private = Join-Path $journal 'original.lnk'
+    $intent = @{ identity = $review.reference; before = $review.digest; enable = $review.enable }
+    [IO.File]::WriteAllText((Join-Path $journal 'intent.json'), ($intent | ConvertTo-Json -Compress))
+    if (-not $review.enable) {
+        if ((Get-ProviderLinkDigest $shell $path $target $arguments) -cne $review.digest) { throw 'Shortcut changed.' }
+        [IO.File]::Move($path, $private)
+        try {
+            if ((Get-ProviderLinkDigest $shell $private $target $arguments) -cne $review.digest) { throw 'Different shortcut.' }
+        } catch {
+            if (-not (Test-Path -LiteralPath $path)) { [IO.File]::Move($private, $path) }
+            throw
+        }
+        if (Test-Path -LiteralPath $path) { throw 'Another startup shortcut appeared.' }
+        return
+    }
+    $staged = Join-Path $journal 'new.lnk'
+    if ($review.template) {
+        [IO.File]::Copy($review.template, $staged)
+    } else {
+        $shortcut = $shell.CreateShortcut($staged)
+        $shortcut.TargetPath = $target
+        $shortcut.Arguments = $arguments
+        $shortcut.Description = $review.description
+        $shortcut.Save()
+    }
+    $expected = Get-ProviderLinkDigest $shell $staged $target $arguments
+    if ($review.template -and $expected -cne $review.templateDigest) { throw 'Vendor template changed.' }
+    [IO.File]::WriteAllText((Join-Path $journal 'expected.sha256'), $expected)
+    [IO.File]::Move($staged, $path)
+    if ((Get-ProviderLinkDigest $shell $path $target $arguments) -cne $expected) { throw 'Review startup in Windows.' }
+}
+
 function Start-OllamaChange($session, $state, $server, $request) {
     if ($server.source -cne 'windows-ollama' -or $request.pid -ne $server.pid -or $request.started -cne $server.started -or
         $request.sha256 -cne $server.sha256 -or $request.principal -cne (Get-ModelPrincipal) -or
