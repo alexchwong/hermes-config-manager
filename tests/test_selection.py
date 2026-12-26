@@ -22,8 +22,21 @@ class Selection(unittest.TestCase):
                 self.assertEqual(ids, [job])
                 result = json.loads(ci.output(ids))
                 group, _, part = job.partition(":")
-                self.assertEqual(result[group if part else "jobs"], [part or job])
+                expected = ["writer-recovery", "cloud-recovery", "model-routing"] if part == "recovery" else [part or job]
+                self.assertEqual(result[group if part else "jobs"], expected)
         self.assertEqual(ci.parse(b"Title\n\nHCM-Long: worker,browser\n"), ["worker", "browser"])
+
+    def test_recovery_jobs_are_independent_across_hosts(self):
+        ids = ci.parse(b"Title\n\nHCM-Long: installed-wsl:model-routing,installed-ubuntu:recovery,desktop\n")
+        value = json.loads(ci.output(ids))
+        self.assertEqual(value["installed-wsl"], ["model-routing"])
+        self.assertEqual(value["installed-ubuntu"], ["writer-recovery", "cloud-recovery", "model-routing"])
+        self.assertEqual(value["jobs"], ["desktop"])
+        self.assertEqual(value["sudo-policy"], [])
+        for host in ("installed-wsl", "installed-ubuntu"):
+            for part in ("writer-recovery", "cloud-recovery", "model-routing"):
+                with self.assertRaises(ValueError):
+                    ci.parse(f"Title\n\nHCM-Long: {host}:{part},{host}:recovery\n".encode())
 
     def test_reserved(self):
         for invalid in ("HCM-Long: *", "HCM-Long: ", "HCM-Long: browser,", "HCM-Long: browser,browser",
@@ -113,6 +126,9 @@ class Selection(unittest.TestCase):
             step, = [step for step in graph[job]["steps"] if "part" in step.get("with", {})]
             self.assertEqual(step["with"]["part"], "${{ matrix.part }}")
             self.assertFalse(graph[job]["strategy"]["fail-fast"])
+        wsl = {step.get("id"): step for step in graph["installed-wsl"]["steps"]}
+        for step in ("wsl-foundation", "wsl-relay"):
+            self.assertEqual(wsl[step]["if"], "matrix.part == 'model-routing'")
         for job in ci.PROVIDERS:
             self.assertEqual(graph[job]["steps"][2]["run"].split(),
                              ["python", "tests/provider_exercise.py", job, "--require-complete"])

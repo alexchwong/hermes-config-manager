@@ -781,8 +781,7 @@ assert not (home / "ran-imported").exists()
     print(f"PASS {role} scheduler control fired while imported job stayed paused through restart", flush=True)
 
 
-def exercise(owner, identity, source, part, reboot=None):
-    desktop = part == "--desktop"
+def studio_fixture(owner):
     home = Path(owner.pw_dir)
     cli = home / ".lmstudio/bin/lms"
     script = f"""#!/usr/bin/python3
@@ -802,12 +801,19 @@ print(json.dumps(dict(issues=['deviceDisabled'], peers=[], status='offline')))
     assert cli.read_text() == script
     target = home / "lm-studio"
     shutil.copyfile("/usr/bin/python3", target)
+    target.chmod(0o700)
+    os.chown(target, owner.pw_uid, owner.pw_gid)
+    return target
+
+
+def exercise(owner, identity, source, part, reboot=None):
+    desktop = part == "--desktop"
+    home = Path(owner.pw_dir)
+    target = studio_fixture(owner)
     settings = home / f"{source}-loaded"
     received = home / f"{source}-received"
     settings.write_text("2048")
-    target.chmod(0o700)
-    for path in (target, settings):
-        os.chown(path, owner.pw_uid, owner.pw_gid)
+    os.chown(settings, owner.pw_uid, owner.pw_gid)
     args = ["runuser", "-u", owner.pw_name, "--", str(target), "-c", VENDOR, "127.0.0.1", str(settings), str(received)]
     desktop_error = None
     if desktop:
@@ -962,8 +968,9 @@ for cfg in (read_raw_config(), load_config()):
 def installed_assign(owner, requested, answers=()):
     from installed_boundary import terminal
     from hcm.managed_service import assignment_reference, server_candidates
+    prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
     ref = assignment_reference(managed_guard.private_record(STATE / "boundary.json"),
-                               managed_guard.private_record(MODEL_ROUTE), owner.pw_uid, server_candidates(owner.pw_uid))
+                               prior, owner.pw_uid, server_candidates(owner.pw_uid))
     args = command(owner, "assign-servers", ref, "--assignments", json.dumps(requested),
                    "--review-until", str(int(time.monotonic()) + 600))
     status, output = terminal(args, [("Type approve to continue: ", "approve"), *answers])
@@ -1162,7 +1169,8 @@ assert request("chat/completions", chat)["choices"][0]["message"]["content"] == 
 
 
 def main():
-    parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot")
+    parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot",
+             "--writer-recovery", "--cloud-recovery", "--model-routing")
     if os.geteuid() != 0 or len(sys.argv) != 4 or sys.argv[1] != "--disposable" or sys.argv[3] not in parts:
         raise SystemExit("Use --disposable OWNER with one of " + ", ".join(parts) + " on the disposable installed-service test host.")
     owner, part = pwd.getpwnam(sys.argv[2]), sys.argv[3]
@@ -1173,17 +1181,24 @@ def main():
             state = managed_runtime.inspect("container", identity)["State"]
             assert not state["Running"] and not state["Paused"]
         return exercise(owner, roles["local"], "lmstudio", part, reboot=part)
-    desktop_error = exercise(owner, roles["local"], "lmstudio", part)
-    if part == "--recovery":
+    desktop_error = None
+    if part in ("--check", "--desktop"):
+        desktop_error = exercise(owner, roles["local"], "lmstudio", part)
+    if part in ("--writer-recovery", "--recovery"):
+        exercise(owner, roles["local"], "lmstudio", "--recovery")
         inspect_as_owner(owner)
         check_detection_only(owner)
         stop_during_transfer(owner)
+    if part in ("--cloud-recovery", "--recovery"):
         # Starting Cloud first gives the provider terminal an initialized home.
         review_paused_cloud_writer(owner, roles["cloud"])
         verify_cloud_provider_terminal(owner, roles["cloud"])
         import installed_boundary
         installed_boundary.exercise(owner, roles["cloud"], command, activate_role, role_status, managed_runtime.IMAGE)
         interrupt_paused_writer(owner, roles["cloud"])
+    if part in ("--model-routing", "--recovery"):
+        if part == "--model-routing":
+            studio_fixture(owner)
         same_name_servers(owner, roles["local"])
         move_ollama(owner, roles)
     if part == "--check":

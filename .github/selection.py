@@ -9,7 +9,9 @@ import sys
 REPOSITORY = "alexchwong/hermes-container-manager"
 BRANCH = "refs/heads/devel"
 PARTS = ("files", "upgrade-maintenance", "restore-reinstall", "deletion-recovery", "desktop", "recovery")
-MATRICES = {"installed-ubuntu": PARTS, "installed-wsl": PARTS, "sudo-policy": ("24.04", "26.04")}
+# One public recovery selection always schedules all three isolated installations.
+RECOVERY = ("writer-recovery", "cloud-recovery", "model-routing")
+MATRICES = {"installed-ubuntu": PARTS + RECOVERY, "installed-wsl": PARTS + RECOVERY, "sudo-policy": ("24.04", "26.04")}
 LONG = {"browser", "worker", "desktop", "ubuntu-installers", "wsl-installers", "ubuntu-popup",
         "ssh-activation", "legacy-gateway-removal"} | {
     f"{job}:{part}" for job, parts in MATRICES.items() for part in parts}
@@ -38,6 +40,9 @@ def parse(message):
     ids = value.split(",")
     if not sep or key not in REQUESTS or len(set(ids)) != len(ids) or not set(ids) <= REQUESTS[key]:
         raise ValueError("Invalid HCM job selection")
+    for job in ("installed-ubuntu", "installed-wsl"):
+        if f"{job}:recovery" in ids and any(f"{job}:{part}" in ids for part in RECOVERY):
+            raise ValueError("Select recovery or individual recovery parts on each host, not both")
     return ids
 
 
@@ -56,7 +61,11 @@ def current(sha):
 def output(ids):
     result = {"jobs": [job for job in ids if ":" not in job]}
     for job in MATRICES:
-        result[job] = [name.split(":")[1] for name in ids if name.startswith(job + ":")]
+        result[job] = []
+        for name in ids:
+            group, _, part = name.partition(":")
+            if group == job:
+                result[job].extend(RECOVERY if part == "recovery" else [part])
     return json.dumps(result, separators=(",", ":"))
 
 

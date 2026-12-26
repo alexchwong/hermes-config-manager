@@ -111,7 +111,7 @@ jobs:
         uses: ./.github/actions/wsl-browser-setup
       - id: wsl-foundation
         uses: ./.github/actions/wsl-foundation
-        if: matrix.part == 'recovery'
+        if: matrix.part == 'model-routing'
         timeout-minutes: 12
       - id: wsl-installed
         uses: ./.github/actions/wsl-installed
@@ -127,7 +127,7 @@ jobs:
         timeout-minutes: 9
       - id: wsl-relay
         uses: ./.github/actions/wsl-relay
-        if: matrix.part == 'recovery'
+        if: matrix.part == 'model-routing'
         timeout-minutes: 9
       - *diagnostics
       - *evidence

@@ -7,7 +7,7 @@
 #   deletion-recovery    removal, archive restoration and update recovery
 #   failure-recovery     manual compatibility selector for both parts
 #   desktop    models, Desktop clients, switching and Local settings
-#   recovery   writer pauses, LM Studio routing and lost or paused writers
+#   recovery   manual combined run of writer-recovery, cloud-recovery and model-routing
 set -eu
 
 if [ "$(id -u)" != 0 ] || [ "${1:-}" != --disposable ]; then
@@ -18,11 +18,11 @@ part=${2:-}
 after_reboot=false
 baseline_source=
 case $part in
-    files|recovery|restore-reinstall|deletion-recovery|failure-recovery|--install-only) ;;
+    files|recovery|writer-recovery|cloud-recovery|model-routing|restore-reinstall|deletion-recovery|failure-recovery|--install-only) ;;
     upgrade-maintenance) baseline_source=${HCM_TEST_COMPAT_SOURCE:?Upgrade testing needs the older source} ;;
     desktop) : "${HCM_TEST_OFFICIAL_DESKTOP:?The desktop part needs the official package}" ;;
     --after-reboot) after_reboot=true ;;
-    *) echo "Choose files, upgrade-maintenance, restore-reinstall, deletion-recovery, failure-recovery, desktop, recovery, --install-only or --after-reboot." >&2; exit 2 ;;
+    *) echo "Choose files, upgrade-maintenance, restore-reinstall, deletion-recovery, failure-recovery, desktop, recovery, writer-recovery, cloud-recovery, model-routing, --install-only or --after-reboot." >&2; exit 2 ;;
 esac
 owner=hcm-browser-owner
 unit=hermes-config-manager.service
@@ -184,10 +184,11 @@ model_route() {
         python3 tests/installed_model_route.py --disposable "$owner" "$1"
 }
 
-if [ "$part" = desktop ] || [ "$part" = recovery ]; then
-    model_route "--$part"
-    exit 0
-fi
+case $part in
+    desktop|recovery|writer-recovery|cloud-recovery|model-routing)
+        model_route "--$part"
+        exit 0 ;;
+esac
 
 run_lifecycle() {
     "$browser_python" tests/installed_lifecycle.py --disposable "$owner" "$fixture/candidate" "$@"

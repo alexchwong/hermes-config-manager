@@ -48,7 +48,7 @@ Real inference jobs require separate, explicit owner authorisation for each name
 
 ## App and managed service
 
-Run `PYTHONPATH=. python3 tests/browser_manager.py phase3b` for assignment review, cancellation and invalidation. The installed recovery part also launches two synthetic Ubuntu listeners with the same model ID, checks real picker and chat delivery, then withdraws each listener. The synthetic lms command tests account and port binding. It cannot establish real vendor behaviour.
+Run `PYTHONPATH=. python3 tests/browser_manager.py phase3b` for assignment review, cancellation and invalidation. The installed model-routing part also launches two synthetic Ubuntu listeners with the same model ID, checks real picker and chat delivery, then withdraws each listener. The synthetic lms command tests account and port binding. It cannot establish real vendor behaviour.
 
 Platform procedures live in [local composite actions](../.github/actions/). The workflows own the gates, matrices, boot and step timeouts, and artifacts. Automatic long tests on devel are intentional.
 
@@ -75,7 +75,7 @@ Only the six short checks above run by default. Installer, privilege, SSH, remov
 | `browser` | `PYTHONPATH=. python tests/browser_<suite>.py` for `ui`, `actions`, `files` and `model_loading` — UI, previews, transfers, approval and retry. The actions suite includes browser_decisions.py for exact removal targets, terminal prompts, Docker readiness and package or socket remedies at both widths, Desktop comparisons, incident resolution, refused starts, lost replies, failed refreshes and rechecking interrupted updates and removals | Chromium/Playwright, free loopback port 1234 |
 | `worker` | `./tests/qualify-vendor-installer.sh` traces ordinary requests for sudo; `PYTHONPATH=. python3 tests/workspace_mounts.py` verifies real bind permissions; `./tests/run-contained-kanban.sh` verifies dispatch and handoff | Ubuntu, Docker and pinned worker image |
 | `installed-ubuntu` | `tests/run-installed-browser.sh --disposable <part>` for each part below, each on its own host | Fresh Ubuntu, rootful Docker, systemd and Xephyr |
-| `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `recovery` adds `tests/wsl_windows_foundation.py`: before installation, which servers are recognised at Windows' own addresses and what Cloud then reaches, opening the helper from Ubuntu, and the transfer pattern through WSL NAT. Then the paired helper with the installed service | Windows Server with real Ubuntu WSL2 |
+| `installed-wsl` | The same parts under WSLg. `files` adds `--after-reboot`; `model-routing` adds `tests/wsl_windows_foundation.py`: before installation, which servers are recognised at Windows' own addresses and what Cloud then reaches, opening the helper from Ubuntu, and the transfer pattern through WSL NAT. Then the paired helper with the installed service | Windows Server with real Ubuntu WSL2 |
 
 ### Installed parts (long)
 
@@ -83,7 +83,9 @@ For manual compatibility, `tests/run-installed-browser.sh --disposable failure-r
 
 Linux Desktop staging and installation on Ubuntu and WSL2 use the same Nous Research stable feed, not GitHub release metadata or credentials. The installer fetches the feed again before installing and rejects a changed release. Offline tests cover both architectures, request destinations, invalid metadata and changes after review. Windows Desktop uses its separate release receipt.
 
-Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
+Selecting `installed-ubuntu:recovery` or `installed-wsl:recovery` schedules **writer-recovery**, **cloud-recovery** and **model-routing** in parallel on that platform. All three must pass for the full selection. For a focused fix use the exact part, for example `HCM-Long: installed-wsl:model-routing`. A partial run cannot satisfy a phase gate. Do not combine an aggregate and one of its parts on the same platform. Manual `tests/run-installed-browser.sh --disposable recovery` still runs the Linux cases in sequence.
+
+Each platform runs eight independent parts on fresh hosts. Only `upgrade-maintenance` installs the pinned older service. The timed groups within a job depend on earlier state. Retry the whole failed job on a fresh host, never an individual group, including model checks, refusals and failed backups.
 
 | Part | Coverage |
 | --- | --- |
@@ -92,7 +94,9 @@ Each platform runs six independent parts on fresh hosts. Only `upgrade-maintenan
 | `restore-reinstall` | Restore from an independent portable ZIP before installing, recover interruptions, reinstall, exercise schedule controls and verify both stopped roles and assignments after deleting the second ZIP |
 | `deletion-recovery` | Fresh install with empty backup inventory, backups-only reinstall and bulk deletion, then current install with synthetic profiles, documents in both stores and a prior backup; incomplete removal, failed backup, interrupted uninstall, reinstall, archive restoration and update recovery |
 | `desktop` | `.github/actions/ubuntu-desktop` checks pinned Hermes entry points and Cloud routing, verifies the official Linux package against the stable feed and exercises Desktop against the pinned gateway HTTP listener | Ubuntu 24.04, Docker and Xvfb |
-| `recovery` | Verified session cleanup after a service crash, staged Ubuntu Ollama moves, writer pause timing, LM Studio routing with synthetic Link status commands under the Ubuntu and paired Windows accounts, paused Local and Cloud writers, Cloud provider terminal, Cloud's network block and approved servers, and service loss |
+| `writer-recovery` | Ubuntu LM Studio approval and drift, Local writer pauses, owner inspection, detection and interrupted file transfer |
+| `cloud-recovery` | Paused Cloud writer, provider terminal, network isolation and approved servers, verified crash cleanup and incident recovery |
+| `model-routing` | Native server grants, default and named profiles, equal model names, session cleanup, withdrawal and staged Ollama moves. WSL runs foundation before installation and native helper delivery after Ubuntu withdrawal |
 
 ## Models and vendor software
 
