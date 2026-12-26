@@ -20,3 +20,11 @@ Before merging a release PR, record owner acceptance against the candidate diges
 
 
 See the [isolation matrix](docs/owner-validation.md#isolated-cloud-and-local-hermes-v3) for owner validation.
+
+## Managed evidence and changes
+
+The default and preserved pages use the same protected review path. Dispatch binds the installation fingerprint, role and profile identities. The service rechecks the policy digest, quiesces both roles, snapshots and journals the selected write, then verifies the allowed file delta. Private snapshot summaries use the archived policy hash. Portable restore and removal start with empty lists.
+
+Status inspects protected profile bindings, Imports and copy generations through directory descriptors. Copy freshness is separate from directory evidence. Only a byte match against the compiled current hint exposes its value. The report projects fixed descriptions and bounded fields from the existing private operation records and a separate current status read. No activity database or automatic retry is needed.
+
+Provider startup is independent of assignment. The protected service handles system units, the owner handles user units and the paired helper confirms ordinary Windows sign-in changes. No vendor job runs in a normal phase gate. See [test selection](tests/README.md) and [owner validation](docs/owner-validation.md).

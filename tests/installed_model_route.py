@@ -798,9 +798,12 @@ def exercise(owner, identity, source, part, reboot=None):
         root = managed_runtime.verify_daemon(owner.pw_uid)
 
         def dispatch(names):
+            cloud = (managed_runtime.POLICY / "cloud/config.yaml").read_bytes()
             _, reference = dispatch_target(runtime, root, "local", managed_guard.private_record(STATE / "boundary.json"))
             subprocess.run(command(owner, "dispatch", reference, "--environment", "local", "--profiles",
                                    json.dumps(names)), check=True, timeout=300)
+            assert role_status(owner, "local")["dispatch"] == names
+            assert cloud == (managed_runtime.POLICY / "cloud/config.yaml").read_bytes()
 
         previous = json.loads((managed_runtime.POLICY / "local/config.yaml").read_bytes())["kanban"]["dispatch_profiles"]
         dispatch(["default"])

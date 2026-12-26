@@ -218,3 +218,9 @@ buttons and live credentials still need owner checks. Upgrade-maintenance runs
 the application. The Ubuntu and WSL2 jobs require real systemd and Docker. The isolated vendor
 Desktop probes use synthetic data without live provider credentials. Follow the owner checks for
 fresh sign-in and native engine evidence.
+
+### Advanced controls
+
+Run `PYTHONPATH=. python3 tests/browser_manager.py phase3d` for the short disposable Chromium checks of dispatch, verified folder text, clipboard handling, navigation and diagnostics. No protected write or vendor is required. The managed group includes it. Run `PYTHONPATH=tests:. python3 -m unittest test_managed_folders.FolderEvidenceTests test_discovery test_managed_guard.MaintenanceTest.test_policy_edit_bound_to_exact_environment_and_profile_generation` for descriptor, record and policy fixtures.
+
+On devel the long `installed-wsl:files` selection includes separate native sign-in and WSL reboot jobs. The former uses a disposable standard Windows account and private pipes to the runner’s registered distribution. The files jobs check installed protected guidance. Restore and reinstall exercise real policy edits and stale references. Deletion recovery checks archived dispatch against the restored roles. Desktop checks the effective worker path. Use only disposable hosts with the permissions described above. A skipped part, unconfirmed outcome or failed verification leaves the corresponding gate open.

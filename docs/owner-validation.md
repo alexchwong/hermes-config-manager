@@ -1,5 +1,14 @@
 # HCM 0.1.0 owner validation
 
+## Pending provider and manager qualification
+
+These checks require the owner’s separate qualification session. Use new disposable accounts and the same candidate digest. Keep credentials, endpoint details, prompts and private documents out of shared evidence.
+
+- Test native Ubuntu and Windows 11 with Ubuntu WSL2 in default NAT. For each approved provider job, verify origin, release, checksum, cold listing, duplicate names, switching, real chat and embeddings, effective context, restart and refusal after a changed authority. Exercise both authentication settings where supported. Confirm provider loss and pending restart are distinct. Test LM Link and network exposure refusal. Verify actual LM Studio labels, tray, just-in-time loading and idle unload.
+- Check existing and newly reviewed user services, verified system units, WSL distribution restart and an ordinary Windows sign-in. Inspect Ollama template bytes and both llama.cpp launch modes. Cancel once on each side. Confirm no immediate start or stop, one listener at the event and no listener after reversal and the next event. Change a shortcut externally and verify preservation. Check removal with startup still enabled, withdrawal when stopped, and unchanged provider account settings.
+- Check named and default dispatch with real workers, backup and interruption. Clear each environment, restore private selections, then verify removal and portable restore leave both off. Test peer writes, Local read-only publication, absent and stale copies, Cloud exclusion from Safe, exact guidance and all four example requests. Verify results manually. Test the report for private data on failure and after a lost response.
+- On an isolated LAN, test a real second computer, Windows itself, a changed address, an unverified server and withdrawal. Confirm private network blocking, lookup behaviour, unsupported networking refusal and recovery. Review the independent audit and outstanding earlier validation before release.
+
 ## Three-tab candidate
 
 Run on disposable native Ubuntu and Windows 11 with Ubuntu WSL2 and WSLg. Record the display, theme, browser, width, candidate digest and observed result for each exercise. Use [the operating guide](../README.md#use-the-app) for exact commands. Older five-tab instructions below use the preserved interface.

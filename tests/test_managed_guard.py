@@ -195,6 +195,7 @@ class MaintenanceTest(unittest.TestCase):
         target = self.state / "local/config.yaml"
         target.parent.mkdir()
         target.write_text('{"terminal":{"backend":"local"},"kanban":{"dispatch_profiles":[]}}')
+        self.boundary["files"] = guard.fingerprint([target])
         _, ref = dispatch_target(runtime, self.state, "local", self.boundary)
         plan = managed_plan(self.state, "a" * 32, "dispatch", ref, "local", ["research"])
         self.assertEqual(plan, current_plan(self.state, plan))
@@ -210,6 +211,11 @@ class MaintenanceTest(unittest.TestCase):
                 review("cloud", ["research"])
             with self.assertRaises(ValueError):
                 review("local", ["unknown"])
+            original = target.read_bytes()
+            target.write_bytes(original.replace(b'[]', b'["default"]'))
+            with self.assertRaisesRegex(PermissionError, "policy changed"):
+                review("local", ["research"])
+            target.write_bytes(original)
             runtime.profiles.return_value["research"] = [3]
             with self.assertRaises(PermissionError):
                 review("local", ["research"])

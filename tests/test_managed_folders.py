@@ -338,3 +338,71 @@ class FolderTests(unittest.TestCase):
         self.lifecycle.recover()
         self.assertNotIn("cloud/retired", self.lifecycle.records[managed_runtime.CANDIDATES])
         self.assertEqual((self.base / "default/retired/doc.txt").read_text(), "knowledge")
+
+
+class FolderEvidenceTests(unittest.TestCase):
+    def test_inspection_never_creates_folders_or_follows_replacements(self):
+        from hcm import managed_service as service
+        from hcm.store_files import CloudImports, DIRECTORY
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            current = root / "current"
+            self.assertEqual(service.published_folders(root), {"copyState": "absent"})
+            current.mkdir()
+            (current / "writer").mkdir()
+            (current / "other").symlink_to(root)
+            self.assertEqual(service.published_folders(root), {"copyState": "verified", "published": ["writer"]})
+            current.rename(root / "before")
+            current.symlink_to(root / "before")
+            self.assertEqual(service.published_folders(root), {})
+            named = root / "profiles/reviewer"
+            named.mkdir(parents=True)
+            with service.descriptor(root, DIRECTORY) as home, service.descriptor(named, DIRECTORY) as profile:
+                profiles = {"default": directory_identity(home), "reviewer": directory_identity(profile)}
+                files = CloudImports(home, home, profiles)
+                self.assertEqual(service.import_folders(files), dict.fromkeys(profiles, "missing"))
+                (root / "imports").mkdir()
+                (named / "imports").mkdir()
+                self.assertEqual(service.import_folders(files), dict.fromkeys(profiles, "verified"))
+                (named / "imports").rmdir()
+                (named / "imports").symlink_to(root)
+                self.assertEqual(service.import_folders(files)["reviewer"], "unverified")
+
+    def test_exact_installed_text_only(self):
+        from hcm import managed_service as service
+        with (tempfile.TemporaryDirectory() as temp, patch.object(managed_runtime, "POLICY", Path(temp)),
+              patch.object(service, "POLICY_OWNER", (os.getuid(), os.getgid()))):
+            for role in ("cloud", "local"):
+                path = Path(temp) / role / ".env"
+                path.parent.mkdir()
+                self.assertEqual(service.guidance_status(role), {"guidance": "pending"})
+                expected = service.guidance_bytes(role)
+                path.write_bytes(expected)
+                path.chmod(0o444)
+                self.assertEqual(service.guidance_status(role),
+                                 {"guidance": "installed", "instructions": expected.decode().split('"')[1]})
+                for bad in (service.guidance_bytes(role, legacy=True), expected + b"SECRET=canary", b"broken"):
+                    path.unlink()
+                    path.write_bytes(bad)
+                    path.chmod(0o444)
+                    self.assertEqual(service.guidance_status(role), {"guidance": "recovery"})
+                    self.assertEqual(path.read_bytes(), bad)
+                path.unlink()
+                path.symlink_to("other")
+                self.assertEqual(service.guidance_status(role), {"guidance": "recovery"})
+                with patch.object(service, "guidance", side_effect=RuntimeError()):
+                    self.assertEqual(service.guidance_status(role), {"guidance": "unknown"})
+
+    def test_private_policy_requires_snapshot_digest_and_valid_names(self):
+        from hcm.managed_backup import snapshot_dispatch
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "installation/cloud-config.yaml"
+            path.parent.mkdir()
+            key = str(managed_runtime.POLICY / "cloud/config.yaml")
+            for names in ([], ["writer"], ["../canary"], ["writer", "writer"]):
+                path.write_text(json.dumps({"kanban": {"dispatch_profiles": names}}))
+                boundary = {"files": {key: managed_guard.fingerprint([path])[str(path)]}}
+                self.assertEqual(snapshot_dispatch(Path(temp), boundary),
+                                 {"cloud": names} if names in ([], ["writer"]) else {})
+                path.write_text("{}")
+                self.assertEqual(snapshot_dispatch(Path(temp), boundary), {})

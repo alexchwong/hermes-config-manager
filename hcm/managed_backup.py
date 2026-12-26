@@ -1010,6 +1010,29 @@ class StorageUsage:
                 "lowerBound": bool(self.incomplete), "incomplete": sorted(self.incomplete)}
 
 
+def snapshot_dispatch(directory, boundary):
+    """Only display selections authenticated by the snapshot's protected policy hashes."""
+    from hcm.managed_runtime import POLICY, ROLES, PROFILE_NAME
+
+    selections = {}
+    for role in ROLES:
+        try:
+            with descriptor(directory / "installation", DIRECTORY) as root, descriptor(
+                    role + "-config.yaml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, root) as source:
+                if not stat.S_ISREG(os.fstat(source).st_mode):
+                    continue
+                data = os.read(source, 1024 * 1024 + 1)
+            if hashlib.sha256(data).hexdigest() != boundary["files"][str(POLICY / role / "config.yaml")]:
+                continue
+            names = json.loads(data)["kanban"]["dispatch_profiles"]
+            if (isinstance(names, list) and len(names) <= 500 and
+                    all(isinstance(n, str) and PROFILE_NAME.fullmatch(n) for n in names) and len(set(names)) == len(names)):
+                selections[role] = names
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return selections
+
+
 def inspect_backups(state, usage, boundary, runtimes, volume_keys, units):
     """Read every payload before reporting integrity. No entry grants permission to delete."""
     parent = state / "backups"
@@ -1034,7 +1057,7 @@ def inspect_backups(state, usage, boundary, runtimes, volume_keys, units):
                 subtotal.scan(category, path)
                 items.append({"id": name, "kind": category, "created": int(path.stat().st_mtime),
                               "size": subtotal.categories[category],
-                              "compatible": supported})
+                              "compatible": supported, "dispatch": snapshot_dispatch(path, record["boundary"])})
             elif match and match[1] == "portable":
                 binding = {key: boundary[key] for key in ("owner", "installation")}
                 with checked_portable(state, match[2], binding) as (_, record, _, _):

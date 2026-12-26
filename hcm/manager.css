@@ -200,3 +200,20 @@
 #hcm-studio #work .manager-line:first-child {
   margin-top: 0;
 }
+#hcm-studio .agent-copy code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  background: var(--wash);
+  margin: 8px 0;
+}
+#hcm-studio .manager-review select {
+  max-width: 100%;
+}
+#hcm-studio .manager-review [role="status"]:not(:empty) {
+  position: sticky;
+  bottom: 0;
+  background: var(--paper);
+  padding: 8px;
+}

@@ -1,5 +1,10 @@
 # Development
 
+- Review Ollama and llama.cpp startup separately from server access. LM Studio has login guidance.
+- Choose automatic Kanban recipients independently for Cloud and Local. Inspect saved dispatch lists in private snapshot details.
+- Check verified folder paths, installed Hermes guidance and example requests in File System.
+- Check current issues and recent outcomes in Activity and diagnostics. Download a filtered report before troubleshooting.
+
 - Service updates withdraw single-model access and privately show saved Local tuning values. Select models and manage tuning in Hermes.
 
 - Assign Ubuntu and Windows Ollama and llama.cpp servers to Cloud or Local. Moving between environments requires a verified restart.

@@ -39,3 +39,32 @@ class DiscoveryTest(unittest.TestCase):
             self.assertEqual(len(result), 1)
             self.assertIn("Hermes installation aaaaaaaaaaaa", result[0])
             self.assertNotIn("fixture", result[0])
+
+    def test_activity_uses_only_verified_fields_and_orders_records(self):
+        import json
+        from hcm.discovery import diagnostic_report
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            secret = "<b>private-canary</b>"
+            states = ["verified", "cancelled", "failed", "refused", "pending", secret]
+            for index, status in enumerate(states):
+                path = root / ("privilege-" + str(index)*64 + ".json")
+                path.write_text(json.dumps({"status": status, "message": secret, "failure": "helper-port",
+                                            "plan": {"kind": "managed", "operation": "dispatch",
+                                                     "environment": "local", "profiles": [secret]}}))
+                path.chmod(0o600)
+                os.utime(path, (100 + index, 100 + index))
+            evidence = {"checkedAt": 50, "publication": {"status": "stale"}, "windowsHelper": {"problem": "upload"},
+                        "environments": [{"environment": "cloud", "dispatch": [], "launchReason": secret,
+                                          "privateServers": {"needApproval": 1, "closed": {"unknown": 1}}}],
+                        "networkFindings": ["unsupported", "firewall", "own", "exposure", secret],
+                        "localServers": [{"role": "local", "listening": False, "port": 12431, "pending": True}]}
+            result = diagnostic_report(root, "Native Ubuntu", evidence)
+            self.assertEqual([r["status"] for r in result["operations"]], ["unknown", *states[-2::-1]])
+            self.assertTrue(all(r["operation"] == "Kanban dispatch" for r in result["operations"]))
+            self.assertEqual({r["target"] for r in result["findings"]}, {"files", "local", "cloud", "dispatch"})
+            for forbidden in ("private-canary", "12431", "127.0.0.1", "ss -", "/home/"):
+                self.assertNotIn(forbidden, json.dumps(result))
+            self.assertIn("stalled", json.dumps(result))
+            self.assertEqual(diagnostic_report(root, "Native Ubuntu", {"incident": secret})["findings"][0]["target"],
+                             "recovery")

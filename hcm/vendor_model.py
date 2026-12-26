@@ -412,6 +412,9 @@ class WindowsHelper:
                     raise HelperClosed("The Windows helper did not answer. Check its window, then try again.")
         try:
             yield sock
+        except UploadStalled:
+            self.problem = "upload"
+            raise
         finally:
             with self.lock:
                 self.active.discard(sock)
@@ -594,7 +597,11 @@ class HelperRequest(HTTPConnection):
         self.check(identity)
         if self.on_connect:
             self.on_connect(sock)
-        send_all(sock, bytes(self.pending))
+        try:
+            send_all(sock, bytes(self.pending))
+        except UploadStalled as error:
+            self.stack.__exit__(type(error), error, error.__traceback__)
+            raise
         sock.settimeout(getattr(self, "reply_seconds", 420))
         self.sock = sock
         return super().getresponse()

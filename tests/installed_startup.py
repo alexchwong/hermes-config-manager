@@ -209,6 +209,20 @@ if __name__ == "__main__":
     route = service.MODEL_ROUTE
     before = route.read_bytes() if route.exists() else None
     if sys.argv[2] != "reboot":
+        from installed_model_route import role_status
+        for role in ("cloud", "local"):
+            row = role_status(owner, role)
+            assert "default" in row["assigned"]
+            assert service.guidance_status(role)["guidance"] == row["guidance"]
+            if row["guidance"] == "installed":
+                assert row["instructions"] == service.guidance_bytes(role).decode().split('"')[1]
+            else:
+                assert "instructions" not in row
+            if role == "cloud":
+                assert set(row["imports"]) == set(row["profiles"])
+            elif row.get("copyState") == "verified":
+                assert all(service.managed_runtime.PROFILE_NAME.fullmatch(name) for name in row["published"])
+        print("PASS protected guidance, assignments and independent folder evidence", flush=True)
         user_event(owner, full_restart=sys.argv[2] == "prepare")
         for name in service.SYSTEM_PROVIDERS:
             install(owner, name)

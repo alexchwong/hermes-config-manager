@@ -102,6 +102,12 @@ OPERATION_LABEL = {
     "model-operation": "Model operation", "desktop": "Desktop installation",
 }
 MANAGED_OPERATION_LABEL = {
+    "dispatch": "Kanban dispatch", "assign-servers": "Model server assignments",
+    "helper-pair": "Pair Windows helper", "helper-unpair": "Disconnect Windows helper",
+    "windows-startup": "Windows sign-in", "system-startup": "System startup",
+    "cloud-approve-servers": "Approve private servers", "cloud-withdraw-servers": "Withdraw private servers",
+    "portable-restore": "Restore portable backup", "portable-create": "Create portable backup",
+    "inspect-storage": "Check storage", "inspect-cloud": "Check Cloud providers",
     "inspect-recovery": "Check recovery records", "recover-update": "Restore previous service version",
     "uninstall-update": "Uninstall after a cancelled update",
     "install": "Install managed Hermes", "update": "Update protected service",
@@ -142,8 +148,78 @@ def pending_operations(state):
             for kind, code, entry, _ in operation_records(state) if entry.get("status") == "pending"]
 
 
-def diagnostic_report(state, platform):
-    statuses = {"pending", "failed", "verified", "restored", "interrupted", "restart required",
+# These are fixed public descriptions. Never export terminal instructions, endpoint details or saved messages.
+REPORT_REASONS = {
+    **FAILURES,
+    "helper-port": "The Windows helper listener is occupied. Close the conflicting application and pair again.",
+    "helper-server": "The helper could not confirm the server. Check server status and the helper window.",
+    "docker-socket": "Cannot verify the Docker socket. Check the Ubuntu engine and its permissions.",
+    "docker-operation": "Docker could not complete the operation. Check engine health and available space.",
+    "storage-full": "Storage is full. Free space and check storage again.",
+    "update-storage-full": "The update ran out of space. Free space and review recovery.",
+}
+
+
+def current_findings(status):
+    """Project current protected evidence separately from historical operation outcomes."""
+    issues = []
+
+    def add(target, cause, next_step):
+        issues.append({"target": target, "cause": cause, "next": next_step})
+
+    if status.get("incident"):
+        add("recovery", "Separation failed. Both environments may have been exposed.",
+            "Keep both stopped, revoke exposed credentials and review the incident before relaunch.")
+        return issues
+    if not status.get("checkedAt"):
+        add("recovery", "Managed status unavailable.", "Check recovery records before retrying.")
+        return issues
+    if status.get("publication", {}).get("status") == "stale":
+        add("files", "The published copy is stale.", "Check publication before relying on the Local copy.")
+    helper = status.get("windowsHelper") or {}
+    if helper.get("problem") == "port":
+        add("local", REPORT_REASONS["helper-port"], "Review the paired helper.")
+    elif helper.get("problem") == "upload":
+        add("local", "A Windows upload stalled and was closed.", "Check the server and helper before sending a new request.")
+    elif helper.get("state") == "waiting":
+        add("local", "The paired helper is disconnected.", "Check the helper window and WSL localhost forwarding.")
+    elif helper.get("needed") and helper.get("state") != "connected":
+        add("local", "Windows pairing is needed.", "Open the Windows helper and pair it.")
+    for row in status.get("environments", []):
+        role = row.get("environment")
+        if role not in ("cloud", "local"):
+            continue
+        if row.get("dispatch") == []:
+            add("dispatch", role.title() + " dispatch is off.", "Choose profiles to receive automatic tasks.")
+        if row.get("launchFailure") or row.get("launchReason"):
+            add(role, role.title() + " launch needs review.", "Check provider access and protection before a manual launch.")
+        private = row.get("privateServers") or {}
+        if private.get("needApproval"):
+            add("cloud", "Private servers are blocked pending approval.", "Review the intended private servers.")
+        if any((private.get("closed") or {}).values()):
+            add("cloud", "A private server could not be verified.", "Check its network and provider status.")
+    for key, (cause, next_step) in {
+        "unsupported": ("WSL networking is unsupported or unknown.", "Restore default NAT networking and check again."),
+        "firewall": ("Cloud protection is unavailable.", "Check nftables and review separation before launch."),
+        "own": ("A private server points to this computer.", "Correct the server setting in Cloud Hermes."),
+        "exposure": ("A Local server may be reachable by Cloud.", "Keep Cloud stopped and verify loopback-only serving."),
+    }.items():
+        if key in status.get("networkFindings", []):
+            add("cloud", cause, next_step)
+    servers = status.get("localServers") or []
+    if any(row.get("pending") for row in servers):
+        add("local", "A server restart or renewed approval is outstanding.",
+            "Check the process and finish the assignment review. Changing models alone needs no reconnect.")
+    if any(not row.get("listening") and row.get("role") in ("cloud", "local") for row in servers):
+        add("local", "An assigned server is unavailable.", "Check server status and model availability before relaunch.")
+    if any(row.get("listening") and not row.get("active") and not row.get("pending")
+           and row.get("role") in ("cloud", "local") for row in servers):
+        add("local", "Server access is closed.", "Review changed approvals before relaunching a stopped gateway.")
+    return issues
+
+
+def diagnostic_report(state, platform, status_evidence=None):
+    statuses = {"refused", "cancelled", "pending", "failed", "verified", "restored", "interrupted", "restart required",
                 "installed with findings", "running", "launched", "login pending", "waiting"}
     operations = []
     for kind, code, entry, modified in operation_records(state):
@@ -164,13 +240,13 @@ def diagnostic_report(state, platform):
                 row[key] = len(entry[key])
         failure = entry.get("failure")
         if kind == "privilege" and status == "failed" and isinstance(failure, str) and failure in FAILURES:
-            row["reason"] = FAILURES[failure]
+            row["reason"] = REPORT_REASONS[failure]
             if type(entry.get("exitCode")) is int and -255 <= entry["exitCode"] <= 255:
                 row["exitCode"] = entry["exitCode"]
         operations.append(row)
     return {"timeUtc": datetime.now(timezone.utc).isoformat(), "platform": platform,
             "appVersion": (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip(),
-            "operations": operations}
+            "operations": operations, "findings": current_findings(status_evidence or {})}
 
 
 def dispatch_list(config, known_profiles):

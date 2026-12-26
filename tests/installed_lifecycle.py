@@ -849,7 +849,40 @@ class Lifecycle:
             app.wait(timeout=30)
         print("PASS packaged default keep review cancelled without apply", flush=True)
 
+    def dispatch_round_trip(self):
+        # Existing installation, original owner and a distinct Cloud profile.
+        folder = self.home("cloud") / "profiles/reviewer"
+        for path in (folder.parent, folder):
+            path.mkdir(mode=0o700, exist_ok=True)
+            os.chown(path, *self.runtime.AGENT)
+        policies = self.service.policy_paths()
+        expected = {role: [] for role in policies}
+        for role, selected in (("cloud", ["reviewer"]), ("local", ["default"]), ("cloud", []),
+                               ("local", []), ("cloud", ["reviewer"])):
+            rows = {row["environment"]: row for row in self.status()["environments"]}
+            unchanged = {key: path.read_bytes() for key, path in policies.items() if key != role}
+            old = json.loads(policies[role].read_bytes())
+            reference = rows[role]["dispatchReference"]
+            self.call("dispatch", reference, "--environment", role, "--profiles", json.dumps(selected), package=CODE)
+            old["kanban"]["dispatch_profiles"] = selected
+            assert old == json.loads(policies[role].read_bytes())
+            assert all(policies[key].read_bytes() == content for key, content in unchanged.items())
+            expected[role] = selected
+            for row in self.status()["environments"]:
+                key = row["environment"]
+                assert row["dispatch"] == expected[key] and not row["running"]
+                assert row["profiles"] == rows[key]["profiles"]
+            if role == "cloud" and selected:
+                stale = subprocess.run([PYTHON, "-I", CODE / "hcm/managed_service.py", "dispatch", reference,
+                                        "--environment", role, "--profiles", "[]"], env=self.env,
+                                       capture_output=True, timeout=90)
+                assert stale.returncode and self.active()
+                assert old == json.loads(policies[role].read_bytes())
+        print("PASS independent default and named dispatch, both Off, stale refusal and idle gateways", flush=True)
+
     def retained_round_trip(self, *, portable=False):
+        if portable:
+            self.dispatch_round_trip()
         status = self.status()
         assert not any(item["running"] for item in status["environments"])
         before = self.backups()
@@ -936,7 +969,7 @@ class Lifecycle:
             assert not (PROTECTED / self.service.DATA_JOURNAL).exists()
             assert all(self.backup.identity(path) != old for path, old in zip(roots, identities, strict=True))
             current = self.status()
-            assert all(not item["running"] for item in current["environments"])
+            assert all(not item["running"] and not item["dispatch"] for item in current["environments"])
             cloud = next(item for item in current["environments"] if item["environment"] == "cloud")
             assert cloud["providerState"] == "absent" and cloud["actionReference"], cloud.get("launchReason")
             assert not next(item for item in current["environments"] if item["environment"] == "local")["actionReference"]
@@ -1064,6 +1097,8 @@ class Lifecycle:
             record = self.backup.backup_record(PROTECTED, snapshot)
             review = self.service.restore_review(boundary, snapshot, record)
             self.call("restore", review, "--backup", snapshot, package=CODE)
+            saved = self.backup.snapshot_dispatch(PROTECTED / "backups" / snapshot, record["boundary"])
+            assert saved == {row["environment"]: row["dispatch"] for row in self.status()["environments"]}
             expect_markers()
             purge("delete-retained", "DELETE RETAINED DATA")
             self.approve_private(["portable-restore", self.state], ["TRUST", "RESTORE", "SETUP"], external)

@@ -177,6 +177,29 @@ class HelperControlTest(unittest.TestCase):
             self.client.report()
         self.assertNotIn("private detail", str(refused.exception))
 
+    def test_stalled_upload_is_reported_and_never_retried(self):
+        from hcm.vendor_model import WindowsHelper, UploadStalled, HelperRequest
+        helper = WindowsHelper()
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        helper.idle.append(ours)
+        helper.code = "synthetic"
+
+        @contextmanager
+        def open_server(length):
+            with helper.session() as sock:
+                yield sock, SERVER
+        request = HelperRequest(1234, open_server, lambda _: None)
+        request.send(b"fixture")
+        with patch("hcm.vendor_model.send_all", side_effect=UploadStalled("test")) as send:
+            with self.assertRaises(UploadStalled):
+                request.getresponse()
+            request.finish()
+        send.assert_called_once()
+        self.assertEqual(helper.problem, "upload")
+        self.assertFalse(helper.active)
+
     def test_request_and_reply_pass_through_once(self):
         ours, theirs = socket.socketpair()
         self.addCleanup(ours.close)

@@ -511,7 +511,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": result["status"], "message": result.get("message", "The operation is running."),
                              **{key: result[key] for key in ("bytesDone", "bytesTotal", "instanceHash") if key in result}})
         elif self.path == "/api/report":
-            self.reply(200, diagnostic_report(self.server.workspace.state, self.server.platform))
+            try:
+                with self.server.file_client.request("GET", "/status?store=library&path=", self.server.token) as response:
+                    evidence = json.loads(response.read(1048577)) if response.status == 200 else {}
+                report = diagnostic_report(self.server.workspace.state, self.server.platform, evidence)
+            except (OSError, ValueError, HTTPException, TypeError, AttributeError):
+                report = diagnostic_report(self.server.workspace.state, self.server.platform)
+            self.reply(200, report)
         elif self.path == "/api/discovery":
             entries = discover(self.server.workspace.home, self.server.platform, self.server.workspace.state)
             if "WSL2" in self.server.platform:

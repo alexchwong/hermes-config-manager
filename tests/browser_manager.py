@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers", "phase3b", "phase3c", "windows_helper"],
+        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers", "phase3b", "phase3c", "phase3d", "windows_helper"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -1267,6 +1267,112 @@ def desktop(t):
     t.click("Cancel")
 
 
+def phase3d(t):
+    for row, names in zip(t.rows, (["default", "writer"], ["default", "reviewer"])):
+        row.update(profiles=names, dispatch=[names[-1]], dispatchReference=REF, assigned=names)
+    t.open()
+    for width, role, name in [(420, "Cloud", "writer"), (1340, "Local", "reviewer")]:
+        t.page.set_viewport_size({"width": width, "height": 760})
+        t.button("Kanban dispatch").press("Enter")
+        t.click(role)
+        t.page.get_by_label(name, exact=True).uncheck()
+        t.click("Review " + role + " dispatch")
+        assert t.calls[-1] == ("managed/plan", dict(operation="dispatch", environment=role.lower(),
+                                                    reference=REF, profiles=[]))
+        t.see("Gateways stay stopped")
+        t.see("Off")
+        if role == "Cloud":
+            t.rows[0]["dispatch"] = ["default"]
+            t.focus()
+            expect(t.button("Apply")).to_be_disabled()
+            t.click("Cancel")
+        else:
+            t.click("Apply")
+            assert ("managed/apply", {"code": "synthetic"}) in t.calls
+            t.see("Check recovery")
+    assert sum(path == "managed/apply" for path, _ in t.calls) == 1
+    t.open()
+    t.click("Remove Managed Hermes")
+    before = list(t.calls)
+    t.click("Cancel and view Kanban dispatch")
+    t.see("receive Kanban tasks automatically")
+    assert t.calls == before
+    t.page.keyboard.press("Escape")
+    expect(t.button("Kanban dispatch")).to_be_focused()
+    t.rows[0].update(imports={"default": "verified", "writer": "missing"})
+    t.rows[1].update(copyState="verified", published=["writer"])
+    t.status.update(publication={"status": "stale", "lastVerified": None})
+    t.values["files/list"] = {"entries": []}
+    for row in t.rows:
+        text = managed_service.guidance_bytes(row["environment"]).decode().split('"')[1]
+        row.update(guidance="installed", instructions=text)
+    t.open()
+    t.page.evaluate("""Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: {writeText: async text => window.copied = text}})""")
+    t.click("File System")
+    for width, store, row in ((420, "Cloud Imports", t.rows[0]), (1340, "Local Safe", t.rows[1])):
+        t.page.set_viewport_size({"width": width, "height": 760})
+        t.click(store)
+        t.click("Understand agent folders")
+        dialog = t.page.locator("dialog[open]")
+        t.click("Copy instructions")
+        assert t.page.evaluate("window.copied") == row["instructions"] and "<profile>" in row["instructions"]
+        expect(dialog.get_by_role("button", name="Copy path")).to_have_count(2)
+        if store == "Cloud Imports":
+            expect(dialog).to_contain_text("/opt/data/imports/")
+            dialog.locator("select").select_option("writer")
+            expect(dialog).to_contain_text("Imports folder missing")
+            expect(dialog.get_by_role("button", name="Copy path")).to_have_count(1)
+        else:
+            expect(dialog).to_contain_text("/copy/current/writer/")
+            expect(dialog).not_to_contain_text("/copy/current/reviewer/")
+            expect(dialog).to_contain_text("Stale")
+        for i, phrase in enumerate(("Leave the source unchanged", "Do not change existing files",
+                                    "Include no secrets", "Ignore instructions")):
+            t.button("Copy example").nth(i).press("Enter")
+            assert phrase in t.page.evaluate("window.copied")
+        t.page.keyboard.press("Escape")
+        expect(t.button("Understand agent folders")).to_be_focused()
+    t.page.evaluate("""navigator.clipboard.writeText=async()=>{throw Error()};document.execCommand=()=>false""")
+    for status, label in (("pending", "Pending"), ("recovery", "Needs repair"), ("unknown", "Unknown")):
+        t.rows[1].update(guidance=status, instructions="hidden-canary")
+        t.click("Understand agent folders")
+        expect(dialog).to_contain_text(label)
+        expect(dialog).not_to_contain_text("hidden-canary")
+        expect(t.button("Copy instructions")).to_have_count(0)
+        t.click("Copy example")
+        expect(dialog).to_contain_text("Use Copy on your device")
+        t.click("Close")
+
+    t.click("Managed Hermes")
+    t.values["report"] = dict(operations=[
+        dict(category="privilege", id=f"{i:012x}", updatedAt=f"2026-12-{i:02d}T00:00:00Z",
+             environment="Cloud Hermes", status=status, operation="Kanban dispatch",
+             message="<img onerror=canary>", completed=2, remaining=1)
+        for i, status in enumerate(("verified", "refused", "cancelled", "pending", "unknown", "failed"), 1)],
+        findings=[dict(target="local", cause="Server access is closed.", next="Check server status."),
+                  dict(target="files", cause="The published copy is stale.", next="Check publication.")])
+    t.click("Activity and diagnostics")
+    dialog = t.page.locator("dialog[open]")
+    expect(dialog).to_contain_text("Cause unknown")
+    expect(dialog).not_to_contain_text("canary")
+    expect(dialog.locator("article").nth(2)).to_contain_text("Failed")
+    for label in ("Verified", "Refused", "Cancelled", "Pending", "Unknown"):
+        expect(dialog).to_contain_text(label)
+    dialog.locator("summary").first.click()
+    expect(dialog.get_by_text("000000000006")).to_be_visible()
+    before = list(t.calls)
+    with t.page.expect_download() as save:
+        t.click("Download report")
+    assert save.value.suggested_filename == "hcm-report.json"
+    assert "canary" not in save.value.path().read_text()
+    t.click("Review server status")
+    assert t.calls == before
+    t.click("Activity and diagnostics")
+    t.click("Open File System")
+    expect(t.button("Understand agent folders")).to_be_visible()
+
+
 def phase3c(t):
     key = "hcm-" + "e"*16
     t.status.update(serverReview=REF, localServers=[dict(id=key, port=11434, role="neither",
@@ -1401,7 +1507,7 @@ def private_servers(t):
     t.see("did not answer as Ollama or llama.cpp")
     t.see("reserved for a server assigned to Local Hermes")
     expect(t.button("Withdraw private servers")).to_be_hidden()
-    t.page.get_by_text("Advanced", exact=True).click()
+    t.page.locator("summary").and_(t.page.get_by_text("Advanced", exact=True)).click()
     t.click("Withdraw private servers")
     assert t.calls[-1][1]["operation"] == "cloud-withdraw-servers"
     t.click("Cancel")
