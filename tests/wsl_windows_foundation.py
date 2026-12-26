@@ -1,35 +1,35 @@
 """Windows side of the first WSL checks, on a disposable hosted runner. No Hermes and no real model.
 
-first      the one-hop test, the transfer pattern through WSL's NAT connection, and opening the helper window
+first      which model servers HCM recognises at Windows' own addresses and what Cloud then reaches, opening the
+           helper from Ubuntu, and the transfer pattern through WSL's NAT connection
 installed  the paired helper with the installed service
 """
 import argparse
 import json
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 
-from windows_model_route import Helper, Vendor, until
+import product_fixture
+from windows_model_route import Helper, Vendor
 
 DISTRO, SOURCE = "Ubuntu-24.04", "/var/tmp/hcm-browser-source"
-OPEN, CLOSED = 31690, 31691
-IDENTIFY = """
-import json, socket, subprocess, sys
-sys.path.insert(0, ".")
-from hcm import cloud_boundary as b
-ethernet, opened, closed = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-gateway = b.windows_gateway()
-public = next(row[4][0] for row in socket.getaddrinfo("archive.ubuntu.com", 80, socket.AF_INET, socket.SOCK_STREAM))
-targets = [[gateway, opened], [gateway, closed], [ethernet, opened], [ethernet, closed], [public, 80], [public, 81]]
-for number in range(3):
-    print(json.dumps({"mode": b.network_mode(), "routes": {a: b.route(a) for a in (gateway, ethernet, public)},
-                      "one hop": [[("gateway", "gateway", "ethernet", "ethernet", "public", "public")[i], row[1], row[2]]
-                                  for i, row in enumerate(sorted(b.one_shot(b.HOP_TEST, [gateway, targets], 3), key=lambda r: targets.index(r[:2])))]}),
-          flush=True)
+KINDS = ("ollama", "llama", "llama-key", "lmstudio", "lmstudio-token", "nas", "silent")
+# Stands in for HCM's service. The helper connects to it, then proves itself with its certificate.
+LISTEN = """
+import hashlib, socket, ssl, sys, time
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); context.check_hostname = False; context.verify_mode = ssl.CERT_NONE
+limit = time.monotonic() + 120
+with socket.create_server(("127.0.0.1", 12431)) as listener:
+    print("listening", flush=True)
+    while (left := limit - time.monotonic()) > 0:
+        listener.settimeout(left)
+        try:
+            raw, _ = listener.accept(); raw.settimeout(10)
+            with context.wrap_socket(raw, server_hostname="localhost") as tls:
+                print(hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest(), flush=True); raise SystemExit
+        except OSError as error: print("retry " + type(error).__name__, flush=True)
 """
 
 
@@ -45,33 +45,23 @@ def powershell(command):
 def identity():
     ethernet = powershell("$i = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).InterfaceIndex; "
                           "(Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $i | Select-Object -First 1).IPAddress")
-    powershell(f"New-NetFirewallRule -DisplayName hcm-one-hop -Direction Inbound -Action Allow -Protocol TCP -LocalPort {OPEN},{CLOSED}")
-    accepted = []
-    with socket.create_server(("0.0.0.0", OPEN)) as listener:
-        def accept():
-            while True:
-                try:
-                    client, _ = listener.accept()
-                except OSError:
-                    return
-                with client:
-                    client.settimeout(1)
-                    try:
-                        accepted.append(client.recv(16))
-                    except OSError:
-                        accepted.append(b"")
-        threading.Thread(target=accept, daemon=True).start()
-        done = wsl("python3", "-c", IDENTIFY, ethernet, str(OPEN), str(CLOSED), stdout=subprocess.PIPE, timeout=90)
-        print(done.stdout.replace(ethernet, "<ethernet>"), flush=True)
-        done.check_returncode()
-        time.sleep(1.5)
-    rows = [json.loads(line) for line in done.stdout.splitlines()]
-    assert all(row["mode"] == "nat" for row in rows)
-    wanted = ["own", "own", "own", "own", "remote", "remote"]
-    for row in rows:
-        assert [item[2] for item in row["one hop"]] == wanted, ("ONE-HOP TEST FAILED", row["one hop"])
-    assert not any(accepted), "The one-hop test sent data."
-    print("PASS Windows answers for its own addresses and reports time exceeded for a computer behind it", flush=True)
+    ports, seen = {kind: 31690 + number for number, kind in enumerate(KINDS)}, []
+    powershell("New-NetFirewallRule -DisplayName hcm-products -Direction Inbound -Action Allow -Protocol TCP -LocalPort 31690-31699")
+    listeners = product_fixture.serve("0.0.0.0", ports.items(), seen)
+    try:
+        done = wsl("env", "HCM_DISPOSABLE=1", "python3", "tests/cloud_boundary_proof.py", "--windows", ethernet, json.dumps(ports),
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    finally:
+        for listener in listeners:
+            listener.close()
+    print(done.stdout.replace(ethernet, "<ethernet>"), flush=True)
+    done.check_returncode()
+    # Windows' own record of what arrived. Cloud's markers name the address and server that it asked for.
+    marked = [text.strip() for _, text in seen if not text.startswith("GET / HTTP/1.1\r\n")]
+    cloud = [text for text in marked if not text.startswith("control-")]
+    assert len(marked) - len(cloud) == 6 and len(cloud) == 4, marked
+    assert all(text.startswith("opened-") and text.split("-", 3)[1:3] == text.rsplit("-", 2)[1:] for text in cloud), cloud
+    print("PASS Windows servers are recognised by product, and Cloud's requests arrive only at the approved one", flush=True)
 
 
 def transfers(directory):
@@ -94,28 +84,34 @@ def window():
     """The ordinary Ubuntu user opens the helper from HCM's own folder, as the button does."""
     wsl("sh", "-ec", "id hcm-window 2>/dev/null || useradd --create-home hcm-window; rm -rf /home/hcm-window/hcm; mkdir /home/hcm-window/hcm; "
         "cp -r hcm hermes-config-manager-windows.ps1 /home/hcm-window/hcm/; chown -R hcm-window /home/hcm-window/hcm", check=True, timeout=60)
-    query = ("Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" | Where-Object { $_.CommandLine -match '-ManagedModel' -and "
-             "$_.ProcessId -ne $PID } | ForEach-Object { $p = Get-Process -Id $_.ProcessId; "
-             "[pscustomobject]@{ id = $p.Id; title = $p.MainWindowTitle; window = [int64]$p.MainWindowHandle; command = $_.CommandLine } } | ConvertTo-Json -Compress")
-    assert not powershell(query), "A helper window was already open."
-    done = wsl("sh", "-c", "cd /home/hcm-window/hcm && exec python3 -c 'from hcm.server import windows_helper as w; print(w()); print(w(start=True))'",
-               user="hcm-window", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
-    print(done.stdout, flush=True)
-    done.check_returncode()
-    found = {}
-
-    def shown():
-        text = powershell(query)
-        found.update(json.loads(text) if text else {})
-        # The script sets this title itself, so it ran from the Ubuntu folder.
-        return found.get("window") and "HCM Windows helper" in (found.get("title") or "")
-    try:
-        until(shown, 60, "OPENING THE HELPER FAILED")
-    finally:
-        print(found, flush=True)
-        if found.get("id"):
-            subprocess.run(["taskkill", "/PID", str(found["id"]), "/T", "/F"], capture_output=True)
-    print("PASS an ordinary Ubuntu user opened the helper window from HCM's folder", flush=True)
+    query = ("ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" | Where-Object { $_.CommandLine -match "
+             "'-ManagedModel' -and $_.ProcessId -ne $PID } | ForEach-Object { [pscustomobject]@{ id = $_.ProcessId; command = $_.CommandLine } })")
+    assert not json.loads(powershell(query)), "A helper was already open."
+    found = []
+    with subprocess.Popen(["wsl.exe", "--distribution", DISTRO, "--user", "root", "--exec", "python3", "-c", LISTEN],
+                          stdout=subprocess.PIPE, text=True) as listener:
+        try:
+            assert listener.stdout.readline().strip() == "listening"
+            done = wsl("sh", "-c", "cd /home/hcm-window/hcm && exec python3 -c 'from hcm.server import windows_helper as w; print(w()); print(w(start=True))'",
+                       user="hcm-window", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+            print(done.stdout, flush=True)
+            done.check_returncode()
+            lines = [line.strip() for line in listener.stdout]
+            found = json.loads(powershell(query))
+            print(lines, found, flush=True)
+            assert lines and len(lines[-1]) == 64, "OPENING THE HELPER FAILED: it never connected to Ubuntu"
+            script, = [item["command"] for item in found]
+            assert "hcm-window" in script and "hermes-config-manager-windows.ps1" in script and "-ManagedModel" in script, script
+            # The certificate that arrived in Ubuntu is the one this helper created for the Windows account.
+            owned = powershell("$s = [Security.Cryptography.SHA256]::Create(); Get-ChildItem Cert:\\CurrentUser\\My | ForEach-Object "
+                               "{ [BitConverter]::ToString($s.ComputeHash($_.RawData)).Replace('-', '').ToLower() }").split()
+            assert lines[-1] in owned, "The connection did not come from this account's helper."
+        finally:
+            for item in found or json.loads(powershell(query)):
+                subprocess.run(["taskkill", "/PID", str(item["id"]), "/T", "/F"], capture_output=True)
+            listener.kill()
+    print("PASS an ordinary Ubuntu user opened the helper from HCM's folder, and it made its secure connection to Ubuntu. "
+          "Whether a person can see the window is for the Windows 11 check", flush=True)
 
 
 def installed(directory):
@@ -154,7 +150,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         directory = Path(tmp).resolve()
         # Each check answers a separate question, so one failure does not hide the others.
-        for check in ((identity, lambda: transfers(directory), window) if stage == "first" else (lambda: installed(directory),)):
+        for check in ((identity, window, lambda: transfers(directory)) if stage == "first" else (lambda: installed(directory),)):
             try:
                 check()
             except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:

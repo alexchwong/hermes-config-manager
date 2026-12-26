@@ -94,7 +94,7 @@ def exercise(owner, cloud, command, activate, status, image):
         assert proof.SERVER not in json.dumps(status(owner)), "A private address left the service."
         assert reach(cloud, proof.SERVER, proof.PORT, "unapproved") != "connected"
         code, text = terminal(operation("cloud-approve-servers"), [("Type approve", "approve")])
-        assert code == 0 and f"{proof.SERVER}:{proof.PORT} is another computer" in text, (code, text[-600:])
+        assert code == 0 and f"{proof.SERVER}:{proof.PORT} is approved. It answered as llama.cpp" in text, (code, text[-600:])
         assert not managed_runtime.inspect("container", cloud)["State"]["Running"], "Approval started Cloud."
         activate(owner, "cloud")
         assert reach(cloud, proof.SERVER, proof.PORT, "approved") == "connected" and reach(cloud, proof.SERVER, proof.CLOSED, "other") != "connected"

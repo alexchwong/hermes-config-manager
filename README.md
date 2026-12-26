@@ -205,24 +205,29 @@ If recovery refuses because files changed, keep the recovery data and ask your a
 
 ## Cloud and your private network
 
-Cloud Hermes and every tool it runs can reach public internet addresses only. HCM blocks private network addresses, including this computer, a NAS, a printer and your router's page. The block needs Ubuntu's `nftables` package and stays in place while the protected service restarts. If it cannot be verified, Cloud does not start. Local Hermes is unaffected.
+Cloud Hermes and every tool it runs can reach public internet addresses only. HCM blocks private network addresses, including other programs on this computer, a NAS, a printer and your router's page. The block needs Ubuntu's `nftables` package and stays in place while the protected service restarts. If it cannot be verified, Cloud does not start. Local Hermes is unaffected.
 
-**A model server on another computer** needs your approval once.
+**An Ollama or llama.cpp server at a private address**, on another computer or on Windows on this PC, needs your approval once. LM Studio is for Local Hermes only.
 
-1. Set it up in Cloud Hermes by its numeric address, such as `http://192.168.1.50:8080/v1`. Computer names stay blocked.
+1. Let the server listen on your network, then set it up in Cloud Hermes by its numeric address, such as `http://192.168.1.50:8080/v1`. Computer names stay blocked.
 2. Open **Managed Hermes → Cloud Hermes → Providers → Approve private servers** and answer in the private terminal.
 3. Launch Cloud. A changed address or port needs a new approval. **Advanced → Withdraw private servers** blocks a server again.
 
-HCM opens a server only while it is in Cloud's settings, approved and identified as another computer. A stopped or unidentified server is unavailable. It never stops Cloud. This computer's own network address stops Cloud from launching, with the repair.
+HCM opens a server only while it is in Cloud's settings, approved and answers as Ollama or llama.cpp. It asks for the server's front page every five seconds, without a key or chat data. A stopped server closes within 15 seconds. **Providers** says why a server is closed. That never stops Cloud. Ubuntu's own network address stops Cloud from launching, with the repair.
+
+On Windows, a port used by a server assigned to Local Hermes stays closed to Cloud at every address, even while Local is stopped. Give the two servers different ports.
 
 Limits:
 
-- HCM cannot check what a server on another computer does with a request.
+- HCM trusts a server's own answer about its product. A server that disguises itself, or a proxy in front of one, can pass. HCM cannot check what a server does with a request.
+- Port forwarding in Windows can offer a Local server under another port. HCM does not detect that. Do not forward ports to a server assigned to Local.
+- If the program behind an approved address changes, Cloud may reach the new one for up to 15 seconds.
+- Private servers that use only HTTPS, or are neither Ollama nor llama.cpp, are not supported.
+- With WSL, a server on another computer is refused if it uses a port reserved for Local.
+- The WSL gateway address can change after a restart. It then needs a new setting and a new approval.
 - Cloud needs direct internet access. A web proxy on a private address is blocked.
 - A private service that uses public addresses, as on some company networks, looks like the internet.
 - A Docker network set up with public addresses relies on Docker's own isolation.
-- On Windows, a virtual machine on this PC counts as another computer.
-- If this PC takes over the address of an approved server, closing it can take about five seconds.
 - If Windows itself holds a public internet address, Cloud could reach a server that is opened to that address and allowed by Windows Firewall.
 
 **After upgrading**, approve each private model server you already use. If HCM asks, use **Replace containers** once. Your data stays.

@@ -91,9 +91,15 @@ HELPER_CODE = "helper-pairing.json"
 HELPER_SOCKET = Path("/run/hermes-config-manager/helper.sock")
 HELPER_NEEDED = "Open the Windows helper and pair it. Local Hermes uses a model server on Windows."
 SETUP_LABEL = "io.hermes-config-manager.setup"
-OWN_SERVER = ("Assign a server on this computer to Cloud in HCM and use its 127.0.0.1 address in Hermes. "
-              "Until then, remove this address from Cloud's settings.")
-UNKNOWN_SERVER = "If it is this computer's own address, assign the server in HCM and use 127.0.0.1 instead."
+OWN_SERVER = ("Cloud's settings use this Ubuntu's own network address, which stays blocked. Remove that address from Cloud's settings. "
+              "A server in this Ubuntu can be used only by its 127.0.0.1 address through HCM.")
+# Why an approved private server stays closed. The terminal shows these beside the address.
+CLOSED_SERVER = {
+    "other": "It did not answer as Ollama or llama.cpp, so it stays blocked. Cloud can use only those two at a private address.",
+    "silent": "It did not answer, so it stays blocked until it does. Start the server, let it listen beyond 127.0.0.1 and check its firewall.",
+    "clash": "Its port is reserved for a server assigned to Local Hermes, so it stays blocked. Run this server on a different port.",
+    "unknown": "Ubuntu could not tell which network it is on, so it stays blocked. Check the address and Ubuntu's network connection.",
+}
 OLD_CLOUD = "Replace the older Cloud container before launching. Its name lookups can depend on this network."
 
 
@@ -380,6 +386,71 @@ def save_servers(servers):
     managed_guard.durable_record(MODEL_ROUTE, record)
 
 
+def reserved_ports(record=None):
+    """Ports of servers assigned to Local, or withdrawn from it without a proved restart, in Windows and Ubuntu."""
+    if record is None:
+        record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
+    ports = set(record.get("withdrawnWindows", []))
+    ports.update(port for port, boot, pid, start in record.get("withdrawnUbuntu", [])
+                 if boot == managed_inference.BOOT_ID and managed_inference.process_start(pid) == start)
+    if record.get("enabled") and record["role"] == "local":
+        evidence = record["evidence"]
+        ports.add(evidence.get("nativePort", 1234) if record["source"] in managed_inference.WindowsVendorModel.SOURCES
+                  else evidence.get("port"))
+    return ports - {None}
+
+
+def yield_to_local(record):
+    """Local's server comes first. Cloud loses any approval that could reach the same port through Windows."""
+    ports = reserved_ports(record)
+    servers = [server for server in record.pop("cloudServers", [])
+               if server[1] not in ports or cloud_boundary.route(server[0]) == "direct"]
+    if servers:
+        record["cloudServers"] = servers
+
+
+def used_ports(record):
+    """Which server ports each environment has used. A server that has not restarted may still hold its text."""
+    found = {name: record[name] for name in ("cloudPorts",) if record.get(name)}
+    windows = set(record.get("withdrawnWindows", []))
+    ubuntu = [item for item in record.get("withdrawnUbuntu", []) if reserved_ports({"withdrawnUbuntu": [item]})]
+    if record.get("enabled") and record["role"] == "local":
+        evidence = record["evidence"]
+        if record["source"] in managed_inference.WindowsVendorModel.SOURCES:
+            windows.add(evidence.get("nativePort", 1234))
+        elif evidence.keys() >= {"port", "boot", "pid", "start"}:
+            ubuntu.append([evidence[name] for name in ("port", "boot", "pid", "start")])
+    if windows:
+        found["withdrawnWindows"] = sorted(windows)
+    if ubuntu:
+        found["withdrawnUbuntu"] = ubuntu
+    return found
+
+
+def disable_route(role="local"):
+    """End every model grant and approval during maintenance, but keep the record of earlier use."""
+    record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
+    managed_guard.durable_record(MODEL_ROUTE, {"role": role, "enabled": False, **used_ports(record)})
+
+
+def remember_cloud_ports(ports):
+    """Before Cloud first reaches a port through Windows, record it. Withdrawal keeps it until a restart is proved."""
+    record = managed_guard.private_record(MODEL_ROUTE) if ports else {}
+    known = set(record.get("cloudPorts", []))
+    if not ports <= known:
+        managed_guard.durable_record(MODEL_ROUTE, {**record, "cloudPorts": sorted(known | ports)})
+
+
+def assess_servers(servers):
+    """Map each approved server to its route and verdict. A blocked address is never contacted."""
+    reserved = reserved_ports()
+    routes = {server: cloud_boundary.route(server[0]) for server in servers}
+    # Windows can hold any address behind its gateway, so there a Local port is reserved whatever the address.
+    found = {server: "clash" if where == "windows" and server[1] in reserved else where for server, where in routes.items()}
+    found.update(cloud_boundary.recognise({server for server, verdict in found.items() if verdict in {"windows", "direct"}}))
+    return {server: (routes[server], verdict) for server, verdict in found.items()}
+
+
 def review_servers(runtime, operation):
     """Show each private address once in the owner's terminal and record an exact answer."""
     approved = approved_servers()
@@ -398,24 +469,23 @@ def review_servers(runtime, operation):
     if not pending:
         print("Cloud's settings name no private model server that needs approval.", flush=True)
         return protected_engine.PROVIDER_UNCHANGED
-    found = cloud_boundary.identify(pending)
     added = set()
     for server in sorted(pending):
         shown = f"{server[0]}:{server[1]}"
-        if found[server] == "own":
-            print(f"\n{shown} is this computer, so it cannot be approved here. {OWN_SERVER}", flush=True)
+        if cloud_boundary.route(server[0]) == "own":
+            print(f"\n{shown} cannot be approved. {OWN_SERVER}", flush=True)
             continue
-        if found[server] == "unknown":
-            print(f"\n{shown} could not be identified as another computer. You can approve it now. It stays blocked until it is. "
-                  + UNKNOWN_SERVER, flush=True)
-        else:
-            print(f"\n{shown} is another computer.", flush=True)
-        print("Every Cloud agent can then reach this address and port. HCM cannot check what that server does with a request.")
+        # The address comes from settings that an agent can edit, so nothing is sent to it before this answer.
+        print(f"\n{shown}\nEvery Cloud agent can then use this address and port, on this PC or another computer. HCM opens it only "
+              "while it answers as Ollama or llama.cpp. HCM trusts that answer and cannot check what the server does with a request.", flush=True)
         if input("Type approve to allow it, or press Enter to keep it blocked: ").strip() == "approve":
             added.add(server)
     if not added:
         return protected_engine.PROVIDER_CANCELLED
     save_servers(approved | added)
+    for (address, port), (_, verdict) in sorted(assess_servers(added).items()):
+        print(f"\n{address}:{port} is approved. " + (f"It answered as {'Ollama' if verdict == 'ollama' else verdict}."
+              if verdict in cloud_boundary.PRODUCTS else CLOSED_SERVER[verdict]), flush=True)
     return 0
 
 
@@ -823,7 +893,7 @@ def remove_managed(reviewed=None):
             guidance(role, remove=True)
             (policy_paths()[role].with_name(managed_runtime.GATEWAY_TOKEN_FILE)).unlink(missing_ok=True)
         if MODEL_ROUTE.exists():
-            managed_guard.durable_record(MODEL_ROUTE, {"role": "local", "enabled": False})
+            disable_route()
         verify_retained(runtime, record)
         for path in sorted(files, key=lambda item: item == UNIT_PATH):
             path.unlink(missing_ok=True)
@@ -1198,7 +1268,7 @@ def remove_recorded(runtime, record):
             path.with_name(managed_runtime.GATEWAY_TOKEN_FILE).unlink(missing_ok=True)
             replace_private(path, policies[role], 0o644)
         if MODEL_ROUTE.exists():
-            managed_guard.durable_record(MODEL_ROUTE, {"role": "local", "enabled": False})
+            disable_route()
         if keep:
             record["authorityRetired"] = True
         else:
@@ -3130,7 +3200,7 @@ def switch_portable(guard, root, roots, stream, manifest, decisions, digest, *, 
             provision_gateway_token(role)
             record.setdefault("policies", []).append(role)
             portable_checkpoint(record, "switching")
-        managed_guard.durable_record(MODEL_ROUTE, {"role": "local", "enabled": False})
+        disable_route()
         blocked_archives = set()
         prior_policy = directory / ("prior-auth")
         if prior_policy.exists():
@@ -3417,7 +3487,7 @@ def maintain(reviewed, role=None, names=None, credential_profile=None, remove_pr
                 raise ValueError("Package unchanged, incompatible or outside the approved review. Review the installed service version and choose a compatible approved HCM update.")
         if recheck:
             if binding and binding["enabled"] and guard.blocked and managed_guard.incident_reference(guard) == reviewed:
-                managed_guard.durable_record(MODEL_ROUTE, {"role": binding["role"], "enabled": False})
+                disable_route(binding["role"])
             managed_guard.review_incident(guard, reviewed)
             start_after_review(restart=True)
             return
@@ -4180,13 +4250,11 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
                   if source else {"role": role, "enabled": False})
+        record.update(used_ports(prior or {}))
         if prior and "cloudServers" in prior:
             record["cloudServers"] = prior["cloudServers"]
-        withdrawn = set((prior or {}).get("withdrawnWindows", []))
-        if prior and prior["enabled"] and prior["source"] in managed_inference.WindowsVendorModel.SOURCES:
-            withdrawn.add(prior["evidence"].get("nativePort", 1234))
-        if withdrawn:
-            record["withdrawnWindows"] = sorted(withdrawn)
+        if source is not None:
+            yield_to_local(record)
         if kept:
             record.update(generation=kept, generationProvider=prior.get("generationProvider"))
         journal = STATE / "pending-policy.json"
@@ -4336,7 +4404,7 @@ class RunningModel:
         self.boundary_problem = "The Cloud boundary is not ready yet. Check again shortly."
         self.stored = {}
         self.mode = "unknown"
-        self.identified, self.identified_at = {}, 0
+        self.assessed = {}
         self.exposure_notice = None
         self.helper = WindowsHelper()
         self.helper_saved = self.helper_problem = None
@@ -4375,30 +4443,30 @@ class RunningModel:
         return set(self.guard.runtime.cloud_servers["servers"]) & approved_servers()
 
     def server_problem(self):
-        """This computer's own address in Cloud's settings is a mistake to repair, whoever approved it."""
-        recent = self.identified if time.monotonic() - self.identified_at < 60 else {}
-        for address, port in self.guard.runtime.cloud_servers["servers"]:
-            if cloud_boundary.route(address) == "own" or recent.get((address, port)) == "own":
-                return "Cloud's settings use this computer's own network address. " + OWN_SERVER
+        """This Ubuntu's own address in Cloud's settings is a mistake to repair, whoever approved it."""
+        if any(cloud_boundary.route(address) == "own" for address, _ in self.guard.runtime.cloud_servers["servers"]):
+            return OWN_SERVER
         return None
 
     def server_status(self):
         """Counts only. Addresses stay inside the protected service."""
         listed = self.guard.runtime.cloud_servers
         used = self.used_servers()
+        closed = [self.assessed[server][1] for server in used if server in self.assessed]
         return {"approved": len(used), "needApproval": len(set(listed["servers"]) - used), "localNames": listed["localNames"],
-                "unidentified": sum(self.identified.get(server) == "unknown" for server in used)}
+                "unread": listed["unread"], "closed": {reason: closed.count(reason) for reason in CLOSED_SERVER if reason in closed}}
 
     def permit_servers(self, found):
-        """Open or renew only servers that are configured, approved and proved to be another computer."""
-        self.identified, self.identified_at = found, time.monotonic()
-        if any(verdict == "own" for verdict in found.values()):
+        """Open or renew only servers that are configured, approved, recognised and clear of Local's ports."""
+        self.assessed = found
+        if any(verdict == "own" for _, verdict in found.values()):
             self.boundary.permit(())
-            raise PermissionError("An approved server address now belongs to this computer.")
-        used = self.used_servers()
+            raise PermissionError(OWN_SERVER)
+        current = {server: found[server] for server in self.used_servers() if server in found}
+        opened = {server for server, (_, verdict) in current.items() if verdict in cloud_boundary.PRODUCTS}
+        remember_cloud_ports({port for (address, port) in opened if current[address, port][0] == "windows"})
         # One lost reply does not cut a working stream. It ends by itself if the next replies are missing too.
-        self.boundary.permit({server for server in used if found.get(server) == "remote"},
-                             keep={server for server in used if found.get(server) == "unknown"})
+        self.boundary.permit(opened, keep={server for server, (_, verdict) in current.items() if verdict in {"silent", "unknown"}})
 
     def windows_targets(self):
         """Native ports of Windows servers reserved for Local, or withdrawn from it without proof of separation."""
@@ -4469,31 +4537,26 @@ class RunningModel:
                     self.close()
                     self.failures["cloud"] = EXPOSED if str(error) == EXPOSED else UNTESTED
 
-    def boundary_deadline(self, server):
-        return self.boundary.remote.get(server, 0) if self.boundary is not None else 0
-
     def renew_servers(self):
-        """Identify outside the lock, so Stop and status stay responsive, then renew what is still current."""
+        """Test outside the lock, so Stop and status stay responsive, then renew what is still current."""
         with self.guard.lock:
             approval, fingerprint = self.approval, self.cloud_fingerprint
             used = self.used_servers() if self.role == "cloud" and approval and self.boundary else set()
         if not used:
             return
-        # Those closest to expiry go first, because Windows may limit how many replies it sends.
-        found = cloud_boundary.identify(sorted(used, key=lambda server: self.boundary_deadline(server)))
+        found = assess_servers(used)
         with self.guard.lock:
             if self.guard.blocked or self.role != "cloud" or self.approval != approval or self.boundary is None:
                 return
             try:
                 self.verify_cloud_provider()
                 if self.cloud_fingerprint != fingerprint:
-                    return  # Changed settings were reviewed just now. The next cycle identifies them.
+                    return  # Changed settings were reviewed just now. The next cycle tests them.
                 self.permit_servers(found)
             except (OSError, ValueError, RuntimeError) as error:
-                own = "own" in found.values()
                 print("Cloud supervision stopped the runtime (" + type(error).__name__ + ").", file=sys.stderr, flush=True)
                 self.close()
-                self.failures["cloud"] = ("Cloud's settings use this computer's own network address. " + OWN_SERVER if own else
+                self.failures["cloud"] = (OWN_SERVER if str(error) == OWN_SERVER else
                                           "Cloud settings could not be verified. Review the provider in Agents.")
 
     def network_problem(self):
@@ -4600,7 +4663,7 @@ class RunningModel:
             notes = OLD_CLOUD
         elif role == "cloud" and (self.network_problem() or self.boundary is None):
             notes = self.network_problem() or self.boundary_problem
-        elif role == "local" and record and record["source"] in managed_inference.WindowsVendorModel.SOURCES and self.network_problem():
+        elif role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES and self.network_problem():
             notes = self.network_problem()
         elif (role == "local" and record and record["enabled"] and record["source"] in managed_inference.WindowsVendorModel.SOURCES
               and self.helper.state() != "connected"):
@@ -4680,9 +4743,9 @@ class RunningModel:
         self.require_boundary()
         used = self.used_servers()
         try:
-            self.permit_servers(cloud_boundary.identify(used) if used else {})
+            self.permit_servers(assess_servers(used))
         except PermissionError:
-            self.failures["cloud"] = "Cloud's settings use this computer's own network address. " + OWN_SERVER
+            self.failures["cloud"] = OWN_SERVER
             raise
         try:
             self.verify_exposure()

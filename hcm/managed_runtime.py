@@ -456,12 +456,14 @@ def review(names):
 
 def model_servers(names):
     # Ask Hermes itself which address each model provider resolves to. A setting it ignores,
-    # overrides or uses for something other than a model never appears here.
+    # overrides or uses for something other than a model never appears here. Hermes prepares a
+    # home before it resolves anything, so give it a private copy of the three reviewed files.
+    import shutil
+    import tempfile
     from hermes_cli.config import load_config
     from hermes_cli.config_providers import get_compatible_custom_providers
     from hermes_cli.fallback_config import get_fallback_chain
     from hermes_cli.runtime_provider import resolve_runtime_provider
-    from agent.auxiliary_client import _resolve_task_provider_model
     found, local_names = set(), False
     PRIVATE = [ipaddress.ip_network(block) for block in json.loads(sys.argv[2])]
 
@@ -485,12 +487,21 @@ def model_servers(names):
             return use(url)
         try:
             use(resolve_runtime_provider(requested=provider or None).get("base_url"))
+        except (ImportError, AttributeError, TypeError):
+            raise  # This Hermes version answers differently, so nothing was read.
         except Exception:
             pass  # Hermes cannot use this provider, so it needs no access.
 
+    copy = Path(tempfile.mkdtemp(dir="/tmp"))
+    os.environ["HERMES_HOME"] = str(copy)
     for name in names:
-        home = Path("/opt/data") / "profiles" / name if name else Path("/opt/data")
-        scope = set_hermes_home_override(home)
+        source, home = (root / "profiles" / name if name else root for root in (Path("/opt/data"), copy))
+        home.mkdir(parents=True, exist_ok=True)
+        for file in ("config.yaml", ".env", "auth.json"):
+            if (source / file).is_file():
+                shutil.copyfile(source / file, home / file, follow_symlinks=False)
+    for name in names:
+        scope = set_hermes_home_override(copy / "profiles" / name if name else copy)
         try:
             config = load_config()
             route(None)
@@ -499,9 +510,13 @@ def model_servers(names):
             chains = [get_fallback_chain(config)]
             for task, settings in (config.get("auxiliary") or {}).items():
                 if isinstance(settings, dict):
-                    provider, _, url, _, _ = _resolve_task_provider_model(task)
-                    if provider != "auto":
+                    provider = str(settings.get("provider") or "").strip()
+                    url = str(settings.get("base_url") or "").strip()
+                    # Hermes uses an address without a provider only when it also has a key.
+                    if provider not in ("", "auto"):
                         route(provider, url)
+                    elif url and any(settings.get(key) for key in ("api_key", "key_env", "api_key_env")):
+                        use(url)
                     chains.append(get_fallback_chain({"fallback_providers": settings.get("fallback_chain")}))
             for entry in sum(chains, []):
                 route(entry["provider"], entry.get("base_url"))
@@ -517,7 +532,7 @@ try:
             try:
                 servers = model_servers(json.loads(sys.argv[1]))
             except Exception:
-                pass  # Without this answer every private server stays closed.
+                servers = False  # Without this answer every private server stays closed, and HCM says so.
     print(verdict)
     print(json.dumps(servers))
 except Exception as error:
@@ -528,14 +543,16 @@ except Exception as error:
 def private_servers(text):
     """Check the reviewed list again outside the container that produced it."""
     try:
-        value = json.loads(text or "null") or {"servers": [], "localNames": False}
+        value = json.loads(text or "null")
+        unread = value is False
+        value = value or {"servers": [], "localNames": False}
         servers = [(str(ipaddress.IPv4Address(address)), port) for address, port in value["servers"]]
         if (set(value) != {"servers", "localNames"} or type(value["localNames"]) is not bool
                 or any(type(port) is not int or not 0 < port < 65536 or not private_address(address) for address, port in servers)):
             raise ValueError
     except (KeyError, TypeError, ValueError) as error:
         raise RuntimeRefused("The Cloud model server review was not recognized.") from error
-    return {"servers": servers, "localNames": value["localNames"]}
+    return {"servers": servers, "localNames": value["localNames"], "unread": unread}
 
 
 class ManagedDocker:
@@ -547,7 +564,7 @@ class ManagedDocker:
         self.agent_versions = {}
         self.cloud_review = None
         # Private model servers in the reviewed settings. For the protected service only, never for a report.
-        self.cloud_servers = {"servers": [], "localNames": False}
+        self.cloud_servers = {"servers": [], "localNames": False, "unread": False}
 
     def cloud_home(self):
         return self.volume(verify_daemon(self.owner), "cloud-home")

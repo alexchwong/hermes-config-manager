@@ -24,6 +24,7 @@ REMOTE_SECONDS = 15
 # Every range that is not the public internet. Cloud reaches these only through an approved server.
 PRIVATE = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
            "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3")
+PRODUCTS = ("ollama", "llama.cpp")
 REPAIR = ("Keep Cloud stopped. Check that nftables is installed and that the kernel supports owned tables, "
           "then review the protected service in Checks.")
 
@@ -342,40 +343,41 @@ def verify_stored(record, network):
     raise BoundaryRefused("The stored Cloud boundary is incomplete. " + REPAIR)
 
 
-# Runs outside the service, which cannot send to the network. One packet per server, limited to the first
-# hop. Windows is that hop, so it answers for its own addresses and reports the rest as "time exceeded".
-HOP_TEST = r"""
-import errno, json, select, socket, struct, sys, time
-gateway, servers = json.load(sys.stdin)
-deadline, poll, waiting, found = time.monotonic() + 2.4, select.poll(), {}, []
-def settle(sock, verdict):
-    poll.unregister(sock); server = waiting.pop(sock.fileno())[1]; found.append([*server, verdict]); sock.close()
-for server in servers:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK)
-    sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
-    sock.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_RECVERR", 11), 1)
-    waiting[sock.fileno()] = sock, server
-    poll.register(sock, select.POLLOUT)
-    code = sock.connect_ex(tuple(server))
-    if code == errno.ECONNREFUSED: settle(sock, "own")
-    elif code not in (0, errno.EINPROGRESS): settle(sock, "unknown")
-def reported(sock):
-    # The kernel queues an error only on the socket whose packet caused it.
-    try: data, control, flags, _ = sock.recvmsg(256, 512, socket.MSG_ERRQUEUE)
-    except OSError: return "unknown"
-    for level, kind, value in control:
-        if (level, kind) == (socket.IPPROTO_IP, getattr(socket, "IP_RECVERR", 11)) and len(value) >= 24:
-            origin, typ, code = struct.unpack_from("BBB", value, 4)
-            if (origin, typ, code) == (2, 11, 0) and socket.inet_ntoa(value[20:24]) == gateway: return "remote"
-    return "unknown"
-while waiting and (left := deadline - time.monotonic()) > 0:
-    for number, event in poll.poll(left * 1000):
-        sock = waiting[number][0]
-        verdict = reported(sock)
-        code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-        settle(sock, verdict if verdict == "remote" else "own" if code in (0, errno.ECONNREFUSED) and verdict == "unknown" else "unknown")
-for sock, server in list(waiting.values()): settle(sock, "unknown")
-print(json.dumps(found))
+# Runs outside the service, which cannot send to the network. It asks each approved server for its front page,
+# without a key, prompt or chat data, follows no redirect and reads a short reply. Only Ollama's fixed sentence
+# or llama.cpp's own name in the Server header counts. A refusal for a missing key still carries that name.
+PRODUCT_TEST = r"""
+import json, os, socket, sys, threading, time
+servers = json.load(sys.stdin); deadline = time.monotonic() + 2; found = ["silent"] * len(servers)
+def product(reply, ended):
+    head, complete, body = reply.partition(b"\r\n\r\n")
+    if not complete: return "other" if ended or len(reply) >= 16384 else None
+    first, *lines = head.decode("latin-1").split("\r\n")
+    if not first.startswith("HTTP/1."): return "other"
+    headers = [(name.strip().lower(), value.strip()) for name, _, value in (line.partition(":") for line in lines)]
+    if [value for name, value in headers if name == "server"] == ["llama.cpp"]: return "llama.cpp"
+    size = [value for name, value in headers if name == "content-length"]
+    if first.split(" ")[1:2] != ["200"] or size not in ([], ["17"]): return "other"
+    if not ended and len(body) < 17: return None
+    return "ollama" if body == b"Ollama is running" else "other"
+def ask(index, address, port):
+    reply = b""
+    try:
+        with socket.create_connection((address, port), timeout=max(.1, deadline - time.monotonic())) as sock:
+            sock.sendall(f"GET / HTTP/1.1\r\nHost: {address}:{port}\r\nAccept: */*\r\nConnection: close\r\n\r\n".encode())
+            verdict = None
+            while verdict is None:
+                sock.settimeout(max(.01, deadline - time.monotonic()))
+                data = sock.recv(4096)
+                reply += data
+                verdict = product(reply, not data) if reply else "silent"
+            found[index] = verdict
+    except OSError: pass
+threads = [threading.Thread(target=ask, args=(index, *server), daemon=True) for index, server in enumerate(servers)]
+for thread in threads: thread.start()
+for thread in threads: thread.join(max(0, deadline - time.monotonic()))
+print(json.dumps([[*server, verdict] for server, verdict in zip(servers, found)]), flush=True)
+os._exit(0)
 """
 
 
@@ -429,13 +431,14 @@ def one_shot(code, value, timeout):
 
 
 def route(address):
-    """The kernel's own route decides first: "own", "remote" or, in WSL, "gateway" for anything behind Windows."""
+    """Where the kernel sends it: "own" for this Ubuntu, "windows" through the WSL gateway, or "direct"."""
     def query(*arguments):
         done = subprocess.run([IP, "-j", "-4", "route", *arguments], capture_output=True, timeout=5, check=True, env=ENVIRONMENT)
         return json.loads(done.stdout)
 
     try:
-        found, = query("get", str(ipaddress.IPv4Address(address)))
+        address = str(ipaddress.IPv4Address(address))
+        found, = query("get", address)
         device = found["dev"]
         if found.get("type", "unicast") != "unicast" or device == "lo":
             return "own"
@@ -444,27 +447,23 @@ def route(address):
                                              for port in os.listdir(bridge)):
             return "own"  # A bridge without a physical adapter ends on this computer.
         if network_mode() is None:
-            return "remote"
+            return "direct"
         default, = query("show", "default")
-        if address == default["gateway"]:
-            return "own"
         if device != default["dev"]:
-            return "remote"
-        return "gateway" if found.get("gateway") == default["gateway"] else "unknown"
+            return "direct"
+        return "windows" if default["gateway"] in (address, found.get("gateway")) else "unknown"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return "unknown"
 
 
-def identify(servers):
-    """Map each approved server to "remote", "own" or "unknown". Silence is never evidence."""
-    found = {(address, port): route(address) for address, port in servers}
-    behind = [server for server, verdict in found.items() if verdict == "gateway"]
-    found.update((server, "unknown") for server in behind)
-    if behind:
+def recognise(servers):
+    """Map each approved server to "ollama", "llama.cpp", "other" or "silent". Only the first two may open."""
+    servers, found = sorted(servers), {}
+    if servers:
         try:
-            for address, port, verdict in one_shot(HOP_TEST, [windows_gateway(), behind], 3):
-                if (address, port) in behind and verdict in {"remote", "own"}:
+            for address, port, verdict in one_shot(PRODUCT_TEST, servers, 3):
+                if (address, port) in servers and verdict in {*PRODUCTS, "other"}:
                     found[address, port] = verdict
         except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
             pass
-    return found
+    return {server: found.get(server, "silent") for server in servers}

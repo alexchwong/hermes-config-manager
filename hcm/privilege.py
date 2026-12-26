@@ -478,7 +478,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
                     "settings": ["Addresses appear only in the private terminal.",
                                  "An approval covers one exact address and port, for every Cloud agent."],
                     "warnings": ["Managed sessions will stop. Launch separately.",
-                                 "HCM cannot check what a server on another computer does with a request."]}
+                                 "HCM trusts a server's own answer about its product and cannot check what it does with a request."]}
         return {**with_sudo([action], "Open Hermes provider settings in the private Cloud home."),
                 "kind": "managed", "operation": operation, "nonce": nonce, "reference": reference,
                 "environment": environment, "target": "Cloud Hermes",

@@ -1,7 +1,8 @@
 # Development
 
-- Cloud Hermes can no longer reach private network addresses, including this computer, a NAS, printer or router page.
-- A Cloud model server on another computer needs your approval once, by its numeric address.
+- Cloud Hermes can no longer reach private network addresses, such as a NAS, printer or router page.
+- Ollama and llama.cpp servers at private addresses need your approval once before Cloud can use them.
+- Other private model servers, including vLLM and HTTPS-only servers, are not supported for Cloud.
 - Cloud needs direct internet access. A web proxy on a private address is blocked.
 - Cloud launches need Ubuntu's nftables package. Use Resume installation if it is missing.
 - An older Cloud container needs Replace containers once before launching. Your data stays.

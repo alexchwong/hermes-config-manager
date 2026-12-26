@@ -1582,7 +1582,7 @@
     const found = r.privateServers;
     const usable = valid(fields.reference) && available();
     let html = desc(
-      "Cloud agents cannot reach private network addresses, including this computer, a NAS, printer or router. A model server on another computer needs your approval once.",
+      "Cloud agents cannot reach private network addresses, including a NAS, printer or router. An Ollama or llama.cpp server at a private address, on this PC or another computer, needs your approval once.",
     );
     if (!found) return html;
     if (found.needApproval)
@@ -1592,10 +1592,15 @@
             ? "1 private model server in Cloud's settings is blocked until you approve it."
             : found.needApproval + " private model servers in Cloud's settings are blocked until you approve them.",
         ) + (usable ? actions(managed("Approve private servers", "cloud-approve-servers", fields, { note, current })) : "");
-    if (found.unidentified)
-      html += desc(
-        "An approved private server is blocked because it could not be identified as another computer. If it is this computer's own address, assign the server in HCM and use 127.0.0.1 instead.",
-      );
+    if (found.unread)
+      html += desc("HCM could not read which model servers Cloud's settings use, so private servers stay blocked. Check the provider in Hermes, then check again.");
+    const closed = {
+      other: "An approved private server is blocked because it did not answer as Ollama or llama.cpp. Cloud can use only those two at a private address.",
+      silent: "An approved private server is blocked because it did not answer. Start it, let it listen beyond 127.0.0.1 and check its firewall.",
+      clash: "An approved private server is blocked because its port is reserved for a server assigned to Local Hermes. Run it on a different port.",
+      unknown: "An approved private server is blocked because Ubuntu could not tell which network it is on. Check its address and your network connection.",
+    };
+    for (const reason in closed) if (found.closed?.[reason]) html += desc(closed[reason]);
     if (found.localNames)
       html += desc("Cloud's settings use a local computer name. Enter its numeric address in Hermes, because names of private computers stay blocked.");
     if (found.approved)

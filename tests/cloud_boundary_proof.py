@@ -17,7 +17,8 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from hcm import cloud_boundary, managed_guard, managed_runtime, managed_service
+from hcm import cloud_boundary, managed_guard, managed_inference, managed_runtime, managed_service
+import product_fixture
 
 NETWORK, OTHER = "hcm-boundary-cloud", "hcm-boundary-other"
 SMALL = "hcm-boundary-python:local"
@@ -137,7 +138,11 @@ def echo(l):
 def one(c):
     with c:
         c.settimeout(2)
-        try: got("tcp", c.recv(256)); c.sendall(b"ok")
+        try:
+            data = c.recv(256)
+            # HCM's product check sees llama.cpp. Every other request is recorded.
+            if data.startswith(b"GET / "): c.sendall(b"HTTP/1.1 200 OK\r\nServer: llama.cpp\r\nContent-Length: 0\r\n\r\n"); return
+            got("tcp", data); c.sendall(b"ok")
         except OSError: got("tcp", b"")
 if len(sys.argv) > 2: threading.Thread(target=echo, args=(socket.create_server(("0.0.0.0", int(sys.argv[2]))),), daemon=True).start()
 l = socket.create_server(("0.0.0.0", port), backlog=128)
@@ -431,24 +436,28 @@ def private_network(lab, boundary):
 
 
 WINDOWS, ETHERNET, ELSEWHERE = "172.31.250.1", "192.168.88.2", "192.168.88.60"
-IDENTIFY = r"""
-import json, subprocess, sys
+ASSESS = r"""
+import json, os, subprocess, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from hcm import cloud_boundary as boundary
+from hcm import cloud_boundary as boundary, managed_guard, managed_service as service
 boundary.network_mode = lambda: "nat"
 # The product runs this through systemd. The lab runs the same code as an unprivileged user.
 boundary.one_shot = lambda code, value, timeout: json.loads(subprocess.run(
     ["setpriv", "--reuid", "65534", "--clear-groups", "/usr/bin/python3", "-I", "-c", code],
     input=json.dumps(value).encode(), capture_output=True, timeout=timeout + 2, check=True).stdout)
-print(json.dumps([[*server, verdict] for server, verdict in boundary.identify([tuple(s) for s in json.loads(sys.argv[2])]).items()]))
+service.MODEL_ROUTE = Path(sys.argv[3])
+print(json.dumps([[*server, *found] for server, found in service.assess_servers([tuple(s) for s in json.loads(sys.argv[2])]).items()]))
 """
 
 
 def identity():
-    """Ubuntu, a stand-in for Windows that forwards for it, and another computer on the owner's network."""
+    """Cloud and Ubuntu, a stand-in for Windows that forwards for it, and another computer on the owner's network."""
     names = ("hcmubuntu", "hcmwindows", "hcmlan")
     inside = lambda name, *argv, **options: run("ip", "netns", "exec", name, *argv, **options)
-    receivers = []
+    kinds = list(product_fixture.KINDS)
+    ports = {kind: 32000 + number for number, kind in enumerate(kinds)}
+    fixtures, record_path = [], Path(tempfile.mkdtemp()) / "model-route.json"
     try:
         for name in names:
             run("ip", "netns", "add", name)
@@ -463,52 +472,98 @@ def identity():
         run("ip", "-n", "hcmubuntu", "route", "add", "default", "via", WINDOWS)
         run("ip", "-n", "hcmlan", "route", "add", "default", "via", ETHERNET)
         inside("hcmwindows", "sysctl", "-qw", "net.ipv4.ip_forward=1")
-        receivers = [Receiver(("ip", "netns", "exec", name)) for name in ("hcmwindows", "hcmlan")]
+        for name in ("hcmwindows", "hcmlan"):
+            log = tempfile.NamedTemporaryFile("w+", delete=False)
+            fixtures.append((subprocess.Popen(["ip", "netns", "exec", name, sys.executable, product_fixture.__file__, "0.0.0.0",
+                                               *(f"{kind}:{port}" for kind, port in ports.items())], stdout=log), log.name))
+        for _, log in fixtures:
+            while "ready" not in Path(log).read_text():
+                time.sleep(.05)
 
-        def check(title, expected, *servers):
-            found = json.loads(inside("hcmubuntu", sys.executable, "-c", IDENTIFY, str(Path(__file__).resolve().parents[1]),
-                                      json.dumps(servers)))
-            verdicts = [verdict for _, _, verdict in found]
-            record(title, verdicts == expected, verdicts)
+        def assess(*servers):
+            started = time.monotonic()
+            found = json.loads(inside("hcmubuntu", sys.executable, "-c", ASSESS, str(Path(__file__).resolve().parents[1]),
+                                      json.dumps(servers), str(record_path)))
+            return [tuple(row[2:]) for row in found], time.monotonic() - started
 
-        filtered = 31673
-        inside("hcmwindows", "nft", "add table ip f; add chain ip f i { type filter hook input priority 0; }; "
-               f"add rule ip f i tcp dport {filtered} drop")
-        check("This computer: gateway and Ethernet address, open and closed", ["own"] * 4,
-              (WINDOWS, PORT), (WINDOWS, CLOSED), (ETHERNET, PORT), (ETHERNET, CLOSED))
-        check("This computer behind its firewall is never another computer", ["unknown", "own"], (ETHERNET, filtered), (WINDOWS, filtered))
-        check("Another computer: open, closed and switched off", ["remote"] * 3,
-              (ELSEWHERE, PORT), (ELSEWHERE, CLOSED), ("192.168.88.61", PORT))
-        record("Identification never reaches the other computer", not receivers[1].seen()[1:], receivers[1].seen()[1:])
-        # Lose the first packet each way round. V5 mistook this for another computer.
-        inside("hcmwindows", "nft", f"add rule ip f i tcp dport {PORT} limit rate over 1/minute burst 1 packets counter accept; "
-               "flush chain ip f i; add set ip f seen { type ipv4_addr . inet_service; flags dynamic; }; "
-               f"add rule ip f i tcp dport {{ {PORT}, {CLOSED} }} ip daddr . tcp dport != @seen add @seen {{ ip daddr . tcp dport }} drop")
-        check("A lost first packet still identifies this computer", ["own", "own"], (ETHERNET, PORT), (ETHERNET, CLOSED))
-        inside("hcmwindows", "nft", "add chain ip f o { type filter hook output priority 0; }; add rule ip f o icmp type time-exceeded drop")
-        check("No reply proves nothing", ["unknown"], (ELSEWHERE, PORT))
-        # A reply that names another router is not Windows' own.
-        inside("hcmwindows", "nft", "flush chain ip f o; add table ip n; add chain ip n p { type nat hook postrouting priority 100; }")
-        run("ip", "-n", "hcmwindows", "addr", "add", "172.31.250.77/24", "dev", "a1")
-        inside("hcmwindows", "sysctl", "-qw", "net.ipv4.icmp_errors_use_inbound_ifaddr=0")
-        run("ip", "-n", "hcmwindows", "route", "replace", "172.31.250.9/32", "dev", "a1", "src", "172.31.250.77")
-        check("A reply from an address other than the gateway proves nothing", ["unknown"], (ELSEWHERE, PORT))
-        run("ip", "-n", "hcmwindows", "route", "del", "172.31.250.9/32")
-        inside("hcmwindows", "nft", "delete table ip f")
-        check("The same server is identified again", ["remote"], (ELSEWHERE, PORT))
-        run("ip", "-n", "hcmlan", "addr", "del", ELSEWHERE + "/24", "dev", "b1")
-        run("ip", "-n", "hcmwindows", "addr", "add", ELSEWHERE + "/32", "dev", "b0")
-        check("An address that moves to this computer is caught", ["own"], (ELSEWHERE, PORT))
+        def requests(number):
+            return [json.loads(line) for line in Path(fixtures[number][1]).read_text().splitlines() if line.startswith("[")]
+
+        wanted = {"ollama": "ollama", "llama": "llama.cpp", "llama-key": "llama.cpp", "llama-loading": "llama.cpp", "silent": "silent"}
+        for title, address in (("Windows gateway", WINDOWS), ("Windows Ethernet address", ETHERNET), ("Another computer", ELSEWHERE)):
+            found, elapsed = assess(*((address, port) for port in ports.values()), (address, 32999))
+            expected = [("windows", wanted.get(kind, "other")) for kind in kinds] + [("windows", "silent")]
+            wrong = [(kind, item) for kind, item, good in zip([*kinds, "closed"], found, expected) if item != good]
+            record(f"{title}: only Ollama and llama.cpp are recognised", not wrong and elapsed < 5, wrong or f"{len(found)} servers in {elapsed:.1f} s")
+        sent = requests(0) + requests(1)
+        plain = {text.replace(address, "A").replace(str(ports[kind]), "P") for kind, text in sent for address in (WINDOWS, ETHERNET, ELSEWHERE) if address in text}
+        record("The check sends one plain request to each server and nothing else",
+               len(sent) == 3 * len(kinds) and plain == {"GET / HTTP/1.1\r\nHost: A:P\r\nAccept: */*\r\nConnection: close\r\n\r\n"}, f"{len(sent)} requests")
+
+        # Local holds llama.cpp's port in Windows, and an earlier Ubuntu server's port. Withdrawal alone frees neither.
+        before = len(sent)
+        start = managed_inference.process_start(os.getpid())
+        managed_guard.durable_record(record_path, {"role": "local", "enabled": False, "withdrawnWindows": [ports["llama"]], "withdrawnUbuntu": [
+            [ports["ollama"], managed_inference.BOOT_ID, os.getpid(), start], [ports["llama-key"], managed_inference.BOOT_ID, os.getpid(), start + "9"]]})
+        found, _ = assess((WINDOWS, ports["llama"]), (ETHERNET, ports["ollama"]), (ELSEWHERE, ports["llama"]), (WINDOWS, ports["llama-key"]))
+        record("A port reserved for Local stays closed through Windows until a proved restart, and is not contacted",
+               found == [("windows", "clash")] * 3 + [("windows", "llama.cpp")] and len(requests(0) + requests(1)) == before + 1, found)
+        run("ip", "link", "add", "c0", "netns", "hcmubuntu", "type", "veth", "peer", "name", "c1", "netns", "hcmlan")
+        for name, device, address in (("hcmubuntu", "c0", "192.168.99.1/24"), ("hcmlan", "c1", "192.168.99.2/24")):
+            run("ip", "-n", name, "addr", "add", address, "dev", device)
+            run("ip", "-n", name, "link", "set", device, "up")
+        found, _ = assess(("192.168.99.2", ports["llama"]))
+        record("The same port on an ordinary Ubuntu route is another computer's own", found == [("direct", "llama.cpp")], found)
         run("ip", "-n", "hcmubuntu", "link", "add", "hcmdocker", "type", "bridge")
         run("ip", "-n", "hcmubuntu", "addr", "add", "192.168.200.1/24", "dev", "hcmdocker")
         run("ip", "-n", "hcmubuntu", "link", "set", "hcmdocker", "up")
-        check("Ubuntu's own addresses and virtual bridges are this computer", ["own"] * 3,
-              ("172.31.250.9", PORT), ("192.168.200.1", PORT), ("192.168.200.5", PORT))
+        found, _ = assess(("172.31.250.9", PORT), ("192.168.200.1", PORT), ("192.168.200.5", PORT))
+        record("Ubuntu's own addresses and virtual bridges stay refused", found == [("own", "own")] * 3, found)
+        delivery(names, ports)
     finally:
-        for item in receivers:
-            item.child.kill()
+        for child, _ in fixtures:
+            child.kill()
         for name in names:
             run("ip", "netns", "del", name, check=False)
+
+
+def delivery(names, ports):
+    """Cloud behind Ubuntu reaches exactly the approved pair at a Windows address, through the product's own rules."""
+    ask = ("import socket, sys\nfor item in sys.argv[1:]:\n h, p = item.split(':')\n try:\n  with socket.create_connection((h, int(p)), 1.5) as s:\n"
+           "   s.sendall(b'GET /cloud HTTP/1.1\\r\\n\\r\\n'); print('yes' if s.recv(1) else 'no')\n except OSError: print('no')")
+    bridge = "br-" + "c" * 12
+    run("ip", "netns", "add", "hcmcloud")
+    try:
+        run("ip", "-n", "hcmubuntu", "link", "add", bridge, "type", "bridge")
+        run("ip", "-n", "hcmubuntu", "addr", "add", "172.30.9.1/24", "dev", bridge)
+        run("ip", "link", "add", "d0", "netns", "hcmubuntu", "type", "veth", "peer", "name", "d1", "netns", "hcmcloud")
+        for name, *args in (("hcmubuntu", "link", "set", "d0", "master", bridge), ("hcmubuntu", "link", "set", "d0", "up"),
+                            ("hcmubuntu", "link", "set", bridge, "up"), ("hcmcloud", "addr", "add", "172.30.9.2/24", "dev", "d1"),
+                            ("hcmcloud", "link", "set", "d1", "up"), ("hcmcloud", "route", "add", "default", "via", "172.30.9.1")):
+            run("ip", "-n", name, *args)
+        run("ip", "netns", "exec", "hcmubuntu", "sysctl", "-qw", "net.ipv4.ip_forward=1")
+        run("ip", "netns", "exec", "hcmubuntu", "nft", "add table ip n; add chain ip n p { type nat hook postrouting priority 100; }; add rule ip n p oifname a0 masquerade")
+        targets = [f"{WINDOWS}:{ports['ollama']}", f"{ETHERNET}:{ports['ollama']}", f"{WINDOWS}:{ports['llama']}", f"{ELSEWHERE}:{ports['ollama']}", f"172.30.9.1:{PORT}"]
+        reach = lambda: run("ip", "netns", "exec", "hcmcloud", sys.executable, "-c", ask, *targets).split()
+        control = reach()
+        hold = subprocess.Popen(["ip", "netns", "exec", "hcmubuntu", sys.executable, "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); from hcm.cloud_boundary import Boundary; b = Boundary('c' * 64); print('ready', flush=True)\n"
+            "for line in sys.stdin: b.permit({(a, int(p)) for a, p in (i.split(':') for i in line.split())}); b.check(); print('done', flush=True)",
+            str(Path(__file__).resolve().parents[1])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            hold.stdout.readline()
+            found = [reach()]
+            for approved in (targets[0], targets[1], ""):
+                hold.stdin.write(approved + "\n")
+                hold.stdin.flush()
+                assert hold.stdout.readline().strip() == "done"
+                found.append(reach())
+        finally:
+            hold.kill()
+        wanted = [["yes" if index == opened else "no" for index in range(5)] for opened in (None, 0, 1, None)]
+        record("Cloud reaches only the one approved Windows address and port", control[:4] == ["yes"] * 4 and found == wanted, f"control {control}, {found}")
+    finally:
+        run("ip", "netns", "del", "hcmcloud", check=False)
 
 
 def exposure(lab, boundary, runtime):
@@ -581,9 +636,57 @@ def setup_containers(lab):
         record("No setup container without the table", not created)
 
 
+def windows(ethernet, ports):
+    """Inside WSL, with the stand-ins of product_fixture.py listening in Windows. Uses the product's own systemd unit."""
+    gateway, mode = cloud_boundary.windows_gateway(), cloud_boundary.network_mode()
+    managed_service.MODEL_ROUTE = Path(tempfile.mkdtemp()) / "model-route.json"
+    wanted = {"ollama": "ollama", "llama": "llama.cpp", "llama-key": "llama.cpp", "silent": "silent"}
+    for name, address in (("Windows gateway", gateway), ("Windows Ethernet address", ethernet)):
+        for number in range(3):
+            found = managed_service.assess_servers({(address, port) for port in ports.values()})
+            rows = {kind: found[address, port] for kind, port in ports.items()}
+            record(f"{name}, round {number + 1}", mode == "nat" and rows == {kind: ("windows", wanted.get(kind, "other")) for kind in ports}, rows)
+    clear()
+    image, python = small_image()
+    network = run("docker", "network", "create", NETWORK)
+    run("docker", "network", "create", OTHER)
+    boundary = cloud_boundary.Boundary(network)
+    sender = Lab.__new__(Lab)
+    sender.image, sender.python = image, python
+    cloud, control = sender.sender("cloud", NETWORK), sender.sender("control", OTHER)
+    try:
+        targets = [(place, address, kind) for place, address in (("gateway", gateway), ("ethernet", ethernet)) for kind in ("ollama", "llama", "lmstudio")]
+
+        def reached(talker, name):
+            return {(place, kind) for place, address, kind in targets
+                    if talker.ask("tcp", host=address, port=ports[kind], token=f"{name}-{place}-{kind}") == "connected"}
+        everything = {(place, kind) for place, _, kind in targets}
+        plain, closed, opened = reached(control, "control"), reached(cloud, "closed"), {}
+        for place, address, kind in targets[:2] + targets[3:5]:
+            boundary.permit({(address, ports[kind])})
+            boundary.check()
+            opened[place, kind] = reached(cloud, f"opened-{place}-{kind}")
+        boundary.permit(())
+        after = reached(cloud, "after")
+        record("Cloud reaches only the approved Windows address and port", plain == everything and not closed and not after
+               and all(found == {only} for only, found in opened.items()), f"control {len(plain)} of {len(everything)}, before {closed}, opened {opened}, after {after}")
+    finally:
+        boundary.close()
+        clear()
+
+
+def finish():
+    failed = [item for item in RESULTS if item["result"] != "PASS"]
+    print(f"RESULT {len(RESULTS) - len(failed)} of {len(RESULTS)} passed on {os.uname().release}", flush=True)
+    raise SystemExit(bool(failed))
+
+
 def main():
     if os.geteuid() or os.environ.get("HCM_DISPOSABLE") != "1":
         raise SystemExit("Refused. Run as root on a disposable computer with HCM_DISPOSABLE=1.")
+    if sys.argv[1:2] == ["--windows"]:
+        windows(sys.argv[2], json.loads(sys.argv[3]))
+        finish()
     image = os.environ.get("HCM_PROOF_IMAGE")
     lab = Lab(image, "/opt/hermes/.venv/bin/python") if image else Lab(*small_image())
     try:
@@ -592,9 +695,7 @@ def main():
         for item in (lab.host, lab.remote):
             item.child.kill()
         clear()
-    failed = [item for item in RESULTS if item["result"] != "PASS"]
-    print(f"RESULT {len(RESULTS) - len(failed)} of {len(RESULTS)} passed on {os.uname().release}")
-    raise SystemExit(bool(failed))
+    finish()
 
 
 if __name__ == "__main__":
