@@ -1003,7 +1003,7 @@ def llama_servers(owner, identity):
             instances[server_key(owner.pw_uid, port, digest, "llama.cpp")] = (port, options)
 
     @contextmanager
-    def serving():
+    def serving(*, expect_delivery=False):
         with ExitStack() as sessions:
             processes = []
             for port, options in instances.values():
@@ -1012,21 +1012,29 @@ def llama_servers(owner, identity):
                 sessions.callback(process.terminate)
                 assert select.select([process.stdout], [], [], 10)[0] and process.stdout.readline().strip() == "ready"
                 processes.append(process)
-            yield processes
+            yield instances
+            if expect_delivery:
+                for process in processes:
+                    assert select.select([process.stdout], [], [], 5)[0] and process.stdout.readline().strip() == "delivered"
 
-    with serving():
+    exercise_llama(owner, identity, [port for port, _ in instances.values()], serving)
+
+
+def exercise_llama(owner, identity, ports, serving, timeout=10):
+    with serving() as instances:
         installed_assign(owner, dict.fromkeys(instances, "local"))
         assert set(managed_guard.private_record(MODEL_ROUTE)["pendingServers"]) == set(instances)
-    with serving() as processes:
+    with serving(expect_delivery=True) as restarted:
+        assert set(restarted) == set(instances)
         installed_assign(owner, dict.fromkeys(instances, "local"), [("Dedicated vendor API token: ", TOKEN)])
         activate_role(owner, "local")
-        for port, _ in instances.values():
+        for port in ports:
             managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", """
 import json, sys
 from http.client import HTTPConnection
 port = int(sys.argv[1])
 for model, expected in (("unlisted", 503), ("same:7b", 200)):
-    client = HTTPConnection("127.0.0.1", port, timeout=10)
+    client = HTTPConnection("127.0.0.1", port, timeout=int(sys.argv[-1]))
     client.request("POST", "/v1/embeddings", json.dumps({"model": model, "input": "fixture"}),
                    {"Content-Type": "application/json"})
     response = client.getresponse()
@@ -1034,9 +1042,7 @@ for model, expected in (("unlisted", 503), ("same:7b", 200)):
     if expected == 200:
         assert json.load(response)["data"][0]["embedding"] == [0.5]
     client.close()
-""", str(port))
-        for process in processes:
-            assert select.select([process.stdout], [], [], 5)[0] and process.stdout.readline().strip() == "delivered"
+""", str(port), str(timeout), timeout=timeout * 2 + 10)
         activate_role(owner, "local", endpoint="stop")
     installed_assign(owner, dict.fromkeys(instances, "neither"))
     assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
@@ -1071,22 +1077,29 @@ def move_ollama(owner, roles):
             try:
                 assert select.select([process.stdout], [], [], 12)[0]
                 assert process.stdout.readline().strip() == "ready"
-                yield
+                yield [key]
             finally:
                 process.terminate()
 
-    with serving():
+    exercise_ollama(owner, roles, port, serving)
+    assert (root / "delivery").read_text().splitlines() == ["small:7b", "small:7b", "remote"]
+
+
+def exercise_ollama(owner, roles, port, serving, timeout=8):
+    with serving() as instances:
+        key, = instances
         installed_assign(owner, {key: "local"})
         assert key in managed_guard.private_record(MODEL_ROUTE)["pendingServers"]
     for role, next_role in (("local", "cloud"), ("cloud", "neither")):
-        with serving():
+        with serving() as restarted:
+            assert list(restarted) == [key]
             installed_assign(owner, {key: role})
             activate_role(owner, role)
             managed_runtime.run_engine("exec", roles[role], "/opt/hermes/.venv/bin/python", "-I", "-c", """
 from http.client import HTTPConnection
 import json, sys
 def call(model=None):
-    client = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=8)
+    client = HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=int(sys.argv[-1]))
     if model:
         client.request("POST", "/v1/embeddings", json.dumps({"model": model, "input": "test"}),
                        {"Content-Type": "application/json"})
@@ -1098,11 +1111,10 @@ names = [item["id"] for item in call()[1]["data"]]
 assert "small:7b" in names and ("remote" in names) == (sys.argv[2] == "cloud")
 assert call("small:7b")[0] == 200
 assert (call("remote")[0] == 200) == (sys.argv[2] == "cloud")
-""", str(port), role)
+""", str(port), role, str(timeout), timeout=max(30, timeout * 3 + 6))
             activate_role(owner, role, endpoint="stop")
             installed_assign(owner, {key: next_role})
             assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
-    assert (root / "delivery").read_text().splitlines() == ["small:7b", "small:7b", "remote"]
     print("PASS installed Ollama restart, Local alias refusal, Cloud delivery and withdrawal", flush=True)
 
 
@@ -1285,6 +1297,42 @@ def main():
         raise desktop_error
 
 
+def windows_servers(owner):
+    """Only the disposable test driver controls fixture lifetimes, never the helper."""
+    from contextlib import contextmanager
+    from hcm.managed_service import windows_candidates
+    from installed_boundary import proof_until, terminal
+
+    wait_for_profiles(owner)
+    code, ollama, single, router = sys.stdin.readline().split()
+    result, output = terminal(command(owner, "helper-pair"), [("pairing code: ", code)])
+    assert result == 0 and "The Windows helper is connected" in output
+    roles = managed_guard.private_record(STATE / "boundary.json")["roles"]
+
+    @contextmanager
+    def serving(source, ports):
+        print("START " + source, flush=True)
+        pids = dict(zip(ports, map(int, sys.stdin.readline().split()), strict=True))
+
+        def current():
+            return [key for key, row in windows_candidates(owner.pw_uid, None).items()
+                    if row["source"] == source and pids.get(row["port"]) == row["pid"]]
+
+        proof_until(lambda: len(current()) == len(ports), "No fresh Windows process report for " + source, 60)
+        keys = current()
+        assert len(keys) == len(ports)
+        yield keys
+        print("STOP " + source, flush=True)
+        assert sys.stdin.readline().strip() == "stopped"
+        proof_until(lambda: not current(), "Windows process still reported after exit.", 60)
+
+    port = int(ollama)
+    exercise_ollama(owner, roles, port, lambda: serving("windows-ollama", [port]), timeout=30)
+    ports = [int(single), int(router)]
+    exercise_llama(owner, roles["local"], ports, lambda **_: serving("windows-llama-cpp", ports), timeout=30)
+    assert not (STATE / "incident.json").exists()
+
+
 def installed_windows_review(owner, port, identity):
     from hcm.managed_service import windows_candidates
     from installed_boundary import proof_until
@@ -1405,7 +1453,9 @@ finally:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] in ("--disposable-windows", "--real-windows") and os.geteuid() == 0:
+    if len(sys.argv) == 3 and sys.argv[1] == "--windows-servers" and os.geteuid() == 0:
+        windows_servers(pwd.getpwnam(sys.argv[2]))
+    elif len(sys.argv) == 4 and sys.argv[1] in ("--disposable-windows", "--real-windows") and os.geteuid() == 0:
         windows_route(pwd.getpwnam(sys.argv[2]), sys.argv[3], real=sys.argv[1] == "--real-windows")
     elif len(sys.argv) == 5 and sys.argv[1] == "--disposable-linux-vendor" and os.geteuid() == 0:
         real_linux_route(sys.argv[2], int(sys.argv[3]), sys.argv[4])

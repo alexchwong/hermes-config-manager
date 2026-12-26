@@ -24,7 +24,7 @@ class Selection(unittest.TestCase):
                 group, _, part = job.partition(":")
                 expected = ["writer-recovery", "cloud-recovery", "model-routing", "server-moves"] if part == "recovery" else [part or job]
                 if job == "installed-wsl:recovery":
-                    expected.append("windows-relay")
+                    expected.extend(["windows-relay", "windows-servers"])
                 self.assertEqual(result[group if part else "jobs"], expected)
         self.assertEqual(ci.parse(b"Title\n\nHCM-Long: worker,browser\n"), ["worker", "browser"])
 
@@ -41,7 +41,9 @@ class Selection(unittest.TestCase):
                     ci.parse(f"Title\n\nHCM-Long: {host}:{part},{host}:recovery\n".encode())
 
     def test_reserved(self):
-        for invalid in ("HCM-Long: installed-ubuntu:windows-relay",
+        for invalid in ("HCM-Long: installed-ubuntu:windows-servers",
+                        "HCM-Long: installed-wsl:recovery,installed-wsl:windows-servers",
+                        "HCM-Long: installed-ubuntu:windows-relay",
                         "HCM-Long: installed-wsl:recovery,installed-wsl:windows-relay",
                         "HCM-Long: *", "HCM-Long: ", "HCM-Long: browser,", "HCM-Long: browser,browser",
                         "HCM-Long: installed-wsl:other", "HCM-Long: browser\nHCM-Providers: linux-studio",

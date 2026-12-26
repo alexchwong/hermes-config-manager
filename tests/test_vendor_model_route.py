@@ -168,6 +168,31 @@ class VendorRouteTest(unittest.TestCase):
                 with self.assertRaises(ModelRefused):
                     target.permitted_models()
 
+    def test_windows_native_router_idle_then_changed_worker(self):
+        from hcm.managed_inference import WindowsNative
+
+        server = dict(source="windows-llama-cpp", port=8123, path=r"C:\apps\llama-server.exe",
+                      sha256="a"*64, principal="pc/S-1-5-21-1001", listeners=["127.0.0.1"], pid=25, started="34")
+        launch = {"options": ["--port", "8123", "--offline", "--models-dir", r"C:\models",
+                              "--api-key", "private-key-omitted"],
+                  "children": [], "members": [{"pid": 25, "started": "34"}]}
+        helper = SimpleNamespace(evidence=lambda current: {"launch": launch})
+        row = {"id": "same:7b", "path": r"C:\models\cold.gguf", "status": {"value": "unloaded"}}
+
+        def listing(path, authorized, *, inspect_mode):
+            self.assertTrue(inspect_mode)
+            self.assertEqual(path, "/models" if authorized else "/v1/models")
+            return {"data": [row]} if authorized else None
+
+        with patch.object(WindowsNative, "listing", side_effect=listing):
+            target = WindowsNative(helper, 1000, server, "local", ask_token=lambda: TOKEN)
+            self.assertEqual(target.permitted_models(), {"same:7b"})
+            self.assertEqual(target.server_record()["live"]["workers"], [[25, "34"]])
+            launch["members"].append({"pid": 26, "started": "35"})
+            launch["children"].append({"options": ["--model", r"C:\models\cold.gguf", "--port", "8124"]})
+            with self.assertRaises(ModelRefused):
+                target.permitted_models()
+
     def test_llama_local_arguments_exclude_override_tools_and_cache(self):
         from hcm.vendor_model import llama_mode
         single = ["-m", "/data/model.gguf"]

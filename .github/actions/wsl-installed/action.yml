@@ -40,7 +40,14 @@ runs:
         if ('${{ inputs.part }}' -eq 'desktop') {
           $settings += @('HCM_TEST_OFFICIAL_DESKTOP=/var/tmp/official.AppImage', 'HCM_TEST_OFFICIAL_METADATA=/var/tmp/official-desktop.json')
         }
-        wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env @settings bash tests/run-installed-browser.sh --disposable '${{ inputs.part }}'
+        $part = '${{ inputs.part }}'
+        if ($part -eq 'windows-servers') { $part = '--install-only' }
+        wsl.exe --distribution Ubuntu-24.04 --user root --cd /var/tmp/hcm-browser-source --exec env @settings bash tests/run-installed-browser.sh --disposable $part
+    - name: Exercise native Windows servers through the installed service
+      id: servers
+      if: inputs.part == 'windows-servers'
+      shell: powershell
+      run: python tests/windows_server_moves.py
     - name: Record inner step conclusions for failure diagnostics
       if: always()
       shell: bash
@@ -48,5 +55,6 @@ runs:
         RESULTS: >-
           {"package":"${{ steps.package.conclusion }}",
           "baseline":"${{ steps.baseline.conclusion }}",
+          "servers":"${{ steps.servers.conclusion }}",
           "installed":"${{ steps.installed.conclusion }}"}
       run: printf 'HCM_INNER_STEPS=%s\n' "$RESULTS" >> "$GITHUB_ENV"
