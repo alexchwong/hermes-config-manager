@@ -64,6 +64,10 @@ def binding(owner, source, port, pid=None, executable=None, *, model=MODEL, toke
         deadline = time.monotonic() + 220
         prompts = [(b"Exact loaded model ID: ", model), ((b"Your confirmation: ", b"to approve: "), "local"),
                    (b"Dedicated vendor API token: ", token)]
+        if source == "lmstudio" and not token_refused:
+            cli = Path(owner.pw_dir) / ".lmstudio/bin/lms"
+            with cli.open("rb") as stream:
+                prompts.append((b"Reviewed lms SHA-256: ", hashlib.file_digest(stream, "sha256").hexdigest()))
         for prompt, answer in prompts:
             choices = prompt if isinstance(prompt, tuple) else (prompt,)
             while not any(choice in transcript for choice in choices):
@@ -662,6 +666,25 @@ socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2)
     assert result.returncode
 
 
+def link_renewal(identity):
+    # Only the installed service is supervising this stream. Its client
+    # remains in the real Local PID namespace with the usual role mounts.
+    program = """
+import json, time
+from http.client import HTTPConnection
+client = HTTPConnection("127.0.0.1", 1123, timeout=15)
+body = {"model": "approved", "stream": True, "messages": [{"role": "user", "content": "HCM-LINK-RENEWAL"}]}
+client.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type":"application/json"})
+response = client.getresponse()
+assert response.status == 200
+started = time.monotonic()
+assert response.read().count(b": heartbeat") == 335
+assert time.monotonic() - started >= 330
+"""
+    managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", program, timeout=380)
+    print("PASS Linux LM Link remained verified across three renewal periods", flush=True)
+
+
 def review_paused_writer(owner, identity):
     installed = owner_configuration()
     guard = managed_guard.Guard(managed_runtime.ManagedDocker(owner.pw_uid, installed["installation"]),
@@ -739,6 +762,19 @@ assert not (home / "ran-imported").exists()
 def exercise(owner, identity, source, part, reboot=None):
     desktop = part == "--desktop"
     home = Path(owner.pw_dir)
+    cli = home / ".lmstudio/bin/lms"
+    script = f"""#!/usr/bin/python3
+import json, os, sys
+assert os.getuid() == {owner.pw_uid}
+assert sys.argv[1:-1] == ['link', 'status', '--json', '--port']
+assert 0 < int(sys.argv[-1]) <= 65535
+print(json.dumps(dict(issues=['deviceDisabled'], peers=[], status='offline')))
+"""
+    if not cli.exists():
+        cli.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        cli.write_text(script)
+        cli.chmod(0o755)
+    assert cli.read_text() == script
     target = home / "lm-studio"
     shutil.copyfile("/usr/bin/python3", target)
     settings = home / f"{source}-loaded"
@@ -799,6 +835,8 @@ def exercise(owner, identity, source, part, reboot=None):
                 assert control["source"] == source and control["role"] == "local"
                 assert stat.S_IMODE((STATE / "model-route.json").stat().st_mode) == 0o600
                 if part == "--recovery":
+                    if "microsoft" not in os.uname().release.lower():
+                        link_renewal(identity)
                     measure_installed_writer_pauses(owner, identity)
                 if desktop:
                     from managed_desktop_e2e import exercise as verify_desktop

@@ -257,11 +257,15 @@ def first_install(t):
     for path in ("workflow/plan", "workflow/apply", "workflow/result", "managed/result"):
         t.values[path] = lambda route, body: route.continue_()
 
+    nft = state / "nft"
+
     def terminal(args):
         target = state / ("privilege-" + args[-1] + ".json")
         step = json.loads(target.read_text())["plan"]
         op = step.get("operation", step["kind"])
         done.append(op)
+        if op == "nftables":
+            nft.touch(mode=0o700)
         result = {"status": "verified"}
         if op == "inspect-recovery":
             result.update(detailState=detail)
@@ -287,6 +291,7 @@ def first_install(t):
         patch.object(inventory, "managed_installation", side_effect=lambda: t.overview["managedInstallation"]),
         patch.object(discovery, "docker_evidence", return_value={"socketState": "valid"}),
         patch.object(discovery, "docker_absence", side_effect=lambda _: "absent" if docker and not done else "present"),
+        patch.object(server, "NFT", nft),
         patch.object(desktop_client, "BWRAP", "/bin/true"),
         patch.object(desktop_client, "display_problem", return_value=None),
         patch.object(desktop_client, "installed_package_evidence", side_effect=lambda _: receipt.copy()),
@@ -317,10 +322,10 @@ def first_install(t):
                 assert done == ["inspect-recovery"]
             else:
                 expect(t.page.locator("#outcome")).to_contain_text("Setup complete", timeout=12000)
-                assert done == (["docker"] if docker else []) + ["inspect-recovery", "managed", "desktop"]
+                assert done == (["docker", "nftables"] if docker else []) + ["inspect-recovery", "managed", "desktop"]
             expect(dialog).to_have_count(0)
             applies = [body["code"] for path, body in t.calls if path == "workflow/apply"]
-            assert len(set(applies)) == len(applies) == len(done)
+            assert len(set(applies)) == len(applies) == len(done) - int(docker)  # Docker and nftables share one review.
 
 
 def setup_guards(t):
@@ -400,6 +405,7 @@ def setup_successor(t):
             patch.object(inventory, "managed_installation", return_value=installation),
             patch.object(discovery, "docker_evidence", return_value={"socketState": "valid"}),
             patch.object(discovery, "docker_absence", return_value="present"),
+            patch.object(server, "NFT", "/bin/true"),
             patch.object(desktop_client, "BWRAP", "/bin/true"),
             patch.object(desktop_client, "display_problem", return_value=None),
             patch.object(confinement, "private_text", return_value='{"status":"verified","detailState":"' + detail + '"}'),

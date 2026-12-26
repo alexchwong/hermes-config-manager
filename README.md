@@ -121,6 +121,8 @@ Profiles in one runtime share its files and credentials. Treat Cloud publication
 
 For Local inference, open LM Studio yourself. Enable API authentication, bind the server to IPv4 loopback and load one model. In **Managed Hermes → Local Hermes → Providers**, review the connection. On Linux verify the listener PID, executable SHA-256 and port. Enter the exact model ID and a dedicated token in the private terminal. Only that model is approved.
 
+On Ubuntu, disable LM Link in LM Studio first. Run `sha256sum ~/.lmstudio/bin/lms` and verify that this is the CLI from your trusted installation. Paste its digest in the private terminal when prompted. HCM checks Link as your regular account on approval and launch and renews the result while Local runs. If you turn Link on, prompts could reach another device for up to two minutes. If the check fails, disable Link, verify the CLI and reconnect. Existing Linux approvals without a CLI digest need a fresh review.
+
 **Upgrading from llmster**. Review the protected service update to stop managed work and disable the old connection. HCM keeps private evidence of prior use. No token or model approval carries over. In the preserved interface open **Components → LM Studio → Model services** and review **Retire model automation**. This disables matching user units permanently. Independent installations, models and historical backups remain in place.
 
 If HCM cannot verify a unit, inspect it with `systemctl --user status` and `systemctl --user cat`. Check the watchdog timer, watchdog service and main service, including their overrides. Stop independent software in its own application. Resolve unexpected links and startup settings with the administrator before retrying. Do not run an unrecognised stop hook.

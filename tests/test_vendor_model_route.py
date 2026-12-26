@@ -171,3 +171,36 @@ class VendorRouteTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LinkStatusTest(unittest.TestCase):
+    @unittest.skipIf(os.getuid() == 0, "The Link command only runs as the ordinary owner")
+    def test_fixed_owner_command_and_affirmative_disabled_status(self):
+        import time
+        from hcm.managed_inference import linux_link_disabled
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cli = home / ".lmstudio/bin/lms"
+        cli.parent.mkdir(parents=True)
+        peer = SimpleNamespace(port=1234, process=home, verify_binding=lambda: None)
+        actual = subprocess.Popen
+
+        def transient(command, **options):
+            self.assertIn(f"--uid={os.getuid()}", command)
+            self.assertIn("--property=NoNewPrivileges=yes", command)
+            return actual(command[command.index("/usr/bin/python3"):], env={"HOME": str(home)}, **options)
+
+        good = '{"issues":["deviceDisabled"],"peers":[],"status":"offline"}'
+        with patch("hcm.managed_inference.subprocess.Popen", transient):
+            for output in (good, "{}", good.replace("offline", "online"), good.replace("deviceDisabled", "notLoggedIn"),
+                           good.replace("[]", "[{}]"), '{"enabled":true,"enabled":false,' + good[1:]):
+                cli.write_text("#!/usr/bin/python3\nimport sys\n"
+                               "assert sys.argv[1:] == ['link','status','--json','--port','1234']\n"
+                               f"print({output!r})\n")
+                cli.chmod(0o700)
+                digest = hashlib.sha256(cli.read_bytes()).hexdigest()
+                try:
+                    result = linux_link_disabled(SimpleNamespace(loopback=peer), digest, time.monotonic() + 3)
+                except ValueError:
+                    result = False
+                self.assertEqual(result, output == good)
+            self.assertFalse(linux_link_disabled(SimpleNamespace(loopback=peer), "0" * 64, time.monotonic() + 3))

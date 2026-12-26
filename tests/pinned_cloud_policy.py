@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from hcm.managed_inference import cloud_provider_state, policy as inference_policy
+from hcm.managed_inference import cloud_provider_state, local_choices, policy as inference_policy, server_policy
 from hcm.cloud_boundary import PRIVATE
 from hcm.managed_runtime import CLOUD_ENDPOINT_CHECK, CLOUD_REVIEW, IMAGE, PRIVATE_PATH_CHECK, private_servers
 from hcm.managed_service import local_generation_probe
@@ -138,6 +138,37 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
             (policy / "config.yaml").write_text(json.dumps(installed))
             local_generation_probe(PinnedRuntime(), {"default", "research"}, "approved", generation)
         print("PASS pinned Local profile defaults and named-profile routes", flush=True)
+
+        servers = [("hcm-" + "a" * 16, "Ollama", 11434), ("hcm-" + "b" * 16, "llama.cpp", 8080)]
+        names = {"default", "research"}
+        first, second = (row[0] for row in servers)
+        settings = server_policy(names, ["research"], servers)
+        (policy / "config.yaml").write_text(json.dumps(settings))
+        chosen = {"provider": "custom:" + first, "default": "same:7b"}
+        named = {"provider": "custom:" + second, "default": "same:7b"}
+        wrong = "http://127.0.0.1:19666/v1"
+        (home / "profiles" / "research" / "config.yaml").write_text(json.dumps({"model": named}))
+        for case, default, verdict in (
+            ("same model", {"model": chosen}, "verified"),
+            ("picker state", {"model": dict(chosen, default="other:8b"),
+                              "providers": {first: {"default_model": "other:8b"}, second: {}}}, "verified"),
+            ("unselected", {}, "missing"),
+            ("conflict", {"model": chosen, "providers": {first: {"url": wrong}}}, "collision"),
+            ("alias", {"model": chosen, "custom_providers": [{"name": first, "base_url": wrong}]}, "alias"),
+            ("auxiliary", {"model": chosen, "auxiliary": {"vision": {"base_url": wrong}}}, "auxiliary"),
+            ("another approved auxiliary", {"model": chosen, "auxiliary": {"vision": {
+                "provider": named["provider"], "model": "another"}}}, "verified"),
+            ("retired tuning", {"model": dict(chosen, provider="custom:hcm-local")}, "selection"),
+        ):
+            (home / "config.yaml").write_text(json.dumps(default))
+            found = local_choices(PinnedRuntime(), names, settings["providers"])
+            assert found == {"default": verdict, "research": "verified"}, (case, found)
+        (home / "config.yaml").write_text(json.dumps({"model": chosen}))
+        settings = server_policy(names, ["research"], servers[1:])
+        (policy / "config.yaml").write_text(json.dumps(settings))
+        assert local_choices(PinnedRuntime(), names, settings["providers"]) == {
+            "default": "selection", "research": "verified"}
+        print("PASS locked Local choices, conflicts and withdrawal", flush=True)
 
 
 if __name__ == "__main__":

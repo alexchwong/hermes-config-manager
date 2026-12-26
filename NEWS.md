@@ -1,5 +1,7 @@
 # Development
 
+- Ubuntu checks that LM Link is disabled before Local Hermes uses LM Studio and while it runs.
+
 - Cloud Hermes can no longer reach private network addresses, such as a NAS, printer or router page.
 - Ollama and llama.cpp servers at private addresses need your approval once before Cloud can use them.
 - Other private model servers, including vLLM and HTTPS-only servers, are not supported for Cloud.

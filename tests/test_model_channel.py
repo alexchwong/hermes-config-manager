@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import MagicMock
 import threading
 
-from hcm.model_channel import REQUEST_LIMIT, ModelHandler, ModelRefused, restrict_request
+from hcm.model_channel import REQUEST_LIMIT, SERVER_GRANT, ModelHandler, ModelRefused, restrict_request
 from hcm.vendor_model import ApprovalChanged
 
 
@@ -108,6 +108,38 @@ class ModelHTTPTest(unittest.TestCase):
                 return response.status, data
         finally:
             client.close()
+
+    def test_server_grant_accepts_tagged_models_without_per_request_controls(self):
+        self.server.model = SERVER_GRANT
+        route = self.server.model_channel
+        response = route.return_value.__enter__.return_value.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.headers.get_content_type.return_value = "application/json"
+        response.read1.side_effect = [b"{}", b"", b"{}", b""]
+        body = {"messages": [{"role": "user", "content": "synthetic"}]}
+        for name in ("team/one:7b", "two:latest"):
+            self.assertEqual(self.post(json.dumps(dict(body, model=name)))[0], 200)
+        for name in (None, [], "", "../file", "http://other", "name\n"):
+            self.assertEqual(self.post(json.dumps(dict(body, model=name)))[0], 400)
+        code, data = self.post(json.dumps(dict(body, model="one", options={"num_ctx": "private-marker"})))
+        self.assertEqual(code, 400)
+        self.assertIn(b"num_ctx", data)
+        self.assertEqual(route.call_count, 2)
+
+    def test_server_grant_discovery_including_idle(self):
+        self.server.model = SERVER_GRANT
+        response = self.server.model_channel.return_value.__enter__.return_value.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.headers.get_content_type.return_value = "application/json"
+        for rows, expected in (([], []), ([{"id": "a:4b", "extra": "private"}, {"id": "b"}, {"id": "../bad"},
+                                          {"id": "b"}], ["a:4b", "b"])):
+            response.read.return_value = json.dumps({"data": rows}).encode()
+            client = HTTPConnection(*self.server.server_address, timeout=3)
+            self.addCleanup(client.close)
+            client.request("GET", "/v1/models")
+            with client.getresponse() as result:
+                self.assertEqual(result.status, 200)
+                self.assertEqual(json.load(result)["data"], [{"id": name, "object": "model"} for name in expected])
 
     def test_validation_never_connects(self):
         body = json.dumps({"model": "approved", "messages": [{"role": "user", "private-marker": True}]})
@@ -272,3 +304,93 @@ class ChannelTest(unittest.TestCase):
                         client.request("GET", "/v1/models")
                         client.getresponse()
             self.assertEqual(requests, [("/v1/models", "Bearer private-test-token")])
+
+
+class LinkLeaseTest(unittest.TestCase):
+    def test_renew_at_100_and_ignore_closed_or_late_answers(self):
+        from hcm.managed_inference import LinkLease
+        for cancelled in (True, False):
+            now = [0]
+            calls = []
+            waiting, release, closed = threading.Event(), threading.Event(), threading.Event()
+
+            def observe(deadline):
+                calls.append(deadline)
+                if len(calls) > 1:
+                    waiting.set()
+                    release.wait(2)
+                return True
+
+            lease = LinkLease(observe, closed.set, lambda: now[0])
+            self.addCleanup(lease.close)
+            lease.start()
+            now[0] = 99.999
+            lease.tick()
+            self.assertEqual(calls, [10])
+            now[0] = 100
+            lease.tick()
+            self.assertTrue(waiting.wait(1))
+            lease.tick()
+            self.assertEqual(calls, [10, 110])
+            if cancelled:
+                lease.close()
+            else:
+                now[0] = 110
+            release.set()
+            self.assertTrue(closed.wait(1))
+            with self.assertRaises(ModelRefused):
+                lease.require()
+
+    def test_no_grace_at_expiry(self):
+        from hcm.managed_inference import LinkLease
+        now = [10]
+        lease = LinkLease(lambda deadline: True, lambda: None, lambda: now[0])
+        self.addCleanup(lease.close)
+        lease.start()
+        now[0] = 129.999
+        lease.require()
+        now[0] = 130
+        with self.assertRaises(ModelRefused):
+            lease.require()
+        for result in (None, False, "disabled", 1):
+            with self.assertRaises(ModelRefused):
+                LinkLease(lambda deadline: result, lambda: None).start()
+
+    def test_expiry_interrupts_both_ends_of_stalled_response(self):
+        import os
+        from pathlib import Path
+        import sys
+        import tempfile
+        from hcm.managed_inference import Channel
+        from hcm.model_channel import VerifiedLoopback
+        from hcm.managed_files import UnixConnection
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        waiting, interrupted = threading.Event(), threading.Event()
+
+        class Stall(BaseHTTPRequestHandler):
+            def do_GET(self):
+                waiting.set()
+                self.connection.settimeout(4)
+                if self.connection.recv(1) == b"":
+                    interrupted.set()
+
+        provider = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Stall))
+        peer = VerifiedLoopback(os.getpid(), sys.executable, provider.server_port)
+        self.addCleanup(peer.close)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        namespace = Path("/proc/self/ns/pid").stat().st_ino
+        channel = self.enterContext(Channel(root / "model", peer, SERVER_GRANT, None, namespace,
+                                            uid=os.getuid(), link_status=lambda limit: True))
+        for server in (provider, channel):
+            thread = threading.Thread(target=server.serve_forever, args=(0.02,))
+            thread.start()
+            self.addCleanup(thread.join)
+            self.addCleanup(server.shutdown)
+        client = UnixConnection(channel.path, os.getuid())
+        self.addCleanup(client.close)
+        client.request("GET", "/v1/models")
+        self.assertTrue(waiting.wait(2))
+        channel.lease.close(channel.lease.expires)
+        self.assertTrue(interrupted.wait(2))
+        client.sock.settimeout(1)
+        self.assertEqual(client.sock.recv(1), b"")

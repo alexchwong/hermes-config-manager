@@ -353,6 +353,7 @@ class HelperRequest(HTTPConnection):
         self.pending = bytearray()
         self.stack = ExitStack()
         self.sock = self  # http.client asks only whether a connection exists before it sends.
+        self.on_connect = None
         self.sent = False
 
     def settimeout(self, seconds):
@@ -368,6 +369,8 @@ class HelperRequest(HTTPConnection):
         sock, identity = self.stack.enter_context(self.open_server(len(self.pending)))
         # The helper has checked the program and its connection. HCM checks the approval before any private byte leaves.
         self.check(identity)
+        if self.on_connect:
+            self.on_connect(sock)
         send_all(sock, bytes(self.pending))
         sock.settimeout(getattr(self, "reply_seconds", 420))
         self.sock = sock

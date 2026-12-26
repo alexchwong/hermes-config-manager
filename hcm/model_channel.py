@@ -9,7 +9,6 @@ import re
 import select
 import sys
 import time
-from urllib.parse import urlsplit
 
 from hcm.managed_files import body_size
 from hcm.vendor_model import DISCOVERY_LIMIT, ApprovalChanged, ModelRefused
@@ -28,9 +27,18 @@ EMBEDDING_FIELDS = {"model", "input", "encoding_format", "dimensions"}
 ROUTES = {("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1/embeddings")}
 
 
+# Only an explicit server grant may accept an arbitrary model. Missing
+# legacy evidence must never promote a single-model grant.
+SERVER_GRANT = object()
+
+
+def eligible_id(value):
+    return (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/@:-]{0,255}", value)
+            and ".." not in value and "://" not in value and "//" not in value)
+
+
 def restrict_request(method, path, headers, source, model):
-    route = urlsplit(path)
-    if route.scheme or route.netloc or route.query or route.fragment or (method, route.path) not in ROUTES:
+    if (method, path) not in ROUTES:
         raise ModelRefused("Unsupported model operation. Check the client request format against the supported model API before resubmitting.")
     if method == "GET":
         if headers.get_all("Transfer-Encoding") or headers.get_all("Content-Length", []) not in ([], ["0"]):
@@ -43,9 +51,15 @@ def restrict_request(method, path, headers, source, model):
     if len(raw) != length:
         raise ModelRefused("The model request ended early. Check the client request format against the supported model API before resubmitting.")
     body = json.loads(raw)
-    if not isinstance(body, dict) or body.get("model") != model:
+    selected = body.get("model") if isinstance(body, dict) else None
+    if model is SERVER_GRANT:
+        if not eligible_id(selected):
+            raise ModelRefused("Choose a model ID from this server in Hermes.")
+    elif not isinstance(model, str) or selected != model:
         raise ModelRefused("This connection serves only the verified model. Check the client request format against the supported model API before resubmitting.")
     allowed = CHAT_FIELDS if path == "/v1/chat/completions" else EMBEDDING_FIELDS
+    if "options" in body:
+        raise ModelRefused("Remove per-request options such as num_ctx. Check the server window and set a compatible context budget in Hermes.")
     if body.keys() - allowed:
         raise ModelRefused("The model request contains an unsupported option. Check the client request format against the supported model API before resubmitting.")
     if path == "/v1/chat/completions":
@@ -178,6 +192,9 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def dispatch(self):
         try:
+            # BaseHTTPRequestHandler normalises leading double slashes.
+            if self.requestline.split()[1] != self.path:
+                raise ModelRefused("Use the exact model API path with one leading slash.")
             model = self.server.model
             payload = restrict_request(self.command, self.path, self.headers, self.rfile, model)
         except ModelRefused as error:
@@ -201,12 +218,21 @@ class ModelHandler(BaseHTTPRequestHandler):
         if mime not in {"application/json", "text/event-stream"}:
             raise ModelRefused("Unexpected model response type. Check the selected model and local API in Models before repeating the request.")
         if self.command == "GET":
-            data = json.loads(response.read(DISCOVERY_LIMIT + 1))
+            raw = response.read(DISCOVERY_LIMIT + 1)
+            if len(raw) > DISCOVERY_LIMIT:
+                raise ModelRefused("The server listing is too large. Reduce its inventory and rescan.")
+            data = json.loads(raw)
             if not isinstance(data, dict) or not isinstance(data.get("data"), list):
                 raise ModelRefused("The model service did not identify the verified model. Check the selected model and local API in Models before repeating the request.")
-            if not any(isinstance(entry, dict) and entry.get("id") == model for entry in data["data"]):
-                raise ModelRefused("The verified model is unavailable. Check the selected model and local API in Models before repeating the request.")
-            payload = json.dumps({"object": "list", "data": [{"id": model, "object": "model"}]}).encode("utf-8")
+            names = dict.fromkeys(row["id"] for row in data["data"]
+                                  if isinstance(row, dict) and eligible_id(row.get("id")))
+            if model is not SERVER_GRANT:
+                if model not in names:
+                    raise ModelRefused("The verified model is unavailable. Check the selected model and local API in Models before repeating the request.")
+                names = [model]
+            payload = json.dumps({"object": "list", "data": [{"id": name, "object": "model"} for name in names]}).encode()
+            if len(payload) > DISCOVERY_LIMIT:
+                raise ModelRefused("The server listing is too large. Reduce its inventory and rescan.")
             self.start_response("application/json", len(payload))
             self.wfile.write(payload)
             return

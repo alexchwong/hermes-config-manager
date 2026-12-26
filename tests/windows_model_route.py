@@ -310,7 +310,7 @@ def check(powershell, port, directory):
         print("PASS a closed window ends its replies, and a new window needs its own code", flush=True)
     except BaseException:
         if helper:
-            print("Helper window:\n" + "".join(helper.lines[-30:]), flush=True)
+            print("Helper window:\n" + "".join(line for line in helper.lines[-30:] if "Pairing code:" not in line), flush=True)
         raise
     finally:
         hub.release()

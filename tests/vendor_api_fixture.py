@@ -31,6 +31,16 @@ class SimulatedVendor(BaseHTTPRequestHandler):
                              for message in submitted["messages"])
             desktop_test = any(message.get("role") == "user" and message.get("content") == "Official Desktop synthetic marker"
                                for message in submitted["messages"])
+            if submitted["messages"][-1].get("content") == "HCM-LINK-RENEWAL":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                # Stay active across three renewal periods without a generation.
+                for n in range(335):
+                    self.wfile.write(b": heartbeat\\n\\n")
+                    self.wfile.flush()
+                    time.sleep(1)
+                return
             # Hold the real worker at its first generation until the switch stops it.
             if "HCM-SWITCH-PROBE" in str(submitted["messages"]):
                 active = pathlib.Path(sys.argv[3] + "-worker")

@@ -4217,6 +4217,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             location = "Windows, through the paired helper" if windows else f"PID {pid}, {executable}"
             print(f"Server: {source} · 127.0.0.1:{port}\nProcess: {location}\nModel: {model}")
             print("Only Local Hermes will receive access after verification. Cloud access stays blocked.")
+            print("Disable LM Link before approval. Turning it on between checks can send prompts to another device for up to two minutes.")
             confirm_local_model()
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
@@ -4228,6 +4229,10 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
                                                             secret, desktop_digest=digest)
             try:
                 evidence = target.approval()
+                if not windows:
+                    print("Verify the installed LM Studio CLI with sha256sum ~/.lmstudio/bin/lms in your Ubuntu terminal.")
+                    link_digest = input("Reviewed lms SHA-256: ").strip()
+                    managed_inference.check_link(target, link_digest)
             finally:
                 target.close()
         else:
@@ -4250,6 +4255,8 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
             del next_policy["model"]
         record = ({"role": role, "source": source, "enabled": True, "secret": secret, "evidence": evidence}
                   if source else {"role": role, "enabled": False})
+        if source == "lmstudio":
+            record["linkDigest"] = link_digest
         record.update(used_ports(prior or {}))
         if prior and "cloudServers" in prior:
             record["cloudServers"] = prior["cloudServers"]
@@ -4822,8 +4829,14 @@ class RunningModel:
                 raise managed_inference.ApprovalChanged("This Windows approval predates the current helper. Open the helper, pair it and review Local access again.")
             return managed_inference.WindowsVendorModel(record["source"], evidence["nativePort"], model,
                                                         record["secret"], self.helper, expected=evidence)
-        return managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
+        target = managed_inference.LinuxVendorModel.resume(guard.runtime.owner, evidence, record["secret"],
                                                           source=record["source"])
+        try:
+            managed_inference.check_link(target, record.get("linkDigest", ""))
+            return target
+        except BaseException:
+            target.close()
+            raise
 
     def prepare_guidance(self, role):
         try:
@@ -4855,19 +4868,25 @@ class RunningModel:
         owner_namespace = os.fstat(namespace).st_ino
         if owner_namespace == Path("/proc/self/ns/pid").stat().st_ino:
             raise PermissionError("The approved environment requires a private PID namespace. Restore the approved Docker isolation configuration before starting Hermes.")
-        channel = self.work.enter_context(managed_inference.Channel(channel_path, self.target, model,
-                                                                  record["secret"], owner_namespace))
+        target = self.target
+        link = None
+        if record["source"] == "lmstudio":
+            def link(deadline):
+                return managed_inference.linux_link_disabled(target, record["linkDigest"], deadline)
+        channel = self.work.enter_context(managed_inference.Channel(channel_path, target, model,
+                                                                  record["secret"], owner_namespace, link_status=link))
         self.channel = channel
         worker = threading.Thread(target=channel.serve_forever, daemon=True)
         worker.start()
         self.work.callback(worker.join)
         self.work.callback(channel.shutdown)
         interpreter = "/opt/hermes/.venv/bin/python"
-        managed_runtime.run_engine("exec", "--detach", identity, interpreter, "-I", "-c", managed_inference.BRIDGE)
+        managed_runtime.run_engine("exec", "--detach", identity, interpreter, "-I", "-c", managed_inference.BRIDGE,
+                                   str(managed_inference.PORT), channel_path.name)
         for attempt in range(12):
             try:
                 managed_runtime.run_engine("exec", identity, interpreter, "-I", "-c", managed_inference.PROBE,
-                                           model, timeout=10)
+                                           str(managed_inference.PORT), model, timeout=10)
                 break
             except managed_runtime.RuntimeRefused:
                 if attempt == 11:
@@ -5037,6 +5056,11 @@ class RunningModel:
                     self.close()
                     self.failures["local"] = "The Local runtime stopped or changed. Review the environment in Checks."
                     return
+                if self.channel and self.channel.lease:
+                    self.channel.lease.tick()
+                    if self.channel.fenced:
+                        self.failures["local"] = managed_inference.LINK_REFUSAL
+                        return
                 if self.target.probe() != self.target.instance:
                     raise managed_inference.ApprovalChanged("The loaded instance changed. Review source and reconnect.")
             except (OSError, ValueError, KeyError, RuntimeError) as error:
