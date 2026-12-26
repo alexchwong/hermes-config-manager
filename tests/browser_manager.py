@@ -1276,6 +1276,8 @@ def local_servers(t):
     t.open()
     t.click("Configure Local Providers")
     t.see("withdraw it while offline")
+    t.see("set a matching context budget in Hermes")
+    t.see("num_ctx")
     t.see("http://127.0.0.1:1235/v1")
     expect(t.button("Copy address")).to_have_count(1)
     expect(t.button("Review assignments")).to_have_count(0)

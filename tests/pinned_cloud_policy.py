@@ -63,7 +63,7 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
             subprocess.run(["docker", "start", container], check=True, timeout=timeout)
             command = ["docker", "exec", container, "/opt/hermes/.venv/bin/python", "-I", "-c"]
         # Synthetic inputs only. Keep control output and credentials out of failure logs.
-        for filename in ("pinned_synthetic_controls.py", "pinned_provider_return.py", "pinned_picker.py"):
+        for filename in ("pinned_synthetic_controls.py", "pinned_provider_return.py", "pinned_picker.py", "pinned_context.py"):
             controls = Path(__file__).with_name(filename).read_text()
             if filename == "pinned_synthetic_controls.py":
                 from hcm.managed_backup import paused_schedules, unique_fields

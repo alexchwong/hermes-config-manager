@@ -1626,6 +1626,8 @@
     ) + desc(
       "Disable LM Link first. If you turn it on later, prompts could reach other devices for up to two minutes. Servers may log requests. Without authentication, other users on this computer may have access.",
     );
+    if (boundary.localServers.length)
+      html += desc("Hermes may not detect the context window. Check it in the server app and set a matching context budget in Hermes. HCM blocks per-request Ollama options such as num_ctx.");
     if (!current()) html += desc("Stop both gateways and check the current service before changing access.");
     if (!boundary.localServers.length)
       html += desc("No eligible server found. Start a server on loopback and rescan.");

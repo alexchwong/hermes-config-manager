@@ -125,6 +125,8 @@ For Ubuntu Ollama or llama.cpp, choose **Local**, **Cloud** or **Neither**. Clou
 
 Use Ollama 0.40.26 on loopback with local GGUF models. For a manual launch set `OLLAMA_KV_CACHE_DISK_SIZE=0` before `ollama serve`. If you approve disabling Ollama cloud access for Local, the change to `~/.ollama/server.json` affects the whole serving account. HCM saves the previous settings privately. Withdrawal or an interrupted review leaves the change in place. Restart Ollama and review again. For llama.cpp, give `llama-server` an absolute local model path or use `--offline --models-dir` with a local directory.
 
+**Check the context window in the server app.** Automatic detection can miss the actual window. Hermes may use a fallback and normally requires at least 64,000 tokens for a custom route. Set a compatible context budget in Hermes. If the server cannot support it, choose a different model or change the serving window in the inference app. HCM blocks native metadata requests and per-request Ollama overrides such as `options.num_ctx`.
+
 Each approval covers all eligible models on that server, including future additions. A server can be idle. Use **Copy address** to check its base URL and choose a server and model in Hermes. To withdraw access, stop both gateways and choose **Neither**, even if the server is offline. A saved choice can outlive access. Choose another approved server in Hermes. If a review is interrupted, use recovery before granting access again.
 
 Existing single-model approvals remain restricted. Use **Withdraw single-model access** before changing to server assignments. Windows and Ubuntu servers can share the list. Give each a distinct port.
