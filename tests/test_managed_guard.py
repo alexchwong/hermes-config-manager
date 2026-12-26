@@ -35,6 +35,39 @@ class MaintenanceTest(unittest.TestCase):
                 self.assertTrue(guard.private_record(active.incident)["stopVerified"])
                 active.incident.unlink()
 
+    def test_sigterm_during_supervised_stop_finishes_the_exact_writer_check(self):
+        import signal
+        from hcm import managed_service as service
+
+        identity = self.boundary["roles"]["local"]
+        receipt = self.state / service.SESSION_RECORD
+        model = service.RunningModel(Mock())
+        prior = signal.getsignal(signal.SIGTERM)
+
+        def interrupt(*args, **kwargs):
+            signal.raise_signal(signal.SIGTERM)
+            self.assertTrue(receipt.exists())
+
+        running = {"Id": identity, "State": {"Running": True, "Paused": False}}
+        for verified in (True, False):
+            with self.subTest(verified=verified), patch.object(service, "STATE", self.state), \
+                    patch.object(guard.engine, "inspect", return_value=running), \
+                    patch.object(guard.engine, "run_engine", side_effect=interrupt), \
+                    patch.object(guard, "halt", return_value=verified) as check:
+                guard.durable_record(receipt, {"role": "local"})
+                model.work.callback(model.halt, identity)
+                with service.service_shutdown() as stopping:
+                    self.assertFalse(stopping())
+                    if verified:
+                        model.close()
+                    else:
+                        with self.assertRaises(RuntimeRefused):
+                            model.close()
+                    self.assertTrue(stopping())
+                check.assert_called_once_with([identity])
+                self.assertEqual(receipt.exists(), not verified)
+                self.assertEqual(signal.getsignal(signal.SIGTERM), prior)
+
     def test_session_receipt_proves_only_a_clean_stop(self):
         from hcm import managed_service as service
         self.boundary.update(network="network", image="image")

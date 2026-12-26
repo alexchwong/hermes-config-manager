@@ -790,6 +790,9 @@ def offline_recovery(t):
             dialog.get_by_role("button", name=confirm, exact=True).click()
             expect(dialog).to_have_count(0)
             assert t.calls[-1] == ("managed/apply", {"code": "synthetic"})
+            # The dialog closes on submission. Wait for the verified result
+            # to clear the previous recovery action before the next review.
+            expect(t.button(label)).to_have_count(0)
         inspect(t, "installed")
         t.click("Repair Managed Hermes")
         assert t.calls[-1] == ("managed/plan", {"operation": "repair-service"})

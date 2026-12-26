@@ -6101,6 +6101,23 @@ def session_action(action, *, stopping=False):
     return checked
 
 
+@contextmanager
+def service_shutdown():
+    # Raising from the handler can interrupt a popped ExitStack callback
+    # between stopping a gateway and retiring its verified session receipt.
+    requested = False
+
+    def terminate(_signum, _frame):
+        nonlocal requested
+        requested = True
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield lambda: requested
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def serve():
     if Path(__file__).resolve() != CODE / "hcm/managed_service.py":
         raise PermissionError("Start the installed service copy through systemd.")
@@ -6300,11 +6317,8 @@ def serve():
             guard.trip()
             raise
         guard.check()
-    def terminate(_signum, _frame):
-        raise SystemExit(0)
 
-    signal.signal(signal.SIGTERM, terminate)
-    with ExitStack() as session:
+    with service_shutdown() as stopping, ExitStack() as session:
         stores = session.enter_context(runtime.stores())
         session.callback(model.unprotect)
         control = HelperControl(HELPER_SOCKET, model.helper, model.remember_helper, model.forget_helper)
@@ -6386,7 +6400,12 @@ def serve():
                     ready.connect("\0" + notification[1:] if notification.startswith("@") else notification)
                     ready.sendall(b"READY=1")
             try:
-                service.serve_forever()
+                # Preserve serve_forever's half-second poll and supervision.
+                service.timeout = 0.5
+                while not stopping():
+                    service.handle_request()
+                    if not stopping():
+                        service.service_actions()
             finally:
                 # Finish a commit before closing its open store descriptors.
                 with guard.lock:
