@@ -9,7 +9,7 @@ import sys
 REPOSITORY = "alexchwong/hermes-container-manager"
 BRANCH = "refs/heads/devel"
 PARTS = ("files", "upgrade-maintenance", "restore-reinstall", "deletion-recovery", "desktop", "recovery")
-RECOVERY = ("writer-recovery", "cloud-recovery", "model-routing", "server-moves")
+RECOVERY = ("writer-recovery", "cloud-recovery", "model-routing", "server-moves", "cloud-routing")
 RECOVERY_PARTS = {"installed-ubuntu": RECOVERY, "installed-wsl": RECOVERY + ("windows-relay", "windows-servers")}
 MATRICES = {job: PARTS + parts for job, parts in RECOVERY_PARTS.items()}
 MATRICES["sudo-policy"] = ("24.04", "26.04")

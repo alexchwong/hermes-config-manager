@@ -510,7 +510,7 @@ def review_servers(runtime, operation):
             return protected_engine.PROVIDER_UNCHANGED
         save_servers(remaining)
         return 0
-    if runtime.cloud_provider()[1] != "configured":
+    if review_cloud_provider(runtime)[1] != "configured":
         return protected_engine.PROVIDER_INVALID
     pending = set(runtime.cloud_servers["servers"]) - approved
     if not pending:
@@ -3962,7 +3962,7 @@ def inspect_cloud():
         root = managed_runtime.verify_daemon(runtime.owner)
         profiles = runtime.profiles(root, "cloud")
         policy = managed_guard.private_record(STATE / PORTABLE_AUTH) if os.path.lexists(STATE / PORTABLE_AUTH) else None
-        routing, verdict, detail = runtime.cloud_provider()
+        routing, verdict, detail = review_cloud_provider(runtime)
         results = []
         for profile in sorted(profiles):
             home = managed_profiles.profile_directory(runtime, root, "cloud", profile, profiles)
@@ -3994,7 +3994,7 @@ def check_restored_cloud(runtime):
         if (not review["override"] and len(review["choices"]) == 2
                 and review["choices"][0]["provider"] == "absent"
                 and all(not choice["inline"] for choice in review["choices"])
-                and runtime.cloud_provider()[1] == "absent"):
+                and review_cloud_provider(runtime)[1] == "absent"):
             # The pinned policy checked both layers, fallbacks and environment.
             # No proof is issued. Any subsequent route change re-enters this gate.
             continue
@@ -4114,7 +4114,7 @@ def stage_cloud_settings(guard, operation, profile, terminal):
                 if original.get(key) != data:
                     replace_private(home / key, data, 0o600, managed_runtime.AGENT)
             if (cloud_files(home) != staged or managed_runtime.choice_review(home) != after
-                    or runtime.cloud_provider()[1] not in {"configured", "absent"}):
+                    or review_cloud_provider(runtime)[1] not in {"configured", "absent"}):
                 protected_engine.refuse("recovery-changed")
             record["phase"] = "committed"
             managed_guard.durable_record(journal, record)
@@ -4156,7 +4156,7 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
             before = managed_runtime.cloud_policy_fingerprint(home)
             network = "none"
             if online:
-                if runtime.cloud_provider()[1] not in {"absent", "configured"}:
+                if review_cloud_provider(runtime)[1] not in {"absent", "configured"}:
                     return protected_engine.PROVIDER_INVALID
                 network = runtime.network()
                 if not re.fullmatch("[a-f0-9]{64}", network):
@@ -4194,7 +4194,7 @@ def configure_cloud(reviewed, *, online=False, operation=None, profile="default"
                 return protected_engine.PROVIDER_CANCELLED
             if process.returncode:
                 return protected_engine.PROVIDER_FAILED
-            after, provider, detail = runtime.cloud_provider()
+            after, provider, detail = review_cloud_provider(runtime)
             if provider in {"blocked", "invalid"}:
                 return protected_engine.PROVIDER_INVALID
             if detail in {"codex_signin", "codex_unknown"}:
@@ -4351,6 +4351,16 @@ def assignment_rows(record, candidates, owner, helper=None):
                      "restarted": bool(key in pending and key in candidates and restart_proven(pending[key], candidates[key], helper)),
                      "role": auth.get("role", "neither")})
     return rows
+
+
+def review_cloud_provider(runtime):
+    record = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else {}
+    if record.get("version") != 2:
+        return runtime.cloud_provider()
+    servers = checked_assignments(record, runtime.owner)
+    ports = tuple(sorted(item["authority"]["port"] for item in servers.values()
+                         if item["authority"]["role"] == "cloud"))
+    return runtime.cloud_provider(ports)
 
 
 def checked_assignments(record, owner):
@@ -5506,11 +5516,11 @@ class RunningModel:
                 provider = "blocked"
             else:
                 try:
-                    fingerprint, provider, provider_detail = self.guard.runtime.cloud_provider()
+                    fingerprint, provider, provider_detail = review_cloud_provider(self.guard.runtime)
                 except (OSError, ValueError, managed_runtime.RuntimeRefused):
                     provider = "invalid"
             notes = {
-                "blocked": "Cloud cannot use LM Studio or llmster. Configure an allowed provider in Hermes.",
+                "blocked": "Cloud cannot use LM Studio, llmster or an unassigned local address. Review the provider in Hermes and use the exact Cloud server address from Models.",
                 "invalid": "Cloud provider routing could not be verified. Review the Cloud configuration before launching.",
             }.get(provider)
             if notes is None:
@@ -5592,9 +5602,9 @@ class RunningModel:
         if item["Id"] != identity or not state["Running"] or not state["Pid"]:
             raise managed_runtime.RuntimeRefused("The reviewed Cloud process did not start.")
         self.verify_no_interop(identity)
+        self.cloud_fingerprint = fingerprint
         if routes:
             self.attach_routes(record, identity, state, routes, directory)
-        self.cloud_fingerprint = fingerprint
         self.verify_cloud_provider()
         self.approval = (identity, state["Pid"], state["StartedAt"])
 
@@ -5602,7 +5612,7 @@ class RunningModel:
         runtime = self.guard.runtime
         if managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != self.cloud_fingerprint:
             check_restored_cloud(runtime)
-            fingerprint, verdict, _detail = runtime.cloud_provider()
+            fingerprint, verdict, _detail = review_cloud_provider(runtime)
             if verdict not in {"absent", "configured"}:
                 print(f"Cloud provider verification returned {verdict}.", file=sys.stderr, flush=True)
                 raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
@@ -5781,7 +5791,11 @@ class RunningModel:
         digest = self.guard.expected["files"][str(path)]
         pid, started = state["Pid"], state["StartedAt"]
 
+        cloud_home = self.guard.runtime.cloud_home() if role == "cloud" else None
+
         def verify():
+            if cloud_home is not None and managed_runtime.cloud_policy_fingerprint(cloud_home) != self.cloud_fingerprint:
+                raise PermissionError("Cloud settings changed. Wait for review or check the provider in Agents.")
             current = managed_guard.private_record(MODEL_ROUTE)
             if (self.guard.blocked or self.role != role or current.get("revision") != revision
                     or current.get("enabled") is not True or current.get("servers", {}).get(key) != expected

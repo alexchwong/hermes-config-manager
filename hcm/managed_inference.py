@@ -42,7 +42,7 @@ def generation_settings(value):
     return value
 
 
-def cloud_provider_state(settings):
+def cloud_provider_state(settings, cloud_ports=()):
     """Classify provider settings without resolving credentials or sending a request."""
     if not isinstance(settings, dict):
         return "invalid"
@@ -83,13 +83,20 @@ def cloud_provider_state(settings):
                     return "invalid"
                 if endpoint.scheme not in {"http", "https"} or not host or endpoint.username or endpoint.password or endpoint.fragment:
                     return "invalid"
-                local = host in {"localhost", "host.docker.internal", "gateway.docker.internal"} or host.endswith(".localhost")
+                if (host in {"localhost", "host.docker.internal", "gateway.docker.internal", "lmstudio.ai"}
+                        or host.endswith((".localhost", ".lmstudio.ai")) or "%" in host):
+                    return "blocked"
                 try:
                     ip = ipaddress.ip_address(host)
-                    local |= ip.is_loopback or ip.is_private or ip.is_unspecified
                 except ValueError:
-                    pass
-                if (local and port in {PORT, 1234, 12431}) or host == "lmstudio.ai" or host.endswith(".lmstudio.ai"):
+                    # Numeric spellings that clients can interpret as a local IPv4 address.
+                    if re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:[.](?:0x[0-9a-f]+|[0-9]+))*", host):
+                        return "blocked"
+                    loopback = False
+                else:
+                    loopback = (ip.is_unspecified or ip.is_loopback or getattr(ip, "ipv4_mapped", None) is not None)
+                if loopback and (port not in cloud_ports or route not in {
+                        f"http://127.0.0.1:{port}/v1", f"http://127.0.0.1:{port}/v1/"}):
                     return "blocked"
             if route.casefold() not in {"auto", "inherit", "none", "default", "unbound"}:
                 configured = True

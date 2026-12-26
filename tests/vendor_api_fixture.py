@@ -126,12 +126,26 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         with open("delivery", "a") as log:
             print(data["model"], file=log)
+        if self.path == "/v1/chat/completions":
+            assert data["model"] in {"small:7b", "remote"}
+            answer = {"role": "assistant", "content": "PINE"}
+            event = {"id": "chatcmpl-test", "model": data["model"], "created": 1,
+                     "object": "chat.completion.chunk" if data.get("stream") else "chat.completion",
+                     "choices": [{"index": 0, "delta" if data.get("stream") else "message": answer, "finish_reason": "stop"}],
+                     "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}}
+            if data.get("stream"):
+                return self.reply(event, stream=True)
+            return self.reply(event)
+        assert self.path == "/v1/embeddings"
         self.reply({"data": [{"embedding": [0.25]}]})
 
-    def reply(self, value):
-        data = json.dumps(value).encode()
+    def reply(self, value, stream=False):
+        data = json.dumps(value)
+        if stream:
+            data = "data: " + data + "\\n\\ndata: [DONE]\\n\\n"
+        data = data.encode()
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

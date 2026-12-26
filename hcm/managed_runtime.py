@@ -396,7 +396,7 @@ from hermes_cli.config import get_config_path, load_env
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 from hermes_constants import set_hermes_home_override, reset_hermes_home_override
 
-PORT = 1123
+CLOUD_PORTS = json.loads(sys.argv[3])
 
 def blocked_category(settings):
     for label, fields in (
@@ -404,7 +404,7 @@ def blocked_category(settings):
         ("auxiliary", ("auxiliary",)), ("model", ("model",)),
         ("custom", ("providers", "custom_providers", "named_models", "model_profiles")),
     ):
-        if cloud_provider_state({key: settings[key] for key in fields if key in settings}) == "blocked":
+        if cloud_provider_state({key: settings[key] for key in fields if key in settings}, CLOUD_PORTS) == "blocked":
             return label
     return "settings"
 
@@ -428,7 +428,7 @@ def review(names):
                 if value and (key.endswith(("_BASE_URL", "_API_BASE", "_ENDPOINT"))
                               or key in {"OLLAMA_HOST", "OPENAI_BASE_URL"})
             ]}
-            checks = [cloud_provider_state(settings) for settings in (raw, effective, additions)]
+            checks = [cloud_provider_state(settings, CLOUD_PORTS) for settings in (raw, effective, additions)]
             for settings, status in zip((raw, effective, additions), checks):
                 if status == "blocked":
                     return "blocked:" + ("environment" if settings is additions else blocked_category(settings))
@@ -454,6 +454,9 @@ def review(names):
             reset_hermes_home_override(scope)
     return verdict + ":" + known_model if known_model is not None else verdict
 
+class BlockedDestination(Exception):
+    pass
+
 def model_servers(names):
     # Ask Hermes itself which address each model provider resolves to. A setting it ignores,
     # overrides or uses for something other than a model never appears here. Hermes prepares a
@@ -469,6 +472,8 @@ def model_servers(names):
 
     def use(url):
         nonlocal local_names
+        if url and cloud_provider_state({"model": {"base_url": url}}, CLOUD_PORTS) == "blocked":
+            raise BlockedDestination
         host = ""
         try:
             endpoint = urlsplit(url if isinstance(url, str) else "")
@@ -486,11 +491,12 @@ def model_servers(names):
         if url:
             return use(url)
         try:
-            use(resolve_runtime_provider(requested=provider or None).get("base_url"))
+            address = resolve_runtime_provider(requested=provider or None).get("base_url")
         except (ImportError, AttributeError, TypeError):
             raise  # This Hermes version answers differently, so nothing was read.
         except Exception:
-            pass  # Hermes cannot use this provider, so it needs no access.
+            return  # Hermes cannot use this provider, so it needs no access.
+        use(address)
 
     copy = Path(tempfile.mkdtemp(dir="/tmp"))
     os.environ["HERMES_HOME"] = str(copy)
@@ -531,6 +537,8 @@ try:
         if verdict.split(":")[0] == "configured":
             try:
                 servers = model_servers(json.loads(sys.argv[1]))
+            except BlockedDestination:
+                verdict = "blocked:settings"
             except Exception:
                 servers = False  # Without this answer every private server stays closed, and HCM says so.
     print(verdict)
@@ -580,17 +588,18 @@ class ManagedDocker:
             "-I", "-c", script, *args, timeout=24,
         )
 
-    def cloud_provider(self):
+    def cloud_provider(self, cloud_ports=()):
         from hcm.managed_inference import cloud_provider_state
 
         home = self.cloud_home()
         for _ in range(3):
             starting = cloud_policy_fingerprint(home)
-            if self.cloud_review is not None and self.cloud_review[0] == starting:
-                return self.cloud_review
+            cached = self.cloud_review
+            if cached is not None and cached[:2] == (cloud_ports, starting):
+                return cached[1:]
             names = [name for name, _ in starting]
             verdict = self.inspect_role_config("cloud", python_inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW,
-                                               json.dumps(names), json.dumps(PRIVATE)).decode("ascii").strip()
+                                               json.dumps(names), json.dumps(PRIVATE), json.dumps(cloud_ports)).decode("ascii").strip()
             verdict, _, listed = verdict.partition("\n")
             servers = private_servers(listed)
             detail = None
@@ -602,9 +611,9 @@ class ManagedDocker:
             if verdict not in {"absent", "configured", "blocked", "invalid"}:
                 raise RuntimeRefused("Cloud configuration review did not return a recognized result.")
             if cloud_policy_fingerprint(home) == starting:
-                self.cloud_review = (starting, verdict, detail)
                 self.cloud_servers = servers
-                return self.cloud_review
+                self.cloud_review = (cloud_ports, starting, verdict, detail)
+                return starting, verdict, detail
         raise RuntimeRefused("Cloud provider settings changed during review. Rescan Agents before activating Cloud.")
 
     def label(self):

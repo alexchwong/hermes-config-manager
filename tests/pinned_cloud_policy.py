@@ -75,13 +75,15 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
         script = inspect.getsource(cloud_provider_state) + "\n" + CLOUD_REVIEW
         for name, default, named, expected in (
             ("no provider", {}, {}, "absent"),
+            ("withdrawn Ollama", {"model": {"provider": "ollama", "base_url": "http://127.0.0.1:11434/v1"}}, {}, "blocked:model"),
             ("allowed Ollama", {"model": {"provider": "ollama", "base_url": "http://127.0.0.1:11434/v1"}}, {}, "configured:ollama"),
             ("named LM Studio fallback", {}, {"fallback_providers": [{"provider": "lm-studio"}]}, "blocked:fallback"),
             ("configured vendor destination", {"model": {"provider": "custom", "base_url": "http://127.0.0.1:1234/v1"}}, {}, "blocked:model"),
         ):
             (home / "config.yaml").write_text(json.dumps(default))
             (home / "profiles" / "research" / "config.yaml").write_text(json.dumps(named))
-            actual = subprocess.run([*command, script, '["","research"]', json.dumps(PRIVATE)], check=True, capture_output=True,
+            actual = subprocess.run([*command, script, '["","research"]', json.dumps(PRIVATE),
+                                     "[11434]" if name == "allowed Ollama" else "[]"], check=True, capture_output=True,
                                     text=True, timeout=timeout).stdout.partition("\n")[0]
             assert actual == expected, (name, actual, expected)
             print(f"PASS pinned Cloud policy · {name}", flush=True)
@@ -105,7 +107,7 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
             (home / "profiles" / "research" / "config.yaml").write_text(json.dumps(named))
             (home / ".env").write_text(env)
             (home / ".env").chmod(0o644)
-            output = subprocess.run([*command, script, '["","research"]', json.dumps(PRIVATE)], check=True, capture_output=True,
+            output = subprocess.run([*command, script, '["","research"]', json.dumps(PRIVATE), "[]"], check=True, capture_output=True,
                                     text=True, timeout=timeout).stdout.partition("\n")
             assert output[0] == "configured" and output[2].strip() != "null", (name, output)
             found = [address for address, _ in private_servers(output[2])["servers"]]

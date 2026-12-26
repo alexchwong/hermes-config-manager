@@ -15,6 +15,27 @@ from hcm import managed_runtime as runtime, managed_service as service, privileg
 
 
 class CloudStatusTest(unittest.TestCase):
+    def test_withdrawal_invalidates_saved_review_without_editing_configuration(self):
+        controller = runtime.ManagedDocker(1000, "a" * 32)
+        home = Path(self.enterContext(TemporaryDirectory()))
+        config = home / "config.yaml"
+        saved = b'{"model":{"provider":"custom","base_url":"http://127.0.0.1:11434/v1"}}'
+        config.write_bytes(saved)
+        self.enterContext(patch.object(controller, "cloud_home", return_value=home))
+        route = self.enterContext(patch.object(service, "MODEL_ROUTE", home / "route"))
+        route.touch()
+        servers = {"first": {"authority": {"role": "cloud", "port": 11434}},
+                   "second": {"authority": {"role": "local", "port": 8100}}}
+        self.enterContext(patch.object(service.managed_guard, "private_record", return_value={"version": 2}))
+        self.enterContext(patch.object(service, "checked_assignments", return_value=servers))
+        with patch.object(controller, "inspect_role_config", side_effect=[b"configured", b"blocked:model"]) as inspect:
+            for _ in range(2):
+                self.assertEqual(service.review_cloud_provider(controller)[1], "configured")
+            del servers["first"]
+            self.assertEqual(service.review_cloud_provider(controller)[1:], ("blocked", "model"))
+            self.assertEqual([json.loads(call.args[-1]) for call in inspect.call_args_list], [[11434], []])
+        self.assertEqual(config.read_bytes(), saved)
+
     def test_codex_inspection_only_returns_fixed_labels(self):
         controller = runtime.ManagedDocker(1000, "a" * 32)
         home = Path(self.enterContext(TemporaryDirectory()))
@@ -29,11 +50,11 @@ class CloudStatusTest(unittest.TestCase):
             "hermes_constants": SimpleNamespace(set_hermes_home_override=Mock(), reset_hermes_home_override=Mock()),
         }
 
-        def inspect(role, script, names, private):
+        def inspect(role, script, names, private, ports):
             self.assertEqual(role, "cloud")
             output = StringIO()
             with (patch.dict(sys.modules, modules), patch.dict(os.environ, {}, clear=True),
-                  patch.object(sys, "path", sys.path.copy()), patch.object(sys, "argv", ["", names, private]),
+                  patch.object(sys, "path", sys.path.copy()), patch.object(sys, "argv", ["", names, private, ports]),
                   redirect_stdout(output), redirect_stderr(output)):
                 exec(script, {})
             self.assertNotIn("fixture-secret", output.getvalue())

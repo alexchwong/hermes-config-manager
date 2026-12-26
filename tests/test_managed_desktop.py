@@ -364,8 +364,14 @@ class LocalModelAuthorityTest(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.assertEqual(cloud_provider_state(settings), "blocked")
         self.assertEqual(cloud_provider_state({}), "absent")
-        self.assertEqual(cloud_provider_state({"model": {"provider": "ollama",
-                                                       "base_url": "http://127.0.0.1:11434/v1"}}), "configured")
+        ollama = {"model": {"provider": "ollama", "base_url": "http://127.0.0.1:11434/v1"}}
+        self.assertEqual(cloud_provider_state(ollama, (11434,)), "configured")
+        self.assertEqual(cloud_provider_state(ollama), "blocked")
+        for address in ("localhost", "127.1", "127.0.0.2", "[::1]", "[::ffff:127.0.0.1]", "2130706433",
+                        "host.docker.internal", "0.0.0.0"):
+            with self.subTest(address=address):
+                self.assertEqual(cloud_provider_state({"model": {"base_url": f"http://{address}:11434/v1"}},
+                                                      (11434,)), "blocked")
         self.assertEqual(cloud_provider_state({"model": {"base_url": "${UNRESOLVED}"}}), "invalid")
 
     def test_paused_writer_review_is_bound_to_the_observed_process(self):

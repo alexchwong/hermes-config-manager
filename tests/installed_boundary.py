@@ -93,11 +93,13 @@ def exercise(owner, cloud, command, activate, status, image):
         proof_until(lambda: status(owner)["privateServers"]["needApproval"] == 1, "The new private server was not noticed.")
         assert proof.SERVER not in json.dumps(status(owner)), "A private address left the service."
         assert reach(cloud, proof.SERVER, proof.PORT, "unapproved") != "connected"
+        activate(owner, "cloud", endpoint="unreachable")
         code, text = terminal(operation("cloud-approve-servers"), [("Type approve", "approve")])
         assert code == 0 and f"{proof.SERVER}:{proof.PORT} is approved. It answered as llama.cpp" in text, (code, text[-600:])
         assert not managed_runtime.inspect("container", cloud)["State"]["Running"], "Approval started Cloud."
         activate(owner, "cloud")
         assert reach(cloud, proof.SERVER, proof.PORT, "approved") == "connected" and reach(cloud, proof.SERVER, proof.CLOSED, "other") != "connected"
+        activate(owner, "cloud", endpoint="reachable")
         time.sleep(17)
         assert reach(cloud, proof.SERVER, proof.PORT, "renewed") == "connected", "The approved server was not renewed."
         code, text = terminal(operation("cloud-withdraw-servers"), [("Type withdraw", "withdraw")])

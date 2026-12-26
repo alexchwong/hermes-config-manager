@@ -22,7 +22,7 @@ class Selection(unittest.TestCase):
                 self.assertEqual(ids, [job])
                 result = json.loads(ci.output(ids))
                 group, _, part = job.partition(":")
-                expected = ["writer-recovery", "cloud-recovery", "model-routing", "server-moves"] if part == "recovery" else [part or job]
+                expected = ["writer-recovery", "cloud-recovery", "model-routing", "server-moves", "cloud-routing"] if part == "recovery" else [part or job]
                 if job == "installed-wsl:recovery":
                     expected.extend(["windows-relay", "windows-servers"])
                 self.assertEqual(result[group if part else "jobs"], expected)
@@ -32,11 +32,11 @@ class Selection(unittest.TestCase):
         ids = ci.parse(b"Title\n\nHCM-Long: installed-wsl:model-routing,installed-ubuntu:recovery,desktop\n")
         value = json.loads(ci.output(ids))
         self.assertEqual(value["installed-wsl"], ["model-routing"])
-        self.assertEqual(value["installed-ubuntu"], ["writer-recovery", "cloud-recovery", "model-routing", "server-moves"])
+        self.assertEqual(value["installed-ubuntu"], ["writer-recovery", "cloud-recovery", "model-routing", "server-moves", "cloud-routing"])
         self.assertEqual(value["jobs"], ["desktop"])
         self.assertEqual(value["sudo-policy"], [])
         for host in ("installed-wsl", "installed-ubuntu"):
-            for part in ("writer-recovery", "cloud-recovery", "model-routing", "server-moves"):
+            for part in ("writer-recovery", "cloud-recovery", "model-routing", "server-moves", "cloud-routing"):
                 with self.assertRaises(ValueError):
                     ci.parse(f"Title\n\nHCM-Long: {host}:{part},{host}:recovery\n".encode())
 

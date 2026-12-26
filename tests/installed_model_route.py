@@ -350,17 +350,17 @@ def verify_cloud_drift(owner, cloud, local):
     path = runtime.cloud_home() / "config.yaml"
     previous = path.read_bytes() if path.is_file() else None
     try:
-        # The synthetic TCP listener exists only inside the Cloud network.
+        # An isolated Cloud listener cannot substitute for a host assignment.
         route = {"provider": "ollama", "default": "fixture", "base_url": "http://127.0.0.1:11434/v1"}
+        replace_private(path, json.dumps({"model": route}).encode(), 0o600, managed_runtime.AGENT)
+        blocked = role_status(owner)
+        assert blocked["providerState"] == "blocked" and not blocked["switchReference"]
+        assert managed_runtime.inspect("container", local)["State"]["Running"]
+        route["base_url"] = "https://ollama.com/v1"
         replace_private(path, json.dumps({"model": route}).encode(), 0o600, managed_runtime.AGENT)
         activate_role(owner, "cloud", switch=True)
         assert role_status(owner)["providerDetail"] == "ollama"
-        activate_role(owner, "cloud", endpoint="unreachable")
-        managed_runtime.run_engine("exec", "-d", cloud, "/opt/hermes/.venv/bin/python", "-I", "-c",
-                                   "import socket; s = socket.create_server(('127.0.0.1',11434)); "
-                                   "s.settimeout(60); s.accept()[0].close()")
-        activate_role(owner, "cloud", endpoint="reachable")
-        print("PASS Cloud checked unreachable and reachable isolated Ollama endpoints without a model request", flush=True)
+        print("PASS unassigned loopback refused before switch, public Ollama configuration accepted", flush=True)
         program = '''
 from pathlib import Path
 assert all(not Path(value).exists() for value in ('/safe', '/copy', '/etc/hermes/model.sock', '/run/docker.sock'))
@@ -1049,13 +1049,13 @@ for model, expected in (("unlisted", 503), ("same:7b", 200)):
     print("PASS installed llama.cpp single and idle router, authentication, embeddings and offline withdrawal", flush=True)
 
 
-def move_ollama(owner, roles):
+def ollama_fixture(owner, name):
     from contextlib import contextmanager
     import socket
     from hcm.managed_service import server_key
     from vendor_api_fixture import OLLAMA
 
-    root = Path(owner.pw_dir) / "synthetic-ollama"
+    root = Path(owner.pw_dir) / name
     root.mkdir(mode=0o700)
     os.chown(root, owner.pw_uid, owner.pw_gid)
     binary, script = root / "ollama", root / "serve"
@@ -1081,6 +1081,11 @@ def move_ollama(owner, roles):
             finally:
                 process.terminate()
 
+    return key, port, root, serving
+
+
+def move_ollama(owner, roles):
+    _, port, root, serving = ollama_fixture(owner, "synthetic-ollama")
     exercise_ollama(owner, roles, port, serving)
     assert (root / "delivery").read_text().splitlines() == ["small:7b", "small:7b", "remote"]
 
@@ -1116,6 +1121,71 @@ assert (call("remote")[0] == 200) == (sys.argv[2] == "cloud")
             installed_assign(owner, {key: next_role})
             assert not managed_guard.private_record(MODEL_ROUTE)["enabled"]
     print("PASS installed Ollama restart, Local alias refusal, Cloud delivery and withdrawal", flush=True)
+
+
+def cloud_routing(owner, identity):
+    """Two same-name models, using only Hermes-owned Cloud profile settings."""
+    from contextlib import ExitStack
+    from installed_boundary import proof_until
+    from hcm.managed_service import review_cloud_provider
+
+    runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])
+    home = runtime.cloud_home()
+    instances = [ollama_fixture(owner, f"cloud-{index}") for index in range(2)]
+    keys = [key for key, _, _, _ in instances]
+    assert len(set(keys)) == 2
+    with ExitStack() as processes:
+        for _, _, _, serving in instances:
+            processes.enter_context(serving())
+        installed_assign(owner, dict.fromkeys(keys, "cloud"))
+        assert set(managed_guard.private_record(MODEL_ROUTE)["pendingServers"]) == set(keys)
+    with ExitStack() as processes:
+        for _, _, _, serving in instances:
+            processes.enter_context(serving())
+        installed_assign(owner, dict.fromkeys(keys, "cloud"))
+        approved = managed_guard.private_record(MODEL_ROUTE)
+        activate_role(owner, "cloud")
+        managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/hermes", "profile", "create", "research",
+                                   "--no-alias", "--no-credentials", "--no-skills", timeout=60)
+        activate_role(owner, "cloud", endpoint="stop")
+        profiles = ("research", "default")
+        for profile, (_, port, _, _) in zip(profiles, instances):
+            folder = home if profile == "default" else home / "profiles" / profile
+            model = {"provider": "custom", "base_url": f"http://127.0.0.1:{port}/v1", "default": "small:7b"}
+            replace_private(folder / "config.yaml", json.dumps({"model": model}).encode(), 0o600, managed_runtime.AGENT)
+        assert review_cloud_provider(runtime)[1] == "configured"
+        activate_role(owner, "cloud")
+        for profile, (_, port, root, _) in zip(profiles, instances):
+            managed_runtime.run_engine("exec", identity, "/opt/hermes/.venv/bin/python", "-I", "-c", PROFILE_HOME + """
+import json, subprocess
+from http.client import HTTPConnection
+port = int(sys.argv[2])
+def request(path, data=None):
+    client = HTTPConnection("127.0.0.1", port, timeout=15)
+    client.request("POST" if data else "GET", "/v1/" + path, json.dumps(data) if data else None,
+                   {"Content-Type": "application/json"})
+    reply = client.getresponse()
+    assert reply.status == 200, reply.status
+    return json.load(reply)
+assert [row["id"] for row in request("models")["data"]] == ["small:7b", "remote"]
+assert request("embeddings", {"model": "small:7b", "input": "probe"})["data"][0]["embedding"] == [0.25]
+assert request("chat/completions", {"model": "remote", "messages": [
+    {"role": "user", "content": "probe"}]})["choices"][0]["message"]["content"] == "PINE"
+result = subprocess.run(["/opt/hermes/.venv/bin/hermes", "chat", "--oneshot", "-Q", "-q", "Respond with OK."],
+                        capture_output=True, timeout=65, check=True)
+assert b"PINE" in result.stdout
+""", profile, str(port), timeout=110)
+            assert (root / "delivery").read_text().splitlines() == ["small:7b", "remote", "small:7b"]
+        assert managed_guard.private_record(MODEL_ROUTE) == approved
+        activate_role(owner, "cloud", endpoint="stop")
+        installed_assign(owner, {keys[0]: "neither"})
+        proof_until(lambda: role_status(owner)["providerState"] == "blocked", "Withdrawn profile stayed eligible.")
+        assert not role_status(owner)["actionReference"]
+        assert review_cloud_provider(runtime)[1] == "blocked"
+        installed_assign(owner, {keys[1]: "neither"})
+        assert all((root / "delivery").read_text().splitlines() == ["small:7b", "remote", "small:7b"]
+                   for _, _, root, _ in instances)
+        print("PASS installed Cloud same-name profile delivery, model changes and withdrawal", flush=True)
 
 
 def same_name_servers(owner, identity, *, prepare_relay=False):
@@ -1253,7 +1323,7 @@ assert request("chat/completions", chat)["choices"][0]["message"]["content"] == 
 
 def main():
     parts = ("--check", "--desktop", "--recovery", "--prepare-reboot", "--after-reboot",
-             "--writer-recovery", "--cloud-recovery", "--model-routing", "--server-moves", "--windows-relay")
+             "--writer-recovery", "--cloud-recovery", "--model-routing", "--server-moves", "--cloud-routing", "--windows-relay")
     if os.geteuid() != 0 or len(sys.argv) != 4 or sys.argv[1] != "--disposable" or sys.argv[3] not in parts:
         raise SystemExit("Use --disposable OWNER with one of " + ", ".join(parts) + " on the disposable installed-service test host.")
     owner, part = pwd.getpwnam(sys.argv[2]), sys.argv[3]
@@ -1288,6 +1358,8 @@ def main():
     if part in ("--server-moves", "--recovery"):
         move_ollama(owner, roles)
         llama_servers(owner, roles["local"])
+    if part in ("--cloud-routing", "--recovery"):
+        cloud_routing(owner, roles["cloud"])
     if part == "--check":
         # Later tests compare whole homes. HCM drops these stale sockets before its own home operations.
         runtime = managed_runtime.ManagedDocker(owner.pw_uid, owner_configuration()["installation"])

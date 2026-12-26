@@ -300,6 +300,25 @@ class AssignmentTest(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     verify()
 
+    def test_cloud_grant_refuses_changed_profile_before_next_delivery(self):
+        home = self.one.home
+        self.guard.runtime.cloud_home.return_value = home
+        self.guard.expected["roles"] = {"cloud": "a" * 64}
+        self.guard.expected["files"] = managed_guard.fingerprint([self.policy])
+        session = service.RunningModel(self.guard)
+        session.role = "cloud"
+        session.cloud_fingerprint = service.managed_runtime.cloud_policy_fingerprint(home)
+        current = {"Id": "a" * 64, "State": dict(Running=True, Paused=False, Restarting=False, Pid=20, StartedAt="now")}
+        record = {"enabled": True, "revision": "a" * 16, "servers": {"test": {"authority": {"role": "cloud"}}}}
+        managed_guard.durable_record(self.route, record)
+        with (patch.object(service, "policy_paths", return_value={"cloud": self.policy}),
+              patch.object(service.managed_runtime, "inspect", return_value=current)):
+            verify = session.grant_check(record, "test", current["State"], current["Id"])
+            verify()
+            (home / "config.yaml").write_text('{"model":{"provider":"lmstudio"}}')
+            with self.assertRaises(PermissionError):
+                verify()
+
     def test_ollama_change_preserves_other_fields_and_refuses_races(self):
         home = self.two.home
         folder = home / ".ollama"
