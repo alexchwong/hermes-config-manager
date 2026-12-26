@@ -590,12 +590,19 @@ def phase3a(t):
     t.button("Providers").last.click()
     expect(t.page.get_by_role("button", name="Connect Linux llmster")).to_have_count(0)
     expect(t.page.get_by_role("button", name="Connect Windows llmster")).to_have_count(0)
-    t.click("Connect Linux LM Studio")
-    assert t.calls[-1][1]["modelVendor"] == "lmstudio"
-    t.click("Cancel")
-    t.click("Connect Windows LM Studio")
-    assert t.calls[-1][1]["modelVendor"] == "windows-lmstudio"
-    t.click("Cancel")
+    from unittest.mock import patch
+
+    t.values["managed/plan"] = lambda route, body: route.continue_()
+    with (patch.object(server, "sudo_terminal", return_value="/usr/bin/xterm"),
+          patch.object(t.app, "platform", "Ubuntu WSL2"),
+          patch("hcm.managed_service.service_version", return_value="current")):
+        for label, vendor in (("Linux", "lmstudio"), ("Windows", "windows-lmstudio")):
+            t.click(f"Connect {label} LM Studio")
+            plan = t.app.plans["managed"][1]
+            assert plan["modelVendor"] == vendor and plan["environment"] == "local"
+            assert "--local-only" not in plan["actions"][0]
+            t.click("Cancel")
+    assert not any(path.endswith("/apply") for path, _ in t.calls)
 
 
 def refuse(route, body):

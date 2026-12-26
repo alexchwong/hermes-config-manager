@@ -220,11 +220,14 @@ class DesktopEnvironmentTest(unittest.TestCase):
                 worker = Thread(target=broker.serve_forever)
                 worker.start()
 
-                def request(operation):
+                def request(operation, current=True):
                     with socket.socket(socket.AF_UNIX) as connection:
                         connection.settimeout(3)
                         connection.connect(str(path))
-                        managed_desktop.reply(connection, {"role": "local", "operation": operation, "key": key})
+                        data = {"role": "local", "operation": operation, "key": key}
+                        if current and operation in managed_desktop.LOCAL_OPERATIONS:
+                            data["localProtocol"] = managed_desktop.LOCAL_PROTOCOL
+                        managed_desktop.reply(connection, data)
                         return managed_desktop.line(connection)
 
                 try:
@@ -236,6 +239,11 @@ class DesktopEnvironmentTest(unittest.TestCase):
                     restart.assert_not_called()
                     self.assertEqual(request("status"), {"status": "waiting"})
                     gate.return_value = False
+                    for operation in managed_desktop.LOCAL_OPERATIONS:
+                        self.assertIn("error", request(operation, current=False))
+                    gateway.assert_not_called()
+                    test_local.assert_not_called()
+                    restart.assert_not_called()
                     self.assertEqual(request("test-local"), {"status": "verified"})
                     self.assertEqual(request("restart"), {"status": "verified"})
                     test_local.assert_called_once()

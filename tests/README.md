@@ -1,6 +1,6 @@
 # Test guide
 
-Run commands from the checkout root. Use Python 3.12 or later on Ubuntu. Run focused checks while editing; before committing or pushing run `./tests/offline.sh` with PowerShell 7 on `PATH` as `pwsh` or set `HCM_TEST_PWSH`. The offline tests use disposable directories and loopback listeners. They do not need a real model or credentials.
+Run commands from the checkout root. Use Python 3.12 or later and python3-yaml on Ubuntu. Run focused checks while editing; before committing or pushing run `./tests/offline.sh` with PowerShell 7 on `PATH` as `pwsh` or set `HCM_TEST_PWSH`. The offline tests use disposable directories and loopback listeners. They do not need a real model or credentials.
 
 ## Operations and recovery
 

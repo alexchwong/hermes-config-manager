@@ -254,6 +254,10 @@ class Broker(ThreadingMixIn, UnixStreamServer):
         self.path.unlink(missing_ok=True)
 
 
+LOCAL_PROTOCOL = 2
+LOCAL_OPERATIONS = {"open", "connect", "restart", "test-local"}
+
+
 class Handler(BaseRequestHandler):
     def handle(self):
         self.request.settimeout(5)
@@ -263,6 +267,11 @@ class Handler(BaseRequestHandler):
             keys = {"role", "operation", "key"}
             allowed = (keys | {"actionReference", "switchReference"}
                        if request.get("operation") in {"open", "stop", "restart", "test-local", "check-cloud"} else keys)
+            # Earlier brokers reject this field, so a newer client cannot
+            # accidentally activate the old per-process model policy.
+            if role == "local" and request.get("operation") in LOCAL_OPERATIONS:
+                if request.pop("localProtocol", None) != LOCAL_PROTOCOL:
+                    raise ValueError("Use the current HCM package and review the service update.")
             if role not in ("cloud", "local") or not keys <= request.keys() <= allowed:
                 raise ValueError("Choose one Desktop environment.")
             if request["operation"] in {"open", "connect", "restart", "test-local"} and self.server.gated():

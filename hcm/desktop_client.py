@@ -22,7 +22,7 @@ import time
 from urllib.parse import urlsplit
 
 from hcm.confinement import private_text
-from hcm.managed_desktop import LOCAL_TEST_FAILURES, LOCAL_TEST_TIMEOUT, SOCKET, LocalTestFailed, line, reply, transfer
+from hcm.managed_desktop import LOCAL_OPERATIONS, LOCAL_PROTOCOL, LOCAL_TEST_FAILURES, LOCAL_TEST_TIMEOUT, SOCKET, LocalTestFailed, line, reply, transfer
 from hcm.managed_files import owner_token, peer
 from hcm.privilege import progress, transfer_progress, write_record
 from hcm.services import managed_desktop_environment
@@ -246,6 +246,8 @@ def open_gateway(role, operation, key, *, confined=False, action=None):
         if peer(connection) not in (0, overflow):
             raise PermissionError("The managed Desktop service is outside the protected installation. Close Desktop and verify the protected service in Agents before reconnecting.")
         request = {"role": role, "operation": operation, "key": key, **(action or {})}
+        if role == "local" and operation in LOCAL_OPERATIONS:
+            request["localProtocol"] = LOCAL_PROTOCOL
         if operation == "open":
             # A dashboard-only service rejects the reviewed gateway envelope before it can start a sidecar.
             request.setdefault("actionReference", None)

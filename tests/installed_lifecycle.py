@@ -27,7 +27,14 @@ import os, sys
 sys.path.insert(0, sys.argv[1])
 from hcm import managed_backup, managed_guard, managed_service
 from pathlib import Path
-if sys.argv[2] == "activation":
+if sys.argv[2] == "retirement":
+    original = managed_guard.durable_record
+    def interrupt_retirement(path, record, *args, **kwargs):
+        original(path, record, *args, **kwargs)
+        if path == managed_service.MODEL_ROUTE and "retired" in record:
+            os._exit(73)
+    managed_guard.durable_record = interrupt_retirement
+elif sys.argv[2] == "activation":
     managed_service.start_after_review = lambda: os._exit(73)
 else:
     limit, count = int(sys.argv[2]), 0
@@ -243,14 +250,15 @@ VERIFY_GATE = """
 import socket, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from hcm.managed_desktop import SOCKET, line, reply
+from hcm.managed_desktop import LOCAL_PROTOCOL, SOCKET, line, reply
 from hcm.managed_files import owner_token
 key = owner_token(Path(sys.argv[2]))
 for operation in ("open", "test-local", "restart"):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(10)
         connection.connect(str(SOCKET))
-        reply(connection, {"role": "local", "operation": operation, "key": key, "actionReference": "0" * 64})
+        reply(connection, {"role": "local", "operation": operation, "key": key,
+                           "actionReference": "0" * 64, "localProtocol": LOCAL_PROTOCOL})
         result = line(connection)
         assert "service update" in result.get("error", ""), (operation, result)
 """
@@ -1143,7 +1151,22 @@ class Lifecycle:
         files = [Path(name) for name in boundary["files"]]
         unit = UNIT.read_bytes()
         digest, reference = self.update_review(self.package)
+        route = PROTECTED / "model-route.json"
+        history = PROTECTED / "retired-model.json"
+        retired = dict(role="local", source="llmster", enabled=True, secret=None,
+                       evidence=dict(localOnly=True, model="private-fixture", port=1234))
+        self.guard.durable_record(route, retired)
+        assert self.crash("retirement", reference, digest, self.package)
+        assert not self.active() and self.installed(baseline)
+        assert self.guard.private_record(route) == dict(role="local", enabled=False, retired=retired)
+        assert not history.exists()
+
+        def disabled():
+            assert self.guard.private_record(route) == dict(role="local", enabled=False)
+            assert self.guard.private_record(history) == retired
+
         assert self.crash("activation", reference, digest, self.package)
+        disabled()
         assert self.installed(self.package) and not self.active()
         found = self.records()
         assert found["state"] == "update" and found["saved"], found
@@ -1157,6 +1180,7 @@ class Lifecycle:
         assert self.homes() == homes
         self.call("recover-update", found["reference"])
         assert self.installed(baseline) and self.active()
+        disabled()
         assert self.guard.fingerprint(files) == boundary["files"] and UNIT.read_bytes() == unit
         assert self.homes() == homes and self.documents() == documents and self.policies() == policies
         restored = self.status(require_assignments=False)
@@ -1168,6 +1192,8 @@ class Lifecycle:
         digest, reference = self.update_review(self.package)
         self.call("update", reference, "--digest", digest)
         assert self.installed(self.package) and self.active() and self.homes() == homes
+        disabled()
+        print("PASS retirement survived interruption, service restart, rollback and upgrade", flush=True)
         # The first upgrade retires the unedited guides HCM seeded. Every other document must survive.
         library = self.volumes / "hcm-cloud-library/_data/files"
         guides = {str(library / name / "README.md") for name in profiles["cloud"]}

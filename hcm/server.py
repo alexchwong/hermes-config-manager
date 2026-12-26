@@ -1174,6 +1174,9 @@ class Handler(BaseHTTPRequestHandler):
                     if request.get("operation") == "model-connect":
                         request = local_connect_request(self.server, request)
                     request = retention_request(request, self.server.popup)
+                    if request.get("operation") in {"model-bind", "model-reconnect"} and set(request) - {
+                            "operation", "environment", "modelVendor", "model", "reference"}:
+                        raise ValueError("Review the current LM Studio source and model without legacy options.")
                     vendor = request.get("modelVendor")
                     if vendor == "windows-lmstudio" and "WSL2" not in self.server.platform:
                         raise ValueError("Review Windows model pairing from the managed Ubuntu WSL2 distribution.")

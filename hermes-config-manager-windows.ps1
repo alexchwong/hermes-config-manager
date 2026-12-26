@@ -15,6 +15,11 @@ param(
     [Parameter(ParameterSetName='ManagedModel')][ValidateRange(1024,65535)][int]$RelayPort = 12431
 )
 $ErrorActionPreference = 'Stop'
+function Warn-RetiredModel([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        Write-Warning 'Saved model startup is retired. Start LM Studio separately and review Local access in HCM.'
+    }
+}
 function Get-ModelBindings {
     return @(Get-NetTCPConnection -State Listen -LocalPort 1234 -ErrorAction SilentlyContinue)
 }
@@ -392,9 +397,7 @@ with (path / "windows-lifetime.lock").open("a") as lock:
     while (path / "windows-status.json").is_file():
         time.sleep(3)
 '@
-    if (Test-Path -LiteralPath $modelRecord) {
-        Write-Warning 'Saved model startup is retired. Start LM Studio separately and review Local access in HCM.'
-    }
+    Warn-RetiredModel $modelRecord
     $encodedKeep = [Convert]::ToBase64String($utf8.GetBytes($keep))
     $keepJob = Start-Job -ArgumentList $wsl, $Distro, $encodedKeep -ScriptBlock {
         param($exe, $distroName, $program)

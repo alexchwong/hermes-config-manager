@@ -214,6 +214,16 @@ if [ "$part" = upgrade-maintenance ]; then
     browser_test --compatibility older-service
     stop_browser
     end_group
+    begin_group 'Verify one-way user automation retirement'
+    uid=$(id -u "$owner")
+    loginctl enable-linger "$owner"
+    systemctl start "user@$uid.service"
+    cp tests/installed_user_units.py "$fixture/"
+    chmod 0644 "$fixture/installed_user_units.py"
+    runuser -u "$owner" -- env XDG_RUNTIME_DIR="/run/user/$uid" PYTHONPATH="$fixture/candidate" \
+        python3 "$fixture/installed_user_units.py"
+    loginctl disable-linger "$owner"
+    end_group
     run_lifecycle --baseline "$fixture/baseline"
     begin_group 'Check older UI against upgraded service'
     start_browser "$fixture/baseline/hermes-config-manager"

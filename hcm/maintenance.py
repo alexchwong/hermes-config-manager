@@ -83,7 +83,8 @@ def retirement(home, state):
                 raise ValueError(refused)
             continue
         entry = path.lstat()
-        if entry.st_nlink != 1 or entry.st_mode & 0o022:
+        if (entry.st_nlink != 1 or entry.st_mode & 0o022 or path.parent.stat().st_uid != os.getuid()
+                or path.parent.stat().st_mode & 0o022):
             raise ValueError(refused)
         raw = confinement.private_text(path, 16384)
         if raw not in (models.unit_files(state)[name], models.unit_files(state, legacy=True)[name]):
@@ -104,7 +105,9 @@ def retirement(home, state):
             expected = path.parent / (target + ".target.wants") / name
             if os.path.lexists(expected):
                 if (expected.parent.resolve() != expected.parent or not expected.is_symlink()
-                        or expected.lstat().st_uid != os.getuid() or expected.resolve() != path):
+                        or expected.parent.stat().st_uid != os.getuid() or expected.parent.stat().st_mode & 0o022
+                        or expected.lstat().st_nlink != 1
+                        or expected.lstat().st_uid != os.getuid() or Path(os.path.abspath(expected.parent / os.readlink(expected))) != path):
                     raise ValueError(refused)
                 link = str(expected)
             if enabled != ("enabled" if link else "disabled"):
@@ -121,7 +124,10 @@ def retirement(home, state):
 def retire_units(home, state, plan, completed):
     # Never use disable --now: it can remove unrelated aliases. Recheck each
     # unit after suppressing the timer, before invoking any stop hook.
-    for name, expected in plan["units"].items():
+    for name in (models.TIMER, models.WATCHDOG, models.SERVICE):
+        if name not in plan["units"]:
+            continue
+        expected = plan["units"][name]
         if retirement(home, state).get(name) != expected:
             raise ValueError("Model startup changed. Review remaining user units before retrying.")
         if expected["active"] == "active":
@@ -134,16 +140,6 @@ def retire_units(home, state, plan, completed):
         if retirement(home, state)[name] != {**expected, "active": "inactive", "link": None}:
             raise ValueError("Check the remaining startup links and user service status.")
         completed.append(name)
-
-
-def removable(home, state):
-    items = {}
-    for name in (models.SERVICE, models.WATCHDOG, models.TIMER):
-        path = models.unit_path(home, name)
-        expected = models.unit_files(state)[name]
-        if path.is_file() and confinement.private_text(path, 16384) == expected:
-            items[name] = path
-    return items
 
 
 def preview(home, state, request):
@@ -212,20 +208,6 @@ def preview(home, state, request):
         units = retirement(home, state)
         return {"action": action, "units": units, "settings": list(units),
                 "effect": "Stop and disable the listed HCM user automation permanently. Preserve independent software and models."}
-    if action == "remove-model-units":
-        registered = removable(home, state)
-        if not registered:
-            raise ValueError("No matching model service files were discovered. Refresh Models and review independent services separately.")
-        for unit in registered:
-            status = query(USER_SYSTEMCTL + ["show", "-p", "ActiveState", "--value", unit])
-            if status not in {"inactive", "failed"}:
-                raise ValueError("Stop the selected model source and watchdog before removing the units.")
-            enabled = query(USER_SYSTEMCTL + ["is-enabled", unit])
-            if enabled not in (None, "disabled", "static"):
-                raise ValueError("The model service is still enabled. Disable automatic startup before removing its unit.")
-        return {"action": action, "files": list(map(str, registered.values())),
-                "argv": [USER_SYSTEMCTL + ["daemon-reload"]],
-                "effect": "Remove the matching inactive model service and timer definitions. Preserve the runtime, settings and downloaded weights."}
     raise ValueError("Unknown maintenance operation. Reload HCM and select an available maintenance action.")
 
 
@@ -313,25 +295,6 @@ def run(home, state, plan, record):
             completed.append("Removed the selected user gateway unit")
         elif action == "retire-model-units":
             retire_units(home, state, plan, completed)
-        elif action == "remove-model-units":
-            paths = removable(home, state)
-            backup = record.with_name(record.stem + "-backup")
-            backup.mkdir(mode=0o700, exist_ok=True)
-            saved = {}
-            try:
-                for unit, path in paths.items():
-                    raw = confinement.private_text(path, 16384).encode()
-                    agent_tooling.write_file(backup / unit, raw, 0o600)
-                    saved[path] = raw
-                    path.unlink()
-                    completed.append(unit)
-                subprocess.run(plan["argv"][0], check=True, timeout=30, capture_output=True)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                for path, raw in saved.items():
-                    agent_tooling.write_file(path, raw, 0o600)
-                subprocess.run(plan["argv"][0], check=False, timeout=30, capture_output=True)
-                completed.clear()
-                raise
         result.update(status="verified", message="Maintenance completed. " + ", ".join(completed))
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         if type(error) is ValueError:

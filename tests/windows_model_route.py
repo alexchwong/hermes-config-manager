@@ -83,6 +83,12 @@ def check(source, powershell, directory, wsl=None):
                             pass
                         else:
                             raise AssertionError("An unpaired Windows model route was accepted.")
+                    try:
+                        WindowsVendorModel("windows-llmster", port, MODEL, TOKEN, code)
+                    except (ValueError, ModelRefused):
+                        pass
+                    else:
+                        raise AssertionError("A retired Windows source accepted a live pairing.")
                     target = WindowsVendorModel(source, port, MODEL, TOKEN, code)
                     approval = target.approval()
                     assert approval["identity"]["pid"] == int(pid)

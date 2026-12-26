@@ -92,3 +92,27 @@ class Selection(unittest.TestCase):
                 providers.acquire(job, metadata, download, invoke)
             download.assert_called_once()
             invoke.assert_not_called()
+
+    def test_graph_contract(self):
+        import yaml
+
+        root = Path(ci.__file__).parent / "workflows"
+        app = yaml.safe_load((root / "app.yml").read_text())["jobs"]
+        selected = app["selected"]
+        graph = yaml.safe_load((root / "selected.yml").read_text())["jobs"]
+        short = {"selection", "model-logic", "offline", "owner-checkers", "windows-helper", "syntax"}
+        self.assertEqual(set(selected["needs"]), short)
+        self.assertEqual(set(graph), {item.partition(":")[0] for item in ci.LONG | ci.PROVIDERS})
+        for job in short:
+            self.assertNotIn("needs", app[job])
+            self.assertNotIn("concurrency", app[job])
+        self.assertNotIn("always()", selected["if"])
+        self.assertTrue(app["supersede"]["concurrency"]["cancel-in-progress"])
+        self.assertFalse(selected["concurrency"]["cancel-in-progress"])
+        for job in ("installed-ubuntu", "installed-wsl"):
+            step, = [step for step in graph[job]["steps"] if "part" in step.get("with", {})]
+            self.assertEqual(step["with"]["part"], "${{ matrix.part }}")
+            self.assertFalse(graph[job]["strategy"]["fail-fast"])
+        for job in ci.PROVIDERS:
+            self.assertEqual(graph[job]["steps"][2]["run"].split(),
+                             ["python", "tests/provider_exercise.py", job, "--require-complete"])

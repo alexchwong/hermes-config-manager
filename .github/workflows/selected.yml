@@ -63,7 +63,7 @@ jobs:
       - id: ubuntu-installed
         uses: ./.github/actions/ubuntu-installed
         with:
-          part: ${{ fromJSON(inputs.request).installed-ubuntu }}
+          part: ${{ matrix.part }}
       - name: Retain the disposable Desktop chat image
         id: screenshot
         if: ${{ !cancelled() && matrix.part == 'desktop' }}
@@ -112,7 +112,7 @@ jobs:
       - id: wsl-installed
         uses: ./.github/actions/wsl-installed
         with:
-          part: ${{ fromJSON(inputs.request).installed-wsl }}
+          part: ${{ matrix.part }}
       - id: wsl-shutdown
         uses: ./.github/actions/wsl-shutdown
         if: matrix.part == 'files'

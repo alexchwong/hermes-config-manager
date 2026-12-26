@@ -74,3 +74,17 @@ foreach ($request in @(
     if (!$rejected) { throw 'Retired Windows action was accepted.' }
 }
 Write-Output 'PASS: retired Windows model commands refused'
+
+$warnAst = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Warn-RetiredModel'
+}, $true)
+. ([scriptblock]::Create($warnAst.Extent.Text))
+$stale = [IO.Path]::GetTempFileName()
+try {
+    $original = '{"source":"windows-llmster","model":"synthetic"}'
+    [IO.File]::WriteAllText($stale, $original)
+    $notice = @(Warn-RetiredModel $stale 3>&1)
+    if ($notice.Count -ne 1 -or $notice[0] -notmatch 'startup is retired' -or
+        [IO.File]::ReadAllText($stale) -cne $original) { throw 'Unexpected handling of saved model startup.' }
+} finally { Remove-Item -LiteralPath $stale -Force }
+Write-Output 'PASS: stale Windows startup ignored and preserved'
