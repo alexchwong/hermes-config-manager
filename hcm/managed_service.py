@@ -5679,15 +5679,23 @@ class RunningModel:
         self.verify_cloud_provider()
         self.approval = (identity, state["Pid"], state["StartedAt"])
 
+    @staticmethod
+    def checked_cloud_profile(runtime, home, observed):
+        check_restored_cloud(runtime)
+        fingerprint, verdict, _detail = review_cloud_provider(runtime)
+        if verdict not in {"absent", "configured"}:
+            print(f"Cloud provider verification returned {verdict}.", file=sys.stderr, flush=True)
+            raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
+        if fingerprint != observed or managed_runtime.cloud_policy_fingerprint(home) != fingerprint:
+            raise PermissionError("Cloud settings changed during review. Check the provider in Agents.")
+        return fingerprint
+
     def verify_cloud_provider(self):
         runtime = self.guard.runtime
-        if managed_runtime.cloud_policy_fingerprint(runtime.cloud_home()) != self.cloud_fingerprint:
-            check_restored_cloud(runtime)
-            fingerprint, verdict, _detail = review_cloud_provider(runtime)
-            if verdict not in {"absent", "configured"}:
-                print(f"Cloud provider verification returned {verdict}.", file=sys.stderr, flush=True)
-                raise PermissionError("Cloud cannot verify an allowed provider. Review the provider in Agents.")
-            self.cloud_fingerprint = fingerprint
+        home = runtime.cloud_home()
+        observed = managed_runtime.cloud_policy_fingerprint(home)
+        if observed != self.cloud_fingerprint:
+            self.cloud_fingerprint = self.checked_cloud_profile(runtime, home, observed)
 
     def verify_no_interop(self, identity):
         """On WSL, refuse a role that could start or command a Windows program."""
@@ -5894,8 +5902,15 @@ class RunningModel:
         cloud_home = self.guard.runtime.cloud_home() if role == "cloud" else None
 
         def verify():
-            if cloud_home is not None and managed_runtime.cloud_policy_fingerprint(cloud_home) != self.cloud_fingerprint:
-                raise PermissionError("Cloud settings changed. Wait for review or check the provider in Agents.")
+            if cloud_home is not None:
+                observed = managed_runtime.cloud_policy_fingerprint(cloud_home)
+                if observed != self.cloud_fingerprint:
+                    # The gateway can initialise settings between requests. Do a
+                    # fresh offline review without mutating the supervisor's
+                    # cache or taking the guard lock needed to drain this call.
+                    runtime = self.guard.runtime
+                    reader = managed_runtime.ManagedDocker(runtime.owner, runtime.installation)
+                    self.checked_cloud_profile(reader, cloud_home, observed)
             current = managed_guard.private_record(MODEL_ROUTE)
             if (self.guard.blocked or self.role != role or current.get("revision") != revision
                     or current.get("enabled") is not True or current.get("servers", {}).get(key) != expected

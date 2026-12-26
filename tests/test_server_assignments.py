@@ -392,9 +392,25 @@ class AssignmentTest(unittest.TestCase):
               patch.object(service.managed_runtime, "inspect", return_value=current)):
             verify = session.grant_check(record, "test", current["State"], current["Id"])
             verify()
-            (home / "config.yaml").write_text('{"model":{"provider":"lmstudio"}}')
-            with self.assertRaises(PermissionError):
+            config = home / "config.yaml"
+            original = session.cloud_fingerprint
+            with (patch.object(service.managed_runtime, "ManagedDocker") as reader,
+                  patch.object(service, "review_cloud_provider") as review):
+                config.write_text('{"model":{"provider":"lmstudio"}}')
+                fingerprint = service.managed_runtime.cloud_policy_fingerprint(home)
+                review.return_value = (fingerprint, "blocked", "model")
+                with self.assertRaises(PermissionError):
+                    verify()
+                config.write_text('{}')
+                fresh = service.managed_runtime.cloud_policy_fingerprint(home)
+                review.return_value = (fresh, "absent", None)
                 verify()
+                review.assert_called_with(reader.return_value)
+                self.assertEqual(session.cloud_fingerprint, original)
+                config.write_text('{"model":{"provider":"lmstudio"}}')
+                with self.assertRaises(PermissionError):
+                    verify()
+                self.assertEqual(review.call_count, 3)
 
     def test_ollama_change_preserves_other_fields_and_refuses_races(self):
         home = self.two.home
