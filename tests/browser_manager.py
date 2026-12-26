@@ -189,7 +189,7 @@ def A2(t):
 def main():
     groups = {
         "foundation": ["A1", "A2", "deadlines", "loss", "workflow_refusals"],
-        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers", "phase3b", "windows_helper"],
+        "managed": ["A3", "first_install", "setup_guards", "setup_successor", "A4", "A5", "phase3a", "A6", "offline_recovery", "A7", "permissions", "desktop", "handoff", "private_servers", "phase3b", "phase3c", "windows_helper"],
         "files": ["A8"],
         "storage": ["A9", "A10", "A11"],
         "package": ["A12"],
@@ -1265,6 +1265,49 @@ def desktop(t):
     t.click("Apply")
     expect(t.button("Apply")).to_be_disabled()
     t.click("Cancel")
+
+
+def phase3c(t):
+    key = "hcm-" + "e"*16
+    t.status.update(serverReview=REF, localServers=[dict(id=key, port=11434, role="neither",
+                                                        product="Ollama", listening=True)])
+    t.open()
+    t.click("Configure Local Providers")
+    t.click("Provider startup")
+    before = list(t.calls)
+    for width in (420, 1340):
+        t.page.set_viewport_size({"width": width, "height": 760})
+        t.button("How to enable startup").press("Enter")
+        for detail in ("LM Link", "Serve on Local Network", "Require Authentication", "Just in Time Model Loading",
+                       "tray", "idle unload", "Ctrl+,"):
+            t.see(detail)
+        t.button("Close startup help").press("Enter")
+        expect(t.button("How to enable startup")).to_be_focused()
+    assert before == t.calls
+    row = dict(server=key, product="Ollama", port=11434, role="neither", listening=True, active=False,
+               mode="serve", reference=OTHER, enabled=False)
+    for host, unit in (("system", "ollama.service"), ("user", key+".service"), ("windows", None)):
+        t.values["models/startup"] = dict(rows=[dict(row, host=host, unit=unit)])
+        t.click("Check startup settings")
+        t.see("Readiness unknown")
+        if host == "user":
+            request = dict(action="provider-startup", server=key, enable=True, reference=OTHER)
+            t.values["maintenance/plan"] = dict(code="test", **request)
+        else:
+            request = dict(operation=host+"-startup", reference=OTHER,
+                           assignments={(unit or key): True})
+        t.click("Turn on startup · Ollama · 11434")
+        assert t.calls[-1] == (("maintenance" if host == "user" else "managed") + "/plan", request)
+        t.click("Cancel")
+    t.values["models/startup"] = dict(rows=[dict(row, host="windows", enabled=True, listening=False)])
+    t.click("Check startup settings")
+    t.see("On · Scheduled")
+    t.see("No confirmed listener")
+    t.click("Turn off startup · Ollama · 11434")
+    assert t.calls[-1][1]["assignments"] == {key: False}
+    t.click("Cancel")
+    t.click("Close provider startup")
+    assert not any(path.endswith("/apply") for path, _ in t.calls)
 
 
 def phase3b(t):

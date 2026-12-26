@@ -609,6 +609,51 @@ class LocalSessionTest(unittest.TestCase):
                 self.assertIn("Existing access is preserved", reply["error"])
                 self.assertNotIn("prerequisite", self.server.plans)
 
+    def test_startup_review_bound_to_receipt_direction_and_one_use_expiry(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        import io
+        key = "hcm-" + "9"*16
+        row = dict(id=key, product="Ollama", port=11434, role="neither", windows=False, listening=True)
+        status = dict(localServers=[row])
+        body = dict(action="provider-startup", server=key, enable=True, reference="b"*64)
+        target = SimpleNamespace(mode="serve", unit=Path("ollama.service"))
+
+        def evidence(*args):
+            reply = io.StringIO(json.dumps(status))
+            reply.status = 200
+            return nullcontext(reply)
+
+        def inspect(home, state, server, enable):
+            if not enable:
+                raise ValueError("Off already")
+            return body, target, None, None, dict(source="ollama", port=11434)
+
+        def post(name, request):
+            return self.request("/api/maintenance/" + name, "POST", request, **self.auth())
+
+        with patch("hcm.managed_files.FileClient.request", side_effect=evidence), \
+                patch("hcm.privilege.system_startup_status", side_effect=ValueError), \
+                patch("hcm.provider_startup.inspect_user", side_effect=inspect), \
+                patch("hcm.provider_startup.change_user") as change:
+            code, result = self.request("/api/models/startup", **self.auth())
+            self.assertEqual(code, 200)
+            self.assertEqual(result["rows"][0]["host"], "user")
+            self.assertFalse(result["rows"][0]["enabled"])
+            self.assertEqual(post("plan", dict(body, command="bad"))[0], 409)
+            self.assertEqual(post("plan", dict(body, reference="c"*64))[0], 409)
+            code, first = post("plan", body)
+            self.assertEqual(code, 200)
+            self.server.startup_deadline = 0
+            self.assertEqual(post("apply", {"code": first["code"]})[0], 409)
+            change.assert_not_called()
+            _, latest = post("plan", body)
+            self.assertNotEqual(first["code"], latest["code"])
+            self.assertEqual(post("apply", {"code": latest["code"]})[0], 202)
+            self.server.vendor_job[0].join(5)
+            change.assert_called_once()
+            self.assertEqual(post("apply", {"code": latest["code"]})[0], 409)
+
     def test_server_assignments_revalidate_and_consume_review_before_terminal(self):
         from contextlib import nullcontext
         import io

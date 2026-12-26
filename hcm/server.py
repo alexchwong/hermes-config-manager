@@ -563,6 +563,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, windows_startup_status(self.server.workspace.state, self.path.rsplit("/", 1)[1]))
             except (OSError, RuntimeError, ValueError, HTTPException):
                 self.reply(409, {"error": "Check the paired helper and Windows startup settings, then rescan."})
+        elif self.path == "/api/models/startup":
+            from hcm.provider_startup import startup_rows
+            try:
+                with self.server.file_client.request("GET", "/status?store=safe&path=", self.server.token) as response:
+                    status = json.load(response) if response.status == 200 else {}
+                workspace = self.server.workspace
+                self.reply(200, startup_rows(workspace.home, workspace.state, status))
+            except (OSError, RuntimeError, ValueError, HTTPException, KeyError, TypeError):
+                self.reply(409, {"error": "Check the installed service before reviewing provider startup."})
         elif self.path == "/api/models/rescan":
             protected = []
             selected = None
@@ -1046,7 +1055,13 @@ class Handler(BaseHTTPRequestHandler):
                 if request.get("action") in ("hermes-update", "hermes-replace", "image", "gateway-repair"):
                     raise ValueError("The selected action has no verified managed target. Independent host installations are preserved. Rescan Agents and select a protected environment.")
                 plan = maintenance.preview(self.server.workspace.home, self.server.workspace.state, request)
-                code = code_for(plan)
+                if plan["action"] == "provider-startup":
+                    if set(request) != {"action", "server", "enable", "reference"}:
+                        raise ValueError("Check startup before reviewing this change.")
+                    self.server.startup_deadline = time.monotonic() + 180
+                    code = secrets.token_hex(16)
+                else:
+                    code = code_for(plan)
                 self.server.plans.clear()
                 self.server.plans["maintenance"] = (code, plan)
                 self.reply(200, {"code": code, **plan})
@@ -1058,6 +1073,8 @@ class Handler(BaseHTTPRequestHandler):
                 if plan["action"] == "backups" and request.get("confirmation") != "REMOVE BACKUPS":
                     raise ValueError("Type REMOVE BACKUPS exactly to confirm permanent removal.")
                 del self.server.plans["maintenance"]
+                if plan["action"] == "provider-startup" and time.monotonic() >= self.server.startup_deadline:
+                    raise ValueError("Startup review expired. Check startup settings again.")
                 state = self.server.workspace.state
                 pending = state / f"service-{code}.json"
                 write_record(pending, {"status": "pending", "plan": plan})

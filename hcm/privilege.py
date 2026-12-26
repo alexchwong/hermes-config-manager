@@ -20,6 +20,8 @@ from hcm.workspace import private_directory
 
 UPDATE_CLEANUP_EXIT = 45
 SUDO = "/usr/bin/sudo"
+STARTUP_NOTICE = ("Provider startup entries and Ollama cloud settings stay in place. Servers may run while HCM is closed. "
+                  "To turn startup off first, cancel and open Configure Local Providers → Advanced → Provider startup.")
 UNINSTALL_OPERATIONS = {"remove-managed", "resume-removal", "uninstall-update"}
 UNCHANGED_REMOVALS = {"removal-unstarted", "removal-changed", "removal-blocked", "removal-holder", "storage-full", "setup-busy"}
 PROVIDER_OPERATIONS = {"cloud-provider", "cloud-provider-online", "cloud-add-openrouter",
@@ -369,6 +371,18 @@ def system_startup_status(state, name):
     return row
 
 
+def owned_windows_startups(state):
+    import secrets
+    from hcm.managed_files import FileClient
+    from hcm.managed_service import service_version
+
+    if service_version() != "current":
+        raise ValueError("Update the installed service before inspecting sign-in.")
+    with FileClient(state).request("GET", "/provider-startup?store=safe&path=", secrets.token_urlsafe(32)) as response:
+        rows = json.load(response)["owned"] if response.status == 200 else []
+    return {item["key"] for item in rows if re.fullmatch("hcm-[a-f0-9]{16}", item["key"])}
+
+
 def windows_startup_status(state, key):
     import secrets
     from hcm.managed_files import FileClient
@@ -567,6 +581,7 @@ def managed_plan(state, nonce, operation="install", reference=None, environment=
         }
         return {**with_sudo([action], effects[operation]), "kind": "managed", "operation": operation,
                 "reference": reference, "nonce": nonce, "target": "Managed Hermes", "desktopTarget": target,
+                "warnings": [STARTUP_NOTICE] if removal else [],
                 "settings": [*VOLUMES.values(), "Existing independent applications, Docker and models stay in place."]}
 
     if operation in {"helper-pair", "helper-unpair"}:
@@ -839,6 +854,7 @@ def lifecycle_plan(state, nonce, operation, reference, mode, choice):
         else:
             effect = "Save both homes in a private ZIP, verify it, then uninstall both Hermes environments."
             warnings = ["The ZIP includes saved credentials. It is private but not encrypted."]
+        warnings.append(STARTUP_NOTICE)
     return {**with_sudo([["/usr/bin/python3", "-I", *arguments]], effect), "kind": "managed", "operation": operation,
             "reference": reference, "nonce": nonce, "target": "Managed Hermes", "removalMode": mode, "choice": choice,
             "desktopTarget": target, "settings": settings, "warnings": warnings}

@@ -286,3 +286,60 @@ def change_user(home, state, plan):
             if current["state"] != "off" or current["active"] != "inactive":
                 raise ValueError("Inspect the new user service before enabling it.")
         target.apply(plan["enable"], current, remember)
+
+
+def startup_rows(home, state, status):
+    """An explicit Advanced inspection. Never infer enablement from a listener."""
+    from http.client import HTTPException
+    from hcm import privilege
+    from hcm.managed_service import SYSTEM_PROVIDERS, product_name
+
+    failures = (OSError, ValueError, RuntimeError, KeyError, TypeError, HTTPException)
+    if status.get("incident") or not isinstance(status.get("localServers"), list):
+        raise ValueError("Check the protected installation before reviewing provider startup.")
+    servers = {row["id"]: row for row in status["localServers"] if row["product"] != "LM Studio"}
+    result = {}
+
+    def add(host, row):
+        key = row["server"]
+        current = servers.get(key, {})
+        result[key] = dict(row, host=host, listening=bool(current.get("listening")),
+                           role=current.get("role", "neither"), active=bool(current.get("active")),
+                           pending=bool(current.get("pending")))
+
+    for name in SYSTEM_PROVIDERS:
+        try:
+            add("system", privilege.system_startup_status(state, name))
+        except failures:
+            continue
+    windows = {key for key, row in servers.items() if row["windows"]}
+    paired = (status.get("windowsHelper") or {}).get("state") == "connected"
+    if paired:
+        try:
+            windows.update(privilege.owned_windows_startups(state))
+        except failures:
+            pass
+        for key in sorted(windows):
+            try:
+                add("windows", privilege.windows_startup_status(state, key))
+            except failures:
+                continue
+    users = set(servers) - windows - result.keys()
+    users.update(path.name[:-len("-startup.json")] for path in state.glob("hcm-*-startup.json")
+                 if re.fullmatch(r"hcm-[a-f0-9]{16}-startup\.json", path.name))
+    for key in sorted(users):
+        if key in result:
+            continue
+        for enable in (False, True):
+            try:
+                plan, target, _, _, identity = inspect_user(home, state, key, enable)
+                add("user", dict(server=key, product=product_name(identity["source"]), port=identity["port"],
+                                 mode=target.mode, unit=target.unit.name, reference=plan["reference"], enabled=not enable))
+                break
+            except failures:
+                continue
+    for key, row in servers.items():
+        if key not in result:
+            add("windows" if row["windows"] else "ubuntu",
+                dict(server=key, product=row["product"], port=row["port"], enabled=None))
+    return dict(rows=list(result.values()), paired=paired)

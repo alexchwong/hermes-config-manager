@@ -936,6 +936,8 @@ def check_session_controls():
                     if unavailable:
                         return route.fulfill(status=409, json={"error": "Rescan the protected service."})
                     return route.fulfill(json=status)
+                if path == "models/startup":
+                    return route.fulfill(json=dict(rows=[], paired=False))
                 if path == "models":
                     return route.fulfill(json={"listener": listener, "settings": settings})
                 if path in ("managed/desktop/stop", "managed/desktop/restart"):
@@ -975,6 +977,18 @@ def check_session_controls():
                 page.reload()
                 expect(card.get_by_role("button", name="Load saved model")).to_have_count(0)
                 button("Configure Local Providers").click()
+                button("Provider startup").press("Enter")
+                button("How to enable startup").press("Enter")
+                for phrase in ("Just in Time Model Loading", "Require Authentication", "LM Link", "tray", "idle unload"):
+                    expect(access).to_contain_text(phrase)
+                button("Close startup help").press("Enter")
+                expect(button("How to enable startup")).to_be_focused()
+                button("Check startup settings").click()
+                expect(access).to_contain_text("Pair the Windows helper again")
+                button("How to enable startup").click()
+                button("Close provider startup").click()
+                expect(button("Provider startup")).to_be_focused()
+                assert all(c == "status" for c in calls)
                 for prompt in ("LM Studio · Windows", "Disable LM Link", "two minutes", "later additions"):
                     expect(access).to_contain_text(prompt)
                 expect(button("Choose Cloud")).to_have_count(0)

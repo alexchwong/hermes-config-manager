@@ -435,9 +435,12 @@
       detailCache[managedStatusRoute] = await api(managedStatusRoute).catch(error => ({error: error.message}));
     }
     const plan = await api(route + "/plan", body);
-    if (body.operation === "assign-servers" &&
+    if (body.action === "provider-startup" && (plan.action !== body.action || plan.server !== body.server ||
+        plan.enable !== body.enable || plan.reference !== body.reference))
+      throw Error("Check startup settings and review this change again.");
+    if (["assign-servers", "system-startup", "windows-startup"].includes(body.operation) &&
         (plan.operation !== body.operation || plan.reference !== body.reference ||
-         detailCache[managedStatusRoute]?.serverReview !== body.reference ||
+         (body.operation === "assign-servers" && detailCache[managedStatusRoute]?.serverReview !== body.reference) ||
          Object.keys(plan.assignments || {}).length !== Object.keys(body.assignments).length ||
          Object.keys(body.assignments).some(key => plan.assignments[key] !== body.assignments[key])))
       throw Error("Assignments changed. Rescan and review the current servers.");
@@ -747,6 +750,7 @@
         ["Kept", "Cloud Library, Local Safe, models, HCM and existing backups"],
         ...(removal.archivedRuntimes ? [["Earlier runtimes", removal.archivedRuntimes + " · Will be removed"]] : [])) +
       section(heading("Existing backups", "These stay in protected storage and can contain credentials.") + copiesSummary(removal)) +
+      msg("Provider startup entries and Ollama cloud settings stay in place. Servers may run while HCM is closed. To turn startup off first, cancel and open Configure Local Providers → Advanced → Provider startup.", "note") +
       msg("Close managed Desktop. Ubuntu asks for your password in a separate terminal.", "note") +
       section(heading("Back up, then uninstall", "HCM saves both homes in a new private ZIP and verifies it first. If that fails, nothing is removed. The ZIP keeps saved credentials and is not encrypted.") +
         actions(primary("Uninstall and back up data", apply, "archive"))) +
@@ -970,6 +974,7 @@
     if (confirmation && typed !== confirmation) throw Error(`Type ${confirmation} exactly, including spaces and capitalization.`);
     review = null;
     if (setup) opened = false;
+    assignments.applied(plan);
     const panel = operationPanel(route, plan, setup);
     try {
       await execute(panel, active, typed);
@@ -2261,7 +2266,9 @@
       !data.managedRemovalMode && !data.managedUpdatePending;
     const editor = Array.isArray(boundary?.localServers) ? assignments.render({
       boundary, data, available, currentReview: () => detailCache[managedStatusRoute]?.serverReview,
-      desc, actions, esc, copy, paint: render, refresh: scan,
+      desc, actions, esc, copy, paint: render, refresh: scan, api,
+      userStartup: (title, body, current) => btn(title, () => current() ?
+        preview(title, "maintenance", body) : toast("Check startup settings again.")),
       line: (label, text) => info([esc(label), esc(text)]),
       button: (label, fn, iconName) => btn(label, fn, iconName),
       managed: (label, operation, fields, options) => options.note + primary(label, () => {

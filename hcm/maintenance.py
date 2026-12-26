@@ -148,7 +148,10 @@ def preview(home, state, request):
         raise ValueError("Choose a maintenance operation.")
     if action == "provider-startup":
         from hcm.provider_startup import inspect_user
-        return inspect_user(home, state, request.get("server"), request.get("enable"))[0]
+        plan = inspect_user(home, state, request.get("server"), request.get("enable"))[0]
+        if "reference" in request and request["reference"] != plan["reference"]:
+            raise ValueError("Startup changed. Check startup settings again.")
+        return plan
     if action == "retire-copies":
         files = agent_tooling.retired_files(home, state)
         if not files:

@@ -261,7 +261,9 @@
   function matches(family, body, p) {
     if (!p?.code) return false;
     if (family === "maintenance")
-      return p.action === body.action && body.action === "retire-model-units";
+      return p.action === body.action && (body.action === "retire-model-units" ||
+        (body.action === "provider-startup" && p.server === body.server && p.enable === body.enable &&
+         p.reference === body.reference));
     if (family === "workflow") {
       const steps = p.steps?.map(workflowStep);
       if (p.operation !== body.operation || p.stage !== "review" || !steps?.length) return false;
@@ -291,7 +293,7 @@
     if (p.kind !== "managed") return false;
     if (p.operation === "migrate-image" && !p.settings?.includes(boundary?.migrationImage)) return false;
     if (p.approval?.authentication === "disabled") return false;
-    if (body.operation === "assign-servers")
+    if (["assign-servers", "windows-startup", "system-startup"].includes(body.operation))
       return p.operation === body.operation && p.reference === body.reference && same(p.assignments, body.assignments);
     return [
       "operation",
@@ -444,6 +446,7 @@
           return spec.submit();
         }
         entry.submitting = true;
+        assignments.applied(plan);
         try {
           const payload = { code: plan.code };
           if (phrase || consent) payload.confirmation = phrase || consent;
@@ -1607,7 +1610,8 @@
   const assignments = createAssignmentEditor();
   function localServers() {
     return assignments.render({data, boundary, available, currentReview: () => boundary?.serverReview,
-      desc, line, button, copy, esc, paint, actions, managed, refresh});
+      desc, line, button, copy, esc, paint, actions, managed, refresh, api,
+      userStartup: (title, body, current) => button(title, () => request({title, body, current, family: "maintenance"}))});
   }
   function providerPanel(r) {
     const cloud = rowFor("cloud"),
