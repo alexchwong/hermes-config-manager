@@ -290,3 +290,35 @@ class StartupWireTest(unittest.TestCase):
             helper.startup(dict(server, listeners=["0.0.0.0"]), key)
         with self.assertRaises(ModelRefused):
             helper.startup(dict(server, source="windows-lmstudio"), key)
+        server.update(owned=True, mode="serve")
+        with self.assertRaises(ModelRefused):
+            helper.startup(server, key, **fields)
+        reply.update(enabled=False)
+        request = ask(**dict(fields, enable=False))
+        self.assertEqual(set(request), {"operation", "owned", "key", "reference", "transaction", "enable", "seconds"})
+        self.assertTrue(request["owned"])
+
+    def test_offline_list_and_inspection_use_only_receipt_metadata(self):
+        from hcm.vendor_model import WindowsHelper
+        helper = WindowsHelper()
+        key = "hcm-" + "c"*16
+        row = dict(key=key, mode="single", port=8080)
+        with patch.object(helper, "session"), patch("hcm.vendor_model.send_all") as send, \
+                patch("hcm.vendor_model.read_line") as read:
+            read.return_value = json.dumps(dict(owned=[row]))
+            self.assertEqual(helper.owned_startups(), {key: row})
+            self.assertEqual(json.loads(send.call_args.args[1]), dict(operation="startup-list"))
+            for rows in ([row, row], [dict(row, path="bad")], [dict(row, port=True)], [dict(row, mode="shell")]):
+                read.return_value = json.dumps(dict(owned=rows))
+                with self.assertRaises(ModelRefused):
+                    helper.owned_startups()
+        paired = Mock()
+        paired.state.return_value = "connected"
+        paired.owned_startups.return_value = {key: row}
+        paired.startup.return_value = dict(enabled=True, mode="single", reference="e"*64)
+        with patch.object(cloud_boundary, "network_mode", return_value="nat"):
+            self.assertEqual(service.windows_startup(None, "", paired)[1], dict(owned=[row]))
+            target, status = service.windows_startup(None, key, paired)
+            self.assertEqual(target, dict(row, owned=True, source="windows-llama-cpp"))
+            self.assertTrue(status["enabled"])
+            paired.report.assert_not_called()

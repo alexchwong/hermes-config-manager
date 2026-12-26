@@ -323,10 +323,14 @@ function Set-ProviderLink($review, $folder, $transaction) {
     $intent = @{ identity = $review.reference; before = $review.digest; enable = $review.enable }
     [IO.File]::WriteAllText((Join-Path $journal 'intent.json'), ($intent | ConvertTo-Json -Compress))
     if (-not $review.enable) {
-        if ((Get-ProviderLinkDigest $shell $path $target $arguments) -cne $review.digest) { throw 'Shortcut changed.' }
+        if ($review.owned) {
+            Assert-OllamaPath $path $false
+            if ((Get-ManagedModelDigest $path) -cne $review.digest) { throw 'Shortcut changed.' }
+        } elseif ((Get-ProviderLinkDigest $shell $path $target $arguments) -cne $review.digest) { throw 'Shortcut changed.' }
         [IO.File]::Move($path, $private)
         try {
-            if ((Get-ProviderLinkDigest $shell $private $target $arguments) -cne $review.digest) { throw 'Different shortcut.' }
+            Assert-OllamaPath $private $false
+            if ((Get-ManagedModelDigest $private) -cne $review.digest) { throw 'Different shortcut.' }
         } catch {
             if (-not (Test-Path -LiteralPath $path)) { [IO.File]::Move($private, $path) }
             throw
@@ -347,6 +351,8 @@ function Set-ProviderLink($review, $folder, $transaction) {
     $expected = Get-ProviderLinkDigest $shell $staged $target $arguments
     if ($review.template -and $expected -cne $review.templateDigest) { throw 'Vendor template changed.' }
     [IO.File]::WriteAllText((Join-Path $journal 'expected.sha256'), $expected)
+    $receipt = @{ principal=$review.principal; key=$review.key; mode=$review.mode; port=$review.port; digest=$expected }
+    [IO.File]::WriteAllText((Join-Path $journal 'owned.json'), ($receipt | ConvertTo-Json -Compress))
     [IO.File]::Move($staged, $path)
     if ((Get-ProviderLinkDigest $shell $path $target $arguments) -cne $expected) { throw 'Review startup in Windows.' }
 }
@@ -426,10 +432,7 @@ function Assert-ProviderPolicy($file, $product) {
     }
 }
 
-function Get-ProviderStartup($server, $key, $pairing) {
-    if ($key -cnotmatch '^hcm-[0-9a-f]{16}$' -or $server.source -cnotin 'windows-ollama','windows-llama-cpp') {
-        throw 'Check the selected startup provider.'
-    }
+function Get-ProviderFolder {
     $profilePath = [Environment]::GetFolderPath('UserProfile')
     $local = [Environment]::GetFolderPath('LocalApplicationData')
     $startupFolder = [Environment]::GetFolderPath('Startup')
@@ -443,6 +446,60 @@ function Get-ProviderStartup($server, $key, $pairing) {
             $current = Split-Path -Parent $current
         }
     }
+    return $startupFolder
+}
+
+function Get-OwnedProvider($key, $pairing) {
+    if ($key -cnotmatch '^hcm-[a-f0-9]{16}$') { throw 'Unknown provider name.' }
+    $folder = Get-ProviderHistory $key $false
+    $startupFolder = Get-ProviderFolder
+    $owner = Get-ModelPrincipal
+    foreach ($tx in [IO.Directory]::EnumerateDirectories($folder)) {
+        if ([IO.Path]::GetFileName($tx) -cnotmatch '^[a-f0-9]{32}$') { continue }
+        Assert-OllamaPath $tx $true
+        $file = Join-Path $tx 'owned.json'
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        Assert-OllamaPath $file $false
+        $saved = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+        if ($saved.principal -cne $owner -or $saved.key -cne $key -or
+            $saved.mode -cnotin 'serve','single','router' -or $saved.port -lt 1 -or $saved.port -gt 65535) { continue }
+        $name = if ($saved.mode -ceq 'serve') { 'Ollama.lnk' } else { "$key.lnk" }
+        $path = Join-Path $startupFolder $name
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        Assert-OllamaPath $path $false
+        $digest = Get-ManagedModelDigest $path
+        if ($saved.digest -cne $digest) { continue }
+        $product = if ($saved.mode -ceq 'serve') { 'ollama' } else { 'llama-server' }
+        Assert-ProviderPolicy $name $product
+        $review = [ordered]@{ path=$path; digest=$digest; enable=$false; owned=$true; key=$key
+            pairing=$pairing; principal=$owner; mode=$saved.mode; port=$saved.port; target=$name }
+        return Complete-ProviderReview $review
+    }
+    throw 'No unchanged provider shortcut was found. Check startup in Windows.'
+}
+
+function Get-OwnedProviders {
+    $base = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'hermes-config-manager'
+    if (-not (Test-Path -LiteralPath $base)) { return }
+    Assert-OllamaPath $base $true
+    foreach ($folder in [IO.Directory]::EnumerateDirectories($base,'startup-hcm-*')) {
+        $name = [IO.Path]::GetFileName($folder)
+        if ($name -cmatch '^startup-(hcm-[a-f0-9]{16})$') {
+            $key = $Matches[1]
+            try {
+                $review = Get-OwnedProvider $key ''
+                @{ key=$key; mode=$review.mode; port=$review.port }
+            } catch { continue }
+        }
+    }
+}
+
+function Get-ProviderStartup($server, $key, $pairing) {
+    if ($key -cnotmatch '^hcm-[0-9a-f]{16}$' -or $server.source -cnotin 'windows-ollama','windows-llama-cpp') {
+        throw 'Check the selected startup provider.'
+    }
+    $startupFolder = Get-ProviderFolder
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
     $shell = New-Object -ComObject WScript.Shell
     $template = $null
     $templateDigest = $null
@@ -487,10 +544,14 @@ function Get-ProviderStartup($server, $key, $pairing) {
             Assert-ProviderOwnership $key $digest ($shell.CreateShortcut($path).Description)
         }
     }
-    $review = [ordered]@{ pairing=$pairing; path=$path; target=$target; arguments=$arguments; description=$description
+    $review = [ordered]@{ key=$key; port=$server.port; pairing=$pairing; path=$path; target=$target; arguments=$arguments; description=$description
         template=$template; templateDigest=$templateDigest; digest=$digest; enable=($null -eq $digest)
         mode=$mode; principal=(Get-ModelPrincipal); program=(Get-ManagedModelDigest $target)
         server=(Get-ModelMark $server); pid=$server.pid; started=$server.started }
+    return Complete-ProviderReview $review
+}
+
+function Complete-ProviderReview($review) {
     $hash = [Security.Cryptography.SHA256]::Create()
     try {
         $bytes = [Text.Encoding]::UTF8.GetBytes(($review | ConvertTo-Json -Compress))
@@ -500,12 +561,16 @@ function Get-ProviderStartup($server, $key, $pairing) {
 }
 
 function Start-ProviderReview($session, $state, $server, $request) {
-    if ($server.pid -ne $request.pid -or $server.started -cne $request.started -or
-        $server.sha256 -cne $request.sha256 -or $request.principal -cne (Get-ModelPrincipal)) {
-        throw 'Server changed. Review startup again.'
+    if ($null -eq $server) {
+        $review = Get-OwnedProvider $request.key $state.fingerprint
+    } else {
+        if ($server.pid -ne $request.pid -or $server.started -cne $request.started -or
+            $server.sha256 -cne $request.sha256 -or $request.principal -cne (Get-ModelPrincipal)) {
+            throw 'Server changed. Review startup again.'
+        }
+        (Connect-ManagedModel $server).Dispose()
+        $review = Get-ProviderStartup $server $request.key $state.fingerprint
     }
-    (Connect-ManagedModel $server).Dispose()
-    $review = Get-ProviderStartup $server $request.key $state.fingerprint
     if ($request.operation -ceq 'startup-review') {
         $result = @{ reference=$review.reference; enabled=(-not $review.enable); mode=$review.mode; transaction=$null }
         Write-HelperLine $session ($result | ConvertTo-Json -Compress) 'finish'
@@ -520,7 +585,7 @@ function Start-ProviderReview($session, $state, $server, $request) {
     $session.state = $state
     $state.confirming = $true
     $verb = if ($review.enable) { 'Enable' } else { 'Disable' }
-    Write-Host "$verb at sign-in for $env:USERNAME on port $($server.port)?"
+    Write-Host "$verb at sign-in for $env:USERNAME on port $($review.port)?"
     Write-Host "Program: $($review.target)"
     Write-Host "Shortcut: $($review.path)"
     if ($review.enable -and $review.mode -ceq 'single') {
@@ -537,13 +602,22 @@ function Confirm-ProviderStartup($session, $state) {
     if ([Console]::ReadKey($true).KeyChar -notin @('Y','y')) { throw 'Cancelled.' }
     $request = $session.startup
     $server = $session.server
-    (Connect-ManagedModel $server).Dispose()
-    $review = Get-ProviderStartup $server $request.key $state.fingerprint
+    if ($null -eq $server) {
+        $review = Get-OwnedProvider $request.key $state.fingerprint
+    } else {
+        (Connect-ManagedModel $server).Dispose()
+        $review = Get-ProviderStartup $server $request.key $state.fingerprint
+    }
     if ($request.reference -cne $review.reference -or $session.watch.IsCompleted -or
         [DateTime]::UtcNow -ge $session.deadline) { throw 'Review expired.' }
     $root = Get-ProviderHistory $request.key $true
     Set-ProviderLink $review $root $request.transaction
-    $after = Get-ProviderStartup $server $request.key $state.fingerprint
+    if ($null -eq $server) {
+        if ($request.enable -or (Test-Path -LiteralPath $review.path)) { throw 'Check startup in Windows.' }
+        $after = @{ enable=$true; reference=$review.reference; mode=$review.mode }
+    } else {
+        $after = Get-ProviderStartup $server $request.key $state.fingerprint
+    }
     if ($after.enable -eq $request.enable) { throw 'Check provider startup in Windows.' }
     $result = @{ reference=$after.reference; enabled=(-not $after.enable); mode=$after.mode; transaction=$request.transaction }
     Write-Host 'Verified the sign-in shortcut. The running process was left alone.'
@@ -812,6 +886,15 @@ function Step-Helper($session, $state) {
                 $report = Get-ModelReport $state.servers $state.confirmed @($request.ports)
                 $next = if ($request.ports) { 'binding-sent' } else { 'finish' }
                 Write-HelperLine $session ($report | ConvertTo-Json -Compress -Depth 5) $next
+                return
+            }
+            if ($request.operation -ceq 'startup-list') {
+                $items = @{ owned=@(Get-OwnedProviders) }
+                Write-HelperLine $session ($items | ConvertTo-Json -Compress -Depth 4) 'finish'
+                return
+            }
+            if ($request.operation -cin 'startup-review','startup-change' -and $request.owned -eq $true) {
+                Start-ProviderReview $session $state $null $request
                 return
             }
             if ($request.operation -cin 'link','evidence','disable-cloud','startup-review','startup-change') {

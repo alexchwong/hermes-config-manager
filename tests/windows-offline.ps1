@@ -217,12 +217,18 @@ Write-Output 'PASS: fixed vendor target, argument boundaries and rejected startu
 
 # Real file operations in a temporary folder only. Native runs also use the Windows shortcut API.
 & {
-    foreach ($name in 'Get-ProviderLinkDigest','Set-ProviderLink') {
+    foreach ($name in 'Get-ProviderLinkDigest','Set-ProviderLink','Get-OwnedProvider','Complete-ProviderReview') {
         $function = $ast.Find({ param($node)
             $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
         }, $true)
         . ([scriptblock]::Create($function.Extent.Text))
     }
+    function Get-ProviderFolder { return $root }
+    function Get-ProviderHistory { return $root }
+    function Get-ModelPrincipal { return $account }
+    function Assert-ProviderPolicy { if ($blocked) { throw 'Disabled.' } }
+    $blocked = $false
+    $account = 'test/S-1-5-21'
     function Assert-OllamaPath($path,$directory) {
         if (-not $path.StartsWith($root) -or (Get-Item -LiteralPath $path).PSIsContainer -ne $directory) {
             throw 'Test escaped temporary folder.'
@@ -246,8 +252,9 @@ Write-Output 'PASS: fixed vendor target, argument boundaries and rejected startu
     try {
         $target = Join-Path $root 'llama-server.exe'
         [IO.File]::WriteAllText($target, 'inert')
-        $path = Join-Path $root 'test.lnk'
-        $review = @{ reference='example'; path=$path; enable=$true; target=$target; arguments=$single; description='HCM test' }
+        $key = 'hcm-'+('a'*16)
+        $path = Join-Path $root "$key.lnk"
+        $review = @{ key=$key; principal=$account; port=8080; mode='single'; reference='example'; path=$path; enable=$true; target=$target; arguments=$single; description='HCM test' }
         $id = [Guid]::NewGuid().ToString('N')
         Set-ProviderLink $review $root $id
         $digest = Get-ManagedModelDigest $path
@@ -268,6 +275,23 @@ Write-Output 'PASS: fixed vendor target, argument boundaries and rejected startu
         $review.enable = $true
         Set-ProviderLink $review $root ([Guid]::NewGuid().ToString('N'))
         if ((Get-ManagedModelDigest $path) -cne $digest) { throw 'Vendor shortcut bytes changed.' }
+        [IO.File]::Delete($target)
+        $owned = Get-OwnedProvider $key 'paired'
+        if ($owned.enable -or $owned.digest -cne $digest -or -not $owned.owned) { throw 'Missing offline receipt.' }
+        foreach ($reason in 'policy','account','drift') {
+            $blocked = $reason -eq 'policy'
+            $account = if ($reason -eq 'account') { 'other' } else { $review.principal }
+            if ($reason -eq 'drift') { [IO.File]::AppendAllText($path, 'changed') }
+            $denied = $false
+            try { $null = Get-OwnedProvider $key 'paired' } catch { $denied = $true }
+            if (-not $denied) { throw "Accepted $reason." }
+        }
+        $denied = $false
+        try { Set-ProviderLink $owned $root ([Guid]::NewGuid().ToString('N')) } catch { $denied = $true }
+        if (-not $denied -or -not (Test-Path -LiteralPath $path)) { throw 'Removed changed entry.' }
+        [IO.File]::Copy($review.template, $path, $true)
+        Set-ProviderLink $owned $root ([Guid]::NewGuid().ToString('N'))
+        if (Test-Path -LiteralPath $path) { throw 'Offline withdrawal failed.' }
     } finally { $folder.Delete($true) }
 }
 Write-Output 'PASS: temporary shortcut enable, stale review, exact withdrawal and reversal'

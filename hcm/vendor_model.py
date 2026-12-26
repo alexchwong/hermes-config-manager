@@ -432,13 +432,34 @@ class WindowsHelper:
                 raise ModelRefused("The Windows helper report was not recognized. Close its window and open it again.")
         return value
 
+    def owned_startups(self):
+        with self.session() as sock:
+            send_all(sock, b'{"operation":"startup-list"}\n')
+            result = json.loads(read_line(sock, 12))
+        rows = result.get("owned") if isinstance(result, dict) else None
+        if (not isinstance(rows, list) or set(result) != {"owned"}
+                or any(not isinstance(row, dict) or set(row) != {"key", "port", "mode"}
+                or not isinstance(row["key"], str) or not re.fullmatch("hcm-[a-f0-9]{16}", row["key"])
+                or type(row["port"]) is not int or not 0 < row["port"] < 65536
+                or row["mode"] not in ("serve", "single", "router") for row in rows)
+                or len({row["key"] for row in rows}) != len(rows)):
+            raise ModelRefused("Review provider shortcuts in Windows.")
+        return {row["key"]: row for row in rows}
+
     def startup(self, server, key, *, review=None, enable=None, transaction=None, deadline=None):
         """One paired inspection or one native confirmation. Never send program arguments."""
-        if (server["source"] not in {"windows-ollama", "windows-llama-cpp"}
-                or server["listeners"] != ["127.0.0.1"] or not re.fullmatch("hcm-[0-9a-f]{16}", key)):
-            raise ModelRefused("Check the Windows server identity and loopback binding.")
-        request = {field: server[field] for field in ("principal", "pid", "started", "sha256")}
-        request.update(operation="startup-review", server=server["id"], key=key)
+        if not re.fullmatch("hcm-[0-9a-f]{16}", key):
+            raise ModelRefused("Check the Windows provider identity.")
+        if server.get("owned"):
+            if enable is not None and enable is not False:
+                raise ModelRefused("An offline startup entry can only be disabled.")
+            request = dict(operation="startup-review", key=key, owned=True)
+        else:
+            if (server["source"] not in {"windows-ollama", "windows-llama-cpp"}
+                    or server["listeners"] != ["127.0.0.1"]):
+                raise ModelRefused("Check the Windows server identity and loopback binding.")
+            request = {field: server[field] for field in ("principal", "pid", "started", "sha256")}
+            request.update(operation="startup-review", server=server["id"], key=key)
         seconds = 12
         changing = review is not None
         if changing:
@@ -465,6 +486,7 @@ class WindowsHelper:
         if (not isinstance(result, dict) or set(result) != expected or result["transaction"] != transaction
                 or type(result["enabled"]) is not bool or result["mode"] not in modes
                 or not isinstance(result["reference"], str) or not re.fullmatch("[0-9a-f]{64}", result["reference"])
+                or server.get("owned") and (result["mode"] != server["mode"] or result["enabled"] == changing)
                 or changing and (result["enabled"] != enable or time.monotonic() >= deadline)):
             raise ModelRefused("Check provider startup in Windows and rescan.")
         return result
@@ -672,6 +694,9 @@ class HelperControl:
                     self.helper.hold(request["code"], seconds=HELPER_WAIT)
                 elif operation == "unpair":
                     self.forget()
+                elif operation == "owned-startups":
+                    client.sendall(json.dumps({"result": self.helper.owned_startups()}).encode() + b"\n")
+                    return
                 elif operation == "provider-startup":
                     result = self.helper.startup(**request)
                     client.sendall(json.dumps({"result": result}).encode() + b"\n")
@@ -751,6 +776,9 @@ class HelperClient:
 
     def unpair(self):
         return self.simple("unpair")
+
+    def owned_startups(self):
+        return self.simple("owned-startups")
 
     def startup(self, server, key, **change):
         with self.ask("provider-startup", seconds=100, server=server, key=key, **change) as (_, result):

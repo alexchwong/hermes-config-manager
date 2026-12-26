@@ -5025,14 +5025,23 @@ EXPOSURE_NOTICE = ("The Windows helper is closed, so HCM tested Local's Windows 
 
 def windows_startup(owner, key, helper):
     """Only the paired helper can identify and inspect the native shortcut."""
+    if cloud_boundary.network_mode() != "nat" or helper.state() != "connected":
+        raise PermissionError("Pair the Windows helper in WSL NAT mode.")
+    if key == "":
+        return None, {"owned": list(helper.owned_startups().values())}
     if not isinstance(key, str) or not re.fullmatch("hcm-[0-9a-f]{16}", key):
         raise ValueError("Select a Windows provider.")
-    row = windows_candidates(owner, helper).get(key)
-    if not row or row["source"] not in {"windows-ollama", "windows-llama-cpp"}:
-        raise PermissionError("Pair the helper and confirm a supported Windows server on loopback.")
-    server = row["server"]
+    owned = helper.owned_startups().get(key)
+    if owned:
+        source = "windows-ollama" if owned["mode"] == "serve" else "windows-llama-cpp"
+        server = dict(owned, source=source, owned=True)
+    else:
+        row = windows_candidates(owner, helper).get(key)
+        if not row or row["source"] not in {"windows-ollama", "windows-llama-cpp"}:
+            raise PermissionError("Pair the helper and confirm a supported Windows server on loopback.")
+        server = row["server"]
     status = helper.startup(server, key)
-    return server, dict(server=key, product=product_name(row["source"]), port=row["port"],
+    return server, dict(server=key, product=product_name(server["source"]), port=server["port"],
                         enabled=status["enabled"], mode=status["mode"], reference=status["reference"])
 
 
@@ -5054,6 +5063,14 @@ def change_windows_startup(reference, changes, deadline):
         print("Confirm the sign-in change in the paired Windows window. Close it to cancel.", flush=True)
         updated = helper.startup(server, key, review=reference, enable=enable, deadline=deadline,
                                  transaction=secrets.token_hex(16))
+        if server.get("owned"):
+            if enable or key in helper.owned_startups():
+                raise PermissionError("Check the startup shortcut in Windows.")
+            return
+        if enable:
+            if helper.owned_startups().get(key) != dict(key=key, port=server["port"], mode=observed["mode"]):
+                raise PermissionError("Check the new startup shortcut in Windows.")
+            return
         current, checked = windows_startup(config["owner"], key, helper)
         if current != server or checked["enabled"] != enable or updated["reference"] != checked["reference"]:
             raise PermissionError("Review provider startup in Windows. The final state could not be confirmed.")
