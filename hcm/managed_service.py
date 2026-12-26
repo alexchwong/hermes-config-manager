@@ -4383,6 +4383,13 @@ def recover_servers(guard, record):
     publish_server_boundary(guard, STATE / "pending-policy.json", before)
 
 
+def server_mode(record, owner):
+    """An empty withdrawal receipt preserves port history without reserving the editor."""
+    if not record or record.get("version") != 2:
+        return False
+    return bool(checked_studios(record, owner) or record.get("pendingServers"))
+
+
 def select_model(reference, role=None, source=None, pid=None, port=None, digest=None, *,
                  recover_writer=False, reconnect=False, proposed_model=None):
     if source is not None and source not in {"lmstudio", *managed_inference.WindowsVendorModel.SOURCES}:
@@ -4397,7 +4404,7 @@ def select_model(reference, role=None, source=None, pid=None, port=None, digest=
     with state_lock() as state:
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         prior = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
-        if prior and prior.get("version") == 2:
+        if server_mode(prior, config["owner"]):
             raise PermissionError("Use Configure Local Providers to change server assignments.")
         if retired_binding(prior) or (prior and "retired" in prior):
             raise PermissionError("Complete the reviewed service update before connecting LM Studio.")
@@ -5485,7 +5492,7 @@ def serve():
         binding = managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None
         evidence["modelReference"] = model_reference(guard.expected, binding)
         if not binding or not binding.get("enabled") or binding.get("version") == 2:
-            evidence["serverMode"] = bool(binding and binding.get("version") == 2)
+            evidence["serverMode"] = server_mode(binding, runtime.owner)
             candidates = studio_candidates(runtime.owner)
             evidence["serverReview"] = studio_review(guard.expected, binding, runtime.owner, candidates)
             evidence["localServers"] = studio_rows(binding, candidates, runtime.owner)

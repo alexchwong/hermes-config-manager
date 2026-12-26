@@ -73,6 +73,28 @@ class AssignmentTest(unittest.TestCase):
         self.stop.assert_not_called()
         self.assertFalse(self.route.exists() or self.journal.exists())
 
+    def test_windows_review_after_full_withdrawal(self):
+        self.apply(self.changes)
+        with (patch.dict(os.environ, SUDO_UID=str(self.owner)),
+              patch.object(service, "owner_configuration", return_value={"owner": self.owner, "installation": "test"}),
+              patch.object(service.managed_runtime, "ManagedDocker", return_value=self.guard.runtime),
+              patch.object(service.cloud_boundary, "network_mode", return_value="nat"),
+              patch.object(os, "uname", return_value=Mock(release="WSL2")),
+              patch.object(service, "helper_choice", side_effect=EOFError) as prompt):
+            def review():
+                self.guard.expected["files"] = managed_guard.fingerprint([self.policy])
+                reference = service.model_reference(self.guard.expected, managed_guard.private_record(self.route))
+                service.select_model(reference, "local", "windows-lmstudio")
+
+            with self.assertRaises(PermissionError):
+                review()
+            prompt.assert_not_called()
+            self.apply(dict.fromkeys(self.keys, "neither"))
+            with self.assertRaises(EOFError):
+                review()
+            prompt.assert_called_once()
+            self.assertIn(self.two.authority[4], service.reserved_ports())
+
     def test_batch_preserves_dispatch_and_withdraws_offline(self):
         ref = self.reference()
         self.apply(self.changes, ref)
