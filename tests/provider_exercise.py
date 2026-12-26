@@ -3,6 +3,9 @@ import argparse
 import ast
 from pathlib import Path
 import re
+import os
+import subprocess
+import sys
 
 STUDIO = {
     "linux-studio": ("python3", "tests/qualify_real_studio.py"),
@@ -55,7 +58,9 @@ def require_complete(job):
         required = {"provider_native.py": ("qualify", "exercise", "launch", "wait_for_server"),
                     "installed_model_route.py": ("qualify_native", "qualify_startup", "real_agent_test")}
         if windows:
-            required["windows_startup.py"] = ("open_console", "change_shortcut")
+            required["windows_startup.py"] = ("open_console", "change_shortcut", "ordinary_profile")
+            if not (directory / "windows-startup-owner.ps1").is_file():
+                raise SystemExit(f"Incomplete Windows exercise for {job}")
     for filename, names in required.items():
         try:
             tree = ast.parse((directory / filename).read_text(encoding="utf-8"))
@@ -67,12 +72,42 @@ def require_complete(job):
             raise SystemExit(f"Incomplete exercise for {job} in {filename}") from error
 
 
+def run_native(job, side):
+    from provider_native import qualify, installed
+    if not job.startswith("windows-"):
+        if side:
+            raise SystemExit("Unexpected Windows option.")
+        return qualify(job, acquire)
+    if os.name != "nt" or os.environ.get("GITHUB_JOB") != job or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Requires the selected Windows qualification job.")
+    if side == "ordinary":
+        from contextlib import redirect_stdout
+        from windows_startup import ordinary_profile
+        ordinary_profile()
+        with redirect_stdout(sys.stderr):
+            qualify(job, acquire)
+        if sys.stdin.readline():
+            raise ValueError("Unexpected trailing confirmation.")
+    elif side == "peer":
+        # Keep the distro under its registered owner. Each mode gets a fresh
+        # installed process and the next cannot start before a successful exit.
+        source = job.removesuffix("-wsl")
+        for mode in (("serve",) if source == "windows-ollama" else ("single", "router")):
+            subprocess.run(installed(True, source), check=True)
+            print("DONE", mode, flush=True)
+    else:
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(Path(__file__).with_name("windows-startup-owner.ps1")), "-Exercise", job], check=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("job", choices=sorted(STUDIO | RELEASES))
     parser.add_argument("--require-complete", action="store_true")
+    sides = parser.add_mutually_exclusive_group()
+    for side in ("ordinary", "peer"):
+        sides.add_argument("--" + side, dest="side", action="store_const", const=side)
     args = parser.parse_args()
     require_complete(args.job)
     if not args.require_complete and args.job in RELEASES:
-        from provider_native import qualify
-        qualify(args.job, acquire)
+        run_native(args.job, args.side)

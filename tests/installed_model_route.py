@@ -1743,6 +1743,8 @@ assert result.stdout.strip()
 
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--qualify-native" and os.geteuid() == 0:
+        if sys.argv[3].startswith("windows-"):
+            sys.stdin.reconfigure(encoding="utf-8-sig")
         qualify_native(pwd.getpwnam(sys.argv[2]), sys.argv[3])
     elif len(sys.argv) == 3 and sys.argv[1] == "--windows-servers" and os.geteuid() == 0:
         windows_servers(pwd.getpwnam(sys.argv[2]))

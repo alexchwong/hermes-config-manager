@@ -5,9 +5,29 @@ $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $project 'hermes-config-manager-windows.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-[void][System.Management.Automation.Language.Parser]::ParseFile(
+$fixtureAst = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot "windows-startup-owner.ps1"), [ref]$null, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+# Exercise the same private, lockstep pipes on Windows PowerShell and pwsh.
+foreach ($item in $fixtureAst.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst]
+}, $true)) {
+    . ([scriptblock]::Create($item.Extent.Text))
+}
+$python = if ($env:OS -eq 'Windows_NT') { 'python.exe' } else { 'python3' }
+$prefix = '-c "import sys; sys.stdin.reconfigure(encoding=''utf-8-sig''); '
+try {
+    $first = Start-FixtureProcess ([Diagnostics.ProcessStartInfo]::new($python,
+        $prefix + 'print(123,flush=True); assert input()==''456''; print(789,flush=True); assert not sys.stdin.read()"'))
+    $second = Start-FixtureProcess ([Diagnostics.ProcessStartInfo]::new($python,
+        $prefix + 'assert input()==''123''; print(456,flush=True); assert input()==''789''"'))
+    Connect-FixtureProcesses $first $second 0.15
+    Write-Output 'PASS: private startup confirmations in both directions'
+} finally {
+    foreach ($process in $first,$second) {
+        if ($process -and -not $process.HasExited) { $process.Kill() }
+    }
+}
 $trialErrors = $null
 [void][System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot 'wsl-f1-trial.ps1'), [ref]$null, [ref]$trialErrors)

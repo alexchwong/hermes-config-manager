@@ -90,8 +90,10 @@ def open_console(work):
     return code, confirm
 
 
-def windows():
+def ordinary_profile():
     import ctypes
+    # Windows PowerShell can write a UTF-8 preamble to redirected stdin.
+    sys.stdin.reconfigure(encoding="utf-8-sig")
     identity = subprocess.check_output(["whoami.exe"], text=True).strip().split("\\")[-1]
     if identity.lower() != "hcmstartuptest" or sys.stdout.isatty():
         raise SystemExit("Requires the disposable standard account and private pipes.")
@@ -112,6 +114,11 @@ def windows():
     temp.mkdir(exist_ok=True)
     os.environ.update(USERPROFILE=str(profile), USERNAME=identity, APPDATA=str(folder(0x1A)),
                       LOCALAPPDATA=str(local), TEMP=str(temp), TMP=str(temp))
+    return startup
+
+
+def windows():
+    startup = ordinary_profile()
     root = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ollama"
     assert not root.exists() and startup.is_dir() and not (startup / "Ollama.lnk").exists()
     prior = set(startup.iterdir())
@@ -172,6 +179,7 @@ if __name__ == "__main__":
     if os.name == "nt" and sys.argv[1:] == ["--native"]:
         windows()
     elif sys.platform == "linux" and sys.argv[1:] == ["--disposable"]:
+        sys.stdin.reconfigure(encoding="utf-8-sig")
         ubuntu()
     else:
         raise SystemExit("Use the disposable Windows startup fixture.")

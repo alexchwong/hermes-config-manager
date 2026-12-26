@@ -104,6 +104,35 @@ class NativeQualificationTest(unittest.TestCase):
         with patch.dict(model.os.environ, {}, clear=True), self.assertRaises(SystemExit):
             native.qualify("linux-ollama", self.fail)
 
+    def test_ordinary_console_is_paired_only_with_selected_installed_modes(self):
+        from io import StringIO
+        from types import SimpleNamespace
+        import provider_exercise as driver
+        import provider_native as native
+        import windows_startup as startup
+        for job, modes in (("windows-ollama-wsl", ["serve"]), ("windows-llama-cpp-wsl", ["single", "router"])):
+            env = {"RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_JOB": job}
+            with (patch.object(driver, "os", SimpleNamespace(name="nt", environ=env)),
+                  patch.object(driver.subprocess, "run") as run, patch.object(driver.sys, "stdout", StringIO()) as result,
+                  patch.object(native, "qualify") as qualify, patch.object(startup, "ordinary_profile") as profile,
+                  patch.object(driver.sys, "stdin", StringIO())):
+                driver.run_native(job, None)
+                command = run.call_args.args[0]
+                self.assertTrue(command[-3].endswith("windows-startup-owner.ps1"))
+                self.assertEqual(command[-2:], ["-Exercise", job])
+                run.reset_mock()
+                driver.run_native(job, "peer")
+                self.assertEqual([call.args[0] for call in run.call_args_list],
+                                 [native.installed(True, job.removesuffix("-wsl"))] * len(modes))
+                self.assertEqual(result.getvalue().splitlines(), ["DONE " + mode for mode in modes])
+                qualify.assert_not_called()
+                driver.run_native(job, "ordinary")
+                profile.assert_called_once()
+                qualify.assert_called_once_with(job, driver.acquire)
+                env["GITHUB_JOB"] = "files"
+                with self.assertRaises(SystemExit):
+                    driver.run_native(job, "ordinary")
+
     def test_all_four_native_paths_recheck_instance_and_withdraw(self):
         from io import StringIO
         from types import SimpleNamespace

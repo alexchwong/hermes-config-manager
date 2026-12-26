@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import socket
 import subprocess
 import tempfile
@@ -137,12 +138,17 @@ def exercise(windows, product, mode, binary, model, owner):
         if windows:
             from windows_startup import open_console
             code, confirm = open_console(work)
-        child = work.enter_context(subprocess.Popen(installed(windows, source), stdin=subprocess.PIPE,
-                                                    stdout=subprocess.PIPE, text=True))
-        work.callback(child.kill)
-        print(json.dumps([code if windows else None, port, name, observed is False, mode]), file=child.stdin, flush=True)
+            outgoing, incoming = sys.__stdout__, sys.stdin
+        else:
+            child = work.enter_context(subprocess.Popen(installed(False, source), stdin=subprocess.PIPE,
+                                                        stdout=subprocess.PIPE, text=True))
+            work.callback(child.kill)
+            outgoing, incoming = child.stdin, child.stdout
+        print(json.dumps([code if windows else None, port, name, observed is False, mode]), file=outgoing, flush=True)
         restarts = 0
-        for line in child.stdout:
+        for line in incoming:
+            if windows and line.strip() == "DONE " + mode:
+                break
             if windows and line.startswith(f"CONFIRM {port} "):
                 confirm()
             elif line.strip() == "RESTART":
@@ -153,10 +159,14 @@ def exercise(windows, product, mode, binary, model, owner):
                 else:
                     assert fresh == name, "The model identity changed during restart."
                 restarts += 1
-                print("ready", file=child.stdin, flush=True)
+                print("ready", file=outgoing, flush=True)
             elif line.startswith("PASS "):
                 print(line, end="", flush=True)
-        assert child.wait(30) == 0 and restarts >= 3
+        else:
+            if windows:
+                raise AssertionError("Missing installed qualification result.")
+            assert child.wait(30) == 0
+        assert restarts >= 3
     print(f"PASS {source} {mode} role changes and {restarts} verified restarts", flush=True)
 
 
