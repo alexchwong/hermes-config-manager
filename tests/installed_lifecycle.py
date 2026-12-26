@@ -839,7 +839,7 @@ class Lifecycle:
                 page.goto(address)
                 page.get_by_role("button", name="Remove Managed Hermes", exact=True).click()
                 dialog = page.get_by_role("dialog")
-                dialog.get_by_role("button", name="Cancel").click()
+                dialog.get_by_role("button", name="Cancel", exact=True).click()
                 expect(dialog).to_have_count(0)
                 expect(page.locator("#outcome")).to_contain_text("Cancelled")
                 assert plans == [dict(operation="remove-managed", removalMode="keep", reference=reference)]
@@ -1003,10 +1003,10 @@ class Lifecycle:
             self.approve_private(["delete-backup", "--backup", repeated["id"]], ["DELETE"])
         assert self.backups() == before
         if portable:
-            self.check_recovery_install()
+            self.check_recovery_install(reviewer=True)
 
-    def check_recovery_install(self):
-        """Both independent fixtures start with one assigned default profile per role."""
+    def check_recovery_install(self, *, reviewer=False):
+        """Require the exact profiles seeded in the selected recovery fixture."""
         assert self.installed(self.package)
         status = self.status()
         assert re.fullmatch(r"[0-9a-f]{64}", status["uninstall"]["reference"])
@@ -1014,7 +1014,8 @@ class Lifecycle:
         assert sorted(row["environment"] for row in rows) == ["cloud", "local"]
         for row in rows:
             assert row["running"] is False
-            assert row["profiles"] == row["assigned"] == ["default"]
+            expected = ["default", "reviewer"] if reviewer and row["environment"] == "cloud" else ["default"]
+            assert row["profiles"] == row["assigned"] == expected
 
     def backups_only_setup(self):
         self.check_recovery_install()

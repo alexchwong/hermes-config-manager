@@ -1473,6 +1473,20 @@ def main():
         raise desktop_error
 
 
+def confirmed_windows_keys(current, count, source):
+    """Require two complete matching PID reports within the original readiness deadline."""
+    from installed_boundary import proof_until
+    keys = []
+
+    def confirmed():
+        nonlocal keys
+        keys = current()
+        return len(keys) == count and current() == keys
+
+    proof_until(confirmed, "No fresh Windows process report for " + source, 60)
+    return keys
+
+
 def windows_servers(owner):
     """Only the disposable test driver controls fixture lifetimes, never the helper."""
     from contextlib import contextmanager
@@ -1494,8 +1508,7 @@ def windows_servers(owner):
             return [key for key, row in windows_candidates(owner.pw_uid, None).items()
                     if row["source"] == source and pids.get(row["port"]) == row["pid"]]
 
-        proof_until(lambda: len(current()) == len(ports), "No fresh Windows process report for " + source, 60)
-        keys = current()
+        keys = confirmed_windows_keys(current, len(ports), source)
         assert len(keys) == len(ports)
         yield keys
         print("STOP " + source, flush=True)

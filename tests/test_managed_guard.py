@@ -174,6 +174,25 @@ class MaintenanceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 managed_plan(self.state, "a" * 32, "backup", unsafe)
 
+    def test_recovery_keeps_exact_role_specific_profile_inventory(self):
+        from installed_lifecycle import Lifecycle
+        fixture = Lifecycle.__new__(Lifecycle)
+        fixture.installed = Mock(return_value=True)
+        fixture.package = None
+        rows = [dict(environment=role, running=False, profiles=["default"], assigned=["default"])
+                for role in ("cloud", "local")]
+        fixture.status = Mock(return_value={"uninstall": {"reference": "a"*64}, "environments": rows})
+        fixture.check_recovery_install()
+        with self.assertRaises(AssertionError):
+            fixture.check_recovery_install(reviewer=True)
+        rows[0].update(profiles=["default", "reviewer"], assigned=["default", "reviewer"])
+        fixture.check_recovery_install(reviewer=True)
+        with self.assertRaises(AssertionError):
+            fixture.check_recovery_install()
+        rows[1].update(profiles=["default", "reviewer"], assigned=["default", "reviewer"])
+        with self.assertRaises(AssertionError):
+            fixture.check_recovery_install(reviewer=True)
+
     def test_dispatch_never_defaults_to_another_environment(self):
         config = policy("local", {"default", "research"}, [])
         self.assertEqual(config["kanban"]["dispatch_profiles"], [])

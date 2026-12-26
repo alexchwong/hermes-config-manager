@@ -19,6 +19,14 @@ SERVER = {"principal": "pc/S-1-5-21-1001", "source": "windows-lmstudio", "path":
 
 
 class ExposureEvidenceTest(unittest.TestCase):
+    def test_process_report_must_stay_complete_on_the_second_read(self):
+        from installed_model_route import confirmed_windows_keys
+        full = ["first", "second"]
+        read = Mock(side_effect=[full, [], full, ["first", "changed"], full, full])
+        with patch("installed_boundary.time.sleep"):
+            self.assertEqual(confirmed_windows_keys(read, 2, "windows-llama-cpp"), full)
+        self.assertEqual(read.call_count, 6)
+
     """The order of evidence about a Windows server reserved for Local."""
 
     def setUp(self):

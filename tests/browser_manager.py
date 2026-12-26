@@ -1294,6 +1294,11 @@ def phase3d(t):
     t.open()
     t.click("Remove Managed Hermes")
     before = list(t.calls)
+    t.page.get_by_role("dialog").get_by_role("button", name="Cancel", exact=True).click()
+    t.see("Cancelled")
+    assert t.calls == before
+    t.click("Remove Managed Hermes")
+    before = list(t.calls)
     t.click("Cancel and view Kanban dispatch")
     t.see("receive Kanban tasks automatically")
     assert t.calls == before
