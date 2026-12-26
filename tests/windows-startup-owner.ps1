@@ -51,7 +51,9 @@ if ($Exercise -eq 'fixture') {
     $minutes = 5
 } else {
     if ($env:GITHUB_JOB -cne $Exercise) { throw 'Requires the selected provider job.' }
-    $arguments = "tests/provider_exercise.py $Exercise --ordinary"
+    # Pass only the two validated selectors after Windows loads the profile.
+    # Accessing ProcessStartInfo.EnvironmentVariables clones runner AppData.
+    $arguments = '/d /s /c "set "GITHUB_JOB={0}" && set "RUNNER_ENVIRONMENT={1}" && "{2}" tests/provider_exercise.py {0} --ordinary"' -f $Exercise,$env:RUNNER_ENVIRONMENT,$python
     $peer = [Diagnostics.ProcessStartInfo]::new($python, "tests/provider_exercise.py $Exercise --peer")
     $minutes = 45
 }
@@ -63,13 +65,12 @@ try {
     if (-not (Get-LocalGroupMember $group | Where-Object { $_.SID -eq $user.SID })) {
         Add-LocalGroupMember -Group $group -Member $user
     }
-    $info = [Diagnostics.ProcessStartInfo]::new($python, $arguments)
+    $program = if ($Exercise -eq 'fixture') { $python } else { $env:ComSpec }
+    $info = [Diagnostics.ProcessStartInfo]::new($program, $arguments)
     $info.UserName = $name
     $info.Domain = '.'
     $info.Password = $password
     $info.LoadUserProfile = $true
-    $info.EnvironmentVariables["GITHUB_JOB"] = $env:GITHUB_JOB
-    $info.EnvironmentVariables["RUNNER_ENVIRONMENT"] = $env:RUNNER_ENVIRONMENT
     $native = Start-FixtureProcess $info
     $linux = Start-FixtureProcess $peer
     Connect-FixtureProcesses $native $linux $minutes

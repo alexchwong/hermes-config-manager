@@ -8,6 +8,11 @@ if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 $fixtureAst = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot "windows-startup-owner.ps1"), [ref]$null, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+# Setting even one process variable replaces the new user's environment.
+if ($fixtureAst.Find({ param($node)
+    $node -is [Management.Automation.Language.MemberExpressionAst] -and
+        $node.Member.Value -in 'EnvironmentVariables','Environment'
+}, $true)) { throw 'Let Windows load the disposable profile without runner AppData.' }
 # Exercise the same private, lockstep pipes on Windows PowerShell and pwsh.
 foreach ($item in $fixtureAst.FindAll({ param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst]
