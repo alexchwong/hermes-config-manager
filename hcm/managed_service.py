@@ -4252,7 +4252,7 @@ def windows_candidates(owner, helper):
     return found
 
 
-def server_candidates(owner, helper=None):
+def server_candidates(owner, helper=None, *, linux_only=False):
     """Enumerate actual Linux listeners and confirmed native Windows servers."""
     found = {}
     sources = {name: key for key, (name, _) in managed_inference.PRODUCTS.items()}
@@ -4294,7 +4294,8 @@ def server_candidates(owner, helper=None):
                 found[key] = {"owner": principal, "source": product, "port": port, "digest": digest, "pid": pid, "start": start}
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
-    found.update(windows_candidates(owner, helper))
+    if not linux_only:
+        found.update(windows_candidates(owner, helper))
     return found
 
 
@@ -5023,6 +5024,177 @@ EXPOSURE_NOTICE = ("The Windows helper is closed, so HCM tested Local's Windows 
                    "open server, and a server opened only to another Windows address is not tested. Open the helper for a full check.")
 
 
+SYSTEM_PROVIDERS = {"ollama.service": "ollama", "llama-server.service": "llama.cpp"}
+
+
+def provider_systemctl(*args):
+    return subprocess.run([SYSTEMD, *args], capture_output=True, text=True, check=True, timeout=10,
+                          env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}).stdout.strip()
+
+
+def provider_file(path, *, directory=False):
+    info = path.lstat()
+    if (path.resolve(strict=True) != path or info.st_uid or info.st_mode & 0o6022
+            or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+        raise ValueError("Check the system provider file ownership and permissions.")
+    return [info.st_dev, info.st_ino, info.st_ctime_ns]
+
+
+def system_provider_state(name):
+    """Inspect the only link we may change and require agreement from the running manager."""
+    if name not in SYSTEM_PROVIDERS:
+        raise ValueError("Unsupported system provider.")
+    root = UNIT_PATH.parent
+    unit = root / name
+    target = "default.target" if name == "ollama.service" else "multi-user.target"
+    link = root / (target + ".wants") / name
+    provider_file(root, directory=True)
+    unit_id = provider_file(unit)
+    if unit.stat().st_size > 16384:
+        raise ValueError("Review the provider service file.")
+    unit_hash = hashlib.sha256(unit.read_bytes()).hexdigest()
+    if os.path.lexists(link.parent):
+        provider_file(link.parent, directory=True)
+    link_id = None
+    if os.path.lexists(link):
+        info = link.lstat()
+        if (not stat.S_ISLNK(info.st_mode) or info.st_uid or info.st_nlink != 1
+                or os.readlink(link) not in (str(unit), "../" + name)):
+            raise ValueError("Check the existing provider startup link.")
+        link_id = [info.st_dev, info.st_ino, info.st_ctime_ns]
+    expected = dict(LoadState="loaded", FragmentPath=str(unit), Names=name, DropInPaths="", NeedDaemonReload="no",
+                    Transient="no", ControlPID="0", RequiredBy="", TriggeredBy="",
+                    UnitFileState="enabled" if link_id else "disabled")
+    fields = ",".join([*expected, "MainPID", "ActiveState", "WantedBy", "User", "Group"])
+    report = provider_systemctl("show", "--all", "--property=" + fields, name)
+    values = dict(line.split("=", 1) for line in report.splitlines() if "=" in line)
+    pid, active = values.pop("MainPID", ""), values.pop("ActiveState", "")
+    user, group = values.pop("User", ""), values.pop("Group", "")
+    wants = values.pop("WantedBy", None)
+    targets = {target}
+    if target == "default.target":
+        targets.add(provider_systemctl("get-default"))
+    if (values != expected or not user or not pid.isdecimal() or active not in ("inactive", "failed", "active")
+            or (active == "active") != (int(pid) > 1) or wants not in (targets if link_id else {""})):
+        raise ValueError("Review the effective provider unit, other dependencies and overrides.")
+    return link, dict(unit=unit_id, content=unit_hash, link=link_id, pid=int(pid), active=active, user=user, group=group)
+
+
+def toggle_system_provider(name, before, enable, record):
+    """Change only the reviewed Wants link. Never run a unit's install hooks or start it."""
+    link, current = system_provider_state(name)
+    if type(enable) is not bool or current != before or bool(current["link"]) == enable:
+        raise ValueError("The provider startup review changed. Rescan before continuing.")
+    if enable:
+        link.parent.mkdir(mode=0o755, exist_ok=True)
+        provider_file(link.parent, directory=True)
+        link.symlink_to(UNIT_PATH.parent / name)
+        info = link.lstat()
+        delta = [info.st_dev, info.st_ino, info.st_ctime_ns]
+    else:
+        link.unlink()
+        delta = None
+    expected = dict(before, link=delta)
+    record(expected)
+    provider_systemctl("daemon-reload")
+    if system_provider_state(name)[1] != expected:
+        raise ValueError("Review the provider service in Ubuntu. Its final state could not be confirmed.")
+
+
+def verify_system_provider(owner, name, row, observed):
+    """Match the entire unit and its live launch without making any model request."""
+    from contextlib import closing
+    from hcm.model_channel import VerifiedLoopback
+
+    source = SYSTEM_PROVIDERS[name]
+    pid = observed["pid"]
+    process = Path("/proc") / str(pid)
+    if (row["source"] != source or row["pid"] != pid or pid < 2 or process.stat().st_uid != row["owner"]
+            or not row["owner"]):
+        raise ValueError("Review the provider process and service account.")
+    binary = Path(os.readlink(process / "exe"))
+    provider_file(binary)
+    provider_file(binary.parent, directory=True)
+    identity = managed_inference.reviewed_binary(binary, 0, row["digest"], os.O_NOFOLLOW)
+    with closing(VerifiedLoopback(pid, binary, row["port"], exclusive=True, binary=identity)) as peer:
+        command, env = managed_inference.process_arguments(process)
+        mode = managed_inference.native_mode(source, command, env, row["port"])
+        if (peer.start != row["start"] or command[0] != str(binary) or "--api-key" in command
+                or any(k.startswith(("LD_", "OLLAMA_", "LLAMA_", "HF_", "GGML_")) for k in env)):
+            raise ValueError("Review the provider launch settings and server identity.")
+        if source == "ollama":
+            if (row["owner"] != managed_inference.ollama_account() or row["port"] != 11434
+                    or env.get("HOME") != "/usr/share/ollama"
+                    or managed_inference.stock_ollama(process, binary) != observed["content"]):
+                raise ValueError("Check the stock Ollama system service.")
+        else:
+            account = pwd.getpwuid(owner).pw_name
+            if (row["owner"] != owner or observed["user"] != account or observed["group"]
+                    or binary not in (Path("/usr/local/bin/llama-server"), Path("/usr/bin/llama-server"))
+                    or not all(re.fullmatch(r"[A-Za-z0-9/_.:+-]+", arg) for arg in command)):
+                raise ValueError("Check the installed llama.cpp service and its account.")
+            lines = [line for line in (UNIT_PATH.parent / name).read_text().split("\n") if line]
+            if lines != ["[Unit]", "Description=llama.cpp", "[Service]", "User=" + account,
+                         "ExecStart=" + " ".join(command), "[Install]", "WantedBy=multi-user.target"]:
+                raise ValueError("Review the llama.cpp system unit, command and startup target.")
+        peer.verify_binding()
+        if managed_inference.process_arguments(process) != (command, env):
+            raise ValueError("Review the server again after its launch settings change.")
+    return dict(mode=mode, program=str(binary), digest=row["digest"], port=row["port"])
+
+
+def system_startup(owner, name):
+    _, current = system_provider_state(name)
+    receipt = STATE / ("startup-" + name + ".json")
+    saved = managed_guard.private_record(receipt) if os.path.lexists(receipt) else None
+    files = {key: current[key] for key in ("unit", "content", "link", "user", "group")}
+    if saved and (saved["owner"] != owner or saved["files"] != files):
+        raise ValueError("System startup changed outside HCM. Review it in the system manager.")
+    pending = receipt.with_suffix(".pending")
+    if os.path.lexists(pending):
+        intent = managed_guard.private_record(pending)
+        if not (saved or intent["before"]["files"] == files):
+            raise ValueError("An interrupted startup change needs review in Ubuntu.")
+    row = None
+    if saved and current["link"]:
+        # Withdrawing our unchanged link must still work after loss of the listener.
+        key, launch = saved["server"], saved["launch"]
+    else:
+        matches = [(key, row) for key, row in server_candidates(owner, linux_only=True).items()
+                   if row["pid"] == current["pid"] and row["source"] == SYSTEM_PROVIDERS[name]]
+        if len(matches) != 1:
+            raise ValueError("Start this provider from its system service and rescan.")
+        key, row = matches[0]
+        launch = verify_system_provider(owner, name, row, current)
+        if saved and (saved["server"] != key or saved["launch"] != launch):
+            raise ValueError("The system provider changed. Review its startup settings in Ubuntu.")
+    identity = dict(owner=owner, server=key, launch=launch, files=files)
+    reference = managed_guard.reference([name, identity, current, row, saved])
+    status = dict(server=key, product=product_name(SYSTEM_PROVIDERS[name]), port=launch["port"],
+                  mode=launch["mode"], program=launch["program"], unit=name, enabled=bool(current["link"]),
+                  running=bool(current["pid"]), reference=reference)
+    return status, current, receipt, identity
+
+
+def change_system_startup(owner, name, reference, enable, deadline):
+    status, current, receipt, identity = system_startup(owner, name)
+    if (reference != status["reference"] or type(enable) is not bool or enable == status["enabled"]
+            or time.monotonic() >= deadline):
+        raise ValueError("Review the current system provider and startup setting.")
+    if enable and any(line.startswith(("LD_", "LLAMA_", "OLLAMA_", "GGML_", "HF_"))
+                      for line in provider_systemctl("show-environment").splitlines()):
+        raise ValueError("Review the system manager environment before enabling startup.")
+
+    def record(after):
+        identity["files"]["link"] = after["link"]
+        managed_guard.durable_record(receipt, identity)
+
+    intent = receipt.with_suffix(".pending")
+    managed_guard.durable_record(intent, dict(before=identity, enable=enable, reference=reference))
+    toggle_system_provider(name, current, enable, record)
+    intent.unlink()
+
+
 def windows_startup(owner, key, helper):
     """Only the paired helper can identify and inspect the native shortcut."""
     if cloud_boundary.network_mode() != "nat" or helper.state() != "connected":
@@ -5045,18 +5217,20 @@ def windows_startup(owner, key, helper):
                         enabled=status["enabled"], mode=status["mode"], reference=status["reference"])
 
 
-def change_windows_startup(reference, changes, deadline):
+def change_provider_startup(operation, reference, changes, deadline):
     config, runtime = owner_runtime()
     if (not sys.stdin.isatty() or Path(__file__).resolve() != CODE / "hcm/managed_service.py"
             or type(deadline) is not int or not time.monotonic() < deadline <= time.monotonic() + 180
             or not isinstance(changes, dict) or len(changes) != 1):
-        raise PermissionError("Use a fresh Windows startup review from the owner terminal.")
+        raise PermissionError("Use a fresh provider startup review from the owner terminal.")
     key, enable = next(iter(changes.items()))
     helper = HelperClient(HELPER_SOCKET)
-    with state_lock(shared=True):
+    with state_lock():
         guard = managed_guard.Guard(runtime, STATE, installed_files())
         if guard.blocked or pending_maintenance() or managed_guard.inventory(runtime, guard.files) != guard.expected:
             raise PermissionError("Review the installed service before changing provider startup.")
+        if operation == "system-startup":
+            return change_system_startup(config["owner"], key, reference, enable, deadline)
         server, observed = windows_startup(config["owner"], key, helper)
         if type(enable) is not bool or enable == observed["enabled"] or observed["reference"] != reference:
             raise PermissionError("Windows startup changed. Check the current shortcut and review again.")
@@ -6329,7 +6503,8 @@ def serve():
         with managed_files.FileBroker(
             managed_files.CONTROL_SOCKET, configuration["owner"], configuration["key"], stores,
             ensure_store, quiesce_store, managed_runtime.AGENT, status=status, supervise=supervise,
-            provider_startup=lambda key: windows_startup(runtime.owner, key, model.helper)[1],
+            provider_startup=lambda key: (system_startup(runtime.owner, key)[0] if key in SYSTEM_PROVIDERS
+                                          else windows_startup(runtime.owner, key, model.helper)[1]),
             mutation_lock=guard.lock, reserved=reserved_folders, gated=unverified, lifecycle=lifecycle, transfer_lock=file_access,
         ) as service:
             guard.revoke = service.revoke
@@ -6362,7 +6537,7 @@ def main():
                                               "remove-managed", "resume-removal", "reinstall", "repair-service",
                                               *DELETE_PHRASES, "portable-handoff", "portable-inspect", "portable-restore", "portable-recover",
                                               "portable-create", "portable-export", "inspect-cloud", "inspect-storage", "inspect-recovery", "recover-update", "uninstall-update",
-                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "windows-startup", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "helper-pair", "helper-unpair"))
+                                              *CLOUD_WRITES, *CLOUD_SERVERS, "cloud-settings-recover", "assign-servers", "windows-startup", "system-startup", "model-stop", "recover-writer", "cloud-provider", "cloud-provider-online", "helper-pair", "helper-unpair"))
     parser.add_argument("owner_state", nargs="?", type=Path)
     parser.add_argument("--state-fd", type=int)
     parser.add_argument("--input-fd", type=int)
@@ -6470,8 +6645,8 @@ def main():
                                              profile=args.profile or "default"))
         elif args.operation in {"cloud-provider", "cloud-provider-online"} and args.owner_state:
             raise SystemExit(configure_cloud(str(args.owner_state), online=args.operation == "cloud-provider-online"))
-        elif args.operation == "windows-startup" and args.owner_state and args.assignments:
-            change_windows_startup(str(args.owner_state), json.loads(args.assignments), args.review_until)
+        elif args.operation in ("windows-startup", "system-startup") and args.owner_state and args.assignments:
+            change_provider_startup(args.operation, str(args.owner_state), json.loads(args.assignments), args.review_until)
         elif args.operation == "assign-servers" and args.owner_state and args.assignments:
             review_assignments(str(args.owner_state), json.loads(args.assignments), args.review_until)
         elif args.operation in {"model-stop", "recover-writer"} and args.owner_state and args.environment:

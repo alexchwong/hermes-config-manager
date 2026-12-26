@@ -144,6 +144,31 @@ def user_target(home, key, source, port, digest, command, environment):
     return UserTarget(models.unit_path(home, key + ".service"), binary, digest, mode, content)
 
 
+def existing_user_target(target, name, command, pid):
+    """Accept only a simple user unit whose complete command matches the verified listener."""
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}\.service", name) or name.startswith("hcm-"):
+        raise ValueError("Check the existing service in its own manager.")
+    unit = target.unit.with_name(name)
+    owned(unit.parent, directory=True)
+    owned(unit)
+    text = confinement.private_text(unit, 16384)
+    lines = [line for line in text.split("\n") if line]
+    if len(lines) > 1 and re.fullmatch(r"Description=[A-Za-z0-9 ._-]+", lines[1]):
+        del lines[1]
+    if lines[2:3] == ["Type=simple"]:
+        del lines[2]
+    commands = {" ".join(map(models.systemd_quote, command))}
+    if all(re.fullmatch(r"[A-Za-z0-9_/.:+-]+", arg) for arg in command):
+        commands.add(" ".join(command))
+    if not any(lines == ["[Unit]", "[Service]", "ExecStart=" + invocation, "[Install]", "WantedBy=default.target"]
+               for invocation in commands):
+        raise ValueError("Review the existing service command, dependencies and startup target.")
+    existing = UserTarget(unit, target.binary, target.digest, target.mode, text.encode())
+    if existing.observed()["pid"] != pid:
+        raise ValueError("The user manager does not own this server.")
+    return existing
+
+
 def live_user_target(home, key, candidate):
     """Read the listener's actual executable, command and environment twice."""
     from contextlib import closing
@@ -161,13 +186,15 @@ def live_user_target(home, key, candidate):
         command, environment = managed_inference.process_arguments(process)
         if not command or Path(command[0]) != binary:
             raise ValueError("Use the verified absolute executable path for this server.")
-        unit = key + ".service"
-        for line in (process / "cgroup").read_text().splitlines():
-            if any(part.endswith(".service") and not part.startswith("user@") and part != unit
-                   for part in line.split(":")[-1].split("/")):
-                raise ValueError("This provider already runs under another service.")
+        services = {part for line in (process / "cgroup").read_text().splitlines()
+                    for part in line.split(":")[-1].split("/")
+                    if part.endswith(".service") and not part.startswith("user@")}
         target = user_target(home, key, candidate["source"], candidate["port"], candidate["digest"],
                              command, environment)
+        if services and services != {target.unit.name}:
+            if len(services) != 1 or os.path.lexists(target.unit) or os.path.lexists(target.link):
+                raise ValueError("Check competing provider services before changing startup.")
+            target = existing_user_target(target, services.pop(), command, pid)
         peer.verify_binding()
         if managed_inference.process_arguments(process) != (command, environment):
             raise ValueError("The provider launch changed. Rescan and review startup again.")
@@ -183,14 +210,22 @@ def inspect_user(home, state, key, enable):
     saved = managed_guard.private_record(receipt) if os.path.lexists(receipt) else None
     if query(USER_SYSTEMCTL + ["is-active", "default.target"]) != "active":
         raise ValueError("Sign in with an active user service manager before changing startup.")
-    if enable:
+    candidate = None
+    if enable or not saved:
         candidate = server_candidates(os.getuid()).get(key)
         if not candidate:
             raise ValueError("Start this provider and rescan before enabling startup.")
         target = live_user_target(home, key, candidate)
         source, port = candidate["source"], candidate["port"]
+        unit = target.unit
+        if not enable and unit.name == key + ".service":
+            raise ValueError("Review this startup entry in the user service manager.")
     else:
-        if not saved or not os.path.lexists(unit):
+        name = saved.get("name", unit.name)
+        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}\.service", name):
+            raise ValueError("Review the saved provider unit.")
+        unit = models.unit_path(home, name)
+        if not os.path.lexists(unit):
             raise ValueError("Review this startup entry in the user service manager.")
         # Off never depends on the server still being available.
         source, port = saved["source"], saved["port"]
@@ -198,29 +233,32 @@ def inspect_user(home, state, key, enable):
                             confinement.private_text(unit, 16384).encode())
     identity = dict(source=source, port=port, owner=os.getuid(), binary=str(target.binary),
                     digest=target.digest, mode=target.mode, unitHash=hashlib.sha256(target.content).hexdigest())
+    existing = unit.name != key + ".service"
+    if existing:
+        identity["name"] = unit.name
     if saved and saved["identity"] != managed_guard.reference(identity):
         raise ValueError("The provider or startup file changed. Review this entry in the user service manager.")
     if os.path.lexists(unit):
-        if not saved:
+        if not saved and not existing:
             raise ValueError("This unit is externally managed. Check its existing startup settings.")
         current = target.observed()
-        if any(current[field] != saved[field] for field in ("unit", "link")):
+        if saved and any(current[field] != saved[field] for field in ("unit", "link")):
             raise ValueError("The startup files changed outside HCM. Check the user service manager.")
     else:
-        if (saved or os.path.lexists(target.link)
+        if (existing or saved or os.path.lexists(target.link)
                 or query(USER_SYSTEMCTL + ["show", "--value", "-p", "LoadState", unit.name]) != "not-found"):
             raise ValueError("Check existing provider startup entries before continuing.")
         current = {"state": "off"}
     if current["state"] == ("on" if enable else "off"):
         raise ValueError("This setting is already in effect. Rescan provider startup.")
-    evidence = [identity, current, saved, candidate if enable else None]
+    evidence = [identity, current, saved, candidate]
     action = "Enable" if enable else "Disable"
     effect = (f"{action} {source} on port {port} at user manager startup. This only changes future starts. "
               "The server can run while HCM is closed. Running servers and assignments stay unchanged.")
     if enable and target.mode == "single":
         effect += " The model normally loads at startup and occupies memory until the server stops."
     plan = dict(action="provider-startup", server=key, enable=enable, reference=managed_guard.reference(evidence),
-                settings=[str(target.link), str(unit)], effect=effect)
+                settings=[str(target.link), str(unit), str(target.binary)], effect=effect)
     return plan, target, current, receipt, identity
 
 

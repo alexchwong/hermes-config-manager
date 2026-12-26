@@ -1201,7 +1201,7 @@ class Handler(BaseHTTPRequestHandler):
                     if request.get("operation") in {"inspect-storage", "inspect-cloud"} and set(request) != {"operation"}:
                         raise ValueError("Inspect without selecting a change.")
                     request = retention_request(request, self.server.popup)
-                    if request.get("operation") in ("assign-servers", "windows-startup") and set(request) != {"operation", "reference", "assignments"}:
+                    if request.get("operation") in ("assign-servers", "windows-startup", "system-startup") and set(request) != {"operation", "reference", "assignments"}:
                         raise ValueError("Review only changed server assignments.")
                     vendor = request.get("modelVendor")
                     if vendor == "windows-lmstudio" and "WSL2" not in self.server.platform:

@@ -184,3 +184,161 @@ class UserStartup(unittest.TestCase):
             maintenance.run(self.home, state, plan, journal)
             self.assertEqual(managed_guard.private_record(journal)["status"], "verified")
             self.assertEqual(target.status(), "off")
+
+    @unittest.skipIf(os.getuid() == 0, "Startup requires an ordinary user")
+    def test_existing_service_only_changes_one_link_and_checks_owner_and_invocation(self):
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        generated = self.target()
+        unit = self.units / "my-provider.service"
+        content = generated.content.replace(b"HCM provider", b"My server")
+        unit.write_bytes(content)
+        link = self.units / "default.target.wants" / unit.name
+        row = dict(port=8080, source="llama.cpp", pid=42)
+
+        def report(argv):
+            if "is-active" in argv:
+                return "active"
+            if "show-environment" in argv:
+                return ""
+            self.assertEqual(argv[-1], unit.name)
+            on = link.is_symlink()
+            return (f"LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nNeedDaemonReload=no\nTransient=no\n"
+                    f"Names={unit.name}\nUnitFileState={'enabled' if on else 'disabled'}\nControlPID=0\n"
+                    f"RequiredBy=\nTriggeredBy=\nWantedBy={'default.target' if on else ''}\nMainPID=42\nActiveState=active")
+
+        def live(home, key, candidate):
+            return startup.existing_user_target(generated, unit.name, self.args, candidate["pid"])
+
+        with (patch.object(startup, "query", side_effect=report), patch.object(startup.models, "call"),
+              patch.object(startup, "server_candidates", return_value={self.key: row}) as scan,
+              patch.object(startup, "live_user_target", side_effect=live)):
+            for name, args, pid in (("../other.service", self.args, 42), (unit.name, self.args, 43),
+                                    (unit.name, self.args + ["--offline"], 42)):
+                with self.assertRaises(ValueError):
+                    startup.existing_user_target(generated, name, args, pid)
+            for directive in (b"ExecStartPre=/bin/true", b"Environment=LD_PRELOAD=x", b"Also=other.service"):
+                unit.write_bytes(content + directive + b"\n")
+                with self.assertRaises(ValueError):
+                    live(self.home, self.key, row)
+            unit.write_bytes(content)
+            before = unit.stat()
+            on = startup.inspect_user(self.home, state, self.key, True)[0]
+            startup.change_user(self.home, state, on)
+            self.assertTrue(link.samefile(unit))
+            scan.side_effect = AssertionError("Offline withdrawal contacted the provider")
+            off = startup.inspect_user(self.home, state, self.key, False)[0]
+            startup.change_user(self.home, state, off)
+            self.assertFalse(os.path.lexists(link))
+            self.assertFalse(generated.unit.exists())
+            self.assertEqual(unit.stat().st_ctime_ns, before.st_ctime_ns)
+            self.assertEqual(unit.read_bytes(), content)
+
+
+class SystemStartup(unittest.TestCase):
+    def setUp(self):
+        from hcm import managed_service as service
+        self.service = service
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(service, "STATE", self.root))
+        self.enterContext(patch.object(service, "UNIT_PATH", self.root / service.SERVICE))
+        self.override = {}
+        self.reloads = 0
+        self.enterContext(patch.object(service, "provider_systemctl", side_effect=self.manager))
+        # Model the disposable test account as the owner of this isolated unit root.
+        from types import SimpleNamespace
+        original = Path.lstat
+        def lstat(path):
+            info = original(path)
+            if not path.is_relative_to(self.root):
+                return info
+            return SimpleNamespace(st_uid=0, st_mode=info.st_mode, st_nlink=info.st_nlink,
+                                   st_dev=info.st_dev, st_ino=info.st_ino, st_ctime_ns=info.st_ctime_ns)
+        self.enterContext(patch.object(Path, "lstat", lstat))
+
+    def manager(self, action, *args):
+        if action == "daemon-reload":
+            self.reloads += 1
+            return ""
+        if action == "show-environment":
+            return ""
+        if action == "get-default":
+            return "multi-user.target"
+        self.assertEqual(action, "show")
+        name = args[-1]
+        self.assertIn(name, self.service.SYSTEM_PROVIDERS)
+        enabled = any(self.root.glob("*.wants/" + name))
+        fields = dict(LoadState="loaded", FragmentPath=str(self.root / name), Names=name, DropInPaths="",
+                      NeedDaemonReload="no", Transient="no", ControlPID="0", RequiredBy="", TriggeredBy="",
+                      UnitFileState="enabled" if enabled else "disabled", MainPID="42", ActiveState="active",
+                      WantedBy="multi-user.target" if enabled else "", User="ollama", Group="ollama")
+        return "\n".join(f"{k}={v}" for k, v in {**fields, **self.override}.items())
+
+    def test_only_exact_link_delta_no_other_units_reload_or_start(self):
+        for name in self.service.SYSTEM_PROVIDERS:
+            unit = self.root / name
+            unit.write_text("fixture")
+            link, before = self.service.system_provider_state(name)
+            for key, value in (("Names", "alias.service"), ("Transient", "yes"), ("DropInPaths", "/changed"),
+                               ("RequiredBy", "other.service"), ("TriggeredBy", "timer"), ("NeedDaemonReload", "yes")):
+                with patch.dict(self.override, {key: value}), self.assertRaises(ValueError):
+                    self.service.toggle_system_provider(name, before, True, self.fail)
+                self.assertFalse(os.path.lexists(link))
+            changes = []
+            self.service.toggle_system_provider(name, before, True, changes.append)
+            self.assertTrue(link.samefile(unit))
+            with self.assertRaises(ValueError):
+                self.service.toggle_system_provider(name, before, True, self.fail)
+            self.service.toggle_system_provider(name, changes[-1], False, changes.append)
+            self.assertFalse(os.path.lexists(link))
+            self.assertEqual(unit.read_text(), "fixture")
+            link.symlink_to(self.root / "foreign")
+            with self.assertRaises(ValueError):
+                self.service.system_provider_state(name)
+            self.assertTrue(link.is_symlink())
+        self.assertEqual(self.reloads, 4)
+        with self.assertRaises(ValueError):
+            self.service.system_provider_state("../other.service")
+
+    def test_recheck_live_identity_and_withdraw_after_listener_loss(self):
+        import time
+        name = "ollama.service"
+        (self.root / name).write_text("fixture")
+        key = "hcm-" + "a"*16
+        row = dict(pid=42, start=100, source="ollama")
+        launch = dict(mode="serve", program="/usr/bin/ollama", port=11434, digest="f"*64)
+        deadline = time.monotonic() + 60
+        with (patch.object(self.service, "server_candidates", return_value={key: row}) as scan,
+              patch.object(self.service, "verify_system_provider", return_value=launch)):
+            review = self.service.system_startup(1000, name)[0]["reference"]
+            row["start"] += 1
+            with self.assertRaises(ValueError):
+                self.service.change_system_startup(1000, name, review, True, deadline)
+            review = self.service.system_startup(1000, name)[0]["reference"]
+            self.service.change_system_startup(1000, name, review, True, deadline)
+            scan.side_effect = AssertionError("Off must not contact the provider")
+            self.override.update(MainPID="0", ActiveState="inactive")
+            status = self.service.system_startup(1000, name)[0]
+            self.assertTrue(status["enabled"])
+            self.assertFalse(status["running"])
+            self.service.change_system_startup(1000, name, status["reference"], False, deadline)
+            self.assertFalse(self.service.system_provider_state(name)[0].is_symlink())
+            self.assertFalse(list(self.root.glob("*.pending")))
+
+    def test_system_review_has_no_program_arguments_and_rechecks_before_use(self):
+        from hcm import privilege
+        name = "llama-server.service"
+        row = dict(unit=name, program="/usr/bin/llama-server", enabled=False, reference="b"*64,
+                   mode="single", port=8080)
+        with patch.object(privilege, "system_startup_status", return_value=row):
+            plan = privilege.managed_plan(self.root, "nonce", "system-startup", row["reference"],
+                                          assignments={name: True})
+            self.assertEqual(plan, privilege.current_plan(self.root, plan))
+            self.assertIn("occupies memory", plan["warnings"][-1])
+            self.assertIn(name, plan["target"])
+            row["reference"] = "c"*64
+            with self.assertRaises(ValueError):
+                privilege.current_plan(self.root, plan)
+        with self.assertRaises(ValueError):
+            privilege.managed_plan(self.root, "nonce", "system-startup", row["reference"],
+                                   assignments={"other.service": True})
