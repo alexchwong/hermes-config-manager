@@ -511,13 +511,18 @@ function Step-Helper($session, $state) {
             if (-not $state.connected) { $state.connected = $true; Write-Host 'Connected to HCM. Keep this window open.' }
             Read-HelperLine $session 'idle'
         }
+        'binding-sent' {
+            Write-Verbose 'Windows listener report sent.'
+            throw 'Complete.'
+        }
         'idle' {
             $session.used = $true
             $session.deadline = [DateTime]::UtcNow.AddSeconds(30)
             $request = Get-HelperLine $session | ConvertFrom-Json
             if ($request.operation -ceq 'list') {
                 $report = Get-ModelReport $state.servers $state.confirmed @($request.ports)
-                Write-HelperLine $session ($report | ConvertTo-Json -Compress -Depth 5) 'finish'
+                $next = if ($request.ports) { 'binding-sent' } else { 'finish' }
+                Write-HelperLine $session ($report | ConvertTo-Json -Compress -Depth 5) $next
                 return
             }
             if ($request.operation -cin 'link','evidence','disable-cloud') {

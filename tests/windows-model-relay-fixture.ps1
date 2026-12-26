@@ -1,5 +1,6 @@
 # Run the helper's own connection code on Ubuntu. Only the Windows process and socket lookups are replaced.
 param([int]$Port)
+$VerbosePreference = 'Continue'
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $ast = [Management.Automation.Language.Parser]::ParseFile(

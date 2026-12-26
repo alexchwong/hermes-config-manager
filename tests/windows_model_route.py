@@ -102,12 +102,13 @@ class Helper:
 
     def __init__(self, powershell, port, answer="yes", profile=None):
         if os.name == "nt":
-            command = ["-ExecutionPolicy", "Bypass", "-File", str(ROOT / "hermes-config-manager-windows.ps1"), "-ManagedModel"]
+            command = ["-ExecutionPolicy", "Bypass", "-File", str(ROOT / "hermes-config-manager-windows.ps1"), "-ManagedModel", "-Verbose"]
         else:
             command = ["-File", str(ROOT / "tests/windows-model-relay-fixture.ps1"), str(port)]
         self.child = subprocess.Popen([powershell, "-NoLogo", "-NoProfile", *command], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                                       env={**os.environ, "USERPROFILE": str(profile)} if profile else None)
+        self.report_sent = threading.Event()
         self.lines, self.code, self.ready = [], None, threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
         if answer:
@@ -118,6 +119,9 @@ class Helper:
 
     def read(self):
         for line in self.child.stdout:
+            if "Windows listener report sent." in line:
+                self.report_sent.set()
+                continue
             self.lines.append(line)
             if "Pairing code: " in line:
                 self.code = line.split("Pairing code: ")[1].strip()
@@ -228,6 +232,7 @@ def check(powershell, port, directory):
         check_strangers(hub, helper.code, port)
 
         report = hub.report([studio.port, 9])
+        assert helper.report_sent.wait(5), "Missing listener report completion."
         assert {server["id"] for server in report["servers"]} == {vendor.id for vendor in vendors.values()}, report
         assert report["bindings"] == {str(studio.port): ["127.0.0.1"], "9": []}, report
         with studio.program.open("rb") as binary:

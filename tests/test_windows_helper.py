@@ -56,6 +56,21 @@ class ExposureEvidenceTest(unittest.TestCase):
                 self.model.verify_exposure()
         self.probe.assert_not_called()
 
+    def test_interrupted_report_stops_cloud_even_if_the_helper_has_since_closed(self):
+        self.model.role, self.model.approval = "cloud", ("id", 1, "now")
+        self.model.guard.lock = managed_guard.threading.RLock()
+        self.helper.state.return_value = "connected"
+
+        def interrupted(*args):
+            self.helper.state.return_value = "waiting"
+            raise ConnectionError()
+
+        self.helper.report.side_effect = interrupted
+        self.model.recheck_exposure()
+        self.assertIsNone(self.model.approval)
+        self.assertEqual(self.model.failures["cloud"], service.UNTESTED)
+        self.probe.assert_not_called()
+
     def test_closed_or_unpaired_helper_is_probed_with_a_notice(self):
         for state in ("closed", "waiting"):
             self.helper.state.return_value = state

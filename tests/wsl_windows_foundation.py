@@ -149,6 +149,11 @@ def installed(directory):
             for line in inside.stdout:
                 print(line, end="", flush=True)
                 if line.strip() == "CLOSE-HELPER":
+                    # Close between checks. Interrupting a paired report must stop Cloud.
+                    helper.report_sent.clear()
+                    if not helper.report_sent.wait(45):
+                        inside.stdin.close()
+                        raise AssertionError("No fresh paired listener report.")
                     helper.stop()
                     inside.stdin.write("closed\n")
                     inside.stdin.flush()

@@ -187,7 +187,7 @@ def windows_helper(owner, command, bind, confirm, activate, status, roles, serve
     assert not status(owner)["exposureNotice"], "A paired helper should leave no exposure notice."
     print("CLOSE-HELPER", flush=True)
     assert sys.stdin.readline().strip() == "closed"
-    proof_until(lambda: status(owner)["exposureNotice"], "Cloud did not test the network after the helper closed.")
+    proof_until(lambda: (cloud := status(owner))["running"] and cloud["exposureNotice"], "Cloud did not test the network after the helper closed.")
     time.sleep(12)
     assert status(owner)["running"], "Cloud stopped although the Windows server is on 127.0.0.1 only."
     activate(owner, "cloud", endpoint="stop")
