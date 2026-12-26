@@ -172,36 +172,41 @@ def review(expected):
         actual.pop("default_model", None)
         if actual != row:
             return "collision"
-    if config.get("fallback_model") or config.get("fallback_providers"):
+    if any(layer.get("fallback_model") or layer.get("fallback_providers") for layer in (raw, config)):
         return "fallback"
     main = config.get("model", {})
-    if not isinstance(main, dict) or not raw.get("model"):
-        return "missing"
+    overrides = ("api", "url", "api_key", "key_env", "api_key_env", "api_base", "endpoint")
+    def conflicts(choice):
+        key = choice.get("provider", "").removeprefix("custom:")
+        return any(choice.get(field) for field in overrides) or (
+            key in expected and choice.get("base_url") and choice["base_url"] != expected[key]["base_url"])
+    for choice in (raw.get("model"), main):
+        if isinstance(choice, dict) and conflicts(choice):
+            return "collision"
     def matches(choice, name):
         provider = choice.get("provider", "")
         key = provider.removeprefix("custom:")
         if key not in expected or not isinstance(name, str) or not name:
             return False
-        if any(choice.get(field) for field in ("api", "url", "api_key", "key_env", "api_key_env", "api_base", "endpoint")):
+        if conflicts(choice):
             return False
         base = expected[key]["base_url"]
-        if choice.get("base_url") and choice["base_url"] != base:
-            return False
         with frozen_runtime_config(config):
             route = resolve_runtime_provider(requested=provider, target_model=name)
         return (route.get("base_url") == base and route.get("api_mode") == "chat_completions"
                 and not route.get("request_overrides", {}).get("extra_body"))
-    if not matches(main, main.get("default")):
-        return "selection"
+    selected = main.get("default") if isinstance(main, dict) else None
     for choice in config.get("auxiliary", {}).values():
         if not isinstance(choice, dict):
             continue
         if choice.get("provider") in (None, "", "auto", "inherit"):
-            if any(choice.get(field) for field in ("url", "api", "base_url", "api_key", "endpoint")):
+            if choice.get("base_url") or any(choice.get(field) for field in overrides):
                 return "auxiliary"
-        elif not matches(choice, choice.get("model") or main["default"]):
+        elif not matches(choice, choice.get("model") or selected):
             return "auxiliary"
-    return "verified"
+    if not isinstance(main, dict) or not raw.get("model"):
+        return "missing"
+    return "verified" if matches(main, selected) else "selection"
 
 names, expected = json.loads(sys.argv[1])
 results = []
@@ -222,9 +227,10 @@ print(json.dumps(results))
 """
 
 
-def local_choices(runtime, profiles, providers):
+def local_choices(runtime, profiles, providers, *, preview=None):
     names = sorted(profiles)
-    result = json.loads(runtime.inspect_role_config("local", LOCAL_CHOICES, json.dumps([names, providers])))
+    args = ("local", LOCAL_CHOICES, json.dumps([names, providers]))
+    result = json.loads(runtime.inspect_role_config(*args, preview=preview))
     if not isinstance(result, list) or len(result) != len(names) or any(
             value not in ("verified", "unknown", "environment", "alias", "collision", "fallback",
                           "selection", "auxiliary", "missing") for value in result):

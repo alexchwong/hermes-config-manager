@@ -1164,7 +1164,7 @@ def installed_windows_review(owner, port, identity):
     from installed_boundary import proof_until
     subprocess.run(command(owner, "model-stop", review_route(), "--environment", "local"), check=True, timeout=220)
     def candidate():
-        return next((key for key, row in windows_candidates(owner, None).items()
+        return next((key for key, row in windows_candidates(owner.pw_uid, None).items()
                      if row["port"] == port and row["source"] == "windows-lmstudio"), None)
     proof_until(candidate, "Windows server did not reappear after withdrawal.", 60)
     key = candidate()

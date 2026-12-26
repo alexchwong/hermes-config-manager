@@ -569,13 +569,13 @@ class ManagedDocker:
     def cloud_home(self):
         return self.volume(verify_daemon(self.owner), "cloud-home")
 
-    def inspect_role_config(self, role, script, *args):
+    def inspect_role_config(self, role, script, *args, preview=None):
         home = self.volume(verify_daemon(self.owner), role + "-home")
         return run_engine(
             "run", "--rm", "--network", "none", "--read-only", "--user", f"{AGENT[0]}:{AGENT[1]}",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
             "--mount", f"type=bind,src={home},dst=/opt/data,readonly",
-            "--mount", f"type=bind,src={POLICY / role},dst=/etc/hermes,readonly",
+            "--mount", f"type=bind,src={preview or POLICY / role},dst=/etc/hermes,readonly",
             "--env", "HOME=/opt/data", "--entrypoint", "/opt/hermes/.venv/bin/python", IMAGE,
             "-I", "-c", script, *args, timeout=24,
         )

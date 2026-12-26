@@ -34,6 +34,23 @@ class ExposureEvidenceTest(unittest.TestCase):
     def reserve(self, record):
         managed_guard.durable_record(self.route, record)
 
+    def test_installed_windows_review_uses_the_same_server_identity_as_the_service(self):
+        import pwd
+        import installed_model_route as driver
+        owner = pwd.getpwuid(os.getuid())
+        self.helper.state.return_value = "connected"
+        self.helper.report.return_value = {"servers": [{**SERVER, "listeners": ["127.0.0.1"]}]}
+        with (patch.object(cloud_boundary, "network_mode", return_value="nat"),
+              patch.object(service, "HelperClient", return_value=self.helper),
+              patch.object(driver, "review_route", return_value="review"),
+              patch.object(driver.subprocess, "run"),
+              patch.object(driver, "installed_assign", side_effect=StopIteration) as apply):
+            with self.assertRaises(StopIteration):
+                driver.installed_windows_review(owner, SERVER["port"], "local")
+            candidates = service.windows_candidates(owner.pw_uid, self.helper)
+            self.assertEqual(apply.call_args.args[1], dict.fromkeys(candidates, "local"))
+            self.assertEqual(service.assignment_steps(apply.call_args.args[1], candidates, {}, {}), {})
+
     def test_paired_report_decides_without_a_probe(self):
         self.helper.state.return_value = "connected"
         for rows, exposed in (([], False), (["127.0.0.1"], False), (["::1", "127.0.0.1"], False),

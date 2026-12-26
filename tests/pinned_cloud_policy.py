@@ -123,8 +123,8 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
         print("PASS isolated Cloud endpoint availability and refusal", flush=True)
 
         class PinnedRuntime:
-            def inspect_role_config(self, role, program, *args):
-                assert role == "local"
+            def inspect_role_config(self, role, program, *args, preview=None):
+                assert role == "local" and preview is None
                 result = subprocess.run([*command, program, *args], capture_output=True, timeout=timeout)
                 if result.returncode:
                     raise AssertionError(result.stderr.decode("utf-8", errors="replace")[-1800:])
@@ -156,6 +156,9 @@ def check_providers(image=IMAGE, *, timeout=55, reuse=False):
             ("auxiliary", {"model": chosen, "auxiliary": {"vision": {"base_url": wrong}}}, "auxiliary"),
             ("another approved auxiliary", {"model": chosen, "auxiliary": {"vision": {
                 "provider": named["provider"], "model": "another"}}}, "verified"),
+            ("unselected auxiliary", {"auxiliary": {"vision": {"url": wrong}}}, "auxiliary"),
+            ("conflicting main", {"model": dict(chosen, base_url=wrong)}, "collision"),
+            ("raw fallback", {"model": chosen, "fallback_providers": ["other"]}, "fallback"),
             ("retired tuning", {"model": dict(chosen, provider="custom:hcm-local")}, "selection"),
         ):
             (home / "config.yaml").write_text(json.dumps(default))

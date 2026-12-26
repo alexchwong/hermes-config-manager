@@ -59,6 +59,28 @@ class AssignmentTest(unittest.TestCase):
         with patch("builtins.input", side_effect=[answer, "b" * 64, "b" * 64]):
             service.review_assignments(ref or self.reference(), changes, int(time.monotonic()) + 600)
 
+    def test_conflicting_profile_blocks_new_grant_but_never_prevents_withdrawal(self):
+        self.apply({self.keys[0]: "local"})
+        before = self.route.read_bytes(), self.policy.read_bytes()
+        self.stop.reset_mock()
+        inspect = self.guard.runtime.inspect_role_config
+        for cause in ("collision", "alias", "auxiliary", "fallback", "environment", "unknown"):
+            inspect.return_value = json.dumps([cause])
+            with self.assertRaisesRegex(PermissionError, cause):
+                self.apply({self.keys[1]: "local"})
+            self.assertEqual(before, (self.route.read_bytes(), self.policy.read_bytes()))
+            self.stop.assert_not_called()
+        self.apply({self.keys[0]: "neither"})
+        self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+
+    def test_conflict_in_proposed_merged_settings_never_opens_access(self):
+        self.guard.runtime.inspect_role_config.side_effect = ['["missing"]', '["collision"]']
+        with self.assertRaisesRegex(PermissionError, "collision"):
+            self.apply(self.changes)
+        self.assertFalse(managed_guard.private_record(self.route)["enabled"])
+        self.assertTrue(self.journal.exists())
+        self.start.assert_not_called()
+
     def test_restore_uses_live_servers_and_never_the_saved_model_or_tuning(self):
         self.apply(self.changes)
         original = json.loads(self.policy.read_bytes())

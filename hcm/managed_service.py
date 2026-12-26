@@ -3764,13 +3764,17 @@ def cloud_setup_reference(guard):
     return managed_guard.reference(["cloud-provider", guard.expected, observed, fingerprint])
 
 
-@contextmanager
 def provider_policy(online):
     # Mount a setup-only copy, without gateway tokens. Cloud has no desktop
     # browser or host callback port. Override only the Codex login flow.
     settings = json.loads(policy_paths()["cloud"].read_bytes())
     if online:
         settings.setdefault("auth", {})["codex_login_flow"] = "device_code"
+    return temporary_policy(settings)
+
+
+@contextmanager
+def temporary_policy(settings):
     with tempfile.TemporaryDirectory(dir=STATE) as directory:
         root = Path(directory)
         config = root / "config.yaml"
@@ -4392,6 +4396,21 @@ def checked_assignments(record, owner):
     return servers
 
 
+def review_local_choices(runtime, profiles, providers, *, granting=True, announce=False, preview=None):
+    choices = managed_inference.local_choices(runtime, profiles, providers, preview=preview)
+    for profile, verdict in choices.items():
+        if verdict == "verified":
+            continue
+        if granting and verdict not in {"missing", "selection"}:
+            raise PermissionError(
+                f"Local profile {profile} ({verdict}) conflicts with the approved list. "
+                "In Hermes, remove conflicting provider URLs, aliases, environment overrides, "
+                "fallbacks or auxiliary destinations, then review again.")
+        if announce:
+            print(f"{profile} ({verdict}) — replace custom:hcm-local or any stale choice "
+                  "by choosing a listed server and model in Hermes.")
+
+
 def assignment_policy(servers, profiles, dispatch):
     return managed_inference.server_policy(profiles, dispatch, [
         (key, product_name(item["authority"]["source"]), item["authority"]["port"])
@@ -4698,12 +4717,17 @@ def review_assignments(reference, changes, deadline):
         profiles = runtime.profiles(root, "local")
         dispatch = json.loads(path.read_bytes())["kanban"]["dispatch_profiles"]
         policy = assignment_policy(servers, profiles, dispatch)
+        granting = any(role == "local" and key in servers for key, role in changes.items())
         closed = {**record, "enabled": False, "servers": {}, **used_ports(record)}
         closed.pop("pendingServers", None)
         journal = STATE / "pending-policy.json"
         intent = {"operation": "assign-servers", "before": guard.expected, "closed": closed, "dispatch": dispatch}
         if any(len(json.dumps(value).encode()) > 512 * 1024 for value in (record, intent, policy)):
             raise ValueError("The protected record would exceed its limit. Review fewer servers.")
+        if granting:
+            # Check the proposed merge before interrupting sibling servers.
+            with temporary_policy(policy) as preview:
+                review_local_choices(runtime, profiles, policy["providers"], preview=preview)
         guard.check()
         if (prior != (managed_guard.private_record(MODEL_ROUTE) if MODEL_ROUTE.exists() else None)
                 or candidates != server_candidates(owner) or time.monotonic() >= deadline):
@@ -4727,9 +4751,7 @@ def review_assignments(reference, changes, deadline):
                 raise PermissionError("Server workers changed. Access is closed. Review recovery before continuing.")
             step["after"] = boot_ticks()
         managed_guard.durable_record(path, policy, 0o644)
-        for profile, verdict in managed_inference.local_choices(runtime, profiles, policy["providers"]).items():
-            if verdict != "verified":
-                print(f"{profile} ({verdict}) — choose a listed server and model in Hermes before use.")
+        review_local_choices(runtime, profiles, policy["providers"], granting=granting, announce=True)
         for key in changes:
             # The paired helper lives in the stopped service. Its fresh report was
             # checked just before quiescing and is required again at every launch.
@@ -5586,9 +5608,7 @@ class RunningModel:
         current = json.loads(policy_paths()["local"].read_bytes())
         if current != assignment_policy(servers, profiles, current["kanban"]["dispatch_profiles"]):
             raise PermissionError("The locked Local list changed. Review the installation in Checks.")
-        choices = managed_inference.local_choices(runtime, profiles, current["providers"])
-        if any(choice not in {"verified", "missing", "selection"} for choice in choices.values()):
-            raise PermissionError("Local settings conflict with the approved list. Check providers and auxiliary choices in Hermes.")
+        review_local_choices(runtime, profiles, current["providers"])
         return self.server_routes("local", record, servers, work, launching)
 
     def server_routes(self, role, record, servers, work, launching):
@@ -6351,8 +6371,6 @@ def main():
             raise SystemExit(configure_cloud(str(args.owner_state), online=args.operation == "cloud-provider-online"))
         elif args.operation == "assign-servers" and args.owner_state and args.assignments:
             review_assignments(str(args.owner_state), json.loads(args.assignments), args.review_until)
-        elif args.operation == "local-generation" and args.owner_state and args.generation:
-            configure_local_generation(str(args.owner_state), json.loads(args.generation))
         elif args.operation in {"model-bind", "model-reconnect"} and args.owner_state and args.environment:
             if args.environment != "local":
                 raise PermissionError("LM Studio is reserved for Local Hermes.")
