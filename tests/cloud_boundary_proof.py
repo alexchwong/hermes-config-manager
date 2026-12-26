@@ -202,8 +202,8 @@ class Lab:
         self.bridge = cloud_boundary.bridge_name(self.network)
         self.gateway = run("docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", NETWORK)
         self.address = json.loads(run("ip", "-j", "-4", "addr", "show", "scope", "global"))
-        self.address = next(entry["addr_info"][0]["local"] for entry in self.address
-                            if not entry["ifname"].startswith(("br-", "docker", "veth")))
+        self.address = next(info["local"] for entry in self.address for info in entry["addr_info"]
+                            if "local" in info and not entry["ifname"].startswith(("br-", "docker", "veth", "lo")))
         # Another computer, one routed hop away.
         run("ip", "netns", "add", "hcmboundary")
         run("ip", "link", "add", "hcmb0", "type", "veth", "peer", "name", "hcmb1", "netns", "hcmboundary")

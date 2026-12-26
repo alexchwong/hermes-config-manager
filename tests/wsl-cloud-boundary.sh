@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks HCM's proposed Cloud network protection on Windows 11 with mirrored WSL2.
+# Checks HCM's proposed Cloud network protection on Windows 11 with WSL2, in NAT or mirrored mode.
 #
 # Safe on a computer you use. It adds two temporary Docker networks, two temporary containers and
 # one firewall table that affects only those containers, then removes them. It never flushes the
@@ -24,11 +24,12 @@ done
 work=$(mktemp -d) || exit 1
 receiver=
 finish() {
-  # The receiver also stops by itself after five minutes.
+  # Killing the Linux side does not stop the Windows process. It also ends by itself after five minutes.
   if [ -n "$receiver" ]; then
-    (echo hcm-stop > "/dev/tcp/127.0.0.1/$port") 2>/dev/null
-    pkill -P "$receiver" 2>/dev/null
+    id=$(sed -n 's/^pid:\([0-9]*\).*/\1/p' "$work/receiver.log" | head -1)
+    [ -z "$id" ] || echo "Stop-Process -Id $id -Force -ErrorAction SilentlyContinue" | windows >/dev/null
     kill "$receiver" 2>/dev/null
+    wait "$receiver" 2>/dev/null
   fi
   rm -rf "$work"
 }
@@ -45,19 +46,40 @@ $lines = @()
 if (Test-Path -LiteralPath $config) {
   $lines = @(Get-Content -LiteralPath $config | Where-Object { $_ -match '^\s*(networkingMode|hostAddressLoopback|firewall|dnsTunneling|ignoredPorts|localhostForwarding)\s*=' } | ForEach-Object { $_.Trim() })
 }
-$ports = @(Get-NetTCPConnection -State Listen -LocalPort 1234,11434,8080,12431 -ErrorAction SilentlyContinue | ForEach-Object {
-  [ordered]@{ port = $_.LocalPort; address = $_.LocalAddress; process = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } })
+$ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  [ordered]@{ port = $_.LocalPort; address = $_.LocalAddress; process = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName }
+} | Where-Object { $_.port -in 1234,11434,8080,12431 -or $_.process -match '^(LM Studio|lms|llmster|ollama|llama-server)' })
 $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.AddressState -eq 'Preferred' } | ForEach-Object { [ordered]@{ address = $_.IPAddress; name = $_.InterfaceAlias } })
 $firewall = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)=$($_.Enabled)" })
 ConvertTo-Json -Compress -Depth 4 ([ordered]@{ build = [Environment]::OSVersion.Version.ToString(); wslconfig = $lines; listeners = $ports; addresses = $addresses; firewall = $firewall })
 PS
 
+# HCM supports LM Studio on its default port only.
+listening=$(python3 - "$work/windows.json" <<'PY'
+import json, sys
+text = open(sys.argv[1], errors="replace").read()
+try:
+    rows = json.loads(text[text.index("{"):text.rindex("}") + 1])["listeners"]
+except (ValueError, KeyError):
+    sys.exit("Windows details could not be read: " + text[:400])
+print("yes" if any(row["port"] == 1234 for row in rows) else "Model servers seen in Windows: " + (json.dumps(rows) if rows else "none"))
+PY
+) || stop "Windows did not report its listening ports."
+if [ "$listening" != yes ] && [ "${HCM_ALLOW_NO_SERVER:-}" != 1 ]; then
+  stop "Nothing in Windows is listening on port 1234, so nothing was tested. $listening
+In LM Studio open Developer, set the port to 1234 and switch the server to Running. Then try again."
+fi
+
 echo "Starting a temporary Windows test receiver. If Windows Firewall asks about PowerShell, choose Cancel."
 windows > "$work/receiver.log" <<PS &
-\$tcp = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), $port
-\$udp = New-Object Net.Sockets.UdpClient $port
-\$tcp.Start()
-[Console]::Out.WriteLine('ready'); [Console]::Out.Flush()
+\$ErrorActionPreference = 'Stop'
+try {
+  \$tcp = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), $port
+  \$tcp.ExclusiveAddressUse = \$true
+  \$tcp.Start()
+  \$udp = New-Object Net.Sockets.UdpClient $port
+} catch { [Console]::Out.WriteLine('failed ' + \$_.Exception.Message); exit 1 }
+[Console]::Out.WriteLine("pid:\$PID"); [Console]::Out.WriteLine('ready'); [Console]::Out.Flush()
 \$end = (Get-Date).AddMinutes(5)
 while ((Get-Date) -lt \$end) {
   while (\$udp.Available -gt 0) {
@@ -71,7 +93,6 @@ while ((Get-Date) -lt \$end) {
       \$bytes = New-Object byte[] 128
       \$count = \$client.GetStream().Read(\$bytes, 0, 128)
       \$text = [Text.Encoding]::ASCII.GetString(\$bytes, 0, \$count).Trim()
-      if (\$text -eq 'hcm-stop') { \$client.Close(); exit }
       [Console]::Out.WriteLine('tcp:' + \$text)
     } catch { [Console]::Out.WriteLine('tcp:') }
     \$client.Close()
@@ -81,7 +102,9 @@ while ((Get-Date) -lt \$end) {
 }
 PS
 receiver=$!
-for _ in $(seq 60); do grep -q ready "$work/receiver.log" && break; sleep .25; done
+for _ in $(seq 80); do grep -qE '^(ready|failed)' "$work/receiver.log" && break; sleep .25; done
+grep -q '^ready' "$work/receiver.log" || stop "The Windows test receiver could not start, so nothing was tested. If an earlier run just ended, wait five minutes.
+$(head -c 400 "$work/receiver.log")"
 
 echo "Starting the checks. sudo is needed for Docker and the temporary firewall table."
 mkdir -p report

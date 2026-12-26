@@ -40,14 +40,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: wsl.exe -d Ubuntu-24.04 -u root --exec env HCM_DISPOSABLE=1 timeout 200 /usr/bin/python3 -u /var/tmp/x1/tests/cloud_boundary_proof.py
-      - name: The owner's script, as an ordinary user
-        if: ${{ !cancelled() }}
-        timeout-minutes: 7
-        run: wsl.exe -d Ubuntu-24.04 -u root --exec bash -c 'useradd -m -s /bin/bash owner; echo "owner ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/owner; chown -R owner /var/tmp/x1; sudo -u owner --preserve-env=WSL_INTEROP,WSL_DISTRO_NAME PATH="$PATH" bash /var/tmp/x1/tests/wsl-cloud-boundary.sh'
-      - name: Windows firewall state
-        if: ${{ !cancelled() }}
-        run: Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction | Format-Table
-      - name: Every Windows path
+      - name: NAT paths to an exposed Windows server
         if: ${{ !cancelled() }}
         timeout-minutes: 8
-        run: python tests/diagnostic/windows_paths.py ${{ matrix.mode }}
+        run: wsl.exe -d Ubuntu-24.04 -u root --exec timeout -k 5 400 /usr/bin/python3 -u /var/tmp/x1/tests/diagnostic/nat_paths.py

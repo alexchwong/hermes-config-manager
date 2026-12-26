@@ -1,7 +1,6 @@
 """Kernel denial of direct Cloud traffic to this computer, and its zero-byte exposure test."""
 import ctypes
 import ipaddress
-import json
 import os
 import re
 import subprocess
@@ -58,11 +57,12 @@ def rules(table, bridge):
 
 
 def listed():
+    # nft can print a listing twice when the ruleset changes while it reads. Text names tolerate that.
     try:
-        done = subprocess.run([NFT, "-j", "list", "tables", "inet"], capture_output=True, timeout=10,
+        done = subprocess.run([NFT, "list", "tables", "inet"], capture_output=True, timeout=10,
                               check=True, env=ENVIRONMENT)
-        return {item["table"]["name"] for item in json.loads(done.stdout)["nftables"] if "table" in item}
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        return set(re.findall(r"^table inet (\S+)$", done.stdout.decode("utf-8"), re.MULTILINE))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise BoundaryRefused("The kernel firewall could not be inspected. " + REPAIR) from error
 
 
@@ -105,8 +105,7 @@ class Boundary:
             self.fd = opened.pop()
             self.library.nft_ctx_buffer_error(self.context)
             self.run(rules(self.table, self.bridge))
-            self.expected = self.observed()
-            self.check()
+            self.expected = self.settled()
         except BaseException:
             self.close()
             raise
@@ -125,10 +124,21 @@ class Boundary:
             raise BoundaryRefused("The Cloud boundary is missing. " + REPAIR) from error
         return re.sub(r"\n\s*elements = \{[^}]*\}", "", text)
 
-    def check(self):
+    def settled(self):
+        """Two equal readings, so a listing interrupted by another firewall change is never recorded."""
         found = self.observed()
-        if not re.search(r"^\s*flags owner\b", found, re.MULTILINE) or found != self.expected:
-            raise BoundaryRefused("The Cloud boundary changed. " + REPAIR)
+        for _ in range(5):
+            again = self.observed()
+            if again == found and re.search(r"^\s*flags owner\b", found, re.MULTILINE):
+                return found
+            found = again
+        raise BoundaryRefused("The Cloud boundary could not be verified. " + REPAIR)
+
+    def check(self):
+        for _ in range(3):
+            if self.observed() == self.expected:
+                return
+        raise BoundaryRefused("The Cloud boundary changed. " + REPAIR)
 
     def element(self, source, port, destination, target):
         values = [ipaddress.IPv4Address(source), ipaddress.IPv4Address(destination)]
